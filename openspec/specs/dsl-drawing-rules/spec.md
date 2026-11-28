@@ -67,7 +67,7 @@ Both stage handlers of a drawing rule SHALL be able to read: the fields of the r
 - **THEN** each beam's quad uses the position of its own sink entity
 
 ### Requirement: Value types a stage reads
-Except for a `texture_id` read (see "Texture reads in a stage"), a stage read whose type is not `int`, `float`, `bool`, `vec2`, `vec3`, `color` or an enum SHALL be an error naming the type; for `duration` it SHALL suggest `seconds(...)` (`dsl-duration`). An aliased dimensioned trait in `each:` and a cell access SHALL be errors (`dsl-trait-dimensions`).
+Except for a `texture_id` read (see "Texture reads in a stage") and a whole `std.camera.viewport.Surface` trait (see "Surface reads in a stage"), a stage read whose type is not `int`, `float`, `bool`, `vec2`, `vec3`, `color` or an enum SHALL be an error naming the type; for `duration` it SHALL suggest `seconds(...)` (`dsl-duration`). An aliased dimensioned trait in `each:` and a cell access SHALL be errors (`dsl-trait-dimensions`).
 
 #### Scenario: Unsupported type
 - **WHEN** a stage handler reads a `string` field
@@ -172,3 +172,14 @@ A stage MAY read a `texture_id` from its row, a link, a named entity or an `asse
 #### Scenario: Texture passed to a helper
 - **WHEN** a fragment handler calls `soft(sprite.texture, f.uv)` and `soft` takes `tex: texture_id`
 - **THEN** the program compiles
+
+### Requirement: Surface reads in a stage
+A stage MAY read a whole `std.camera.viewport.Surface` trait through a named entity, a link of its row, or its row. Such a read SHALL be accepted only as the `surface` argument of `std.render.textures.sample_surface` (`viewport-surfaces`); any other use SHALL be an error.
+
+#### Scenario: Surface read
+- **WHEN** a fragment handler calls `textures.sample_surface(GameView[vp.Surface], f.uv)`
+- **THEN** the program compiles
+
+#### Scenario: Surface passed to a func
+- **WHEN** a fragment handler passes `GameView[vp.Surface]` to a `func` of its own
+- **THEN** the compiler reports an error saying a stage uses a surface only in `textures.sample_surface`

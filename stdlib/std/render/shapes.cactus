@@ -1,5 +1,6 @@
 module std.render.shapes
 
+use std.camera.viewport as vp
 use std.render.layers as layers
 use std.render.picture as picture
 use std.transform.flat as tf
@@ -31,5 +32,5 @@ extern rule ShapeRenderer:
     group: layers.shapes
 
     on render:
-        reads: tf.WorldTransform, tf.DrawnPose, Shape, picture.DrawnColor
+        reads: tf.WorldTransform, tf.DrawnPose, Shape, picture.DrawnColor, vp.OnlyIn, vp.Exclusive
         effects: graphics

@@ -80,7 +80,8 @@ template <typename Step>
             .component_moves  = after.component_moves - before.component_moves,
             .domain_rows      = after.domain_rows - before.domain_rows,
             .color_conversions = after.color_conversions - before.color_conversions,
-            .propagated_nodes  = after.propagated_nodes - before.propagated_nodes};
+            .propagated_nodes  = after.propagated_nodes - before.propagated_nodes,
+            .view_selections   = after.view_selections - before.view_selections};
 }
 
 // Median milliseconds per call of `step`, after a warm-up.

@@ -1,5 +1,6 @@
 module std.voxel.volume
 
+use std.camera.viewport as vp
 use std.core as core
 use std.math as math
 use std.math.vec3 as v3
@@ -389,5 +390,7 @@ extern rule RenderVolumes:
             physics.Solid
             Cutaway
             visibility.HiddenIn
+            vp.OnlyIn
+            vp.Exclusive
         effects:
             graphics

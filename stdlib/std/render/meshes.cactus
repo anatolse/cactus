@@ -1,5 +1,6 @@
 module std.render.meshes
 
+use std.camera.viewport as vp
 use std.render.layers as layers
 use std.render.picture as picture
 use std.render.visibility as visibility
@@ -64,6 +65,8 @@ extern rule MeshRenderer:
             Renderer
             picture.DrawnColor
             visibility.HiddenIn
+            vp.OnlyIn
+            vp.Exclusive
         effects:
             graphics
 

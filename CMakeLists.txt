@@ -636,6 +636,7 @@ set(EFFECT_CHANNELS_GENERATED_CPP "${CACTUS_GENERATED_EXAMPLES_DIR}/effect-chann
 set(GRADIENT_SQUARE_GENERATED_CPP "${CACTUS_GENERATED_EXAMPLES_DIR}/gradient-square.generated.cpp")
 set(DRAWING_RULE_DOMAIN_GENERATED_CPP "${CACTUS_GENERATED_EXAMPLES_DIR}/drawing-rule-domain.generated.cpp")
 set(DRAWING_RULES_GENERATED_CPP "${CACTUS_GENERATED_EXAMPLES_DIR}/drawing-rules.generated.cpp")
+set(VIEWPORT_SURFACES_GENERATED_CPP "${CACTUS_GENERATED_EXAMPLES_DIR}/viewport-surfaces.generated.cpp")
 
 add_custom_command(
     OUTPUT "${EXTERNAL_HANDLER_LINK_GENERATED_CPP}"
@@ -833,6 +834,12 @@ cactus_add_example(example_drawing_rules_generated
     SOURCE "examples/drawing_rules.cactus"
     BACKEND "cpp-entt"
     OUTPUT "${DRAWING_RULES_GENERATED_CPP}"
+)
+
+cactus_add_example(example_viewport_surfaces_generated
+    SOURCE "examples/viewport-surfaces/main.cactus"
+    BACKEND "cpp-entt"
+    OUTPUT "${VIEWPORT_SURFACES_GENERATED_CPP}"
 )
 
 # ── Tests ───────────────────────────────────────────────────────────────────────

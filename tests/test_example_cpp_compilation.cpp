@@ -264,6 +264,13 @@ std::vector<ExampleCase> curated_examples() {
             .generated_cpp  = {CACTUS_EXAMPLE_DRAWING_RULES_GENERATED_CPP},
             .compile_target = CACTUS_EXAMPLE_DRAWING_RULES_TARGET,
         },
+        ExampleCase{
+            .name           = "viewport-surfaces",
+            .source_file    = repo_root() / CACTUS_EXAMPLE_VIEWPORT_SURFACES_SOURCE,
+            .backend        = "cpp-entt",
+            .generated_cpp  = {CACTUS_EXAMPLE_VIEWPORT_SURFACES_GENERATED_CPP},
+            .compile_target = CACTUS_EXAMPLE_VIEWPORT_SURFACES_TARGET,
+        },
     };
 }
 

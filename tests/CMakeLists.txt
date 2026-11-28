@@ -1185,6 +1185,18 @@ cactus_add_headless_behavior_test(test_per_view_visibility_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_per_view_visibility_headless_behavior.cpp
 )
 
+cactus_add_headless_behavior_test(test_viewport_surfaces_headless_behavior
+    CACTUS_SOURCE examples/stdlib-fixtures/viewport_selection.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_viewport_surfaces_headless_behavior.cpp
+)
+
+cactus_add_headless_behavior_test(test_viewport_selection_volume_headless_behavior
+    CACTUS_SOURCE examples/stdlib-fixtures/viewport_selection_volume.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_viewport_selection_volume_headless_behavior.cpp
+)
+
 cactus_add_headless_behavior_test(test_minimap_headless_behavior
     CACTUS_SOURCE examples/stdlib-fixtures/minimap.cactus
     BACKEND cpp-entt
@@ -1741,6 +1753,20 @@ cactus_add_headless_behavior_test(test_drawing_rule_batching_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_drawing_rule_batching_headless_behavior.cpp
 )
 
+# Real-GL visual tests: surfaces draw in depth order, a viewport may read its own surface,
+# and the example's light mask and water look.
+cactus_add_visual_test(test_surface_order_visual
+    CACTUS_SOURCE examples/stdlib-fixtures/surface_order.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_surface_order_visual.cpp
+)
+
+cactus_add_visual_test(test_viewport_surfaces_visual
+    CACTUS_SOURCE examples/viewport-surfaces/main.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_viewport_surfaces_visual.cpp
+)
+
 # Real-GL visual tests: renderers draw the projected picture, not the simulation's pose and color.
 cactus_add_visual_test(test_drawn_picture_visual
     CACTUS_SOURCE examples/stdlib-fixtures/drawn_picture.cactus
@@ -1858,6 +1884,10 @@ target_compile_definitions(test_example_cpp_compilation PRIVATE
     CACTUS_EXAMPLE_DRAWING_RULES_GENERATED_CPP="${DRAWING_RULES_GENERATED_CPP}"
     CACTUS_EXAMPLE_DRAWING_RULES_TARGET="example_drawing_rules_generated"
 
+    CACTUS_EXAMPLE_VIEWPORT_SURFACES_SOURCE="examples/viewport-surfaces/main.cactus"
+    CACTUS_EXAMPLE_VIEWPORT_SURFACES_GENERATED_CPP="${VIEWPORT_SURFACES_GENERATED_CPP}"
+    CACTUS_EXAMPLE_VIEWPORT_SURFACES_TARGET="example_viewport_surfaces_generated"
+
     CACTUS_EXTERNAL_HANDLER_LINK_TARGET="example_external_handler_user_library"
     CACTUS_EXTERNAL_HANDLER_MISSING_TARGET="example_external_handler_missing_implementations"
     CACTUS_EXTERNAL_HANDLER_PARTIAL_TARGET="example_external_handler_partial_implementations"
@@ -1950,7 +1980,7 @@ add_dependencies(test_generated_performance_benchmarks test_perf_turing_machine_
 foreach(shape IN ITEMS static_keep union_fold equality_reduce grid_region row_join baseline own_projection
         single_commit plain_commit sweep wide_level reduced_keep required_links keep_chain
         incremental_keep drawing_rule dimension_spread timers clamped sum_encodings color_fade
-        unused_transform_kind effect_folds effect_channels sprite_rows)
+        unused_transform_kind effect_folds effect_channels sprite_rows viewport_selection viewport_plain)
     set(perf_target test_perf_${shape}_benchmark)
     set(perf_codegen_flags)
     if(shape STREQUAL "wide_level")

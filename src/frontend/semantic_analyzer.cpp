@@ -1812,12 +1812,7 @@ void SemanticAnalyzer::resolve_declaration_types(T& node) {
         } else {
             rf.effect_summary = known_stdlib_effect_summary(func_id);
         }
-        for (auto& p : node.params) {
-            ResolvedParam rp;
-            rp.name = p.name;
-            rp.type = resolve_param_type(p, node.is_extern);
-            rf.params.push_back(std::move(rp));
-        }
+        rf.params = resolve_params(node, func_id);
         if (node.return_type.has_value()) {
             rf.return_type = resolve_type_ref(*node.return_type);
         }
@@ -2300,6 +2295,20 @@ std::optional<TypeInfo> SemanticAnalyzer::reference_type(const std::string& name
         return make_event_ref_type(*event);
     }
     return std::nullopt;
+}
+
+std::vector<ResolvedParam> SemanticAnalyzer::resolve_params(const FuncNode& node, const SymbolId& func_id) {
+    // A fragment-only extern is no C++ function, so it may take a trait the backend binds, whole.
+    const bool binds_traits = node.is_extern && is_fragment_only_intrinsic(func_id);
+    std::vector<ResolvedParam> params;
+    for (const auto& param : node.params) {
+        ResolvedParam resolved;
+        resolved.name      = param.name;
+        resolved.type      = resolve_param_type(param, node.is_extern && !binds_traits);
+        resolved.reads.all = binds_traits && resolved.type.kind == TypeKind::TraitRef;
+        params.push_back(std::move(resolved));
+    }
+    return params;
 }
 
 TypeInfo SemanticAnalyzer::resolve_param_type(const FuncParam& param, bool is_extern) {
@@ -6229,15 +6238,19 @@ std::optional<TypeInfo> SemanticAnalyzer::stage_read_type(const ExprNode& node, 
     if (member == nullptr) {
         return std::nullopt;
     }
-    const ResolvedTrait* trait = nullptr;
-    if (const auto* access = std::get_if<TraitAccessExpr>(&member->object->expr); access != nullptr && !access->cell) {
-        const auto& symbol = access->link_target.has_value() ? access->link_target : access->resolved_trait_id;
-        trait              = symbol.has_value() ? find_resolved_trait(*symbol) : nullptr;
-    } else if (const auto* owner = std::get_if<IdentExpr>(&member->object->expr); owner != nullptr) {
-        const auto found = bindings.find(owner->name);
-        trait            = found == bindings.end() ? nullptr : found->second;
-    }
+    const auto* trait = stage_trait_of(*member->object, bindings);
     return trait == nullptr ? std::nullopt : std::optional(find_field_type_in(trait->fields, member->member));
+}
+
+// The whole trait `node` names in a stage: a trait access, through a link or not, or a row binding.
+const ResolvedTrait* SemanticAnalyzer::stage_trait_of(const ExprNode& node, const StageBindings& bindings) const {
+    if (const auto* access = std::get_if<TraitAccessExpr>(&node.expr); access != nullptr && !access->cell) {
+        const auto& symbol = access->link_target.has_value() ? access->link_target : access->resolved_trait_id;
+        return symbol.has_value() ? find_resolved_trait(*symbol) : nullptr;
+    }
+    const auto* owner = std::get_if<IdentExpr>(&node.expr);
+    const auto found  = owner == nullptr ? bindings.end() : bindings.find(owner->name);
+    return found == bindings.end() ? nullptr : found->second;
 }
 
 std::optional<SemanticAnalyzer::CalledFunc> SemanticAnalyzer::called_func(const ExprNode& node) const {
@@ -6293,6 +6306,29 @@ void SemanticAnalyzer::reject_stage_value_types(const RuleNode& rule, const Even
             const auto type = link_owners.contains(&node) ? std::nullopt : stage_read_type(node, bindings);
             if (type.has_value() && type->kind != TypeKind::Unknown && !is_glsl_value_type(type->kind)) {
                 report(node, *type);
+            }
+        });
+    });
+}
+
+// A whole Surface trait, through a named entity, a link or the row, is only the
+// `surface` argument of `textures.sample_surface`, which binds its picture.
+void SemanticAnalyzer::reject_stage_surface_uses(const RuleNode& rule, const EventHandlerNode& handler) const {
+    const auto bindings = build_filter_bindings(rule.filter);
+    // A parent is visited before its children, so the uses it allows are known when they are reached.
+    std::unordered_set<const ExprNode*> allowed;
+    for_each_statement_expression(handler.body, [&](const ExprNode& top) {
+        visit_expression(top, [&](const ExprNode& node) {
+            if (const auto* member = std::get_if<MemberExpr>(&node.expr)) {
+                allowed.insert(member->object.get());
+            }
+            const auto called = called_func(node);
+            if (called.has_value() && is_surface_sampler(called->symbol) && !called->call->args.empty()) {
+                allowed.insert(called->call->args.front().get());
+            }
+            const auto* trait = allowed.contains(&node) ? nullptr : stage_trait_of(node, bindings);
+            if (trait != nullptr && trait->canonical_id == kSurfaceTrait) {
+                errors_.error(node.location, "a stage uses a surface only in `textures.sample_surface`");
             }
         });
     });
@@ -6413,6 +6449,7 @@ void SemanticAnalyzer::validate_stage_handler_body(const RuleNode& rule,
     };
     visit_stmts(handler.body);
     reject_stage_value_types(rule, handler);
+    reject_stage_surface_uses(rule, handler);
     validate_stage_outputs(handler, is_vertex);
 }
 
@@ -13976,7 +14013,11 @@ void SemanticAnalyzer::check_reference_arguments(
             }
             continue;
         }
-        const auto symbol = reference_argument(arg, param, filter_bindings, local_bindings);
+        // An extern takes a trait only to bind it in a shader, so a link may name the carrier too.
+        const auto* link   = function.is_extern ? std::get_if<TraitAccessExpr>(&arg.expr) : nullptr;
+        const auto symbol  = link != nullptr && link->link_target.has_value()
+                                 ? link->link_target
+                                 : reference_argument(arg, param, filter_bindings, local_bindings);
         if (!symbol.has_value() || symbol == param.type.symbol_id) {
             continue;
         }

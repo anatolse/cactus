@@ -74,8 +74,11 @@ bool uses_text_format(const DecoratedProgram& program) {
 bool module_uses_camera_flat(const DecoratedProgram& program) {
     return program_uses_module(program, "std.camera.flat");
 }
+// Renderers import std.camera.viewport for OnlyIn, so the import alone does not mean a program has viewports.
 bool module_uses_camera_viewport(const DecoratedProgram& program) {
-    return program_uses_module(program, "std.camera.viewport");
+    return program_uses_module(program, "std.camera.viewport") &&
+           EnttCodegenUtils::may_be_present(program,
+                                            make_symbol_id(SymbolKind::Trait, "std.camera.viewport", "Viewport"));
 }
 bool module_uses_camera_volume(const DecoratedProgram& program) {
     return program_uses_module(program, "std.camera.volume");
@@ -960,6 +963,44 @@ std::vector<DetailName> window_space_render_callees(const DecoratedProgram& prog
     return callees;
 }
 
+// The Surface trait's C++ type, or empty when no viewport may carry one.
+std::string surface_cpp(const DecoratedProgram& program) {
+    const auto surface = make_symbol_id(SymbolKind::Trait, "std.camera.viewport", "Surface");
+    return EnttCodegenUtils::may_be_present(program, surface)
+               ? EnttCodegenUtils::trait_cpp_name(make_canonical_id(surface), program)
+               : std::string{};
+}
+
+// Opens the loop over active viewports by depth, each started on screen or in its surface as
+// `cactus_gen_vp_ent`; a surface with no picture draws nothing. The caller closes the loop.
+void emit_viewport_loop_head(std::ostringstream& out,
+                             const std::string& indent,
+                             const std::string& viewport_cpp,
+                             const std::string& surface) {
+    out << indent << "const int cactus_gen_sw = cactus::runtime::raylib::GetScreenWidth();\n";
+    out << indent << "const int cactus_gen_sh = cactus::runtime::raylib::GetScreenHeight();\n";
+    out << indent << "static std::vector<std::pair<int,entt::entity>> cactus_gen_vps;\n";
+    out << indent << "cactus_gen_vps.clear();\n";
+    out << indent << "for (const auto& [cactus_gen_vp_e, cactus_gen_vp] : registry.view<" << viewport_cpp << ">().each()) {\n";
+    out << indent << "    if (cactus_gen_vp.active) { cactus_gen_vps.emplace_back(cactus_gen_vp.depth, cactus_gen_vp_e); }\n";
+    out << indent << "}\n";
+    out << indent << "std::ranges::sort(cactus_gen_vps);\n";
+    if (!surface.empty()) {
+        out << indent << "cactus::runtime::entt_backend::prepare_viewport_surfaces<" << viewport_cpp << ", " << surface
+            << ">(registry, cactus_gen_sw, cactus_gen_sh);\n";
+    }
+    const auto in_surface = surface.empty() ? std::string("false") : "registry.all_of<" + surface + ">(cactus_gen_vp_ent)";
+    out << indent << "for (auto& [cactus_gen_depth, cactus_gen_vp_ent] : cactus_gen_vps) {\n";
+    out << indent << "    (void)cactus_gen_depth;\n";
+    out << indent << "    const auto& cactus_gen_vp = registry.get<" << viewport_cpp << ">(cactus_gen_vp_ent);\n";
+    out << indent << "    const Rectangle cactus_gen_rect = cactus::runtime::entt_backend::viewport_pixel_rect(cactus_gen_vp, cactus_gen_sw, cactus_gen_sh);\n";
+    out << indent << "    if (!cactus::runtime::entt_backend::begin_viewport_draw(cactus_gen_vp_ent, cactus_gen_rect, "
+                     "cactus_gen_vp.clear, cactus_gen_vp.clear_color, "
+        << in_surface << ")) {\n";
+    out << indent << "        continue;\n";
+    out << indent << "    }\n";
+}
+
 void emit_viewport_phase_dispatch(std::ostringstream& out,
                                   const std::string& indent,
                                   bool render_uses_viewport,
@@ -968,31 +1009,14 @@ void emit_viewport_phase_dispatch(std::ostringstream& out,
                                   const std::string& render_vp_cpp,
                                   const std::string& render_cam2d_cpp,
                                   const std::string& render_cam3d_cpp,
+                                  const std::string& render_surface_cpp,
                                   const std::vector<DetailName>& window_space_callees) {
     if (!render_uses_viewport || (!render_emit_2d_helper && !render_emit_3d_helper)) {
         out << indent << "generated_dispatch_phase(registry, phase);\n";
         return;
     }
     out << indent << "{\n";
-    out << indent << "    const int cactus_gen_sw = cactus::runtime::raylib::GetScreenWidth();\n";
-    out << indent << "    const int cactus_gen_sh = cactus::runtime::raylib::GetScreenHeight();\n";
-    out << indent << "    static std::vector<std::pair<int,entt::entity>> cactus_gen_vps;\n";
-    out << indent << "    cactus_gen_vps.clear();\n";
-    out << indent << "    for (const auto& [cactus_gen_vp_e, cactus_gen_vp] : registry.view<" << render_vp_cpp << ">().each()) {\n";
-    out << indent << "        if (cactus_gen_vp.active) { cactus_gen_vps.emplace_back(cactus_gen_vp.depth, cactus_gen_vp_e); }\n";
-    out << indent << "    }\n";
-    out << indent << "    std::ranges::sort(cactus_gen_vps);\n";
-    out << indent << "    for (auto& [cactus_gen_depth, cactus_gen_vp_ent] : cactus_gen_vps) {\n";
-    out << indent << "        (void)cactus_gen_depth;\n";
-    out << indent << "        const auto& cactus_gen_vp = registry.get<" << render_vp_cpp << ">(cactus_gen_vp_ent);\n";
-    out << indent << "        const Rectangle cactus_gen_rect = cactus::runtime::entt_backend::viewport_pixel_rect(cactus_gen_vp, cactus_gen_sw, cactus_gen_sh);\n";
-    out << indent << "        cactus::runtime::raylib::BeginScissorMode(\n";
-    out << indent << "            static_cast<int>(cactus_gen_rect.x),\n";
-    out << indent << "            static_cast<int>(cactus_gen_rect.y),\n";
-    out << indent << "            static_cast<int>(cactus_gen_rect.width),\n";
-    out << indent << "            static_cast<int>(cactus_gen_rect.height));\n";
-    out << indent << "        if (cactus_gen_vp.clear) { cactus::runtime::raylib::ClearBackground(cactus_gen_vp.clear_color); }\n";
-    out << indent << "        cactus::runtime::entt_backend::set_active_viewport_rect(cactus_gen_rect);\n";
+    emit_viewport_loop_head(out, indent + "    ", render_vp_cpp, render_surface_cpp);
     if (render_emit_2d_helper) {
         out << indent << "        if (registry.all_of<" << render_cam2d_cpp << ">(cactus_gen_vp_ent)) {\n";
         out << indent << "            const auto& cactus_gen_cam = registry.get<" << render_cam2d_cpp << ">(cactus_gen_vp_ent);\n";
@@ -1010,8 +1034,7 @@ void emit_viewport_phase_dispatch(std::ostringstream& out,
         out << indent << "            set_active_camera_3d(cactus_gen_translate_camera_3d(cactus_gen_vp_ent, cactus_gen_cam, registry));\n";
         out << indent << "        }\n";
     }
-    out << indent << "        flush_viewport_3d();\n";
-    out << indent << "        cactus::runtime::raylib::EndScissorMode();\n";
+    out << indent << "        cactus::runtime::entt_backend::end_viewport_draw();\n";
     out << indent << "    }\n";
     if (!window_space_callees.empty()) {
         out << indent << "    if (cactus_gen_vps.empty()) {\n";
@@ -1296,6 +1319,7 @@ void emit_render_phase_dispatch(std::ostringstream& out,
                                  render_vp_cpp,
                                  render_cam2d_cpp,
                                  render_cam3d_cpp,
+                                 surface_cpp(program),
                                  window_space_render_callees(program));
 }
 
@@ -5173,26 +5197,7 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program) {
 
     if (uses_viewport) {
         out << "    {\n";
-        out << "        const int cactus_gen_sw = cactus::runtime::raylib::GetScreenWidth();\n";
-        out << "        const int cactus_gen_sh = cactus::runtime::raylib::GetScreenHeight();\n";
-        out << "        static std::vector<std::pair<int,entt::entity>> cactus_gen_vps;\n";
-        out << "        cactus_gen_vps.clear();\n";
-        out << "        for (const auto& [cactus_gen_vp_e, cactus_gen_vp] : registry.view<" << vp_cpp << ">().each()) {\n";
-        out << "            if (cactus_gen_vp.active) { cactus_gen_vps.emplace_back(cactus_gen_vp.depth, cactus_gen_vp_e); }\n";
-        out << "        }\n";
-        out << "        std::ranges::sort(cactus_gen_vps);\n";
-        out << "        for (auto& [cactus_gen_depth, cactus_gen_vp_ent] : cactus_gen_vps) {\n";
-        out << "            (void)cactus_gen_depth;\n";
-        out << "            const auto& cactus_gen_vp = registry.get<" << vp_cpp << ">(cactus_gen_vp_ent);\n";
-        out << "            const Rectangle cactus_gen_rect =\n";
-        out << "                cactus::runtime::entt_backend::viewport_pixel_rect(cactus_gen_vp, cactus_gen_sw, cactus_gen_sh);\n";
-        out << "            cactus::runtime::raylib::BeginScissorMode(\n";
-        out << "                static_cast<int>(cactus_gen_rect.x),\n";
-        out << "                static_cast<int>(cactus_gen_rect.y),\n";
-        out << "                static_cast<int>(cactus_gen_rect.width),\n";
-        out << "                static_cast<int>(cactus_gen_rect.height));\n";
-        out << "            if (cactus_gen_vp.clear) { cactus::runtime::raylib::ClearBackground(cactus_gen_vp.clear_color); }\n";
-        out << "            cactus::runtime::entt_backend::set_active_viewport_rect(cactus_gen_rect);\n";
+        emit_viewport_loop_head(out, "        ", vp_cpp, surface_cpp(program));
         // Camera helper selection keys on the viewport entity's resolved camera
         // component type (flat vs volume Camera), not a shared bare Camera token.
         if (emit_2d_helper) {
@@ -5215,8 +5220,7 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program) {
         }
         // Draw this viewport's queued world content now (inside its scissor +
         // camera) so each split-screen region renders from its own camera.
-        out << "            cactus::runtime::entt_backend::flush_viewport_3d();\n";
-        out << "            cactus::runtime::raylib::EndScissorMode();\n";
+        out << "            cactus::runtime::entt_backend::end_viewport_draw();\n";
         out << "        }\n";
         out << "    }\n";
     }

@@ -1,0 +1,61 @@
+module perf_viewport_selection
+
+use std.core
+use std.transform.flat as tf
+use std.camera.flat as cam
+use std.camera.viewport as vp
+use std.render.shapes as shapes
+
+# Dots drawn by a drawing rule and by the shape renderer in two viewports.
+# Main draws the dots that have no OnlyIn; Mask is Exclusive and draws only
+# the dots limited to it, every tenth one. The test sets the count before
+# `on load` spawns them.
+
+trait Board:
+    let size: int = 1000
+
+trait Dot
+
+entity Field:
+    Board
+
+entity Main:
+    cam.Camera
+    vp.Viewport
+
+pub entity Mask:
+    cam.Camera
+    vp.Viewport:
+        depth = -1
+    vp.Exclusive
+
+template Plain():
+    tf.WorldTransform
+    Dot
+    shapes.Shape:
+        type = shapes.ShapeType.Circle
+        size = vec2(1.0, 1.0)
+
+template Masked():
+    use Plain()
+    vp.OnlyIn:
+        viewport = Mask
+
+rule Fill:
+    on load:
+        for i in range(0, Field[Board].size):
+            if i % 10 == 0:
+                spawn Masked()
+            else:
+                spawn Plain()
+
+rule Dots:
+    each:
+        tf.WorldTransform as xf
+        Dot
+
+    on render.vertex as v:
+        v.world_position = xf.position + v.corner
+
+    on render.fragment as f:
+        f.frag_color = #FFFFFFFF

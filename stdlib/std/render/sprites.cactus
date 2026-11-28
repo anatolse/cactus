@@ -1,5 +1,6 @@
 module std.render.sprites
 
+use std.camera.viewport as vp
 use std.render.layers as layers
 use std.render.picture as picture
 use std.transform.flat as tf
@@ -53,6 +54,8 @@ extern rule SpriteRenderer:
             tf.DrawnPose
             Renderer
             picture.DrawnColor
+            vp.OnlyIn
+            vp.Exclusive
         effects:
             graphics
 

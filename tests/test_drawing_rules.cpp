@@ -655,6 +655,117 @@ TEST_CASE("Drawing rules: a stage uses a texture only to sample it", "[semantic]
     }
 }
 
+// ── Viewport surfaces ───────────────────────────────────────────────────────
+
+namespace {
+
+const std::string kSurfaces = "use std.render.textures as textures\nuse std.camera.viewport as vp\n";
+
+// A surface viewport, a link to it, and the drawing rule `Shows` over a Mirror.
+const std::string kMirrors =
+    "trait Mirror:\n"
+    "    let source: vp.Surface\n"
+    "pub entity GameView:\n"
+    "    vp.Viewport\n"
+    "    vp.Surface\n"
+    "entity Glass:\n"
+    "    tf.WorldTransform\n"
+    "    Mirror:\n"
+    "        source = GameView\n"
+    "rule DropMirrors:\n"
+    "    each: Mirror\n"
+    "    on lost Mirror.source:\n"
+    "        destroy\n";
+
+std::string shows(const std::string& fragment, const std::string& vertex = kVertex) {
+    return kMirrors +
+           "rule Shows:\n"
+           "    each:\n"
+           "        tf.WorldTransform as xf\n"
+           "        Mirror as mirror\n"
+           "    group: layers.sprites\n"
+           "    on render.vertex as v:\n" +
+           vertex + "    on render.fragment as f:\n" + fragment;
+}
+
+}  // namespace
+
+TEST_CASE("Drawing rules: a fragment handler reads a surface", "[semantic][drawing-rules][surfaces]") {
+    SECTION("through a named entity") {
+        const auto linked =
+            link_game(shows("        f.frag_color = textures.sample_surface(GameView[vp.Surface], f.uv)\n"), kSurfaces);
+        CHECK_FALSE(linked.has_errors());
+    }
+    SECTION("through a link") {
+        const auto linked =
+            link_game(shows("        f.frag_color = textures.sample_surface(mirror.source[vp.Surface], f.uv)\n"),
+                      kSurfaces);
+        CHECK_FALSE(linked.has_errors());
+    }
+    SECTION("from the row") {
+        const auto linked = link_game(kMirrors +
+                                          "rule Thumbnails:\n"
+                                          "    each:\n"
+                                          "        vp.Surface as surface\n"
+                                          "    group: layers.sprites\n"
+                                          "    on render.vertex as v:\n"
+                                          "        v.screen_position = v.corner * 10.0\n"
+                                          "    on render.fragment as f:\n"
+                                          "        f.frag_color = textures.sample_surface(surface, f.uv)\n",
+                                      kSurfaces);
+        CHECK_FALSE(linked.has_errors());
+    }
+}
+
+TEST_CASE("Drawing rules: only a fragment stage reads a surface", "[semantic][drawing-rules][surfaces]") {
+    SECTION("a vertex handler") {
+        const auto linked = link_game(shows(kFragment,
+                                            "        let c = textures.sample_surface(GameView[vp.Surface], v.uv)\n"
+                                            "        v.world_position = xf.position + v.corner * c.r\n"),
+                                      kSurfaces);
+        CHECK(has_error(linked, "`sample_surface` belongs to a fragment stage"));
+    }
+    SECTION("an ordinary rule") {
+        const auto linked = link_game(shows(kFragment) +
+                                          "rule Peek:\n"
+                                          "    each:\n"
+                                          "        Mirror as mirror\n"
+                                          "    on tick:\n"
+                                          "        let c = textures.sample_surface(GameView[vp.Surface], vec2(0.0, 0.0))\n",
+                                      kSurfaces);
+        CHECK(has_error(linked, "`sample_surface` belongs to a fragment stage"));
+    }
+}
+
+TEST_CASE("Drawing rules: a stage uses a surface only to sample it", "[semantic][drawing-rules][surfaces]") {
+    SECTION("passed to a func of its own") {
+        const auto linked = link_game("func look(s: vp.Surface) float:\n"
+                                      "    return s.scale\n" +
+                                          shows("        let k = look(GameView[vp.Surface])\n" + kFragment),
+                                      kSurfaces);
+        CHECK(has_error(linked, "a stage uses a surface only in `textures.sample_surface`"));
+    }
+    SECTION("the row's surface in a local") {
+        const auto linked = link_game(kMirrors +
+                                          "rule Thumbnails:\n"
+                                          "    each:\n"
+                                          "        vp.Surface as surface\n"
+                                          "    group: layers.sprites\n"
+                                          "    on render.vertex as v:\n"
+                                          "        v.screen_position = v.corner * 10.0\n"
+                                          "    on render.fragment as f:\n"
+                                          "        let s = surface\n" +
+                                          kFragment,
+                                      kSurfaces);
+        CHECK(has_error(linked, "a stage uses a surface only in `textures.sample_surface`"));
+    }
+    SECTION("its scale is a value like any other") {
+        const auto linked = link_game(
+            shows("        f.frag_color = color.with_alpha(f.tint, GameView[vp.Surface].scale)\n"), kSurfaces);
+        CHECK_FALSE(linked.has_errors());
+    }
+}
+
 // ── Render passes are gone ──────────────────────────────────────────────────
 
 TEST_CASE("Drawing rules: a Pass-typed phase field makes no render pass", "[semantic][drawing-rules]") {

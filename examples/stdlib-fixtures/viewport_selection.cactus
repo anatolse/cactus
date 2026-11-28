@@ -1,0 +1,151 @@
+module viewport_selection
+
+# Left and Right split the screen. Mask draws off screen, at half size,
+# before them, and draws only what is limited to it. Each kind of drawn thing
+# comes three times: drawn everywhere (x = 0), only in Left (x = 100) and only
+# in Mask (x = 200). Sprites sit at y = 0, shapes at y = 100 and labels at
+# y = 200, each named by its place; the drawing rule Dots draws a dot of
+# each place. Thumb shows Mask's picture in the corner of Left and Right.
+# D destroys Mask.
+
+use std.core as core
+use std.input as inp
+use std.transform.flat as tf
+use std.camera.flat as cam
+use std.camera.viewport as vp
+use std.render.layers as layers
+use std.render.sprites as sprites
+use std.render.shapes as shapes
+use std.render.text as text
+use std.render.textures as textures
+
+const:
+    LEFT_ONLY = 100.0
+    MASK_ONLY = 200.0
+
+asset Stone: texture = "../platformer/assets/tiles/ground.png"
+
+template Half(x: float):
+    cam.Camera
+    vp.Viewport:
+        x = x
+        width = 0.5
+
+pub entity Left from Half(x = 0.0)
+pub entity Right from Half(x = 0.5)
+
+pub entity Mask:
+    cam.Camera
+    vp.Viewport:
+        depth = -1
+    vp.Surface:
+        scale = 0.5
+    vp.Exclusive
+
+template InLeft:
+    vp.OnlyIn:
+        viewport = Left
+
+template InMask:
+    vp.OnlyIn:
+        viewport = Mask
+
+template Sprite(x: float):
+    tf.WorldTransform:
+        position = vec2(x, 0.0)
+    sprites.Renderer:
+        texture = Stone
+
+template Box(x: float):
+    tf.WorldTransform:
+        position = vec2(x, 100.0)
+    shapes.Shape:
+        type = shapes.ShapeType.Rectangle
+        size = vec2(10.0, 10.0)
+
+template Label(x: float, words: string):
+    tf.WorldTransform:
+        position = vec2(x, 200.0)
+    text.TextLabel:
+        text = words
+
+trait Dot
+
+template DotAt(x: float):
+    tf.WorldTransform:
+        position = vec2(x, 300.0)
+    Dot
+
+pub entity SpriteEverywhere from Sprite(x = 0.0)
+pub entity SpriteInLeft:
+    use Sprite(x = LEFT_ONLY)
+    use InLeft()
+pub entity SpriteInMask:
+    use Sprite(x = MASK_ONLY)
+    use InMask()
+
+pub entity BoxEverywhere from Box(x = 0.0)
+pub entity BoxInLeft:
+    use Box(x = LEFT_ONLY)
+    use InLeft()
+pub entity BoxInMask:
+    use Box(x = MASK_ONLY)
+    use InMask()
+
+pub entity LabelEverywhere from Label(x = 0.0, words = "everywhere")
+pub entity LabelInLeft:
+    use Label(x = LEFT_ONLY, words = "left")
+    use InLeft()
+pub entity LabelInMask:
+    use Label(x = MASK_ONLY, words = "mask")
+    use InMask()
+
+pub entity DotEverywhere from DotAt(x = 0.0)
+pub entity DotInLeft:
+    use DotAt(x = LEFT_ONLY)
+    use InLeft()
+pub entity DotInMask:
+    use DotAt(x = MASK_ONLY)
+    use InMask()
+
+rule Dots:
+    each:
+        tf.WorldTransform as xf
+        Dot
+    group: layers.sprites
+    after: sprites.SpriteRenderer
+
+    on render.vertex as v:
+        v.world_position = xf.position + v.corner * 4.0
+
+    on render.fragment as f:
+        f.frag_color = #FFFFFFFF
+
+trait Preview
+
+entity Thumb:
+    Preview
+
+rule Previews:
+    each:
+        Preview
+    group: layers.sprites
+    after: Dots
+
+    on render.vertex as v:
+        v.screen_position = vec2(40.0, 40.0) + v.corner * 30.0
+
+    on render.fragment as f:
+        f.frag_color = textures.sample_surface(Mask[vp.Surface], f.uv)
+
+input DropKey: button
+    key = inp.Key.D
+
+# D destroys the surface viewport.
+rule DropMask:
+    each:
+        vp.Surface
+
+    on core.input:
+        if inp.pressed(DropKey):
+            destroy

@@ -1526,6 +1526,7 @@ private:
                                     const SourceLocation& loc);
     TypeInfo resolve_imported_type(const std::string& name, const SourceLocation& loc);
     [[nodiscard]] std::optional<TypeInfo> reference_type(const std::string& name) const;
+    std::vector<ResolvedParam> resolve_params(const FuncNode& node, const SymbolId& func_id);
     TypeInfo resolve_param_type(const FuncParam& param, bool is_extern);
 
     // Phase 3: Semantic checks
@@ -1565,6 +1566,7 @@ private:
     void validate_stage_handler_body(const RuleNode& rule, const EventHandlerNode& handler, bool is_vertex) const;
     void validate_stage_outputs(const EventHandlerNode& handler, bool is_vertex) const;
     void reject_stage_value_types(const RuleNode& rule, const EventHandlerNode& handler) const;
+    void reject_stage_surface_uses(const RuleNode& rule, const EventHandlerNode& handler) const;
     void check_drawing_row_value_count(const RuleNode& rule) const;
     void reject_fragment_only_calls(const ProgramNode& program) const;
     struct CalledFunc {
@@ -1576,6 +1578,7 @@ private:
     [[nodiscard]] std::optional<CalledFunc> called_func(const ExprNode& node) const;
     using StageBindings = std::unordered_map<std::string, const ResolvedTrait*>;
     [[nodiscard]] std::optional<TypeInfo> stage_read_type(const ExprNode& node, const StageBindings& bindings) const;
+    [[nodiscard]] const ResolvedTrait* stage_trait_of(const ExprNode& node, const StageBindings& bindings) const;
     [[nodiscard]] std::optional<ResolvedHandlerTrigger> try_resolve_render_stage_trigger(const std::string& ref) const;
     [[nodiscard]] static std::optional<ResolvedStruct> build_render_stage_activation_struct(const SymbolId& symbol);
     void diagnose_unresolved_handler_trigger(const std::string& owner_desc,

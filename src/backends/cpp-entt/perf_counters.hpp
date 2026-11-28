@@ -31,6 +31,7 @@ struct PerfCounters {
     std::uint64_t domain_rows      = 0;  // rows a unary rule's pass visited, before its row tests
     std::uint64_t color_conversions = 0;  // colors converted to 8-bit channels for a raylib call
     std::uint64_t propagated_nodes  = 0;  // entities a transform propagation looked at
+    std::uint64_t view_selections   = 0;  // drawn entities tested against the active viewport's OnlyIn/Exclusive
 
     PerfCounters& operator+=(const PerfCounters& other) noexcept {
         commands += other.commands;
@@ -56,6 +57,7 @@ struct PerfCounters {
         domain_rows += other.domain_rows;
         color_conversions += other.color_conversions;
         propagated_nodes += other.propagated_nodes;
+        view_selections += other.view_selections;
         return *this;
     }
 };
@@ -126,6 +128,10 @@ inline void count_drawing_texture() noexcept {
     ++counting_target().drawing_textures;
 }
 
+inline void count_view_selection() noexcept {
+    ++counting_target().view_selections;
+}
+
 inline void count_drawing_draw_call(std::size_t quads) noexcept {
     ++counting_target().drawing_draw_calls;
     counting_target().drawing_quads += quads;
@@ -173,6 +179,7 @@ inline void count_drawing_row() noexcept {}
 inline void count_cell_row() noexcept {}
 inline void count_drawing_uniform() noexcept {}
 inline void count_drawing_texture() noexcept {}
+inline void count_view_selection() noexcept {}
 inline void count_drawing_draw_call(std::size_t /*quads*/) noexcept {}
 inline void count_repeat_pass() noexcept {}
 inline void count_clamp_work(std::size_t /*merges*/, std::size_t /*settles*/) noexcept {}

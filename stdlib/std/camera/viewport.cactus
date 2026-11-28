@@ -37,3 +37,27 @@ extern rule MeasureScreen:
     on core.input:
         writes:
             ScreenSize
+
+# ── Surfaces ──────────────────────────────────────────────────────────────────
+
+# A viewport with Surface draws into an off-screen picture instead of the
+# screen. The picture is the viewport's rectangle on screen times `scale` in
+# pixels, at least 1 by 1, and follows the screen size. A fragment stage reads
+# it with std.render.textures.sample_surface.
+pub trait Surface:
+    var scale: float = 1.0
+
+# ── Choosing what a viewport draws ────────────────────────────────────────────
+
+# An entity with OnlyIn is drawn only in the viewport it names.
+pub trait OnlyIn:
+    let viewport: Viewport
+
+# A viewport with Exclusive draws only entities whose OnlyIn names it.
+pub trait Exclusive
+
+# An entity whose viewport is gone is drawn everywhere again.
+rule ForgetLostView:
+    each: OnlyIn
+    on lost OnlyIn.viewport:
+        remove OnlyIn

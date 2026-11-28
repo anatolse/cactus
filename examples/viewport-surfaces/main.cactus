@@ -1,0 +1,161 @@
+module main
+
+# Two looks made from off-screen pictures.
+#   Night - lamps draw only into Mask, a half-size off-screen viewport. A
+#           full-screen rule in the game view darkens the scene where Mask
+#           is dark, so the scene shows only near a lamp.
+#   Water - the scene draws into Scene, an off-screen viewport, and a
+#           full-screen rule on the screen reads it with a wavy shift.
+#   W switches between the looks.
+
+use std.core as core
+use std.color as color
+use std.input as inp
+use std.math as math
+use std.math.vec2 as v2
+use std.transform.flat as tf
+use std.render.layers as layers
+use std.render.shapes as shapes
+use std.render.textures as textures
+use std.camera.flat as cam
+use std.camera.viewport as vp
+
+const:
+    AMBIENT = 0.12
+    NIGHT = #000008FF
+    WAVE_SIZE = 0.012
+    WAVE_COUNT = 18.0
+    WAVE_SPEED = 3.0
+
+input WaterKey: button
+    key = inp.Key.W
+
+# ── Viewports ─────────────────────────────────────────────────────────────────
+
+template View:
+    cam.Camera
+    vp.Viewport:
+        clear_color = #305030FF
+
+# The plain view of the night look.
+pub entity Game from View()
+
+# The light mask: drawn first, at half size, with lamps only.
+pub entity Mask:
+    cam.Camera
+    vp.Viewport:
+        depth = -1
+    vp.Surface:
+        scale = 0.5
+    vp.Exclusive
+
+# The water look draws the scene off screen, then shows it through Water.
+pub entity Scene:
+    use View()
+    vp.Viewport:
+        active = false
+    vp.Surface
+
+pub entity Water:
+    vp.Viewport:
+        depth = 1
+        active = false
+    vp.Exclusive
+
+# ── Scene ─────────────────────────────────────────────────────────────────────
+
+template Box(at: vec2, tint: color):
+    tf.WorldTransform:
+        position = at
+    shapes.Shape:
+        type = shapes.ShapeType.Rectangle
+        size = vec2(120.0, 120.0)
+        origin = vec2(60.0, 60.0)
+        color = tint
+
+entity RedBox from Box(at = vec2(-220.0, -80.0), tint = #E04040FF)
+entity BlueBox from Box(at = vec2(0.0, 60.0), tint = #4070E0FF)
+entity GoldBox from Box(at = vec2(220.0, -80.0), tint = #E0C040FF)
+
+# ── Night ─────────────────────────────────────────────────────────────────────
+
+trait Lamp:
+    let radius: float = 160.0
+
+template LampAt(at: vec2):
+    tf.WorldTransform:
+        position = at
+    Lamp
+    vp.OnlyIn:
+        viewport = Mask
+
+entity LeftLamp from LampAt(at = vec2(-220.0, -80.0))
+entity RightLamp from LampAt(at = vec2(220.0, 40.0))
+
+trait Darkness
+
+entity Night:
+    Darkness
+
+rule Lamps:
+    each:
+        tf.WorldTransform as xf
+        Lamp as lamp
+    group: layers.sprites
+
+    on render.vertex as v:
+        v.world_position = xf.position + v.corner * lamp.radius
+
+    on render.fragment as f:
+        let glow = math.max(0.0, 1.0 - v2.length(f.uv - vec2(0.5, 0.5)) * 2.0)
+        f.light = color(glow, glow, glow, 1.0)
+
+rule Darken:
+    each:
+        Darkness
+    group: layers.sprites
+    after: Lamps
+
+    on render.vertex as v:
+        v.screen_position = (v.corner + vec2(1.0, 1.0)) * 0.5 * vp.Screen[vp.ScreenSize].size
+
+    on render.fragment as f:
+        let lit = textures.sample_surface(Mask[vp.Surface], f.uv).r
+        f.frag_color = color.with_alpha(NIGHT, 1.0 - math.clamp(AMBIENT + lit, 0.0, 1.0))
+
+# ── Water ─────────────────────────────────────────────────────────────────────
+
+trait Wave:
+    var seconds: float = 0.0
+
+entity Ripples:
+    Wave
+    vp.OnlyIn:
+        viewport = Water
+
+rule Flow:
+    each:
+        Wave as wave
+
+    on core.tick as step:
+        wave.seconds += step.dt
+
+rule Ripple:
+    each:
+        Wave as wave
+    group: layers.sprites
+    after: Darken
+
+    on render.vertex as v:
+        v.screen_position = (v.corner + vec2(1.0, 1.0)) * 0.5 * vp.Screen[vp.ScreenSize].size
+
+    on render.fragment as f:
+        let shift = math.sin(f.uv.y * WAVE_COUNT + wave.seconds * WAVE_SPEED) * WAVE_SIZE
+        f.frag_color = textures.sample_surface(Scene[vp.Surface], f.uv + vec2(shift, 0.0))
+
+rule SwitchLook:
+    on core.input:
+        if inp.pressed(WaterKey):
+            Game[vp.Viewport].active = not Game[vp.Viewport].active
+            Scene[vp.Viewport].active = not Scene[vp.Viewport].active
+            Water[vp.Viewport].active = not Water[vp.Viewport].active

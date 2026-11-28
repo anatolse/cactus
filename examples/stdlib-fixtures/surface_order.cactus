@@ -1,0 +1,103 @@
+module surface_order
+
+# Show covers the screen with Source's picture. Source draws after Show, so
+# Show sees the picture Source drew last frame; tests change Source's clear
+# color and depth. Echo draws off screen first: each frame it shows its own
+# last picture dimmed, then a square that moves right, so the square leaves a
+# fading trail.
+
+use std.core as core
+use std.camera.flat as cam
+use std.camera.viewport as vp
+use std.render.layers as layers
+use std.render.textures as textures
+
+const:
+    FADE = 0.8
+    STEP = 6.0
+    SQUARE_HALF = 8.0
+
+pub entity Source:
+    cam.Camera
+    vp.Viewport:
+        depth = 1
+        clear_color = #FF0000FF
+    vp.Surface
+    vp.Exclusive
+
+pub entity Show:
+    cam.Camera
+    vp.Viewport
+    vp.Exclusive
+
+pub entity Echo:
+    cam.Camera
+    vp.Viewport:
+        depth = -1
+    vp.Surface
+    vp.Exclusive
+
+trait Peek
+
+entity Window:
+    Peek
+    vp.OnlyIn:
+        viewport = Show
+
+trait Fade
+
+entity Dim:
+    Fade
+    vp.OnlyIn:
+        viewport = Echo
+
+trait Mover:
+    var x: float = 20.0
+
+pub entity Square:
+    Mover
+    vp.OnlyIn:
+        viewport = Echo
+
+rule Move:
+    each:
+        Mover as mover
+
+    on core.tick:
+        mover.x += STEP
+
+rule Peeks:
+    each:
+        Peek
+    group: layers.sprites
+
+    on render.vertex as v:
+        v.screen_position = (v.corner + vec2(1.0, 1.0)) * 0.5 * vp.Screen[vp.ScreenSize].size
+
+    on render.fragment as f:
+        f.frag_color = textures.sample_surface(Source[vp.Surface], f.uv)
+
+rule Fades:
+    each:
+        Fade
+    group: layers.sprites
+    after: Peeks
+
+    on render.vertex as v:
+        v.screen_position = (v.corner + vec2(1.0, 1.0)) * 0.5 * vp.Screen[vp.ScreenSize].size
+
+    on render.fragment as f:
+        let last = textures.sample_surface(Echo[vp.Surface], f.uv)
+        f.frag_color = color(last.r * FADE, last.g * FADE, last.b * FADE, 1.0)
+
+rule Squares:
+    each:
+        Mover as mover
+    group: layers.sprites
+    after: Fades
+
+    on render.vertex as v:
+        v.screen_position = vec2(mover.x, 100.0) + v.corner * SQUARE_HALF
+
+    on render.fragment as f:
+        f.frag_color = #FFFFFFFF

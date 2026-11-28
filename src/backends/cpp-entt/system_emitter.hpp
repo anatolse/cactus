@@ -26,6 +26,16 @@ public:
                                         const std::function<std::string(const RowValue&)>& body);
     // A drawing rule's guards before it draws: its named entities alive and bound, and its `when:`.
     static std::string emit_draw_prelude(const RuleNode& rule, const DecoratedProgram& program);
+    // The active viewport's OnlyIn/Exclusive test, declared as `selection`, and the check that leaves
+    // out an `entity` it does not draw by `exit` ("return" or "continue"); both empty when no entity
+    // or viewport may use them.
+    struct ViewSelection {
+        std::string declaration;
+        std::string skip;
+    };
+    static ViewSelection emit_view_selection(const DecoratedProgram& program,
+                                             const std::string& exit,
+                                             const std::string& indent);
     // Lowers an expression that reads no row, such as a named entity's field.
     static std::string emit_world_value(const ExprNode& expr, const DecoratedProgram& program);
     static std::string emit_extern_system(const ExternRuleNode& sys, const DecoratedProgram& program);

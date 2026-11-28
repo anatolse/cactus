@@ -1,5 +1,6 @@
 module std.render.text
 
+use std.camera.viewport as vp
 use std.render.layers as layers
 use std.render.picture as picture
 use std.render.visibility as visibility
@@ -34,6 +35,8 @@ extern rule TextRenderer2D:
             tf.DrawnPose
             TextLabel
             picture.DrawnColor
+            vp.OnlyIn
+            vp.Exclusive
         effects:
             graphics
 
@@ -55,6 +58,8 @@ extern rule TextRenderer3D:
             TextLabel
             picture.DrawnColor
             visibility.HiddenIn
+            vp.OnlyIn
+            vp.Exclusive
         effects:
             graphics
 

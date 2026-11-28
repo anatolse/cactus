@@ -6038,6 +6038,28 @@ std::string EnttSystemEmitter::emit_domain_rows(const RuleNode& rule,
     return out.str();
 }
 
+namespace {
+
+bool uses_view_selection(const DecoratedProgram& program) {
+    return EnttCodegenUtils::may_be_present(program, make_symbol_id(SymbolKind::Trait, "std.camera.viewport", "OnlyIn")) ||
+           EnttCodegenUtils::may_be_present(program, make_symbol_id(SymbolKind::Trait, "std.camera.viewport", "Exclusive"));
+}
+
+}  // namespace
+
+EnttSystemEmitter::ViewSelection EnttSystemEmitter::emit_view_selection(const DecoratedProgram& program,
+                                                                        const std::string& exit,
+                                                                        const std::string& indent) {
+    if (!uses_view_selection(program)) {
+        return {};
+    }
+    return {.declaration = "    const cactus::runtime::entt_backend::ActiveViewSelection<" +
+                           EnttCodegenUtils::trait_cpp_name("std.camera.viewport.OnlyIn", program) + ", " +
+                           EnttCodegenUtils::trait_cpp_name("std.camera.viewport.Exclusive", program) +
+                           "> selection(registry);\n",
+            .skip = indent + "if (selection.skips(entity)) {\n" + indent + "    " + exit + ";\n" + indent + "}\n"};
+}
+
 std::string EnttSystemEmitter::emit_world_value(const ExprNode& expr, const DecoratedProgram& program) {
     return rewrite_expr(expr, {}, program);
 }
@@ -9563,6 +9585,15 @@ std::string hidden_check_prelude() {
 
 constexpr const char* kSkipHidden = "        if (hidden(entity)) {\n            return;\n        }\n";
 
+// A renderer leaves out what the active viewport does not draw when its handlers read OnlyIn.
+EnttSystemEmitter::ViewSelection renderer_view_selection(const ExternRuleNode& sys, const DecoratedProgram& program) {
+    const auto only_in = make_symbol_id(SymbolKind::Trait, "std.camera.viewport", "OnlyIn");
+    const bool reads   = std::ranges::any_of(
+        sys.handlers, [&](const auto& handler) { return std::ranges::contains(handler.resolved_reads, only_in); });
+    return reads ? EnttSystemEmitter::emit_view_selection(program, "return", "        ")
+                 : EnttSystemEmitter::ViewSelection{};
+}
+
 const std::array<SingleViewRendererSpec, 6>& single_view_renderer_specs() {
     static const std::array<SingleViewRendererSpec, 6> specs{{
         {.matches = is_sprite_renderer,
@@ -9623,10 +9654,12 @@ std::string emit_single_view_renderer_body(const ExternRuleNode& sys,
     if (spec.hideable) {
         out << hidden_check_prelude();
     }
+    const auto selection = renderer_view_selection(sys, program);
+    out << selection.declaration;
     out << "    auto view = registry.view<" << transform << ", " << data << ">();\n";
     out << "    view.each([&](entt::entity entity, const " << transform << "& " << transform_var << ", const " << data
         << "& " << data_var << ") {\n";
-    out << (spec.hideable ? kSkipHidden : "        (void)entity;\n");
+    out << (spec.hideable ? kSkipHidden : "        (void)entity;\n") << selection.skip;
     const auto pose  = emit_drawn_pose(out, sys, program, transform_var);
     const auto color = drawn_color_expr(sys, program, data_var + ".color");
     out << "        " << spec.call_body(pose, data_var, color) << ";\n";
@@ -9676,9 +9709,16 @@ EnttSystemEmitter::emit_extern_system(  // NOLINT(readability-function-cognitive
         const std::string issue    = EnttCodegenUtils::enum_cpp_name("std.voxel.volume.VolumeIssue", program);
         const std::string style    = EnttCodegenUtils::enum_cpp_name("std.voxel.volume.SurfaceStyle", program);
         out << tick_signature;
+        const auto selection = renderer_view_selection(sys, program);
+        out << selection.declaration;
         out << "    " << ns << "render_voxel_volumes<" << volume << ", " << renderer << ", " << cell << ", " << cutaway
-            << ", " << solid << ", " << issue << "::Valid, " << style << "::Smooth>(registry, "
-            << hidden_check() << ");\n";
+            << ", " << solid << ", " << issue << "::Valid, " << style << "::Smooth>(registry, ";
+        if (selection.declaration.empty()) {
+            out << hidden_check() << ");\n";
+        } else {
+            out << "[&, hidden = " << hidden_check()
+                << "](entt::entity entity) { return hidden(entity) || selection.skips(entity); });\n";
+        }
         out << "}\n\n";
         return out.str();
     }
@@ -9716,7 +9756,9 @@ EnttSystemEmitter::emit_extern_system(  // NOLINT(readability-function-cognitive
         const std::string shape_type = EnttCodegenUtils::enum_cpp_name("std.render.shapes.ShapeType", program);
         const auto wt_var            = component_local(wt);
         const auto shape_var         = component_local(shape);
+        const auto selection         = renderer_view_selection(sys, program);
         out << tick_signature;
+        out << selection.declaration;
         out << "    auto view = registry.view<" << wt << ", " << shape << ">();\n";
         out << "    cactus::runtime::raylib::BeginMode2D(cactus::runtime::entt_backend::get_active_camera_2d());\n";
         out << "    view.each([&](entt::entity entity, const " << wt << "& " << wt_var << ", const " << shape << "& "
@@ -9725,6 +9767,7 @@ EnttSystemEmitter::emit_extern_system(  // NOLINT(readability-function-cognitive
         out << "        if (!" << shape_var << ".visible) {\n";
         out << "            return;\n";
         out << "        }\n";
+        out << selection.skip;
         const auto pose  = emit_drawn_pose(out, sys, program, wt_var);
         const auto color = drawn_color_expr(sys, program, shape_var + ".color");
         out << "        switch (" << shape_var << ".type) {\n";
@@ -9852,11 +9895,14 @@ EnttSystemEmitter::emit_extern_system(  // NOLINT(readability-function-cognitive
         const auto wt_var       = component_local(wt);
         const auto mr_var       = component_local(mr);
         out << tick_signature;
+        const auto selection = renderer_view_selection(sys, program);
         out << hidden_check_prelude();
+        out << selection.declaration;
         out << "    auto view = registry.view<" << wt << ", " << mr << ">();\n";
         out << "    view.each([&](entt::entity entity, const " << wt << "& " << wt_var << ", const " << mr << "& "
             << mr_var << ") {\n";
         out << kSkipHidden;
+        out << selection.skip;
         const auto pose  = emit_drawn_pose(out, sys, program, wt_var);
         const auto color = drawn_color_expr(sys, program, mr_var + ".color");
         if (EnttCodegenUtils::find_trait(program, "std.render.models.ModelAnimator") != nullptr) {

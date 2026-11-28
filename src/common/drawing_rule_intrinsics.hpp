@@ -19,8 +19,10 @@ inline constexpr auto kStageVec2Externs = std::to_array<std::string_view>(
     {"length", "normalize", "dot", "lerp", "distance", "angle", "clamp", "rotate"});
 inline constexpr auto kStageVec3Externs = std::to_array<std::string_view>(
     {"length", "normalize", "dot", "cross", "lerp", "distance", "reflect", "clamp", "rotate"});
+// Its `surface` argument is a std.camera.viewport.Surface trait, bound as the surface's picture.
+inline constexpr std::string_view kSurfaceSampler = "sample_surface";
 // Legal only in a fragment stage, or in a func that only fragment stages call.
-inline constexpr auto kStageTextureExterns        = std::to_array<std::string_view>({"sample"});
+inline constexpr auto kStageTextureExterns        = std::to_array<std::string_view>({"sample", kSurfaceSampler});
 inline constexpr std::string_view kTexturesModule = "std.render.textures";
 
 [[nodiscard]] inline std::span<const std::string_view> stage_externs_of(std::string_view module) {
@@ -46,6 +48,12 @@ inline constexpr std::string_view kTexturesModule = "std.render.textures";
 [[nodiscard]] inline bool is_fragment_only_intrinsic(const SymbolId& symbol) {
     return symbol.kind == SymbolKind::Func && symbol.module.name == kTexturesModule &&
            std::ranges::contains(kStageTextureExterns, symbol.local_name);
+}
+
+inline constexpr std::string_view kSurfaceTrait = "std.camera.viewport.Surface";
+
+[[nodiscard]] inline bool is_surface_sampler(const SymbolId& symbol) {
+    return symbol.kind == SymbolKind::Func && symbol.module.name == kTexturesModule && symbol.local_name == kSurfaceSampler;
 }
 
 }  // namespace cactus

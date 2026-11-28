@@ -41,6 +41,34 @@
 namespace cactus::runtime::entt_backend {
 
 namespace {
+
+// A viewport surface's two pictures: rules read `front`, the viewport draws into the other.
+struct SurfacePictures {
+    std::array<RenderTexture2D, 2> pictures{};
+    std::size_t front = 0;
+    bool kept         = false;
+
+    [[nodiscard]] RenderTexture2D& back() noexcept { return pictures[1 - front]; }
+};
+
+// What the active viewport draws into, a surface or the screen when null, and its rectangle on screen.
+struct ViewportTarget {
+    SurfacePictures* surface = nullptr;
+    Rectangle rect{};
+};
+
+ViewportTarget& viewport_target_storage() noexcept {
+    static ViewportTarget target{};
+    return target;
+}
+
+}  // namespace
+
+// Draws into the active surface again after a texture bake switched to another target.
+static void resume_viewport_target() noexcept;
+static void release_viewport_surfaces() noexcept;
+
+namespace {
 RenderDebugState& render_debug_state_storage() noexcept {
     static RenderDebugState state;
     return state;
@@ -1929,6 +1957,7 @@ void flush_text_3d_queue() noexcept try {
         cactus::runtime::raylib::ClearBackground(CactusColor{});
         cactus::runtime::raylib::DrawText(sub.text.c_str(), draw_x, draw_y, bake_fs, sub.color);
         cactus::runtime::raylib::EndTextureMode();
+        resume_viewport_target();
 
         entry.cached_text      = sub.text;
         entry.cached_font_size = sub.font_size;
@@ -2083,6 +2112,7 @@ void reset_render_debug_state() noexcept {
         }
     }
     text_label_3d_cache().clear();
+    release_viewport_surfaces();
     ui_queue() = UiQueue{};
     clear_voxel_store();
     flipbooks().clear();
@@ -3764,6 +3794,31 @@ Rectangle& active_viewport_rect_storage() noexcept {
     return rect;
 }
 
+// The pixel size of what the active viewport draws into.
+std::pair<int, int> render_target_size() noexcept {
+    if (auto* surface = viewport_target_storage().surface; surface != nullptr) {
+        return {surface->back().texture.width, surface->back().texture.height};
+    }
+    return {cactus::runtime::raylib::rlGetFramebufferWidth(), cactus::runtime::raylib::rlGetFramebufferHeight()};
+}
+
+// Points GL at `rect`: its framebuffer pixels on screen, the whole picture in a surface.
+void set_gl_viewport(const Rectangle rect) noexcept {
+    const auto [width, height] = render_target_size();
+    if (viewport_target_storage().surface != nullptr) {
+        cactus::runtime::raylib::rlViewport(0, 0, width, height);
+        return;
+    }
+    const float screen_width  = static_cast<float>(cactus::runtime::raylib::GetScreenWidth());
+    const float screen_height = static_cast<float>(cactus::runtime::raylib::GetScreenHeight());
+    const float scale_x       = screen_width > 0.0F ? static_cast<float>(width) / screen_width : 1.0F;
+    const float scale_y       = screen_height > 0.0F ? static_cast<float>(height) / screen_height : 1.0F;
+    cactus::runtime::raylib::rlViewport(static_cast<int>(rect.x * scale_x),
+                                        static_cast<int>((screen_height - rect.y - rect.height) * scale_y),
+                                        static_cast<int>(rect.width * scale_x),
+                                        static_cast<int>(rect.height * scale_y));
+}
+
 }  // namespace
 
 void set_active_viewport_rect(const Rectangle rect) noexcept {
@@ -3793,28 +3848,16 @@ Matrix viewport_projection(const Camera3D& camera, const Rectangle rect) noexcep
 }
 
 void begin_mode_3d(const Camera3D& camera) noexcept {
-    const Rectangle rect      = active_viewport_rect();
-    const float screen_width  = static_cast<float>(cactus::runtime::raylib::GetScreenWidth());
-    const float screen_height = static_cast<float>(cactus::runtime::raylib::GetScreenHeight());
-    const float scale_x =
-        screen_width > 0.0F ? static_cast<float>(cactus::runtime::raylib::rlGetFramebufferWidth()) / screen_width : 1.0F;
-    const float scale_y = screen_height > 0.0F
-                              ? static_cast<float>(cactus::runtime::raylib::rlGetFramebufferHeight()) / screen_height
-                              : 1.0F;
+    const Rectangle rect = active_viewport_rect();
     cactus::runtime::raylib::BeginMode3D(camera);
-    cactus::runtime::raylib::rlViewport(static_cast<int>(rect.x * scale_x),
-                                        static_cast<int>((screen_height - rect.y - rect.height) * scale_y),
-                                        static_cast<int>(rect.width * scale_x),
-                                        static_cast<int>(rect.height * scale_y));
+    set_gl_viewport(rect);
     cactus::runtime::raylib::rlSetMatrixProjection(viewport_projection(camera, rect));
 }
 
 void end_mode_3d() noexcept {
     cactus::runtime::raylib::EndMode3D();
-    cactus::runtime::raylib::rlViewport(0,
-                                        0,
-                                        cactus::runtime::raylib::rlGetFramebufferWidth(),
-                                        cactus::runtime::raylib::rlGetFramebufferHeight());
+    const auto [width, height] = render_target_size();
+    cactus::runtime::raylib::rlViewport(0, 0, width, height);
 }
 
 Ray screen_to_world_ray(const Vector2 screen, const Camera3D& camera) noexcept {
@@ -4080,6 +4123,10 @@ std::vector<DeferredDrawingRule>& deferred_drawing_rules() noexcept {
 }  // namespace
 
 void defer_drawing_rule(entt::registry& registry, DrawingRuleFunction draw) noexcept try {
+    if (viewport_target_storage().surface != nullptr) {
+        draw(registry);
+        return;
+    }
     deferred_drawing_rules().push_back(DeferredDrawingRule{
         .registry = &registry, .draw = draw, .camera = get_active_camera_2d(), .viewport = active_viewport_rect_storage()});
 } catch (...) {
@@ -4140,6 +4187,16 @@ unsigned int drawing_rule_texture_id(AssetHandle handle) noexcept try {
     std::terminate();
 }
 
+void enable_drawing_rule_texture(DrawingRuleTexture& texture, [[maybe_unused]] const unsigned int id) noexcept {
+    texture.bound = true;
+    count_drawing_texture();
+#ifndef CACTUS_RAYLIB_FAKE
+    rlActiveTextureSlot(texture.unit);
+    rlEnableTexture(id);
+    rlActiveTextureSlot(0);
+#endif
+}
+
 }  // namespace
 
 int drawing_rule_texture_unit([[maybe_unused]] const Shader& shader,
@@ -4156,15 +4213,190 @@ void bind_drawing_rule_texture(DrawingRuleTexture& texture, const AssetHandle ha
     if (texture.bound && texture.handle == handle) {
         return;
     }
-    texture.bound  = true;
     texture.handle = handle;
-    count_drawing_texture();
-    [[maybe_unused]] const unsigned int id = drawing_rule_texture_id(handle);
-#ifndef CACTUS_RAYLIB_FAKE
-    rlActiveTextureSlot(texture.unit);
-    rlEnableTexture(id);
-    rlActiveTextureSlot(0);
+    enable_drawing_rule_texture(texture, drawing_rule_texture_id(handle));
+}
+
+// ── Viewport surfaces ─────────────────────────────────────────────────────────
+
+namespace {
+
+std::unordered_map<entt::entity, SurfacePictures>& viewport_surfaces() noexcept {
+    static std::unordered_map<entt::entity, SurfacePictures> surfaces;
+    return surfaces;
+}
+
+RenderTexture2D load_surface_picture(const int width, const int height) noexcept {
+#ifdef CACTUS_RAYLIB_FAKE
+    // Headless builds have no GL: a picture is only its size and a distinct id.
+    static unsigned int next_id = 0;
+    ++next_id;
+    return RenderTexture2D{.id      = next_id,
+                           .texture = {.id = next_id, .width = width, .height = height, .mipmaps = 1, .format = 0},
+                           .depth   = {}};
+#else
+    if (!cactus::runtime::raylib::IsWindowReady()) {
+        return {};
+    }
+    const RenderTexture2D picture = LoadRenderTexture(width, height);
+    SetTextureFilter(picture.texture, TEXTURE_FILTER_BILINEAR);
+    SetTextureWrap(picture.texture, TEXTURE_WRAP_CLAMP);
+    return picture;
 #endif
+}
+
+void unload_surface_pictures(SurfacePictures& entry) noexcept {
+#ifndef CACTUS_RAYLIB_FAKE
+    for (const auto& picture : entry.pictures) {
+        if (picture.id != 0) {
+            UnloadRenderTexture(picture);
+        }
+    }
+#endif
+    entry.pictures = {};
+}
+
+SurfacePictures* find_surface(const entt::entity viewport) noexcept {
+    const auto found = viewport_surfaces().find(viewport);
+    return found == viewport_surfaces().end() || found->second.pictures[0].id == 0 ? nullptr : &found->second;
+}
+
+// A picture's texture is stored bottom row first, so it is copied with a flipped source.
+void copy_picture(const RenderTexture2D& from) noexcept {
+    const auto width  = static_cast<float>(from.texture.width);
+    const auto height = static_cast<float>(from.texture.height);
+#ifndef CACTUS_RAYLIB_FAKE
+    rlSetBlendFactors(RL_ONE, RL_ZERO, RL_FUNC_ADD);
+    BeginBlendMode(BLEND_CUSTOM);
+#endif
+    cactus::runtime::raylib::DrawTexturePro(from.texture,
+                                            Rectangle{.x = 0.0F, .y = 0.0F, .width = width, .height = -height},
+                                            Rectangle{.x = 0.0F, .y = 0.0F, .width = width, .height = height},
+                                            Vector2{},
+                                            0.0F,
+                                            CactusColor{.r = 1.0F, .g = 1.0F, .b = 1.0F, .a = 1.0F});
+#ifndef CACTUS_RAYLIB_FAKE
+    EndBlendMode();
+#endif
+}
+
+// Maps the screen pixels of `rect` onto the whole picture being drawn.
+void project_onto_surface(const Rectangle& rect) noexcept {
+    cactus::runtime::raylib::rlSetMatrixProjection(
+        MatrixOrtho(rect.x, rect.x + rect.width, rect.y + rect.height, rect.y, 0.0, 1.0));
+}
+
+}  // namespace
+
+void keep_viewport_surface(const entt::entity viewport,
+                           const Rectangle rect,
+                           const float scale,
+                           const CactusColor clear_color) noexcept try {
+    const auto side   = [&](float pixels) { return std::max(1, static_cast<int>(std::lround(pixels * scale))); };
+    const int width   = side(rect.width);
+    const int height  = side(rect.height);
+    auto& entry       = viewport_surfaces()[viewport];
+    entry.kept        = true;
+    const auto& first = entry.pictures[0];
+    if (first.id != 0 && first.texture.width == width && first.texture.height == height) {
+        return;
+    }
+    unload_surface_pictures(entry);
+    entry.pictures = {load_surface_picture(width, height), load_surface_picture(width, height)};
+    entry.front    = 0;
+    if (entry.pictures[0].id == 0) {
+        return;
+    }
+    // Before the viewport's first frame, its last completed picture is its clear color.
+    cactus::runtime::raylib::BeginTextureMode(entry.pictures[0]);
+    cactus::runtime::raylib::ClearBackground(clear_color);
+    cactus::runtime::raylib::EndTextureMode();
+} catch (...) {
+    std::terminate();
+}
+
+void release_unkept_viewport_surfaces() noexcept {
+    std::erase_if(viewport_surfaces(), [](auto& entry) {
+        if (!entry.second.kept) {
+            unload_surface_pictures(entry.second);
+            return true;
+        }
+        entry.second.kept = false;
+        return false;
+    });
+}
+
+static void release_viewport_surfaces() noexcept {
+    for (auto& [viewport, entry] : viewport_surfaces()) {
+        unload_surface_pictures(entry);
+    }
+    viewport_surfaces().clear();
+    viewport_target_storage() = {};
+}
+
+bool begin_viewport_draw(const entt::entity viewport,
+                         const Rectangle rect,
+                         const bool clear,
+                         const CactusColor clear_color,
+                         const bool surface) noexcept {
+    set_active_viewport_rect(rect);
+    auto& target = viewport_target_storage();
+    target       = {.surface = surface ? find_surface(viewport) : nullptr, .rect = rect};
+    if (!surface) {
+        cactus::runtime::raylib::BeginScissorMode(static_cast<int>(rect.x),
+                                                  static_cast<int>(rect.y),
+                                                  static_cast<int>(rect.width),
+                                                  static_cast<int>(rect.height));
+        if (clear) {
+            cactus::runtime::raylib::ClearBackground(clear_color);
+        }
+        return true;
+    }
+    if (target.surface == nullptr) {
+        return false;
+    }
+    cactus::runtime::raylib::BeginTextureMode(target.surface->back());
+    if (clear) {
+        cactus::runtime::raylib::ClearBackground(clear_color);
+    } else {
+        copy_picture(target.surface->pictures[target.surface->front]);
+    }
+    project_onto_surface(rect);
+    return true;
+}
+
+void end_viewport_draw() noexcept {
+    flush_viewport_3d();
+    auto& target = viewport_target_storage();
+    if (target.surface == nullptr) {
+        cactus::runtime::raylib::EndScissorMode();
+        return;
+    }
+    cactus::runtime::raylib::EndTextureMode();
+    target.surface->front = 1 - target.surface->front;
+    target                = {};
+}
+
+static void resume_viewport_target() noexcept {
+    if (const auto& target = viewport_target_storage(); target.surface != nullptr) {
+        cactus::runtime::raylib::BeginTextureMode(target.surface->back());
+        project_onto_surface(target.rect);
+    }
+}
+
+Texture2D viewport_surface_picture(const entt::entity viewport) noexcept {
+    const auto* entry = find_surface(viewport);
+    return entry == nullptr ? Texture2D{} : entry->pictures[entry->front].texture;
+}
+
+void bind_drawing_rule_surface(DrawingRuleTexture& texture, const entt::entity viewport) noexcept {
+    const Texture2D picture = viewport_surface_picture(viewport);
+    const unsigned int id   = picture.id != 0 ? picture.id : transparent_texture_id();
+    if (texture.bound && texture.id == id) {
+        return;
+    }
+    texture.id = id;
+    enable_drawing_rule_texture(texture, id);
 }
 
 // ── Editor extern func implementations (std.editor) ──────────────────────────

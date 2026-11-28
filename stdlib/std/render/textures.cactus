@@ -1,5 +1,7 @@
 module std.render.textures
 
+use std.camera.viewport as vp
+
 # ── Texture sampling ──────────────────────────────────────────────────────────
 # Read a texture in a drawing rule's fragment handler, or in a func that only
 # fragment handlers call. Elsewhere a call is an error.
@@ -8,3 +10,10 @@ module std.render.textures
 # image's top-left and (1, 1) its bottom-right; a uv outside that range reads
 # the nearest edge. A texture that does not resolve reads as #00000000.
 pub extern func sample(texture: texture_id, uv: vec2) color
+
+# The color of a viewport surface's picture at `uv`, with (0, 0) its top-left
+# and (1, 1) its bottom-right, clamped to that range. It reads this frame's
+# picture when the surface's viewport already drew this frame, else the last
+# one, which is the viewport's clear color before its first frame. Pass the
+# trait itself: `textures.sample_surface(GameView[vp.Surface], f.uv)`.
+pub extern func sample_surface(surface: vp.Surface, uv: vec2) color

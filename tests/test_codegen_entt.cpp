@@ -4540,12 +4540,11 @@ TEST_CASE("Codegen EnTT: std.camera.viewport emits viewport render loop and no c
 
     // Viewport loop is in generated_render_project
     CHECK(code.contains("registry.view<::cactus_gen::Viewport>()"));
-    CHECK(code.contains("BeginScissorMode"));
-    CHECK(code.contains("EndScissorMode"));
+    CHECK(code.contains("begin_viewport_draw("));
+    CHECK(code.contains("end_viewport_draw();"));
     CHECK(code.contains("std::ranges::sort"));
     CHECK(code.contains("cactus_gen_vp.active"));
     CHECK(code.contains("cactus_gen_vp.depth"));
-    CHECK(code.contains("if (cactus_gen_vp.clear) { cactus::runtime::raylib::ClearBackground"));
 
     // 2D camera set per viewport via translate helper
     CHECK(code.contains("cactus_gen_translate_camera_2d"));
@@ -4577,8 +4576,8 @@ TEST_CASE("Codegen EnTT: viewport loop emits clear and no-clear paths", "[codege
 
     const auto code = CppEnttCodegen::generate(decorated);
 
-    // clear path: conditional ClearBackground per viewport
-    CHECK(code.contains("if (cactus_gen_vp.clear) { cactus::runtime::raylib::ClearBackground(cactus_gen_vp.clear_color); }"));
+    // The runtime clears a viewport that asks for it, on screen or in its surface.
+    CHECK(code.contains("cactus_gen_vp.clear, cactus_gen_vp.clear_color, false)"));
 }
 
 TEST_CASE("Codegen EnTT: viewport loop emits scissor for each viewport (split-screen)",
@@ -4593,10 +4592,8 @@ TEST_CASE("Codegen EnTT: viewport loop emits scissor for each viewport (split-sc
 
     // Each viewport iteration sets scissor region based on normalized rect
     CHECK(code.contains("viewport_pixel_rect(cactus_gen_vp, cactus_gen_sw, cactus_gen_sh)"));
-    CHECK(code.contains("BeginScissorMode(\n"
-                        "                static_cast<int>(cactus_gen_rect.x),"));
-    CHECK(code.contains("static_cast<int>(cactus_gen_rect.width)"));
-    CHECK(code.contains("static_cast<int>(cactus_gen_rect.height)"));
+    // The runtime scissors drawing to the viewport's rectangle.
+    CHECK(code.contains("begin_viewport_draw(cactus_gen_vp_ent, cactus_gen_rect,"));
 
     // Per-viewport camera is set with the entity's Camera component
     CHECK(code.contains("registry.all_of<::cactus_gen::Camera>(cactus_gen_vp_ent)"));
@@ -8899,6 +8896,143 @@ TEST_CASE("Codegen EnTT: a func samples through its texture parameter and stays 
     CHECK(code.contains("vec4 drawing_textures_soft(sampler2D let_tex, vec2 let_uv)"));
     CHECK(code.contains("light = drawing_textures_soft(u_skin_image, uv);"));
     CHECK(!code.contains("CactusColor soft("));
+}
+
+namespace {
+
+// A surface viewport GameView and a Mirror linked to it, around `body`.
+std::string surface_codegen(const std::string& case_name, const std::string& body) {
+    const std::string source = "module drawing_surfaces\n"
+                               "use std.core\n"
+                               "use std.transform.flat as tf\n"
+                               "use std.camera.flat as cam\n"
+                               "use std.camera.viewport as vp\n"
+                               "use std.render.layers as layers\n"
+                               "use std.render.shapes as shapes\n"
+                               "use std.render.textures as textures\n"
+                               "trait Mirror:\n"
+                               "    let source: vp.Surface\n"
+                               "pub entity GameView:\n"
+                               "    cam.Camera\n"
+                               "    vp.Viewport\n"
+                               "    vp.Surface:\n"
+                               "        scale = 0.5\n"
+                               "entity Glass:\n"
+                               "    tf.WorldTransform\n"
+                               "    Mirror:\n"
+                               "        source = GameView\n"
+                               "rule DropMirrors:\n"
+                               "    each: Mirror\n"
+                               "    on lost Mirror.source:\n"
+                               "        destroy\n" +
+                               body;
+    return linked_codegen("drawing_surfaces_" + case_name, {{"drawing_surfaces", source}}, "drawing_surfaces");
+}
+
+std::string shows_rule(const std::string& fragment) {
+    return "rule Shows:\n"
+           "    each:\n"
+           "        tf.WorldTransform as xf\n"
+           "        Mirror as mirror\n"
+           "    group: layers.sprites\n"
+           "    on render.vertex as v:\n"
+           "        v.world_position = xf.position + v.corner\n"
+           "    on render.fragment as f:\n" +
+           fragment;
+}
+
+std::string draw_of(const std::string& code, const std::string& function) {
+    const auto start = code.find("void " + function + "(entt::registry& registry)");
+    REQUIRE(start != std::string::npos);
+    const auto shaders_end = code.find(")GLSL\";", code.find("kFragmentShader", start));
+    REQUIRE(shaders_end != std::string::npos);
+    return code.substr(start, code.find("\n}\n\n", shaders_end) - start);
+}
+
+const std::string kBox = "entity Box:\n"
+                         "    tf.WorldTransform\n"
+                         "    shapes.Shape:\n"
+                         "        type = shapes.ShapeType.Rectangle\n"
+                         "        size = vec2(1.0, 1.0)\n";
+
+}  // namespace
+
+TEST_CASE("Codegen EnTT: a named surface is bound once per draw", "[codegen-entt][drawing-rules][surfaces]") {
+    const auto code =
+        surface_codegen("named", shows_rule("        f.frag_color = textures.sample_surface(GameView[vp.Surface], f.uv)\n"));
+    CHECK(code.contains("vec4 cactus_sample_surface(sampler2D surface, vec2 uv)"));
+    CHECK(code.contains("frag_color = cactus_sample_surface(u_read_"));
+    const auto draw = draw_of(code, "shows_draw");
+    const auto loop = draw.find("auto entity :");
+    const auto bind = draw.find("bind_drawing_rule_surface(");
+    REQUIRE(loop != std::string::npos);
+    REQUIRE(bind != std::string::npos);
+    CHECK(bind < loop);
+    CHECK_FALSE(draw.contains("bind_drawing_rule_texture("));
+}
+
+TEST_CASE("Codegen EnTT: a linked surface is bound per run of rows", "[codegen-entt][drawing-rules][surfaces]") {
+    const auto code = surface_codegen(
+        "link", shows_rule("        f.frag_color = textures.sample_surface(mirror.source[vp.Surface], f.uv)\n"));
+    const auto draw = draw_of(code, "shows_draw");
+    const auto loop = draw.find("auto entity :");
+    REQUIRE(loop != std::string::npos);
+    CHECK(draw.find("surface_owner(", loop) != std::string::npos);
+    CHECK(draw.contains("cactus_runs.push_back("));
+    CHECK(draw.contains("bind_drawing_rule_surface("));
+}
+
+TEST_CASE("Codegen EnTT: a row's own surface is bound per run of rows", "[codegen-entt][drawing-rules][surfaces]") {
+    const auto code = surface_codegen("row",
+                                      "rule Thumbnails:\n"
+                                      "    each:\n"
+                                      "        vp.Surface as surface\n"
+                                      "    group: layers.sprites\n"
+                                      "    on render.vertex as v:\n"
+                                      "        v.screen_position = v.corner * 10.0\n"
+                                      "    on render.fragment as f:\n"
+                                      "        f.frag_color = textures.sample_surface(surface, f.uv)\n");
+    const auto draw = draw_of(code, "thumbnails_draw");
+    const auto loop = draw.find("auto entity :");
+    REQUIRE(loop != std::string::npos);
+    CHECK(draw.find("surface_owner(", loop) != std::string::npos);
+    CHECK(draw.contains("bind_drawing_rule_surface("));
+}
+
+TEST_CASE("Codegen EnTT: a surface viewport draws through the runtime's viewport target",
+          "[codegen-entt][viewport][surfaces]") {
+    const auto code = surface_codegen("loop", kBox);
+    CHECK(code.contains("prepare_viewport_surfaces<"));
+    CHECK(code.contains("begin_viewport_draw("));
+    CHECK(code.contains("end_viewport_draw();"));
+    CHECK_FALSE(code.contains("BeginScissorMode("));
+}
+
+TEST_CASE("Codegen EnTT: renderers test OnlyIn only when a program may use it", "[codegen-entt][viewport][surfaces]") {
+    const auto plain = surface_codegen("plain_selection", kBox);
+    CHECK_FALSE(plain.contains("ActiveViewSelection<"));
+    const auto limited = surface_codegen("limited_selection",
+                                         kBox + "entity Lamp:\n"
+                                                "    tf.WorldTransform\n"
+                                                "    shapes.Shape:\n"
+                                                "        type = shapes.ShapeType.Circle\n"
+                                                "        size = vec2(1.0, 1.0)\n"
+                                                "    vp.OnlyIn:\n"
+                                                "        viewport = GameView\n");
+    CHECK(limited.contains("ActiveViewSelection<"));
+}
+
+TEST_CASE("Codegen EnTT: a program that imports viewport but has none draws without a viewport loop",
+          "[codegen-entt][viewport]") {
+    const std::string source = "module no_viewports\n"
+                               "use std.core\n"
+                               "use std.transform.flat as tf\n"
+                               "use std.camera.flat as cam\n"
+                               "use std.camera.viewport as vp\n"
+                               "use std.render.shapes as shapes\n" +
+                               kBox;
+    const auto code = linked_codegen("no_viewports", {{"no_viewports", source}}, "no_viewports");
+    CHECK_FALSE(code.contains("cactus_gen_vps"));
 }
 
 TEST_CASE("Codegen EnTT: color.with_alpha is translated from its body", "[codegen-entt][drawing-rules]") {

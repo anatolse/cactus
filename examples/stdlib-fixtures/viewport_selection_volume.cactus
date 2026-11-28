@@ -1,0 +1,105 @@
+module viewport_selection_volume
+
+# Left and Right split the screen; Mask draws off screen before them and
+# draws only what is limited to it. A mesh, a model and a 3D label each come
+# drawn everywhere, only in Left, and only in Mask. Meshes sit at x = -2, 0
+# and 2; models at z = -3. The labels start invisible: baking text needs a
+# real window, so tests show them only without one. D destroys Mask.
+
+use std.core as core
+use std.input as inp
+use std.math.quat as quat
+use std.transform.volume as tv
+use std.camera.volume as cam
+use std.camera.viewport as vp
+use std.render.meshes as meshes
+use std.render.models as models
+use std.render.text as text
+
+asset BlockMesh: mesh = "models/block.mesh"
+asset BlockMaterial: material = "materials/block.mat"
+asset Robot: model = "../model-renderer/art/robot.glb"
+
+template View(x: float):
+    tv.WorldTransform:
+        position = vec3(0.0, 4.0, 10.0)
+        rotation = quat.from_euler(-0.3, 0.0, 0.0)
+    cam.Camera
+    vp.Viewport:
+        x = x
+        width = 0.5
+
+pub entity Left from View(x = 0.0)
+pub entity Right from View(x = 0.5)
+
+pub entity Mask:
+    use View(x = 0.0)
+    vp.Viewport:
+        depth = -1
+        width = 1.0
+    vp.Surface
+    vp.Exclusive
+
+template InLeft:
+    vp.OnlyIn:
+        viewport = Left
+
+template InMask:
+    vp.OnlyIn:
+        viewport = Mask
+
+template Block(x: float):
+    tv.WorldTransform:
+        position = vec3(x, 0.0, 0.0)
+    meshes.Renderer:
+        mesh = BlockMesh
+        material = BlockMaterial
+
+template Figure(x: float):
+    tv.WorldTransform:
+        position = vec3(x, 0.0, -3.0)
+    models.ModelRenderer:
+        model = Robot
+
+template Label(x: float):
+    tv.WorldTransform:
+        position = vec3(x, 2.0, 0.0)
+    text.TextLabel:
+        text = "label"
+        visible = false
+
+pub entity BlockEverywhere from Block(x = -2.0)
+pub entity BlockInLeft:
+    use Block(x = 0.0)
+    use InLeft()
+pub entity BlockInMask:
+    use Block(x = 2.0)
+    use InMask()
+
+pub entity FigureEverywhere from Figure(x = -2.0)
+pub entity FigureInLeft:
+    use Figure(x = 0.0)
+    use InLeft()
+pub entity FigureInMask:
+    use Figure(x = 2.0)
+    use InMask()
+
+pub entity LabelEverywhere from Label(x = -2.0)
+pub entity LabelInLeft:
+    use Label(x = 0.0)
+    use InLeft()
+pub entity LabelInMask:
+    use Label(x = 2.0)
+    use InMask()
+
+input DropKey: button
+    key = inp.Key.D
+
+# D destroys the surface viewport.
+rule DropMask:
+    each:
+        vp.Surface
+
+    on core.input:
+        if inp.pressed(DropKey):
+            destroy

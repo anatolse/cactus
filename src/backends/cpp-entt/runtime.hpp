@@ -276,6 +276,7 @@ void set_drawing_rule_uniform(const Shader& shader, int location, CactusColor va
 struct DrawingRuleTexture {
     int unit{0};
     AssetHandle handle{0};
+    unsigned int id{0};  // the GL texture a surface binding last bound
     bool bound{false};
 };
 
@@ -283,6 +284,8 @@ struct DrawingRuleTexture {
 [[nodiscard]] int drawing_rule_texture_unit(const Shader& shader, const char* name, int slot) noexcept;
 // Binds `handle`'s texture unless it is bound already; a missing texture binds one that reads #00000000.
 void bind_drawing_rule_texture(DrawingRuleTexture& texture, AssetHandle handle) noexcept;
+// Binds the last completed picture of `viewport`'s surface; a viewport without one reads as #00000000.
+void bind_drawing_rule_surface(DrawingRuleTexture& texture, entt::entity viewport) noexcept;
 
 // Runs `draw` at the end of the frame, after the UI, with this viewport's camera and rectangle.
 using DrawingRuleFunction = void (*)(entt::registry&);
@@ -417,6 +420,65 @@ private:
     entt::entity viewport_;
     bool any_;
 };
+
+// Whether the active viewport leaves an entity out: an entity with OnlyIn is
+// drawn only in the viewport it names, an Exclusive viewport draws only the
+// entities whose OnlyIn names it. One OnlyIn lookup per entity.
+template <typename OnlyIn, typename Exclusive>
+class ActiveViewSelection {
+public:
+    explicit ActiveViewSelection(entt::registry& registry)
+        : limits_(&registry.storage<OnlyIn>())
+        , viewport_(active_viewport_entity())
+        , exclusive_(viewport_ != entt::null && registry.all_of<Exclusive>(viewport_)) {}
+
+    [[nodiscard]] bool skips(entt::entity entity) const noexcept {
+        count_view_selection();
+        if (!limits_->contains(entity)) {
+            return exclusive_;
+        }
+        return limits_->get(entity).viewport != viewport_;
+    }
+
+private:
+    const entt::storage_for_t<OnlyIn>* limits_;
+    entt::entity viewport_;
+    bool exclusive_;
+};
+
+// ── Viewport targets and surfaces (std.camera.viewport) ─────────────────────
+// A viewport draws into its rectangle on screen, or, when it carries Surface,
+// into an off-screen picture. Each surface keeps two pictures: the viewport
+// draws into one while rules read the other, its last completed picture.
+
+// Gives `viewport` pictures of its rectangle on screen times `scale`, rounded, at least 1 by 1;
+// new pictures start as `clear_color`.
+void keep_viewport_surface(entt::entity viewport, Rectangle rect, float scale, CactusColor clear_color) noexcept;
+// Releases the pictures of the viewports not kept since the last call.
+void release_unkept_viewport_surfaces() noexcept;
+
+template <typename Viewport, typename Surface>
+void prepare_viewport_surfaces(entt::registry& registry, const int width, const int height) {
+    for (const auto [entity, viewport, surface] : registry.view<const Viewport, const Surface>().each()) {
+        keep_viewport_surface(entity, viewport_pixel_rect(viewport, width, height), surface.scale, viewport.clear_color);
+    }
+    release_unkept_viewport_surfaces();
+}
+
+// Starts drawing `viewport`: into `rect` on screen, or into its surface, where
+// `rect`'s screen pixels map onto the whole picture. False when a surface has
+// no picture (no window), so the viewport draws nothing.
+[[nodiscard]] bool begin_viewport_draw(
+    entt::entity viewport, Rectangle rect, bool clear, CactusColor clear_color, bool surface) noexcept;
+// Draws the viewport's queued content and ends it; a surface's picture becomes its last completed one.
+void end_viewport_draw() noexcept;
+// A surface's last completed picture; empty when the viewport has none.
+[[nodiscard]] Texture2D viewport_surface_picture(entt::entity viewport) noexcept;
+
+template <typename Surface>
+[[nodiscard]] entt::entity surface_owner(entt::registry& registry, const Surface& surface) noexcept {
+    return entt::to_entity(registry.storage<Surface>(), surface);
+}
 
 template <typename Volume,
           typename Renderer,

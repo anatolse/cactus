@@ -1,5 +1,6 @@
 module std.render.models
 
+use std.camera.viewport as vp
 use std.core as core
 use std.render.layers as layers
 use std.render.picture as picture
@@ -36,6 +37,8 @@ extern rule ModelRender:
             picture.DrawnColor
             ModelAnimator
             visibility.HiddenIn
+            vp.OnlyIn
+            vp.Exclusive
         effects:
             graphics
 

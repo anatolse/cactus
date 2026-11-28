@@ -276,6 +276,14 @@ constexpr std::array kHelpers{
                         "    vec2 half_texel = 0.5 / vec2(textureSize(texture_unit, 0));\n"
                         "    return texture(texture_unit, clamp(uv, half_texel, 1.0 - half_texel));\n"
                         "}\n"},
+    // A picture is stored bottom row first; uv (0, 0) is its top-left.
+    GlslHelper{.name  = "sample_surface",
+               .needs = {},
+               .text  = "vec4 cactus_sample_surface(sampler2D surface, vec2 uv)\n"
+                        "{\n"
+                        "    vec2 at = clamp(uv, 0.0, 1.0);\n"
+                        "    return texture(surface, vec2(at.x, 1.0 - at.y));\n"
+                        "}\n"},
 };
 
 void mark_with_needs(std::string_view name, std::vector<bool>& marked) {

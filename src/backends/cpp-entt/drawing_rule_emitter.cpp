@@ -122,6 +122,7 @@ struct StageUniform {
     GlslType type{};
     TypeKind source{};  // an enum value is uploaded as its index
     bool per_row = true;
+    bool surface = false;            // a viewport's Surface, bound as its last completed picture
     std::string component_path;      // a field of the row's own trait
     const ExprNode* read = nullptr;  // any other read, lowered by the system emitter
 };
@@ -401,6 +402,19 @@ TranslatedExpr translate_asset_read(const ExprNode& read, GlslCtx& ctx) {
                        ctx);
 }
 
+// A Surface trait, read through a named entity once per draw, or through a link or the row once per row.
+TranslatedExpr translate_surface_read(const ExprNode& read, GlslCtx& ctx) {
+    const auto* access = std::get_if<TraitAccessExpr>(&read.expr);
+    const bool per_row = access == nullptr || !access->named_ref().has_value();
+    return use_uniform(StageUniform{.key     = expression_spelling(read, "?") + (per_row ? "#surface-row" : "#surface"),
+                                    .type    = GlslType::Texture,
+                                    .source  = TypeKind::TextureId,
+                                    .per_row = per_row,
+                                    .surface = true,
+                                    .read    = &read},
+                       ctx);
+}
+
 bool is_texture_asset(const std::string& name, const GlslCtx& ctx) {
     return std::ranges::any_of(ctx.program->ast->declarations, [&](const auto& decl) {
         const auto* asset = std::get_if<AssetDeclNode>(&decl);
@@ -568,6 +582,14 @@ TranslatedExpr translate_call(const CallExpr& call, GlslCtx& ctx) {
         throw std::runtime_error("drawing-rule GLSL codegen: unresolved call in stage handler body");
     }
     const auto& callee = *call.resolved_callee_id;
+    if (is_surface_sampler(callee) && call.args.size() == 2) {
+        const auto surface = translate_surface_read(*call.args[0], ctx);
+        const auto uv      = translate_expr(*call.args[1], ctx);
+        return use_helper("sample_surface",
+                          "cactus_sample_surface(" + surface.text + ", " + converted(uv, GlslType::Vec2) + ")",
+                          TranslatedExpr{.type = GlslType::Color},
+                          ctx);
+    }
     if (is_portable_glsl_intrinsic(callee)) {
         const auto args    = translate_args(call.args, ctx);
         const auto& module = callee.module.name;
@@ -1046,11 +1068,25 @@ std::string uniform_value(const StageUniform& uniform, const std::string& lowere
     return uniform.source == TypeKind::Enum ? "static_cast<int>(" + lowered + ")" : lowered;
 }
 
+// What a texture binding is keyed by: a texture's asset handle, or the viewport whose surface is bound.
+const char* bound_type(const StageUniform& texture) {
+    return texture.surface ? "entt::entity" : "cactus::runtime::AssetHandle";
+}
+
+std::string bound_value(const StageUniform& texture, const std::string& lowered) {
+    return texture.surface ? "cactus::runtime::entt_backend::surface_owner(registry, " + lowered + ")" : lowered;
+}
+
+std::string bind_texture(const StageUniform& texture, const std::string& value) {
+    return std::string("cactus::runtime::entt_backend::") +
+           (texture.surface ? "bind_drawing_rule_surface" : "bind_drawing_rule_texture") + "(texture_" +
+           texture.glsl_name + ", " + value + ");\n";
+}
+
 // A value set once per draw: a texture is bound, any other value set as a uniform.
 std::string set_uniform(const StageUniform& uniform, const std::string& lowered, const char* indent) {
     if (uniform.type == GlslType::Texture) {
-        return std::string(indent) + "cactus::runtime::entt_backend::bind_drawing_rule_texture(texture_" +
-               uniform.glsl_name + ", " + lowered + ");\n";
+        return std::string(indent) + bind_texture(uniform, bound_value(uniform, lowered));
     }
     return std::string(indent) + "cactus::runtime::entt_backend::set_drawing_rule_uniform(*shader, loc_" +
            uniform.glsl_name + ", " + uniform_value(uniform, lowered) + ");\n";
@@ -1121,7 +1157,7 @@ void emit_row_runs(std::ostringstream& out, const std::vector<const StageUniform
     out << "    struct cactus_drawing_run {\n";
     out << "        std::size_t first;\n";
     for (const auto* texture : textures) {
-        out << "        cactus::runtime::AssetHandle " << texture->glsl_name << ";\n";
+        out << "        " << bound_type(*texture) << " " << texture->glsl_name << ";\n";
     }
     out << "    };\n";
     out << "    static std::vector<cactus_drawing_run> cactus_runs;\n";
@@ -1139,8 +1175,8 @@ std::string row_body(const std::vector<const StageUniform*>& rows,
         std::string changed = "cactus_runs.empty()";
         std::string run     = "cactus_drawing_run{.first = cactus_rows.size()";
         for (const auto* texture : textures) {
-            body += "        const cactus::runtime::AssetHandle cactus_" + texture->glsl_name + " = " + lowered(*texture) +
-                    ";\n";
+            body += "        const " + std::string(bound_type(*texture)) + " cactus_" + texture->glsl_name + " = " +
+                    bound_value(*texture, lowered(*texture)) + ";\n";
             changed += " || cactus_runs.back()." + texture->glsl_name + " != cactus_" + texture->glsl_name;
             run += ", ." + texture->glsl_name + " = cactus_" + texture->glsl_name;
         }
@@ -1165,8 +1201,7 @@ void emit_row_draws(std::ostringstream& out, const std::vector<const StageUnifor
     }
     out << "    for (auto run = cactus_runs.begin(); run != cactus_runs.end(); ++run) {\n";
     for (const auto* texture : textures) {
-        out << "        cactus::runtime::entt_backend::bind_drawing_rule_texture(texture_" << texture->glsl_name
-            << ", run->" << texture->glsl_name << ");\n";
+        out << "        " << bind_texture(*texture, "run->" + texture->glsl_name);
     }
     out << "        const std::size_t end = run + 1 == cactus_runs.end() ? cactus_rows.size() : (run + 1)->first;\n";
     out << "        cactus::runtime::entt_backend::draw_drawing_rule_run(cactus_batch, run->first, end - run->first);\n";
@@ -1266,6 +1301,8 @@ std::string emit_drawing_rule_function(const RuleNode& rule, const DecoratedProg
     out << EnttSystemEmitter::emit_draw_prelude(rule, program);
     out << "    cactus::runtime::entt_backend::begin_drawing_rule(cactus_batch, *shader, " << (world ? "true" : "false")
         << ");\n";
+    const auto selection = EnttSystemEmitter::emit_view_selection(program, "continue", "        ");
+    out << selection.declaration;
     for (const auto& uniform : uniforms) {
         if (!uniform.per_row) {
             out << set_uniform(uniform, EnttSystemEmitter::emit_world_value(*uniform.read, program), "    ");
@@ -1273,8 +1310,8 @@ std::string emit_drawing_rule_function(const RuleNode& rule, const DecoratedProg
     }
     emit_row_record(out, rows);
     emit_row_runs(out, row_textures);
-    out << EnttSystemEmitter::emit_domain_rows(
-        rule, program, "        cactus::runtime::entt_backend::count_drawing_row();\n", [&](const auto& row_value) {
+    const auto on_row = "        cactus::runtime::entt_backend::count_drawing_row();\n" + selection.skip;
+    out << EnttSystemEmitter::emit_domain_rows(rule, program, on_row, [&](const auto& row_value) {
             return row_body(rows, row_textures, row_value);
         });
     emit_row_draws(out, row_textures);

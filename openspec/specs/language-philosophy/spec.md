@@ -331,6 +331,23 @@ Because every rule domain, predicate, and write is declared, the backend sees th
 - **WHEN** a rule has `each: Health as hp` and `where: hp.current < 30.0`
 - **THEN** no acceleration diagnostic is reported, because the pass visits each row once
 
+### Requirement: Cactus has no performance penalty
+Writing a behavior in Cactus SHALL cost no more at run time than writing it in C++ by hand. When generated code is slower than equivalent hand-written C++, the gap SHALL be a defect of the compiler or the language, never an accepted cost. It SHALL be closed by improving the code generator, or by adding a language construct whose meaning makes the efficient code trivial to generate. A performance limit SHALL NOT be raised to accept such a gap.
+
+#### Scenario: A port from extern C++ to Cactus is slower
+- **WHEN** a stdlib renderer moves from extern C++ to Cactus rules and its frame is slower than before
+- **THEN** the slowdown is recorded as a compiler or language gap to close
+- **AND** it is not accepted by raising the benchmark's limit
+
+#### Scenario: The generator cannot see the cheap form
+- **WHEN** a description hides a fact the generator needs to emit the hand-written shape
+- **THEN** the fix is a generator analysis that derives the fact, or a construct that states it in the author's terms
+- **AND** the construct is judged by the feature evaluation criteria like any other
+
+#### Scenario: A comparison is made back to back
+- **WHEN** generated code is compared with hand-written C++
+- **THEN** both run alternately on the same machine and inputs, so the comparison does not depend on machine load
+
 ### Requirement: Feature evaluation criteria
 All proposed changes to the language SHALL be evaluated against the following criteria, in order:
 1. Is this an author concern or a backend concern?

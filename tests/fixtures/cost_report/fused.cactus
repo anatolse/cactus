@@ -1,0 +1,18 @@
+module fused
+
+use std.core
+use std.render.sprites as sprites
+use std.transform.flat as tf
+
+# Sprites with no effect: the plain picture is computed inside the sprite renderer.
+
+asset Moss: texture = "moss.png"
+
+template Plain():
+    tf.WorldTransform
+    sprites.Renderer:
+        texture = Moss
+
+rule Fill:
+    on load:
+        spawn Plain()

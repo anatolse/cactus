@@ -3,6 +3,7 @@
 #include "common/codegen_error.hpp"
 
 #include "frontend/hierarchy_forest.hpp"
+#include "frontend/projection_fusion.hpp"
 #include "frontend/symbol_identity.hpp"
 
 #include "backends/cpp-entt/accumulation_plan.hpp"
@@ -1489,7 +1490,8 @@ std::vector<std::string> emit_sort_key_extractors(std::ostringstream& out,
                                                   const std::vector<std::string>& trait_names,
                                                   const DecoratedProgram& program,
                                                   const std::unordered_map<std::string, std::string>& cpp_overrides,
-                                                  int indent) {
+                                                  int indent,
+                                                  const FilterClause* filter = nullptr) {
     const std::string ind(static_cast<size_t>(indent) * 4, ' ');
     std::vector<std::string> names;
     names.reserve(sys.order_by.size());
@@ -1498,7 +1500,7 @@ std::vector<std::string> emit_sort_key_extractors(std::ostringstream& out,
         out << ind << "auto " << name << " = [&](entt::entity entity) {\n";
         out << ind << "    (void)entity;\n";
         emit_component_bindings_from_entity(out, bindings, "entity", indent + 1, program);
-        emit_filter_alias_bindings(out, sys.filter, program, indent + 1);
+        emit_filter_alias_bindings(out, filter != nullptr ? *filter : sys.filter, program, indent + 1);
         out << ind << "    return "
             << rewrite_expr(*key.expression, trait_names, program, {}, cpp_overrides) << ";\n";
         out << ind << "};\n";
@@ -1516,7 +1518,8 @@ void emit_keyed_sort(std::ostringstream& out,
                      const std::string& rows,
                      const std::vector<std::string>& row_keys,
                      int indent,
-                     bool by_creation = false) {
+                     bool by_creation                 = false,
+                     const std::string& entity_member = {}) {
     const std::string ind(static_cast<size_t>(indent) * 4, ' ');
     out << ind << "{\n";
     for (std::size_t i = 0; i < row_keys.size(); ++i) {
@@ -1535,8 +1538,8 @@ void emit_keyed_sort(std::ostringstream& out,
             << "    const auto& cactus_ordinals = registry.storage<cactus::runtime::entt_backend::CreationOrdinal>();\n";
         out << ind << "    std::vector<std::uint64_t> cactus_ties;\n";
         out << ind << "    cactus_ties.reserve(" << rows << ".size());\n";
-        out << ind << "    for (const auto cactus_row : " << rows << ") {\n";
-        out << ind << "        cactus_ties.push_back(cactus_ordinals.get(cactus_row).value);\n";
+        out << ind << "    for (const auto& cactus_row : " << rows << ") {\n";
+        out << ind << "        cactus_ties.push_back(cactus_ordinals.get(cactus_row" << entity_member << ").value);\n";
         out << ind << "    }\n";
     }
     out << ind << "    std::vector<std::size_t> cactus_order(" << rows << ".size());\n";
@@ -5844,6 +5847,365 @@ static RowTraceHooks row_trace_hooks(const DecoratedProgram& program, bool limit
             .walk        = {}};
 }
 
+// ── Fused projections (projection-fusion) ───────────────────────────────────
+
+// A fused trait a reader reads, and the C++ local its rows bind it to.
+struct FusedRead {
+    const FusionPlan* plan = nullptr;
+    std::string cpp;
+    std::string local;
+};
+
+static std::optional<HandlerIdentity> handler_identity(const RuleNode& rule, const EventHandlerNode& handler) {
+    if (!rule.resolved_rule_id.has_value() || !handler.resolved_trigger.has_value()) {
+        return std::nullopt;
+    }
+    return HandlerIdentity{.rule = *rule.resolved_rule_id, .trigger = *handler.resolved_trigger};
+}
+
+static std::vector<FusedRead> fused_reads(const DecoratedProgram& program, const std::optional<HandlerIdentity>& reader) {
+    std::vector<FusedRead> reads;
+    if (!reader.has_value()) {
+        return reads;
+    }
+    for (const auto* plan : fused_reads_of(program, *reader)) {
+        auto cpp = EnttCodegenUtils::trait_cpp_name(plan->trait);
+        reads.push_back(FusedRead{.plan = plan, .cpp = cpp, .local = component_local(cpp)});
+    }
+    return reads;
+}
+
+static bool trait_has_data(const DecoratedProgram& program, const std::string& lookup_name) {
+    const auto* found = EnttCodegenUtils::find_trait(program, lookup_name);
+    return found != nullptr && !found->fields.empty();
+}
+
+static bool trait_has_data(const DecoratedProgram& program, const SymbolId& trait) {
+    return trait_has_data(program, make_canonical_id(trait));
+}
+
+// The reader's bindings of traits it reads stored, not fused.
+static std::vector<FilterBinding> stored_bindings(const std::vector<FilterBinding>& bindings,
+                                                  const std::vector<FusedRead>& fused) {
+    std::vector<FilterBinding> stored;
+    std::ranges::copy_if(bindings, std::back_inserter(stored), [&](const FilterBinding& binding) {
+        return !std::ranges::contains(fused, binding.cpp_type_name, &FusedRead::cpp);
+    });
+    return stored;
+}
+
+// The projector's own traits its fields read, in filter order: the fused value's parameters.
+struct FusedParam {
+    std::string cpp;
+    std::optional<std::string> alias;
+};
+
+static std::vector<FusedParam> fused_value_params(const FusionPlan& plan, const DecoratedProgram& program) {
+    const auto& handlers = program.execution_graph.handlers;
+    const auto projector = std::ranges::find(handlers, plan.projector, &HandlerNode::identity);
+    std::vector<FusedParam> params;
+    for (const auto& entry : plan.rule->filter.entries) {
+        if (!entry.resolved_trait_id.has_value() || projector == handlers.end() ||
+            !projector->contract.reads.contains(*entry.resolved_trait_id) ||
+            !trait_has_data(program, *entry.resolved_trait_id)) {
+            continue;
+        }
+        auto cpp = EnttCodegenUtils::trait_cpp_name(entry.resolved_trait_id, entry.qualified_name, program);
+        if (std::ranges::none_of(params, [&](const FusedParam& param) { return param.cpp == cpp; })) {
+            params.push_back(FusedParam{.cpp = std::move(cpp), .alias = entry.alias});
+        }
+    }
+    return params;
+}
+
+// The projected value of a row whose parameter components `component(type)` names.
+static std::string fused_value_call(const FusionPlan& plan,
+                                    const DecoratedProgram& program,
+                                    const std::function<std::string(const std::string&)>& component) {
+    std::vector<std::string> args;
+    for (const auto& param : fused_value_params(plan, program)) {
+        args.push_back(component(param.cpp));
+    }
+    return rule_function_name(*plan.rule, program, "fused").ref() + "(" + join_strings(args, ", ") + ")";
+}
+
+static std::string fused_value_of(const FusionPlan& plan, const DecoratedProgram& program, const std::string& entity) {
+    return fused_value_call(
+        plan, program, [&](const std::string& cpp) { return "registry.get<" + cpp + ">(" + entity + ")"; });
+}
+
+static std::string traits_cpp(const std::vector<SymbolId>& traits) {
+    std::vector<std::string> names;
+    names.reserve(traits.size());
+    for (const auto& trait : traits) {
+        names.push_back(EnttCodegenUtils::trait_cpp_name(trait));
+    }
+    return join_strings(names, ", ");
+}
+
+// Whether the live `entity` is in the fused projector's domain.
+static std::string plain_domain_test(const FusionPlan& plan, const std::string& entity) {
+    auto test = "registry.all_of<" + traits_cpp(plan.selection) + ">(" + entity + ")";
+    if (!plan.exclusion.empty()) {
+        test += " && !registry.any_of<" + traits_cpp(plan.exclusion) + ">(" + entity + ")";
+    }
+    return test;
+}
+
+// The fused value of a live `entity`: the one another rule projected, else the plain one.
+static std::string fused_value_or_stored(const FusedRead& read, const DecoratedProgram& program, const std::string& entity) {
+    return "registry.all_of<" + read.cpp + ">(" + entity + ") ? registry.get<" + read.cpp + ">(" + entity + ") : " +
+           fused_value_of(*read.plan, program, entity);
+}
+
+std::string EnttSystemEmitter::emit_fused_value(const FusionPlan& plan, const DecoratedProgram& program) {
+    const auto domain = build_handler_domain(plan.rule->filter, plan.rule->exclude, program);
+    const auto cpp    = EnttCodegenUtils::trait_cpp_name(plan.trait);
+    const auto params = fused_value_params(plan, program);
+    std::ostringstream out;
+    out << "[[nodiscard]] inline " << cpp << " " << rule_function_name(*plan.rule, program, "fused").name << "(";
+    for (std::size_t index = 0; index < params.size(); ++index) {
+        out << (index == 0 ? "" : ", ") << "const " << params[index].cpp << "& " << component_local(params[index].cpp);
+    }
+    out << ") {\n";
+    for (const auto& param : params) {
+        if (param.alias.has_value()) {
+            out << "    const auto& " << *param.alias << " = " << component_local(param.cpp) << ";\n";
+        }
+    }
+    out << "    " << cpp << " value{};\n";
+    for (const auto& arg : plan.statement->args) {
+        out << "    value." << cpp_escaped(arg.name) << " = "
+            << rewrite_expr(*arg.value, domain.filter_traits, program, {}, domain.filter_cpp_overrides) << ";\n";
+    }
+    out << "    return value;\n";
+    out << "}\n\n";
+    return out.str();
+}
+
+// One source of a fused reader's rows: for each fused read, the rows another rule stored it on,
+// or the projector's domain, whose bit is set in `plain`.
+struct SourceTrait {
+    std::string cpp;
+    bool data = false;
+};
+
+struct RowSource {
+    std::vector<SourceTrait> include;
+    std::vector<std::string> exclude;
+    unsigned plain = 0;
+
+    [[nodiscard]] std::string view() const {
+        std::vector<std::string> types;
+        types.reserve(include.size());
+        for (const auto& trait : include) {
+            types.push_back(trait.cpp);
+        }
+        return "registry.view<" + join_strings(types, ", ") + ">(" +
+               (exclude.empty() ? std::string{} : "entt::exclude<" + join_strings(exclude, ", ") + ">") + ")";
+    }
+};
+
+static void add_source_trait(std::vector<SourceTrait>& traits, SourceTrait trait) {
+    if (!std::ranges::contains(traits, trait.cpp, &SourceTrait::cpp)) {
+        traits.push_back(std::move(trait));
+    }
+}
+
+// Narrows `source` to the fused projector's domain.
+static void add_plain_domain(RowSource& source, const FusionPlan& plan, const DecoratedProgram& program) {
+    for (const auto& trait : plan.selection) {
+        add_source_trait(source.include,
+                         SourceTrait{.cpp = EnttCodegenUtils::trait_cpp_name(trait), .data = trait_has_data(program, trait)});
+    }
+    for (const auto& trait : plan.exclusion) {
+        if (auto cpp = EnttCodegenUtils::trait_cpp_name(trait); !std::ranges::contains(source.exclude, cpp)) {
+            source.exclude.push_back(std::move(cpp));
+        }
+    }
+}
+
+static bool plain_bit(unsigned plain, std::size_t index) {
+    return (plain & (1U << index)) != 0U;
+}
+
+// Only another projector can store a fused trait.
+static bool stored_elsewhere(const FusionPlan& plan, const DecoratedProgram& program) {
+    return std::ranges::any_of(program.execution_graph.handlers, [&](const HandlerNode& handler) {
+        return handler.identity != plan.projector && handler.contract.projects.contains(plan.trait);
+    });
+}
+
+static std::vector<RowSource> row_sources(const HandlerDomainCodegen& domain,
+                                          const std::vector<FusedRead>& fused,
+                                          const DecoratedProgram& program) {
+    std::vector<SourceTrait> reader;
+    for (const auto& binding : domain.filter_bindings_list) {
+        add_source_trait(reader,
+                         SourceTrait{.cpp = binding.cpp_type_name, .data = trait_has_data(program, binding.lookup_name)});
+    }
+    std::vector<RowSource> sources;
+    for (unsigned plain = 0; plain < (1U << fused.size()); ++plain) {
+        RowSource source{.include = {}, .exclude = domain.exclude_cpp_types, .plain = plain};
+        for (const auto& trait : reader) {
+            const auto read = std::ranges::find(fused, trait.cpp, &FusedRead::cpp);
+            if (read == fused.end() || !plain_bit(plain, static_cast<std::size_t>(read - fused.begin()))) {
+                add_source_trait(source.include, trait);
+            }
+        }
+        bool storable = true;
+        for (std::size_t index = 0; index < fused.size(); ++index) {
+            if (plain_bit(plain, index)) {
+                add_plain_domain(source, *fused[index].plan, program);
+            } else {
+                storable = storable && stored_elsewhere(*fused[index].plan, program);
+            }
+        }
+        const bool empty = std::ranges::any_of(source.include, [&](const SourceTrait& trait) {
+            return std::ranges::contains(source.exclude, trait.cpp);
+        });
+        if (storable && !empty && !source.include.empty()) {
+            sources.push_back(std::move(source));
+        }
+    }
+    return sources;
+}
+
+// Each source in turn, for a pass whose order no one can observe: `call` runs per row with
+// every reader component bound, the fused ones computed from the row.
+static void emit_fused_source_loops(std::ostringstream& out,
+                                    const std::vector<RowSource>& sources,
+                                    const std::vector<FusedRead>& fused,
+                                    const DecoratedProgram& program,
+                                    const std::string& call,
+                                    const std::string& indent) {
+    for (const auto& source : sources) {
+        out << indent << "{\n";
+        out << indent << "    auto view = " << source.view() << ";\n";
+        out << indent << "    view.each([&](entt::entity entity";
+        for (const auto& trait : source.include) {
+            if (trait.data) {
+                out << ", [[maybe_unused]] " << trait.cpp << "& " << component_local(trait.cpp);
+            }
+        }
+        out << ") {\n";
+        for (std::size_t index = 0; index < fused.size(); ++index) {
+            if (plain_bit(source.plain, index) && trait_has_data(program, fused[index].plan->trait)) {
+                out << indent << "        auto " << fused[index].local << " = "
+                    << fused_value_call(*fused[index].plan, program, component_local) << ";\n";
+            }
+        }
+        out << indent << "        " << call;
+        out << indent << "    });\n";
+        out << indent << "}\n";
+    }
+}
+
+// Collects every source's rows into `cactus_fused_rows`, with the plain bits of its source,
+// in the rule's `order by:` order, else oldest first.
+static void emit_fused_rows(std::ostringstream& out,
+                            const RuleNode& rule,
+                            const std::vector<RowSource>& sources,
+                            const std::vector<FusedRead>& fused,
+                            const DecoratedProgram& program,
+                            const std::string& indent) {
+    out << indent << "std::vector<std::pair<entt::entity, unsigned>> cactus_fused_rows;\n";
+    for (const auto& source : sources) {
+        out << indent << "for (const auto entity : " << source.view() << ") {\n";
+        out << indent << "    cactus_fused_rows.emplace_back(entity, " << source.plain << "U);\n";
+        out << indent << "}\n";
+    }
+    if (rule.order_by.empty()) {
+        out << indent << "cactus::runtime::entt_backend::sort_in_creation_order(registry, cactus_fused_rows);\n";
+        return;
+    }
+    // The sort keys never read a fused trait, so they bind only the reader's other traits.
+    FilterClause keyed = rule.filter;
+    std::erase_if(keyed.entries, [&](const FilterEntry& entry) {
+        return std::ranges::any_of(fused, [&](const FusedRead& read) { return entry.resolved_trait_id == read.plan->trait; });
+    });
+    keyed.trait_names.clear();
+    const auto key_domain = build_handler_domain(keyed, rule.exclude, program);
+    const int depth       = static_cast<int>(indent.size() / 4);
+    const auto key_names  = emit_sort_key_extractors(out, rule, key_domain.filter_bindings_list, key_domain.filter_traits,
+                                                     program, key_domain.filter_cpp_overrides, depth, &keyed);
+    std::vector<std::string> row_keys;
+    row_keys.reserve(key_names.size());
+    for (const auto& name : key_names) {
+        row_keys.push_back(name + "(cactus_row.first)");
+    }
+    emit_keyed_sort(out, rule, "cactus_fused_rows", row_keys, depth, true, ".first");
+}
+
+// Binds a row of `cactus_fused_rows` as `entity` with its reader components, the fused ones as values.
+static void emit_fused_row_bindings(std::ostringstream& out,
+                                    const HandlerDomainCodegen& domain,
+                                    const std::vector<FusedRead>& fused,
+                                    const DecoratedProgram& program,
+                                    const std::string& indent) {
+    out << indent << "[[maybe_unused]] const auto entity = cactus_row.first;\n";
+    emit_component_bindings_from_entity(
+        out, stored_bindings(domain.filter_bindings_list, fused), "entity", static_cast<int>(indent.size() / 4), program);
+    for (std::size_t index = 0; index < fused.size(); ++index) {
+        const auto& read = fused[index];
+        if (!trait_has_data(program, read.plan->trait)) {
+            continue;
+        }
+        out << indent << "[[maybe_unused]] auto " << read.local << " = (cactus_row.second & " << (1U << index)
+            << "U) != 0U ? " << fused_value_of(*read.plan, program, "entity") << " : registry.get<" << read.cpp
+            << ">(entity);\n";
+    }
+}
+
+// The recipient's test and component bindings; a fused read binds the stored value, else the plain one.
+static void emit_recipient_match(std::ostringstream& out,
+                                 const HandlerDomainCodegen& domain,
+                                 const std::vector<FusedRead>& fused,
+                                 const DecoratedProgram& program) {
+    std::vector<std::string> checks;
+    std::vector<std::string> stored;
+    std::ranges::copy_if(domain.filter_cpp_types, std::back_inserter(stored), [&](const std::string& cpp) {
+        return !std::ranges::contains(fused, cpp, &FusedRead::cpp);
+    });
+    if (!stored.empty()) {
+        checks.push_back("registry.all_of<" + join_strings(stored, ", ") + ">(entity)");
+    }
+    if (!domain.exclude_cpp_types.empty()) {
+        checks.push_back("!registry.any_of<" + join_strings(domain.exclude_cpp_types, ", ") + ">(entity)");
+    }
+    for (const auto& read : fused) {
+        checks.push_back("(registry.all_of<" + read.cpp + ">(entity) || (" + plain_domain_test(*read.plan, "entity") +
+                         "))");
+    }
+    out << "        if (" << (checks.empty() ? "true" : join_strings(checks, " && ")) << ") {\n";
+    emit_component_bindings_from_entity(out, stored_bindings(domain.filter_bindings_list, fused), "entity", 3, program);
+    for (const auto& read : fused) {
+        if (trait_has_data(program, read.plan->trait)) {
+            out << "            auto " << read.local << " = " << fused_value_or_stored(read, program, "entity") << ";\n";
+        }
+    }
+}
+
+// A broadcast pass of a fused reader: one loop per source, or one ordered loop over their union.
+static void emit_fused_pass(std::ostringstream& out,
+                            const RuleNode& sys,
+                            const HandlerDomainCodegen& domain,
+                            const std::vector<FusedRead>& fused,
+                            const DecoratedProgram& program,
+                            const std::string& call,
+                            bool in_creation_order) {
+    const auto sources = row_sources(domain, fused, program);
+    if (!in_creation_order && sys.order_by.empty()) {
+        emit_fused_source_loops(out, sources, fused, program, call, "        ");
+        return;
+    }
+    emit_fused_rows(out, sys, sources, fused, program, "        ");
+    out << "        for (const auto& cactus_row : cactus_fused_rows) {\n";
+    emit_fused_row_bindings(out, domain, fused, program, "            ");
+    out << "            " << call;
+    out << "        }\n";
+}
+
 static void emit_filtered_handler_body(std::ostringstream& out,
                                        const RuleNode& sys,
                                        const EventHandlerNode& handler,
@@ -5931,17 +6293,10 @@ static void emit_filtered_handler_body(std::ostringstream& out,
     // recipient, and only if it satisfies this handler's selection
     // (targeted-event-delivery, "Unary target ... only if it
     // satisfies that consumer's selection").
+    const auto fused = fused_reads(program, handler_identity(sys, handler));
     out << "    if (cactus_recipient.has_value()) {\n";
     out << "        entt::entity entity = *cactus_recipient;\n";
-    std::vector<std::string> recipient_checks;
-    if (!filter_cpp_types.empty()) {
-        recipient_checks.push_back("registry.all_of<" + join_strings(filter_cpp_types, ", ") + ">(entity)");
-    }
-    if (!exclude_cpp_types.empty()) {
-        recipient_checks.push_back("!registry.any_of<" + join_strings(exclude_cpp_types, ", ") + ">(entity)");
-    }
-    out << "        if (" << (recipient_checks.empty() ? "true" : join_strings(recipient_checks, " && ")) << ") {\n";
-    emit_component_bindings_from_entity(out, filter_bindings_list, "entity", 3, program);
+    emit_recipient_match(out, domain, fused, program);
     out << row_hooks.walk;
     emit_recipient_handler_call(out, handler_body_name, has_retained_where, limited, where_filter_name, limit_name, call_args);
     out << "        }\n";
@@ -5950,6 +6305,15 @@ static void emit_filtered_handler_body(std::ostringstream& out,
         return;
     }
     out << "    } else {\n";
+    if (!fused.empty()) {
+        std::ostringstream call;
+        call << handler_body_name << "(entity";
+        call_args(call);
+        call << ");\n";
+        emit_fused_pass(out, sys, domain, fused, program, call.str(), iterate_in_creation_order);
+        out << "    }\n";
+        return;
+    }
     const auto sorted = emit_sort_call(out, sys, filter_bindings_list, filter_traits, program, filter_cpp_overrides, 2);
     std::string rows  = "view";
     if (iterate_in_creation_order && sorted.anchor.empty()) {
@@ -6004,15 +6368,24 @@ std::string EnttSystemEmitter::emit_domain_rows(const RuleNode& rule,
                                                 const std::function<std::string(const RowValue&)>& body) {
     std::ostringstream out;
     const auto domain = build_handler_domain(rule.filter, rule.exclude, program);
-    const auto sorted = emit_sort_call(
-        out, rule, domain.filter_bindings_list, domain.filter_traits, program, domain.filter_cpp_overrides, 1, false);
-    std::string rows = sorted.snapshot;
-    if (sorted.anchor.empty()) {
-        emit_view_declaration(out, domain.filter_cpp_types, domain.exclude_cpp_types, 1);
-        rows = "cactus::runtime::entt_backend::creation_ordered(registry, view)";
+    const auto fused  = rule.resolved_rule_id.has_value()
+                            ? fused_reads(program, HandlerIdentity{.rule = *rule.resolved_rule_id, .trigger = drawing_rule_trigger()})
+                            : std::vector<FusedRead>{};
+    if (fused.empty()) {
+        const auto sorted = emit_sort_call(
+            out, rule, domain.filter_bindings_list, domain.filter_traits, program, domain.filter_cpp_overrides, 1, false);
+        std::string rows = sorted.snapshot;
+        if (sorted.anchor.empty()) {
+            emit_view_declaration(out, domain.filter_cpp_types, domain.exclude_cpp_types, 1);
+            rows = "cactus::runtime::entt_backend::creation_ordered(registry, view)";
+        }
+        out << "    for ([[maybe_unused]] auto entity : " << rows << ") {\n";
+        emit_component_bindings_from_entity(out, domain.filter_bindings_list, "entity", 2, program);
+    } else {
+        emit_fused_rows(out, rule, row_sources(domain, fused, program), fused, program, "    ");
+        out << "    for (const auto& cactus_row : cactus_fused_rows) {\n";
+        emit_fused_row_bindings(out, domain, fused, program, "        ");
     }
-    out << "    for ([[maybe_unused]] auto entity : " << rows << ") {\n";
-    emit_component_bindings_from_entity(out, domain.filter_bindings_list, "entity", 2, program);
     emit_filter_alias_bindings(out, domain.filter, program, 2);
     out << on_row;
     emit_where_guard(
@@ -9405,9 +9778,9 @@ std::string EnttSystemEmitter::emit_system(const RuleNode& sys, const DecoratedP
 
     for (const auto& handler : sys.handlers) {
         const auto* contract = graph_contract(sys, handler.resolved_trigger, program);
-        std::optional<HandlerIdentity> identity;
-        if (sys.resolved_rule_id.has_value() && handler.resolved_trigger.has_value()) {
-            identity = HandlerIdentity{.rule = *sys.resolved_rule_id, .trigger = *handler.resolved_trigger};
+        const auto identity  = handler_identity(sys, handler);
+        if (identity.has_value() && is_fused_projector(program, *identity)) {
+            continue;
         }
         const bool prepared = identity.has_value() && EnttCodegenUtils::in_parallel_level(program, *identity);
         std::ostringstream prepare;
@@ -9527,6 +9900,40 @@ std::string picture_trait_cpp(const ExternRuleNode& sys, std::string_view name, 
     return {};
 }
 
+// The fused projection of the picture trait `name` the renderer reads, if any.
+const FusionPlan* fused_picture(const ExternRuleNode& sys, std::string_view name, const DecoratedProgram& program) {
+    for (const auto& plan : program.fusion) {
+        const bool reads = plan.trait.local_name == name &&
+                           std::ranges::any_of(sys.handlers, [&](const ExternHandlerNode& handler) {
+                               return std::ranges::contains(handler.resolved_reads, plan.trait);
+                           });
+        if (reads && std::ranges::contains(plan.readers, sys.resolved_rule_id, [](const HandlerIdentity& reader) {
+                return std::optional(reader.rule);
+            })) {
+            return &plan;
+        }
+    }
+    return nullptr;
+}
+
+// Declares `local` as a pointer to the entity's `drawn` picture value: the stored one, else the
+// fused plain one when the entity is in its projector's domain, else null.
+void emit_picture_value(std::ostringstream& out,
+                        const std::string& drawn,
+                        const FusionPlan* fused,
+                        const DecoratedProgram& program,
+                        const std::string& local) {
+    out << "        const " << drawn << "* " << local << " = registry.try_get<" << drawn << ">(entity);\n";
+    if (fused == nullptr) {
+        return;
+    }
+    out << "        " << drawn << " " << local << "_plain{};\n";
+    out << "        if (" << local << " == nullptr && " << plain_domain_test(*fused, "entity") << ") {\n";
+    out << "            " << local << "_plain = " << fused_value_of(*fused, program, "entity") << ";\n";
+    out << "            " << local << " = &" << local << "_plain;\n";
+    out << "        }\n";
+}
+
 // Declares `pose` as the renderer's drawn pose, or returns the transform itself when no DrawnPose may exist.
 std::string emit_drawn_pose(std::ostringstream& out,
                             const ExternRuleNode& sys,
@@ -9536,18 +9943,23 @@ std::string emit_drawn_pose(std::ostringstream& out,
     if (drawn.empty()) {
         return transform_var;
     }
-    out << "        const auto pose = cactus::runtime::entt_backend::drawn_pose<" << drawn << ">(registry, entity, "
-        << transform_var << ");\n";
+    emit_picture_value(out, drawn, fused_picture(sys, "DrawnPose", program), program, "drawn_pose");
+    out << "        const auto pose = cactus::runtime::entt_backend::drawn_pose(drawn_pose, " << transform_var
+        << ");\n";
     return "pose";
 }
 
 // The renderer's own color as drawn: through the entity's DrawnColor when one may exist.
-std::string drawn_color_expr(const ExternRuleNode& sys, const DecoratedProgram& program, const std::string& own) {
+std::string emit_drawn_color(std::ostringstream& out,
+                             const ExternRuleNode& sys,
+                             const DecoratedProgram& program,
+                             const std::string& own) {
     const auto drawn = picture_trait_cpp(sys, "DrawnColor", program);
     if (drawn.empty()) {
         return own;
     }
-    return "::drawn_color(" + own + ", registry.try_get<" + drawn + ">(entity))";
+    emit_picture_value(out, drawn, fused_picture(sys, "DrawnColor", program), program, "drawn_paint");
+    return "::drawn_color(" + own + ", drawn_paint)";
 }
 
 RendererFilter renderer_filter(const ExternRuleNode& sys, const DecoratedProgram& program) {
@@ -9645,7 +10057,7 @@ std::string emit_single_view_renderer_body(const ExternRuleNode& sys,
         << "& " << data_var << ") {\n";
     out << (spec.hideable ? kSkipHidden : "        (void)entity;\n") << selection.skip;
     const auto pose  = emit_drawn_pose(out, sys, program, transform_var);
-    const auto color = drawn_color_expr(sys, program, data_var + ".color");
+    const auto color = emit_drawn_color(out, sys, program, data_var + ".color");
     out << "        " << spec.call_body(pose, data_var, color) << ";\n";
     out << "    });\n";
     out << "}\n\n";
@@ -9830,7 +10242,7 @@ EnttSystemEmitter::emit_extern_system(  // NOLINT(readability-function-cognitive
         out << kSkipHidden;
         out << selection.skip;
         const auto pose  = emit_drawn_pose(out, sys, program, wt_var);
-        const auto color = drawn_color_expr(sys, program, mr_var + ".color");
+        const auto color = emit_drawn_color(out, sys, program, mr_var + ".color");
         if (EnttCodegenUtils::find_trait(program, "std.render.models.ModelAnimator") != nullptr) {
             out << "        if (const auto* animator = registry.try_get<" << manim << ">(entity)) {\n";
             out << "            cactus::runtime::entt_backend::submit_model(" << pose << ".position, " << pose
@@ -9854,8 +10266,9 @@ EnttSystemEmitter::emit_extern_system(  // NOLINT(readability-function-cognitive
         out << "    auto view = registry.view<" << dl << ">();\n";
         out << "    view.each([&](entt::entity entity, const " << dl << "& " << dl_var << ") {\n";
         out << "        (void)entity;\n";
-        out << "        cactus::runtime::entt_backend::register_directional_light(" << dl_var << ".direction, "
-            << drawn_color_expr(sys, program, dl_var + ".color") << ", " << dl_var << ".enabled);\n";
+        const auto color = emit_drawn_color(out, sys, program, dl_var + ".color");
+        out << "        cactus::runtime::entt_backend::register_directional_light(" << dl_var << ".direction, " << color
+            << ", " << dl_var << ".enabled);\n";
         out << "    });\n";
         out << "}\n\n";
         return out.str();

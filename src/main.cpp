@@ -276,6 +276,7 @@ struct CliArgs {
     bool no_shared_stores = false;
     bool retain_all_construction = false;
     bool contract_audit          = false;
+    bool no_projection_fusion    = false;
     bool warnings_as_errors = false;
     bool parallel_handlers  = false;
     bool trace_rules        = false;
@@ -350,6 +351,10 @@ static bool set_switch(const char* arg, CliArgs& out) {
     }
     if (std::strcmp(arg, "--contract-audit") == 0) {
         out.contract_audit = true;
+        return true;
+    }
+    if (std::strcmp(arg, "--no-projection-fusion") == 0) {
+        out.no_projection_fusion = true;
         return true;
     }
     if (std::string_view{arg}.starts_with(kGridCellSizeOption)) {
@@ -615,7 +620,8 @@ int main(int argc, char* argv[]) try {
         }
     } else {
         cactus::SemanticAnalyzer analyzer(errors);
-        decorated = analyzer.analyze(*root_prog);
+        decorated     = analyzer.analyze(*root_prog);
+        decorated.ast = root_prog.get();
         if (!errors.has_errors()) {
             cactus::run_whole_program_passes(decorated, errors);
         }
@@ -629,6 +635,10 @@ int main(int argc, char* argv[]) try {
         return 1;
     }
     decorated.ast = merged_codegen_prog ? merged_codegen_prog.get() : root_prog.get();
+    // A trace lists every projector's rows, and an audit checks each handler's own accesses.
+    if (args.trace_rules || args.contract_audit || args.no_projection_fusion) {
+        decorated.fusion.clear();
+    }
     if (const auto exit_code = print_reports(args, decorated); exit_code.has_value()) {
         return *exit_code;
     }

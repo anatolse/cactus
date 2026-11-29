@@ -20,7 +20,7 @@ constexpr int kDoubleSize = 10000;
 constexpr int kFlashEvery = 10;
 
 // Limits at kSize. Work counts are exact; times are O3 measurements x 1.5.
-constexpr cactus_perf::TimeLimits kTimes{.base_ms = 3.0, .growth = 3.0};
+constexpr cactus_perf::TimeLimits kTimes{.base_ms = 1.1, .growth = 3.0};
 
 // A color is four float channels; the shape trait carries one.
 static_assert(sizeof(CactusColor) == 16);

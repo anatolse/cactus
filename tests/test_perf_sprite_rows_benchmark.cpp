@@ -22,8 +22,8 @@ constexpr int kShapes  = 2;
 // A frame of stdlib sprites, with its plain picture, may cost at most this many frames of minimal quads.
 constexpr double kRatioLimit = 1.5;
 
-// Per sprite with no effect: PlainPose, PlainColor and the drawing rule each visit it once.
-constexpr std::uint64_t kPictureRowsPerSprite = 3;
+// Per sprite with no effect: the drawing rule visits it once; the plain picture is computed there.
+constexpr std::uint64_t kPictureRowsPerSprite = 1;
 
 struct World {
     entt::registry registry;
@@ -74,6 +74,12 @@ TEST_CASE("perf: the plain picture visits each sprite once per rule", "[perf][dr
     CHECK(work.domain_rows <= static_cast<std::uint64_t>(kSize) * kPictureRowsPerSprite);
     // No entity had a picture of its own, so the frame drops each projection in bulk.
     CHECK(work.projection_removes == 0);
+}
+
+TEST_CASE("perf: stdlib sprites with no effect store no picture", "[perf][drawing-rule][sprites][projection-fusion]") {
+    World world(kSize, kSprites);
+    const auto work = cactus_perf::work_of([&] { world.tick(); });
+    CHECK(work.projections == 0);
 }
 
 TEST_CASE("perf: stdlib sprites draw about as fast as a minimal drawing rule",

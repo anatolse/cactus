@@ -346,4 +346,15 @@ TEST_CASE("ProjectedTraitTracker (frame only): a trait no entity ever owns is pr
     CHECK(registry.storage<DataComponent>().empty());
 }
 
+TEST_CASE("ProjectedTraitTracker: each projection counts once, stale or not", "[runtime][projected-trait][perf]") {
+    entt::registry registry;
+    const auto entity = registry.create();
+
+    ProjectedTraitTracker<DataComponent, true> tracker;
+    const auto before = perf_counters().projections;
+    tracker.project(registry, entity).value = 1;
+    tracker.project(registry, entity).value = 2;
+    CHECK(perf_counters().projections - before == 2);
+}
+
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison,readability-function-cognitive-complexity)

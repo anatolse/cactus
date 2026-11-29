@@ -465,6 +465,10 @@ PairConflict pair_conflict(const HandlerNode& left,
 
 }  // namespace
 
+bool proven_disjoint_domains(const ReachabilityFacts& facts, const HandlerContract& left, const HandlerContract& right) {
+    return domains_disjoint(&facts, left, right, live_domain(facts, left) && live_domain(facts, right));
+}
+
 std::vector<std::string> conflict_reasons(const HandlerNode& first,
                                           const HandlerNode& second,
                                           const std::vector<FieldProvenance>& fields,

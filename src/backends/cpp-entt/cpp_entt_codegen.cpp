@@ -5,6 +5,7 @@
 #include "frontend/delivery_cycles.hpp"
 #include "frontend/hierarchy_forest.hpp"
 #include "frontend/native_result_ordering.hpp"
+#include "frontend/projection_fusion.hpp"
 #include "frontend/symbol_identity.hpp"
 
 #include "backends/cpp-entt/accumulation_plan.hpp"
@@ -2116,6 +2117,10 @@ std::vector<DispatchCall> phase_dispatch_calls(const DecoratedProgram& program,
     std::unordered_set<std::string> emitted_callees;
     std::vector<DispatchCall> calls;
     for (const auto& identity : identities) {
+        // Its readers compute a fused projection, so its handler never runs.
+        if (is_fused_projector(program, identity)) {
+            continue;
+        }
         std::ostringstream call;
         emitted |= emit_phase_handler_call(call, program, phase, identity, emitted_callees);
         if (call.view().empty()) {
@@ -2348,7 +2353,7 @@ std::string emit_projected_trait_registry_helpers(const DecoratedProgram& progra
     out << "template <class T>\n";
     out << "inline constexpr bool frame_only = false;\n";
     std::vector<std::string> frame_only;
-    for (const auto& trait : EnttCodegenUtils::frame_only_traits(program)) {
+    for (const auto& trait : frame_only_traits(program)) {
         frame_only.push_back(EnttCodegenUtils::trait_cpp_name(trait));
     }
     std::ranges::sort(frame_only);
@@ -4603,6 +4608,12 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program) {
                 out << EnttSystemEmitter::emit_func(*func, program);
             }
         }
+    }
+
+    // Fused projections, before the systems and renderers that compute them.
+    for (const auto& plan : program.fusion) {
+        out << namespace_block(rule_function_name(*plan.rule, program, "fused").ns,
+                               EnttSystemEmitter::emit_fused_value(plan, program));
     }
 
     // System functions

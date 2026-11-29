@@ -218,10 +218,7 @@ void dispatch_linear_extension(const std::array<std::string_view, Count>& handle
 class WorldDigest {
 public:
     void bytes(const void* data, std::size_t size) {
-        const auto* first = static_cast<const unsigned char*>(data);
-        for (std::size_t i = 0; i < size; ++i) {
-            hash_ = (hash_ ^ first[i]) * 1099511628211ULL;
-        }
+        hash_ = cactus::runtime::fnv1a_bytes(hash_, data, size);
     }
 
     template <typename T>
@@ -234,7 +231,7 @@ public:
     }
 
 private:
-    std::uint64_t hash_ = 14695981039346656037ULL;
+    std::uint64_t hash_ = cactus::runtime::kFnv1aBasis;
 };
 
 template <typename T>

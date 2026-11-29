@@ -413,6 +413,40 @@ TEST_CASE("CLI: --explain-rule prints the cost term --report-cost prints", "[cli
     CHECK(handler_line(keeps, "keeps.HurtFact/on std.core.tick").ends_with("  " + explained_cost(text)));
 }
 
+TEST_CASE("CLI: --report-cost shows a fused projector with its readers and no term",
+          "[cli][cost-report][projection-fusion]") {
+    const auto report = run_cactus(cost_fixture("fused.cactus"), " --report-cost").stdout_text;
+    const auto line   = handler_line(report, "std.render.picture.PlainPose/on std.core.render");
+    CHECK(line.ends_with("  fused into DrawSprites"));
+    CHECK_FALSE(line.contains("N("));
+}
+
+TEST_CASE("CLI: --explain-rule says a projector is fused and names its readers",
+          "[cli][cost-report][explain][projection-fusion]") {
+    const auto report = run_cactus(cost_fixture("fused.cactus"), " --report-cost").stdout_text;
+    const auto text = run_cactus(cost_fixture("fused.cactus"), " --explain-rule std.render.picture.PlainColor").stdout_text;
+    CHECK(text.contains("\n  fused: no component is stored; computed from the row by "
+                        "DrawSprites\n"));
+    REQUIRE_FALSE(explained_cost(text).empty());
+    CHECK(handler_line(report, "std.render.picture.PlainColor/on std.core.render").ends_with("  " + explained_cost(text)));
+}
+
+TEST_CASE("CLI: a traced program fuses no projection", "[cli][cost-report][projection-fusion][rule-trace]") {
+    const auto traced = run_cactus(cost_fixture("fused.cactus"), " --trace-rules --report-cost");
+    REQUIRE(traced.exit_code == 0);
+    CHECK(handler_line(traced.stdout_text, "std.render.picture.PlainPose/on std.core.render").ends_with("  N(WorldTransform)"));
+    CHECK(traced.output_text.contains("void plain_pose_on("));
+    CHECK_FALSE(run_cactus(cost_fixture("fused.cactus")).output_text.contains("void plain_pose_on("));
+}
+
+TEST_CASE("CLI: --no-projection-fusion stores every projection", "[cli][cost-report][projection-fusion]") {
+    const auto stored = run_cactus(cost_fixture("fused.cactus"), " --no-projection-fusion --report-cost");
+    REQUIRE(stored.exit_code == 0);
+    CHECK(handler_line(stored.stdout_text, "std.render.picture.PlainPose/on std.core.render").ends_with("  N(WorldTransform)"));
+    CHECK(stored.output_text.contains("void plain_pose_on("));
+    CHECK(stored.output_text.contains("void plain_color_on("));
+}
+
 TEST_CASE("CLI: --explain-rule rejects an unknown rule", "[cli][cost-report][explain]") {
     const auto result = run_cactus(cost_fixture("report.cactus"), " --explain-rule report.Missing");
     CHECK(result.exit_code == 1);

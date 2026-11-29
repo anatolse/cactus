@@ -123,6 +123,7 @@ public:
     explicit CostModel(const DecoratedProgram& program)
         : graph_(&program.execution_graph),
           facts_(&program.reachability),
+          fusion_(&program.fusion),
           rules_(rules_by_id(program.ast)) {
         for (const auto& [_, trait] : program.traits) {
             names_[trait.name].insert(trait.canonical_id);
@@ -308,7 +309,23 @@ private:
         return joined(parts, " + ");
     }
 
+    // The readers that compute the handler's projection, when it is fused.
+    [[nodiscard]] std::optional<std::string> fused_into(const HandlerNode& handler) const {
+        const auto plan = std::ranges::find(*fusion_, handler.identity, &FusionPlan::projector);
+        if (plan == fusion_->end()) {
+            return std::nullopt;
+        }
+        std::vector<std::string> readers;
+        for (const auto& reader : plan->readers) {
+            readers.push_back(reader.rule.local_name);
+        }
+        return joined(sorted_unique(std::move(readers)), ", ");
+    }
+
     [[nodiscard]] std::string cost(const HandlerNode& handler) const {
+        if (const auto readers = fused_into(handler); readers.has_value()) {
+            return "fused into " + *readers;
+        }
         const auto* rule  = rule_of(handler.identity.rule);
         const auto keep   = keep_of(handler, rule);
         const bool delta  = keep.has_value() && keep->level == KeepLevel::Delta;
@@ -681,6 +698,9 @@ private:
             text += "  never runs: no reachable entity or producer starts it\n";
         }
         text += conditions(handler, rule);
+        if (const auto readers = fused_into(handler); readers.has_value()) {
+            text += "  fused: no component is stored; computed from the row by " + *readers + "\n";
+        }
         text += contract_lines(handler.contract);
         text += edges(handler);
         text += "  cost: " + cost(handler) + "\n";
@@ -689,6 +709,7 @@ private:
 
     const ExecutionGraph* graph_;
     const ReachabilityFacts* facts_;
+    const std::vector<FusionPlan>* fusion_;
     std::unordered_map<SymbolId, const RuleNode*> rules_;
     std::unordered_map<std::string, const ResolvedRelation*> relations_;
     std::unordered_map<std::string, std::set<std::string>> names_;

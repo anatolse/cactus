@@ -1,0 +1,72 @@
+module perf_projected_read
+
+use std.core
+
+# Each copied item projects a copy of its source in `tick`, and a later rule
+# reads the copy back. Direct items (kind 0) read the source itself instead,
+# for the same sums. The compiler can compute the copy inside its reader.
+
+trait Board:
+    let size: int = 100
+    let kind: int = 1
+
+trait Src:
+    var x: float = 0.0
+    var y: float = 0.0
+
+trait Copy:
+    var x: float = 0.0
+    var y: float = 0.0
+    var w: float = 1.0
+
+trait Out:
+    var sum: float = 0.0
+
+trait Direct
+
+entity Field:
+    Board
+
+template Copied(i: int):
+    Src:
+        x = i * 1.0
+        y = i * 2.0
+    Out
+
+template Read(i: int):
+    Src:
+        x = i * 1.0
+        y = i * 2.0
+    Out
+    Direct
+
+rule Fill:
+    on load:
+        for i in range(0, Field[Board].size * Field[Board].size):
+            if Field[Board].kind == 0:
+                spawn Read(i = i)
+            else:
+                spawn Copied(i = i)
+
+rule Mirror:
+    each: Src as s
+    without: Direct
+    on tick:
+        project Copy:
+            x = s.x
+            y = s.y + 1.0
+
+rule Collect:
+    each:
+        Copy as c
+        Out as o
+    on late_tick:
+        o.sum = c.x + c.y + c.w
+
+rule ReadSource:
+    each:
+        Src as s
+        Out as o
+        Direct
+    on late_tick:
+        o.sum = s.x + (s.y + 1.0) + 1.0

@@ -33,6 +33,7 @@ struct PerfCounters {
     std::uint64_t propagated_nodes  = 0;  // entities a transform propagation looked at
     std::uint64_t view_selections   = 0;  // drawn entities tested against the active viewport's OnlyIn/Exclusive
     std::uint64_t projection_removes = 0;  // projected components removed one by one at frame end
+    std::uint64_t projections        = 0;  // projected components stored or patched
 
     PerfCounters& operator+=(const PerfCounters& other) noexcept {
         commands += other.commands;
@@ -60,6 +61,7 @@ struct PerfCounters {
         propagated_nodes += other.propagated_nodes;
         view_selections += other.view_selections;
         projection_removes += other.projection_removes;
+        projections += other.projections;
         return *this;
     }
 };
@@ -138,6 +140,10 @@ inline void count_projection_remove() noexcept {
     ++counting_target().projection_removes;
 }
 
+inline void count_projection() noexcept {
+    ++counting_target().projections;
+}
+
 inline void count_drawing_draw_call(std::size_t quads) noexcept {
     ++counting_target().drawing_draw_calls;
     counting_target().drawing_quads += quads;
@@ -187,6 +193,7 @@ inline void count_drawing_uniform() noexcept {}
 inline void count_drawing_texture() noexcept {}
 inline void count_view_selection() noexcept {}
 inline void count_projection_remove() noexcept {}
+inline void count_projection() noexcept {}
 inline void count_drawing_draw_call(std::size_t /*quads*/) noexcept {}
 inline void count_repeat_pass() noexcept {}
 inline void count_clamp_work(std::size_t /*merges*/, std::size_t /*settles*/) noexcept {}

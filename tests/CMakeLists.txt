@@ -224,6 +224,30 @@ target_compile_definitions(test_trace_equivalence PRIVATE
 add_dependencies(test_trace_equivalence ${trace_equivalence_targets})
 add_test(NAME TraceEquivalenceTests COMMAND test_trace_equivalence)
 
+# The fixture built with and without projection fusion must draw the same rows and keep the same world.
+foreach(fusion_variant IN ITEMS fused stored)
+    set(fusion_flags)
+    if(fusion_variant STREQUAL "stored")
+        set(fusion_flags --no-projection-fusion)
+    endif()
+    cactus_add_persistence_roundtrip_subprocess(projection_fusion_${fusion_variant}
+        CACTUS_SOURCE examples/stdlib-fixtures/projection_fusion.cactus
+        BACKEND cpp-entt
+        MAIN_SOURCE projection_fusion_main.cpp
+        CODEGEN_FLAGS ${fusion_flags}
+        DEFINITIONS CACTUS_WORLD_DIGEST
+    )
+endforeach()
+add_executable(test_projection_fusion_headless_behavior EXCLUDE_FROM_ALL test_projection_fusion_headless_behavior.cpp)
+target_include_directories(test_projection_fusion_headless_behavior PRIVATE "${CMAKE_SOURCE_DIR}/src")
+target_link_libraries(test_projection_fusion_headless_behavior PRIVATE Catch2::Catch2WithMain)
+target_compile_definitions(test_projection_fusion_headless_behavior PRIVATE
+    CACTUS_FUSED_EXE="$<TARGET_FILE:projection_fusion_fused>"
+    CACTUS_STORED_EXE="$<TARGET_FILE:projection_fusion_stored>"
+)
+add_dependencies(test_projection_fusion_headless_behavior projection_fusion_fused projection_fusion_stored)
+add_test(NAME test_projection_fusion_headless_behavior COMMAND test_projection_fusion_headless_behavior)
+
 # Coverage gate threshold evaluation (no instrumented build needed)
 function(cactus_add_coverage_threshold_case CASE_NAME)
     cmake_parse_arguments(CASE "TESTS_FAILED" "SUMMARY;THRESHOLD;EXPECT;EXPECT_OUTPUT" "" ${ARGN})
@@ -410,6 +434,14 @@ add_test(NAME SemanticDurationTests COMMAND test_semantic_duration)
 add_executable(test_semantic_pair_without test_semantic_pair_without.cpp)
 target_link_libraries(test_semantic_pair_without PRIVATE cactus_frontend Catch2::Catch2WithMain)
 add_test(NAME SemanticPairWithoutTests COMMAND test_semantic_pair_without)
+
+add_executable(test_projection_fusion test_projection_fusion.cpp)
+target_link_libraries(test_projection_fusion PRIVATE cactus_frontend Catch2::Catch2WithMain)
+target_compile_definitions(test_projection_fusion PRIVATE
+    CACTUS_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    CACTUS_TEST_BINARY_DIR="${CMAKE_BINARY_DIR}"
+)
+add_test(NAME ProjectionFusionTests COMMAND test_projection_fusion)
 
 add_executable(test_semantic_disjoint_domains test_semantic_disjoint_domains.cpp)
 target_link_libraries(test_semantic_disjoint_domains PRIVATE cactus_frontend Catch2::Catch2WithMain)
@@ -614,7 +646,8 @@ add_test(NAME RuntimeRangeFaultsTests COMMAND test_runtime_range_faults)
 
 # Projected-trait tracker runtime tests (extract-codegen-runtime-scaffolding change)
 add_executable(test_runtime_projected_trait_tracker test_runtime_projected_trait_tracker.cpp)
-target_link_libraries(test_runtime_projected_trait_tracker PRIVATE cactus_runtime_common cactus_runtime_cpp_entt Catch2::Catch2WithMain)
+# The headless runtime, so the tracker counts its work.
+target_link_libraries(test_runtime_projected_trait_tracker PRIVATE cactus_runtime_common cactus_runtime_cpp_entt_headless_fake Catch2::Catch2WithMain)
 add_test(NAME RuntimeProjectedTraitTrackerTests COMMAND test_runtime_projected_trait_tracker)
 
 # DocumentIdMap runtime tests (add-world-save-restore change)
@@ -1301,6 +1334,8 @@ cactus_add_headless_behavior_test(test_effect_channels_headless_behavior
     CACTUS_SOURCE examples/stdlib-fixtures/effect_channels.cactus
     BACKEND cpp-entt
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_effect_channels_headless_behavior.cpp
+    # Tests the picture layer itself, so every projection is stored.
+    CODEGEN_FLAGS --no-projection-fusion
 )
 
 cactus_add_headless_behavior_test(test_effect_channels_volume_headless_behavior
@@ -1313,6 +1348,8 @@ cactus_add_headless_behavior_test(test_effect_channels_example_headless_behavior
     CACTUS_SOURCE examples/effect-channels/main.cactus
     BACKEND cpp-entt
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_effect_channels_example_headless_behavior.cpp
+    # Tests the picture layer itself, so every projection is stored.
+    CODEGEN_FLAGS --no-projection-fusion
 )
 
 cactus_add_headless_behavior_test(test_noise_headless_behavior
@@ -1799,6 +1836,14 @@ cactus_add_headless_behavior_test(test_flat_renderers_headless_behavior
     BACKEND cpp-entt
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_flat_renderers_headless_behavior.cpp
 )
+# The picture layer itself, with every projection stored.
+cactus_add_headless_behavior_test(test_flat_renderers_stored_headless_behavior
+    CACTUS_SOURCE examples/stdlib-fixtures/flat_renderers.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_flat_renderers_headless_behavior.cpp
+    CODEGEN_FLAGS --no-projection-fusion
+)
+target_compile_definitions(test_flat_renderers_stored_headless_behavior PRIVATE CACTUS_NO_PROJECTION_FUSION)
 
 # Real-GL visual test: sprites and shapes keep the reference points of the extern renderers.
 cactus_add_visual_test(test_flat_anchors_visual
@@ -2007,7 +2052,8 @@ add_dependencies(test_generated_performance_benchmarks test_perf_turing_machine_
 foreach(shape IN ITEMS static_keep union_fold equality_reduce grid_region row_join baseline own_projection
         single_commit plain_commit sweep wide_level reduced_keep required_links keep_chain
         incremental_keep drawing_rule dimension_spread timers clamped sum_encodings color_fade
-        unused_transform_kind effect_folds effect_channels sprite_rows viewport_selection viewport_plain)
+        unused_transform_kind effect_folds effect_channels sprite_rows viewport_selection viewport_plain
+        projected_read)
     set(perf_target test_perf_${shape}_benchmark)
     set(perf_codegen_flags)
     if(shape STREQUAL "wide_level")

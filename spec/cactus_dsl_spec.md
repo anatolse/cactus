@@ -2009,6 +2009,8 @@ Bounded foreach is allowed inside rule event handlers and `func` bodies (§3.12)
 
 Traits with `persist` fields cannot be projected because that modifier describes durable storage behavior.
 
+The compiler may compute a projection inside the rules that read it instead of storing it, and a program cannot tell the difference.
+
 ### 3.17 Match Statements
 
 ```ebnf

@@ -1,0 +1,184 @@
+module projection_fusion
+
+# Sprites, shapes and lines whose plain picture the compiler may compute
+# inside its readers. Built with and without fusion, every frame must draw the
+# same rows and keep the same world: mixed layers, hidden sprites, two
+# textures, one pose change, one color change, sprites spawned as it runs, a
+# game drawing rule in creation order and a game rule that reads the drawn pose.
+
+use std.core as core
+use std.render.layers as layers
+use std.render.picture as picture
+use std.render.shapes as shapes
+use std.render.sprites as sprites
+use std.render.text as text
+use std.render.textures as textures
+use std.transform.flat as tf
+use std.camera.flat as cam
+use std.camera.viewport as vp
+
+asset Quadrants: texture = "assets/quadrants.png"
+asset Yellow: texture = "assets/yellow.png"
+
+# Moves its entity right a little every tick.
+trait Drift:
+    var speed: float = 1.0
+
+# Blinks its sprite: hidden every other `period` ticks.
+trait Blink:
+    var period: int = 2
+    var ticks: int = 0
+
+trait Wobble:
+    var amount: float = 3.0
+
+trait Flash:
+    var glow: color = #20000000
+
+# The drawn pose a game rule saw last frame.
+trait Seen:
+    var x: float = 0.0
+    var turn: float = 0.0
+
+trait Spawner:
+    var ticks: int = 0
+
+# A marker drawn by the game's own drawing rule, in creation order.
+trait Dot:
+    var size: float = 4.0
+
+template Tile(at: vec2, layer: int):
+    tf.WorldTransform:
+        position = at
+    sprites.Renderer:
+        texture = Quadrants
+        size = vec2(16.0, 16.0)
+        layer = layer
+    Drift
+    Seen
+
+entity View:
+    tf.WorldTransform
+    cam.Camera
+    vp.Viewport
+
+entity Spawns:
+    Spawner
+
+entity First from Tile(at = vec2(0.0, 0.0), layer = 2)
+entity Second from Tile(at = vec2(20.0, 0.0), layer = 0):
+    sprites.Renderer:
+        texture = Yellow
+entity Third:
+    use Tile(at = vec2(40.0, 0.0), layer = 1)
+    Wobble
+entity Fourth:
+    use Tile(at = vec2(60.0, 0.0), layer = 0)
+    Flash
+entity Hidden from Tile(at = vec2(80.0, 0.0), layer = 1):
+    sprites.Renderer:
+        visible = false
+entity Blinker:
+    use Tile(at = vec2(100.0, 0.0), layer = 2)
+    Blink
+
+entity Box:
+    tf.WorldTransform:
+        position = vec2(0.0, 40.0)
+        rotation = 0.5
+    shapes.Shape:
+        type = shapes.ShapeType.Rectangle
+        size = vec2(10.0, 6.0)
+        layer = 1
+    Wobble
+
+entity Disc:
+    tf.WorldTransform:
+        position = vec2(30.0, 40.0)
+    shapes.Shape:
+        type = shapes.ShapeType.Circle
+        size = vec2(8.0, 8.0)
+        color = #00FF00FF
+    Flash
+
+entity Stroke:
+    tf.WorldTransform:
+        position = vec2(0.0, 80.0)
+    shapes.Line:
+        end = vec2(50.0, 90.0)
+        width = 2.0
+    Dot
+
+template Caption(at: vec2, words: string):
+    tf.WorldTransform:
+        position = at
+    text.TextLabel:
+        text = words
+        font_size = 12
+    Drift
+
+entity Plainly from Caption(at = vec2(0.0, 120.0), words = "plain")
+entity Shaken:
+    use Caption(at = vec2(0.0, 140.0), words = "shaken")
+    Wobble
+    Flash
+
+rule Move:
+    each:
+        tf.WorldTransform as xf
+        Drift as d
+    on core.tick:
+        xf.position = xf.position + vec2(d.speed, 0.0)
+
+rule Blinking:
+    each:
+        sprites.Renderer as sprite
+        Blink as b
+    on core.tick:
+        b.ticks = b.ticks + 1
+        sprite.visible = (b.ticks / b.period) % 2 == 0
+
+rule SpawnTiles:
+    each: Spawner as s
+    on core.tick:
+        s.ticks = s.ticks + 1
+        if s.ticks % 3 == 0:
+            spawn Tile(at = vec2(0.0, 20.0), layer = s.ticks % 4)
+
+rule Wobbling:
+    each: Wobble as w
+    group: layers.picture
+    on core.render:
+        project picture.PoseChange:
+            shift = vec2(w.amount, 0.0)
+            turn = 0.25
+
+rule Flashing:
+    each: Flash as f
+    group: layers.picture
+    on core.render:
+        project picture.ColorChange:
+            glow = f.glow
+
+rule Watch:
+    each:
+        tf.DrawnPose as pose
+        Seen as seen
+    on core.render:
+        seen.x = pose.position.x
+        seen.turn = pose.rotation
+
+rule DrawDots:
+    each:
+        tf.DrawnPose as pose
+        picture.DrawnColor as paint
+        Dot as dot
+    group: layers.shapes
+    after: shapes.DrawLines
+
+    on render.vertex as v:
+        v.world_position = pose.position + v.corner * dot.size
+        v.tint_out = picture.drawn(#FFFFFFFF, paint.tint, paint.glow)
+
+    on render.fragment as f:
+        f.frag_color = f.tint

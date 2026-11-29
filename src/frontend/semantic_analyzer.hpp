@@ -1170,6 +1170,17 @@ struct HierarchyFacts {
     friend bool operator==(const HierarchyFacts&, const HierarchyFacts&) = default;
 };
 
+// A projection the generated code computes inside its readers instead of storing it.
+struct FusionPlan {
+    SymbolId trait;
+    HandlerIdentity projector;
+    const RuleNode* rule                = nullptr;  // the projector's rule, in the program's AST
+    const ProjectTraitStmt* statement   = nullptr;  // its one `project` statement
+    std::vector<SymbolId> selection;
+    std::vector<SymbolId> exclusion;
+    std::vector<HandlerIdentity> readers;  // by canonical id
+};
+
 struct DecoratedProgram {
     std::string module_name;  // this program's explicit declaring module name
     // Map key: simple local declaration name. Each declaration still carries a non-empty
@@ -1213,6 +1224,8 @@ struct DecoratedProgram {
     bool trace_rules = false;
     // Set by --parallel-handlers: which phase handlers run on worker threads, and in which batches.
     std::optional<ParallelPlan> parallel_handlers;
+    // Fused projections, by trait canonical id; set on the whole program, never stored.
+    std::vector<FusionPlan> fusion;
     HierarchyFacts hierarchy;        // likewise
     ModulePersistenceMetadata persistence;
     std::vector<ResolvedSourceModule> source_modules;

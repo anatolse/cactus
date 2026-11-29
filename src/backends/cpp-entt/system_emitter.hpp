@@ -15,6 +15,8 @@ public:
     // component and event structs declared first.
     static std::string emit_func_declaration(const FuncNode& func, const DecoratedProgram& program, bool reference_params);
     static std::string emit_system(const RuleNode& sys, const DecoratedProgram& program);
+    // The value a fused projector would project onto a row, computed from the row's components.
+    static std::string emit_fused_value(const FusionPlan& plan, const DecoratedProgram& program);
     // Lowers an expression of the row the domain loop is at.
     using RowValue = std::function<std::string(const ExprNode&)>;
     // A loop over `rule`'s unary domain: every `each:` trait, no `without:` trait, in `order by:`

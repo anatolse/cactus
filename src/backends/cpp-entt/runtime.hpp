@@ -240,7 +240,16 @@ struct DrawingRuleBatch {
     int stride{0};
     int rows{0};
     int draw_calls{0};
+    std::uint64_t digest{0};
 };
+
+#ifdef CACTUS_RAYLIB_FAKE
+// Test only: when set, each drawing rule hashes the bytes of its rows and its draw runs into its digest.
+inline bool& drawing_rule_digests() noexcept {
+    static bool enabled = false;
+    return enabled;
+}
+#endif
 
 // Flushes queued draws first, so a drawing rule keeps its place in the frame.
 void begin_drawing_rule(DrawingRuleBatch& batch, const Shader& shader, bool world_space) noexcept;
@@ -294,6 +303,7 @@ struct RenderDebugState {
         std::string rule;
         int rows{0};
         int draw_calls{0};
+        std::uint64_t digest{0};  // with drawing_rule_digests() on
     };
 
     int submitted_meshes{0};
@@ -2884,12 +2894,16 @@ template <typename Target>
 
 // The pose a renderer draws: the entity's DrawnPose this frame, else its WorldTransform.
 template <typename Drawn, typename World>
-[[nodiscard]] World drawn_pose(const entt::registry& registry, const entt::entity entity, const World& world) {
-    const auto* drawn = registry.try_get<Drawn>(entity);
+[[nodiscard]] World drawn_pose(const Drawn* drawn, const World& world) {
     if (drawn == nullptr) {
         return world;
     }
     return World{.position = drawn->position, .rotation = drawn->rotation, .scale = drawn->scale};
+}
+
+template <typename Drawn, typename World>
+[[nodiscard]] World drawn_pose(const entt::registry& registry, const entt::entity entity, const World& world) {
+    return drawn_pose(registry.try_get<Drawn>(entity), world);
 }
 
 // ── Projected-trait tracking (backend-cpp-entt registry-based projected traits)
@@ -2929,6 +2943,7 @@ public:
     // uniform without ever touching the registry with an invalid handle.
     std::conditional_t<std::is_empty_v<Component>, void, Component&> project(entt::registry& registry,
                                                                              entt::entity entity) {
+        count_projection();
         if constexpr (std::is_empty_v<Component>) {
             if (!registry.valid(entity)) {
                 return;

@@ -871,37 +871,6 @@ std::vector<const ResolvedTrait*> EnttCodegenUtils::round_single_traits(const De
     return singles;
 }
 
-std::unordered_set<SymbolId> EnttCodegenUtils::frame_only_traits(const DecoratedProgram& program) {
-    std::unordered_set<SymbolId> projected;
-    std::unordered_set<SymbolId> owned;
-    for (const auto& handler : program.execution_graph.handlers) {
-        const auto& projects = handler.contract.projects;
-        projected.insert(projects.begin(), projects.end());
-        // A projection is also a write of its handler.
-        for (const auto& trait :
-             handler.contract.writes | std::views::filter([&](const SymbolId& t) { return !projects.contains(t); })) {
-            owned.insert(trait);
-        }
-        for (const auto& command : handler.contract.commands) {
-            if (command.kind == HandlerCommandKind::Add && command.target.has_value()) {
-                owned.insert(*command.target);
-            }
-        }
-    }
-    for (const auto& node : program.persistence.archetypes) {
-        for (const auto& baseline : node.baseline_traits) {
-            owned.insert(baseline.trait);
-        }
-    }
-    const auto singles = single_trait_ids(program);
-    owned.insert(singles.begin(), singles.end());
-    const auto native = native_created_traits();
-    std::erase_if(projected, [&](const SymbolId& trait) {
-        return owned.contains(trait) || native.contains(make_canonical_id(trait));
-    });
-    return projected;
-}
-
 void EnttCodegenUtils::require_round_tracked(const DecoratedProgram& program,
                                              const std::vector<const ResolvedTrait*>& singles) {
     const auto tracked = round_single_traits(program);

@@ -41,6 +41,11 @@ bool compute_handler_schedule(ExecutionGraph& graph,
 // Run before compute_handler_schedule, on a module graph or on the linked program.
 void expand_group_orderings(ExecutionGraph& graph);
 
+// No entity of the linked program can match both unary domains; `where:` is not consulted.
+[[nodiscard]] bool proven_disjoint_domains(const ReachabilityFacts& facts,
+                                           const HandlerContract& left,
+                                           const HandlerContract& right);
+
 // Why the runs of two handlers do not commute: each conflicting field with both
 // handlers' access to it, then the conflicting channels and effects.
 [[nodiscard]] std::vector<std::string> conflict_reasons(const HandlerNode& first,

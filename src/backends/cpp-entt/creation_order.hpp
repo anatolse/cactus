@@ -47,6 +47,21 @@ template <typename Range>
     return result;
 }
 
+// Sorts rows keyed by entity oldest first; each entity appears in at most one row.
+template <typename Tag>
+void sort_in_creation_order(const entt::registry& registry, std::vector<std::pair<entt::entity, Tag>>& rows) {
+    std::vector<std::pair<std::uint64_t, std::pair<entt::entity, Tag>>> ordered;
+    ordered.reserve(rows.size());
+    for (const auto& row : rows) {
+        ordered.emplace_back(creation_ordinal(registry, row.first), row);
+    }
+    count_ordering();
+    std::ranges::sort(ordered, {}, &std::pair<std::uint64_t, std::pair<entt::entity, Tag>>::first);
+    for (std::size_t index = 0; index < rows.size(); ++index) {
+        rows[index] = ordered[index].second;
+    }
+}
+
 // Sorts `entities` oldest first and drops repeats.
 inline void sort_unique_in_creation_order(const entt::registry& registry, std::vector<entt::entity>& entities) {
     std::vector<std::pair<std::uint64_t, entt::entity>> ordered;

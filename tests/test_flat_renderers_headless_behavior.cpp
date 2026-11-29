@@ -50,6 +50,7 @@ struct World {
 
 }  // namespace
 
+#ifdef CACTUS_NO_PROJECTION_FUSION
 TEST_CASE("flat renderers: with no effect the picture is the simulation's", "[example-behavior][flat-renderers]") {
     World world;
     for (const auto [entity, xf] : world.registry.view<WorldTransform>().each()) {
@@ -67,6 +68,16 @@ TEST_CASE("flat renderers: with no effect the picture is the simulation's", "[ex
         CHECK(fake::colors_equal(to_raylib_color(paint->glow), Color{.r = 0, .g = 0, .b = 0, .a = 0}));
     }
 }
+#else
+TEST_CASE("flat renderers: with no effect the picture is not stored", "[example-behavior][flat-renderers]") {
+    World world;
+    for (const auto entity : world.registry.view<WorldTransform>()) {
+        const bool changed = world.registry.all_of<cactus_gen::flat_renderers::Picture>(entity);
+        CHECK(world.probe.pose(entity).has_value() == changed);
+        CHECK(world.probe.paint(entity).has_value() == changed);
+    }
+}
+#endif
 
 TEST_CASE("flat renderers: a picture change moves and recolors the drawn picture only",
           "[example-behavior][flat-renderers]") {

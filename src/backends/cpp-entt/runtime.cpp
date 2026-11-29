@@ -3786,6 +3786,7 @@ void begin_drawing_rule(DrawingRuleBatch& batch, [[maybe_unused]] const Shader& 
     cactus::runtime::raylib::BeginMode2D(world_space ? get_active_camera_2d() : screen);
     batch.rows       = 0;
     batch.draw_calls = 0;
+    batch.digest     = cactus::runtime::kFnv1aBasis;
 #ifndef CACTUS_RAYLIB_FAKE
     // The fragment stage outputs cover and light premultiplied: one blend state draws both.
     BeginBlendMode(BLEND_ALPHA_PREMULTIPLY);
@@ -3813,6 +3814,7 @@ void end_drawing_rule(DrawingRuleBatch& batch) noexcept try {
     auto& entry      = found != draws.end() ? *found : draws.emplace_back(RenderDebugState::DrawingRuleDraws{.rule = batch.rule});
     entry.rows += batch.rows;
     entry.draw_calls += batch.draw_calls;
+    entry.digest = cactus::runtime::fnv1a_bytes(entry.digest, &batch.digest, sizeof(batch.digest));
 } catch (...) {
     std::terminate();
 }
@@ -3886,7 +3888,11 @@ void upload_drawing_rule_rows(DrawingRuleBatch& batch,
                               [[maybe_unused]] std::size_t count) noexcept {
     batch.layout = layout;
     batch.stride = stride;
-#ifndef CACTUS_RAYLIB_FAKE
+#ifdef CACTUS_RAYLIB_FAKE
+    if (drawing_rule_digests() && records != nullptr) {
+        batch.digest = cactus::runtime::fnv1a_bytes(batch.digest, records, count * static_cast<std::size_t>(stride));
+    }
+#else
     ensure_drawing_rule_vao(batch, layout);
     const std::size_t bytes = count * static_cast<std::size_t>(stride);
     if (layout.empty() || bytes == 0) {
@@ -3913,7 +3919,12 @@ void draw_drawing_rule_run(DrawingRuleBatch& batch, [[maybe_unused]] std::size_t
     count_drawing_draw_call(count);
     batch.rows += static_cast<int>(count);
     ++batch.draw_calls;
-#ifndef CACTUS_RAYLIB_FAKE
+#ifdef CACTUS_RAYLIB_FAKE
+    if (drawing_rule_digests()) {
+        const std::array<std::size_t, 2> run{first, count};
+        batch.digest = cactus::runtime::fnv1a_bytes(batch.digest, run.data(), sizeof(run));
+    }
+#else
     rlEnableVertexArray(batch.vao);
     if (!batch.layout.empty()) {
         rlEnableVertexBuffer(batch.row_buffer);

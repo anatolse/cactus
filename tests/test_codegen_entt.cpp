@@ -9262,8 +9262,20 @@ TEST_CASE("Codegen EnTT: sprites and shapes are drawn by drawing rules, with no 
 
 TEST_CASE("Codegen EnTT: a trait no entity can own is projected frame by frame with no bookkeeping",
           "[codegen-entt][projected-trait]") {
-    const auto code = drawing_rule_codegen(
-        "frame_only", "", kDrawVertex, kDrawFragment, "", "", "use std.render.picture as picture\n");
+    // An effect changes the pose of some rows; the plain rows are computed in the readers.
+    const auto code = drawing_rule_codegen("frame_only",
+                                           "",
+                                           kDrawVertex,
+                                           kDrawFragment,
+                                           "",
+                                           "rule Wobble:\n"
+                                           "    each: Particle as p\n"
+                                           "    group: layers.picture\n"
+                                           "    on render:\n"
+                                           "        project picture.PoseChange:\n"
+                                           "            turn = p.age\n",
+                                           "use std.render.picture as picture\n");
+    CHECK(code.contains("inline constexpr bool frame_only<::cactus_gen::stdlib::render::picture::PoseChange> = true;"));
     CHECK(code.contains("ProjectedTraitTracker<T, frame_only<T>> projected;"));
     CHECK(code.contains("inline constexpr bool frame_only<::cactus_gen::stdlib::transform::flat::DrawnPose> = true;"));
     CHECK(code.contains("inline constexpr bool frame_only<::cactus_gen::stdlib::render::picture::DrawnColor> = true;"));
@@ -12038,6 +12050,81 @@ TEST_CASE("Codegen EnTT: flat and volume extern rules both run in a program that
     const auto text_3d = generated_function(code, "void text_renderer3_d_tick(");
     CHECK(text_2d.contains("submit_text_2d("));
     CHECK(text_3d.contains("submit_text_3d("));
+}
+
+namespace {
+
+cactus_test::LinkedProgram linked_projected_read() {
+    const auto fixture =
+        std::filesystem::path(CACTUS_TEST_SOURCE_DIR) / "tests" / "fixtures" / "perf" / "perf_projected_read.cactus";
+    cactus_test::ProgramPipeline pipeline(std::filesystem::path(CACTUS_TEST_BINARY_DIR) / "codegen_entt_linked" /
+                                          "projected_read");
+    auto linked = pipeline.link(fixture);
+    INFO(linked.describe());
+    REQUIRE_FALSE(linked.has_errors());
+    linked.program->module_name = "perf_projected_read";
+    return linked;
+}
+
+constexpr const char* kCopyCpp = "::cactus_gen::perf_projected_read::Copy";
+
+}  // namespace
+
+TEST_CASE("Codegen EnTT: a fused projector has no function and no call in either dispatch branch",
+          "[codegen-entt][projection-fusion]") {
+    const auto linked = linked_projected_read();
+    REQUIRE(linked.program->fusion.size() == 1);
+    const auto code = CppEnttCodegen::generate(*linked.program);
+    CHECK_FALSE(code.contains("void mirror_on("));
+    CHECK_FALSE(code.contains("mirror_on(registry"));
+    const auto tick = generated_function(
+        code, "void generated_dispatch_phase(entt::registry& registry, const ::cactus_gen::stdlib::core::TickPhase&");
+    CHECK_FALSE(tick.contains("mirror"));
+    CHECK(code.contains("inline ::cactus_gen::perf_projected_read::Copy mirror_fused("));
+}
+
+TEST_CASE("Codegen EnTT: a fused reader visits stored and plain rows, and computes the plain value",
+          "[codegen-entt][projection-fusion]") {
+    const auto linked = linked_projected_read();
+    const auto code   = CppEnttCodegen::generate(*linked.program);
+    const auto reader = generated_function(code, "void collect_on(");
+    // No other rule projects Copy, so only the projector's domain is a source.
+    CHECK(reader.contains("registry.view<::cactus_gen::perf_projected_read::Out, ::cactus_gen::perf_projected_read::Src>"
+                          "(entt::exclude<::cactus_gen::perf_projected_read::Direct>)"));
+    CHECK(reader.contains("mirror_fused(perf_projected_read_src_comp)"));
+    CHECK_FALSE(code.contains(std::string("project<") + kCopyCpp + ">"));
+    CHECK_FALSE(reader.contains(std::string("registry.view<") + kCopyCpp));
+}
+
+TEST_CASE("Codegen EnTT: without fusion the projector stores its projection", "[codegen-entt][projection-fusion]") {
+    auto linked = linked_projected_read();
+    linked.program->fusion.clear();
+    const auto code = CppEnttCodegen::generate(*linked.program);
+    CHECK(code.contains("void mirror_on("));
+    CHECK(code.contains(std::string("::cactus_gen::detail::project<") + kCopyCpp + ">(registry, entity)"));
+}
+
+TEST_CASE("Codegen EnTT: a drawing rule reads the plain picture from both sources in one sorted pass",
+          "[codegen-entt][projection-fusion][drawing-rules]") {
+    const auto example =
+        std::filesystem::path(CACTUS_TEST_SOURCE_DIR) / "examples" / "stdlib-fixtures" / "flat_renderers.cactus";
+    cactus_test::ProgramPipeline pipeline(std::filesystem::path(CACTUS_TEST_BINARY_DIR) / "codegen_entt_linked" /
+                                          "flat_renderers_fused");
+    auto linked = pipeline.link(example);
+    INFO(linked.describe());
+    REQUIRE_FALSE(linked.has_errors());
+    linked.program->module_name = "flat_renderers";
+    REQUIRE(linked.program->fusion.size() == 2);
+    const auto code    = CppEnttCodegen::generate(*linked.program);
+    // The shaders inside the function end in `}` lines, so cut at the batch's end instead.
+    const auto start   = code.find("void draw_sprites_draw(entt::registry& registry) {");
+    REQUIRE(start != std::string::npos);
+    const auto sprites = code.substr(start, code.find("end_drawing_rule(cactus_batch);", start) - start);
+    CHECK(count_occurrences(sprites, "cactus_fused_rows.emplace_back(entity, ") == 4);
+    CHECK(count_occurrences(sprites, "cactus_keys_0.push_back(") == 1);
+    CHECK(sprites.contains("plain_pose_fused(registry.get<::cactus_gen::stdlib::transform::flat::WorldTransform>(entity))"));
+    CHECK_FALSE(code.contains("void plain_pose_on("));
+    CHECK_FALSE(code.contains("void plain_color_on("));
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison,readability-function-cognitive-complexity,bugprone-unchecked-optional-access)

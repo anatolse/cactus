@@ -138,6 +138,17 @@ template <typename DrawnColor>
 
 namespace cactus::runtime {
 
+inline constexpr std::uint64_t kFnv1aBasis = 14695981039346656037ULL;
+
+// FNV-1a over `size` bytes at `data`, continuing from `hash`.
+[[nodiscard]] inline std::uint64_t fnv1a_bytes(std::uint64_t hash, const void* data, std::size_t size) noexcept {
+    const auto* first = static_cast<const unsigned char*>(data);
+    for (std::size_t i = 0; i < size; ++i) {
+        hash = (hash ^ first[i]) * 1099511628211ULL;
+    }
+    return hash;
+}
+
 // The root frame's step: a negative, infinite or NaN `dt` is no time at all.
 [[nodiscard]] inline float clean_frame_dt(float dt) noexcept {
     return std::isfinite(dt) && dt > 0.0F ? dt : 0.0F;

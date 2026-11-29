@@ -23,7 +23,7 @@ Define the stdlib effect channels: effect entities linked to a target, one small
 
 #### Scenario: Target without effects
 - **WHEN** a target has no `Affects` row
-- **THEN** it has no `DrawnPose` and no `DrawnColor` from these modules
+- **THEN** these modules project no change for it, and a flat target is drawn at its `WorldTransform` with its own colors
 
 ### Requirement: Channels store start, end and a curve
 Each channel trait SHALL have the `var` fields `start`, `end`, `curve: std.math.ease.Curve` (default `Linear`) and `at: float` (default 1.0). The channel's value SHALL be `start + (end - start) * ease.apply(curve, at)`. While the effect entity carries a `std.time.Span`, `at` SHALL equal the span's progress at every render. Without a span, `at` SHALL keep the value last written.
@@ -48,7 +48,7 @@ The modules SHALL declare the channels `Shift` (flat `vec2`, volume `vec3`), `Sc
 - **THEN** the channel's value is (1, 1) and the target's drawn scale equals its `WorldTransform.scale`
 
 ### Requirement: Live pose effects fold into the drawn pose
-For each target linked to an effect with a pose channel, the modules SHALL project a `DrawnPose` before any renderer runs: `WorldTransform` position plus the sum of `Shift` values, scale times the per-axis product of `Scale` values, and (flat) rotation plus the sum of `Turn` values. The result SHALL NOT depend on handler schedule order. The modules SHALL NOT write `WorldTransform`.
+For each target linked to an effect with a pose channel, the target's `DrawnPose` during render SHALL be its `WorldTransform` position plus the sum of `Shift` values, scale times the per-axis product of `Scale` values, and (flat) rotation plus the sum of `Turn` values, whatever the handler schedule order. The flat module SHALL fold into `std.render.picture.PoseChange`; the volume module SHALL project the volume `DrawnPose`. Neither SHALL write `WorldTransform`.
 
 #### Scenario: Two shifts
 - **WHEN** two effects of one target have `Shift` values (3, 0) and (0, 2)
@@ -59,7 +59,7 @@ For each target linked to an effect with a pose channel, the modules SHALL proje
 - **THEN** the target's `DrawnPose.scale` is its `WorldTransform.scale` times (1.08, 1.08) within float rounding
 
 ### Requirement: Live color effects fold into the drawn color
-For each target with an `Affects` row from an effect that has a color channel, the modules SHALL project a `DrawnColor` before any renderer runs. Its `tint` SHALL be the per-channel product of the effects' `Tint` values and its `glow` the per-channel sum of their `Glow` values, with no clamp. The result SHALL NOT depend on handler schedule order. The modules SHALL NOT write any renderer trait.
+For each target with an `Affects` row from an effect that has a color channel, the modules SHALL project a `std.render.picture.ColorChange` before any renderer runs, which becomes the target's `DrawnColor`. Its `tint` SHALL be the per-channel product of the effects' `Tint` values and its `glow` the per-channel sum of their `Glow` values, with no clamp. The result SHALL NOT depend on handler schedule order. The modules SHALL NOT write any renderer trait.
 
 #### Scenario: Highlight and fade together
 - **WHEN** one effect has `Tint` `#FFFF80FF` and another has `Tint` `#FFFFFF80`

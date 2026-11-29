@@ -18,7 +18,7 @@ Define the `examples/effect-channels` example: common visual effects built from 
 - **THEN** its entity is gone and the target is drawn as before
 
 ### Requirement: The same effect built by hand
-`examples/effect-channels/by_hand.cactus` SHALL build the jolt without `std.render.effects`: its own effect trait with a clock, its own relation to the target, and one `pairs:` rule with `reduce per` that projects `DrawnPose`. It SHALL use no extern code.
+`examples/effect-channels/by_hand.cactus` SHALL build the jolt without `std.render.effects`: its own effect trait with a clock, its own relation to the target, and one `pairs:` rule with `reduce per` that projects `std.render.picture.PoseChange`. It SHALL use no extern code.
 
 #### Scenario: Same picture
 - **WHEN** the hand-made jolt and the stdlib jolt start on two entities in the same frame with the same push and length

@@ -245,51 +245,6 @@ The cpp-entt backend SHALL NOT emit a C++ function definition for any `FuncNode`
 - **WHEN** the program declares `pub extern func lerp(a, b, t: float) float`
 - **THEN** the generated C++ does NOT contain a definition `float lerp(float a, float b, float t) { ... }`
 
-### Requirement: Stdlib extern rule codegen — known patterns
-The EnTT backend SHALL treat recognized stdlib `extern rule` declarations as backend-library-provided behavior. When an `extern rule`'s filter contains a recognized stdlib trait pattern, generated project output SHALL bind to the corresponding implementation in the standard Cactus EnTT backend/runtime library rather than emitting a project-local inline implementation body.
-
-The recognized stdlib patterns and their generated implementations remain:
-
-| Extern rule filter includes | Generated implementation |
-|---|---|
-| `std.render.sprites.Renderer` + `std.transform.flat.WorldTransform` | Batched 2D sprite renderer using world-space transform data |
-| `std.render.sprites.AnimatedSprite` | Sprite animation frame advancer (increments `frame` based on `fps` and dt) |
-| `std.render.meshes.Renderer` + `std.transform.volume.WorldTransform` | 3D mesh render submission |
-| `std.render.meshes.PointLight` + `std.transform.volume.WorldTransform` | Point light registration |
-| `std.render.meshes.DirectionalLight` | Directional light registration |
-| hierarchy propagation extern rules over `Parent` + `LocalTransform` + `WorldTransform` | Hierarchy-aware transform propagation |
-| hierarchy cascade-delete extern rules over `Parent` | Recursive descendant deletion |
-
-The backend recognizes these patterns by the **fully qualified trait names** (module path + trait name) from the filter clause.
-
-#### Scenario: Stdlib SpriteRenderer binds to backend library implementation
-- **WHEN** `extern rule SpriteRenderer: filter: Position as pos, Renderer as r` is compiled and the filter matches a recognized stdlib pattern
-- **THEN** the generated EnTT project output binds to the standard Cactus EnTT backend/runtime library implementation for sprite rendering rather than emitting a project-local renderer body
-
-#### Scenario: Stdlib MeshRenderer binds to backend library implementation
-- **WHEN** a program importing `std.render.meshes` is compiled with `cpp-entt` and the recognized `MeshRenderer` extern rule filter matches fully qualified `std.transform.volume.WorldTransform` plus `std.render.meshes.Renderer`
-- **THEN** the generated EnTT project output binds to the standard cpp-entt mesh-submission implementation rather than generic user-extern callback scaffolding
-- **AND** it does not declare or require a user-provided `MeshRenderer_update(...)` implementation
-
-#### Scenario: hierarchy propagation binds to backend library implementation
-- **WHEN** the stdlib propagation extern rule references `Parent`, `std.transform.flat.LocalTransform`, and `std.transform.flat.WorldTransform`
-- **THEN** the generated EnTT project output binds to the standard Cactus EnTT backend/runtime library implementation for hierarchy propagation
-
-#### Scenario: Non-stdlib traits do not use backend-library stdlib binding
-- **WHEN** `extern rule MyRule: filter: Position as pos, MyCustomTrait as c` is compiled and `MyCustomTrait` is user-defined
-- **THEN** the backend does not treat the rule as a stdlib backend-library implementation
-
-### Requirement: EnTT backend runtime adapters realize sprite and mesh rendering through Raylib-backed frame passes
-The cpp-entt backend SHALL upgrade recognized stdlib sprite and mesh render-rule bindings from submission-only/debug-accounting behavior to real Raylib-backed runtime rendering behavior. Recognized `SpriteRenderer` and `MeshRenderer` output SHALL flow through backend-owned render-frame passes rather than stopping at asset validation and debug counters.
-
-#### Scenario: Sprite renderer participates in backend-owned 2D Raylib rendering
-- **WHEN** a program importing `std.render.sprites` is compiled with `cpp-entt` and the recognized `SpriteRenderer` extern rule runs for a visible entity with a resolvable texture asset
-- **THEN** the generated/runtime path queues or submits sprite draw work into the standard cpp-entt Raylib-backed 2D render pass
-
-#### Scenario: Mesh renderer participates in backend-owned 3D Raylib rendering
-- **WHEN** a program importing `std.render.meshes` is compiled with `cpp-entt` and the recognized `MeshRenderer` extern rule runs for a visible entity with resolvable mesh/material assets
-- **THEN** the generated/runtime path queues or submits mesh draw work into the standard cpp-entt Raylib-backed 3D render pass
-
 ### Requirement: EnTT render runtime provides deterministic default cameras for backend-owned render passes
 The cpp-entt backend SHALL provide deterministic default camera behavior for its backend-owned 2D and 3D render passes so simple renderable programs remain viewable without authored camera setup. Active `std.camera.*` trait consumption is out of scope for this change.
 
@@ -313,17 +268,6 @@ The callback name convention remains `<RuleName>_update`. The signature includes
 #### Scenario: order by in user extern rule still generates sort call
 - **WHEN** a user `extern rule` has `order by: pos.pos.y asc`
 - **THEN** the generated EnTT scheduling glue includes a `registry.sort<Position>(...)` call before invoking the user-library callback for each matched entity
-
-### Requirement: Stdlib extern rules are auto-included in the program output
-When a program imports a stdlib module containing `extern rule` declarations (e.g., `use std.render.sprites`), the backend SHALL include those extern rules in the generated output automatically. The author does not need to explicitly include them.
-
-#### Scenario: SpriteRenderer included from module import
-- **WHEN** a program uses `use std.render.sprites` and applies `Renderer` to any entity
-- **THEN** the backend includes `SpriteRenderer` in the generated system schedule automatically
-
-#### Scenario: MeshRenderer included from module import
-- **WHEN** a program uses `use std.render.meshes` and applies `std.render.meshes.Renderer` together with `std.transform.volume.WorldTransform`
-- **THEN** the backend includes the recognized `MeshRenderer` rule in the generated system schedule automatically without requiring the author to redeclare it locally
 
 ### Requirement: Code generation for `order by:` clause
 When a `RuleNode` has a non-empty `order_by` field, the EnTT backend SHALL emit a `registry.sort<T>(comparator)` call before the view iteration loop for each handler. `T` is the component type corresponding to the first sort key's alias. The comparator lambda implements the full multi-key lexicographic comparison.
@@ -1825,7 +1769,7 @@ The draw step of a drawing rule SHALL run at the rule's place in the `core.rende
 - **THEN** the generated render step draws the rule's quads before the labels in every viewport
 
 #### Scenario: Ungrouped rule against a renderer
-- **WHEN** a drawing rule of the game module has no group and no `after:` or `before:` that orders it against `ShapeRenderer`
+- **WHEN** a drawing rule of the game module has no group and no `after:` or `before:` that orders it against `std.render.shapes.DrawShapes`
 - **THEN** the ordinary rule that runs an importing module's rule before an imported public group orders it, and the generated render step draws its quads before the shapes
 
 #### Scenario: Over the window-space UI
@@ -1849,3 +1793,62 @@ When no `single` trait has a command that can give it, `destroy` commands SHALL 
 #### Scenario: A second carrier still faults
 - **WHEN** a rule spawns a template carrying `single trait Terrain` while another entity carries `Terrain` and stays
 - **THEN** the spawn creates no entity and reports the second-carrier fault naming `Terrain`
+
+### Requirement: Stdlib extern rule codegen — recognized patterns
+The EnTT backend SHALL bind a recognized stdlib `extern rule` to its runtime library instead of emitting a project-local body. It SHALL recognize, by fully qualified trait names in the filter: the mesh renderer (`std.render.meshes.Renderer` with the volume `WorldTransform`), point lights, directional lights, hierarchy propagation over `Parent`, `LocalTransform` and `WorldTransform`, and cascade delete over `Parent`.
+
+#### Scenario: Stdlib MeshRenderer binds to backend library implementation
+- **WHEN** a program importing `std.render.meshes` is compiled with `cpp-entt` and the recognized `MeshRenderer` extern rule filter matches fully qualified `std.transform.volume.WorldTransform` plus `std.render.meshes.Renderer`
+- **THEN** the generated EnTT project output binds to the standard cpp-entt mesh-submission implementation rather than generic user-extern callback scaffolding
+- **AND** it does not declare or require a user-provided `MeshRenderer_update(...)` implementation
+
+#### Scenario: hierarchy propagation binds to backend library implementation
+- **WHEN** the stdlib propagation extern rule references `Parent`, `std.transform.flat.LocalTransform`, and `std.transform.flat.WorldTransform`
+- **THEN** the generated EnTT project output binds to the standard Cactus EnTT backend/runtime library implementation for hierarchy propagation
+
+#### Scenario: Non-stdlib traits do not use backend-library stdlib binding
+- **WHEN** `extern rule MyRule: filter: Position as pos, MyCustomTrait as c` is compiled and `MyCustomTrait` is user-defined
+- **THEN** the backend does not treat the rule as a stdlib backend-library implementation
+
+### Requirement: Imported stdlib extern rules join the program output
+When a program imports a stdlib module containing `extern rule` declarations (e.g., `use std.render.meshes`), the backend SHALL include those extern rules in the generated output automatically. The author does not need to explicitly include them.
+
+#### Scenario: MeshRenderer included from module import
+- **WHEN** a program uses `use std.render.meshes` and applies `std.render.meshes.Renderer` together with `std.transform.volume.WorldTransform`
+- **THEN** the backend includes the recognized `MeshRenderer` rule in the generated system schedule automatically without requiring the author to redeclare it locally
+
+### Requirement: EnTT backend runtime adapters realize mesh rendering through Raylib-backed frame passes
+The cpp-entt backend SHALL route recognized stdlib mesh render-rule bindings through backend-owned Raylib render-frame passes rather than stopping at asset validation and debug counters. The backend SHALL have no sprite or shape submission path: those are drawing rules.
+
+#### Scenario: Mesh renderer participates in backend-owned 3D Raylib rendering
+- **WHEN** a program importing `std.render.meshes` is compiled with `cpp-entt` and the recognized `MeshRenderer` extern rule runs for a visible entity with resolvable mesh/material assets
+- **THEN** the generated/runtime path queues or submits mesh draw work into the standard cpp-entt Raylib-backed 3D render pass
+
+#### Scenario: No sprite or shape adapter
+- **WHEN** a program draws sprites and shapes with `cpp-entt`
+- **THEN** the generated code draws them through drawing-rule batches and calls no runtime sprite or shape submit function
+
+### Requirement: Projected traits no entity can own are tracked frame by frame
+The cpp-entt backend SHALL find each projected trait that no archetype, `add` command, durable write, native creation or `single` declaration can give an entity, and SHALL keep its projections with no per-entity record of a previous value, dropping all of them in bulk when the frame ends. A projected trait an entity can own SHALL still restore that entity's own value; when every projection of a frame was of an entity without its own value, its projections SHALL also be dropped in bulk.
+
+#### Scenario: The flat picture
+- **WHEN** a program draws 5000 sprites with no effect
+- **THEN** the generated code tracks `DrawnPose`, `DrawnColor`, `PoseChange` and `ColorChange` frame by frame, and the frame removes no projection one by one
+
+#### Scenario: A trait an entity can own
+- **WHEN** a trait is both added by a rule and projected by another
+- **THEN** a projection over an entity's own value restores that value when the frame ends
+
+### Requirement: Rule functions of two modules with one name are distinct
+When two linked modules declare rules with the same name, the cpp-entt backend SHALL give each its own generated function, named with its module.
+
+#### Scenario: Same rule name
+- **WHEN** modules `left` and `right` both declare `rule Step` and a program uses both
+- **THEN** the generated code defines `left_step_on` and `right_step_on`, and no bare `step_on`
+
+### Requirement: Order by reads each row's creation order once
+A rule with `order by:` SHALL break ties between rows equal on every key by creation order, read once per row before sorting.
+
+#### Scenario: Equal layers
+- **WHEN** 5000 sprites share one `layer`
+- **THEN** the sort reads 5000 creation ordinals, not one pair per comparison

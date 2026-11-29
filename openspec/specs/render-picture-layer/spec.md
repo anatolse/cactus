@@ -7,11 +7,15 @@ Define the picture layer: frame-local drawn pose and drawn color values that Cac
 ## Requirements
 
 ### Requirement: Drawn pose and drawn color traits
-`std.transform.flat` SHALL declare `pub trait DrawnPose` with `position: vec2`, `rotation: float` and `scale: vec2`. `std.transform.volume` SHALL declare `pub trait DrawnPose` with `position: vec3`, `rotation: quat` and `scale: vec3`. `std.render.picture` SHALL declare `pub trait DrawnColor` with `tint: color = #FFFFFFFF` and `glow: color = #00000000`. Any rule SHALL be able to `project` these traits.
+`std.transform.flat` SHALL declare `pub trait DrawnPose` with `position: vec2`, `rotation: float` and `scale: vec2`. `std.transform.volume` SHALL declare `pub trait DrawnPose` with `position: vec3`, `rotation: quat` and `scale: vec3`. `std.render.picture` SHALL declare `pub trait DrawnColor` with `tint: color = #FFFFFFFF` and `glow: color = #00000000`. Any rule SHALL be able to project a volume `DrawnPose`.
 
 #### Scenario: Projection lasts one frame
-- **WHEN** a rule projects `DrawnPose` for an entity in one frame and not in the next
+- **WHEN** a rule projects a volume `DrawnPose` for an entity in one frame and not in the next
 - **THEN** the entity has a `DrawnPose` during the first frame's render and none during the second
+
+#### Scenario: A flat change lasts one frame
+- **WHEN** a rule projects `PoseChange` with `shift = (4, 0)` for a flat entity at (100, 100) in one frame and not in the next
+- **THEN** its `DrawnPose.position` is (104, 100) during the first frame's render and (100, 100) during the second
 
 ### Requirement: Picture layer group
 `std.render.layers` SHALL declare a group `picture` in `core.render` that every drawing layer runs after.
@@ -60,3 +64,25 @@ A viewport SHALL draw through its volume camera entity's `DrawnPose` when the en
 #### Scenario: Shaken camera
 - **WHEN** a rule projects a `DrawnPose` for a camera entity, moved 0.1 units from its `WorldTransform`
 - **THEN** the viewport's picture is drawn from the moved pose, and `to_screen` returns the same value as with no projection
+
+### Requirement: Picture change traits
+`std.render.picture` SHALL declare `pub trait PoseChange` (`shift: vec2`, `turn: float`, `scale: vec2 = (1, 1)`) and `pub trait ColorChange` (`tint` and `glow`, with the defaults of `DrawnColor`). A rule SHALL change a flat picture by projecting them, never a flat `DrawnPose` or a `DrawnColor`. A `ColorChange` on a volume entity SHALL become its `DrawnColor`.
+
+#### Scenario: Hand-made shift
+- **WHEN** a rule in `layers.picture` projects `PoseChange` with `shift = (4, 0)` for a shape at (100, 100)
+- **THEN** the shape is drawn at (104, 100) and its `WorldTransform` is unchanged
+
+### Requirement: The flat picture is total
+During each frame's render every entity with a flat `WorldTransform` SHALL have a flat `DrawnPose` and a `DrawnColor`, projected by `std.render.picture`. The pose SHALL be the `WorldTransform` with the entity's `PoseChange` applied when it has one (position plus `shift`, rotation plus `turn`, scale times `scale`), and the `WorldTransform` otherwise. The color SHALL be the entity's `ColorChange` when it has one, and `tint = #FFFFFFFF`, `glow = #00000000` otherwise.
+
+#### Scenario: No effect
+- **WHEN** a sprite at (100, 100) has no effect this frame
+- **THEN** its `DrawnPose.position` during render is (100, 100) and it is drawn there
+
+#### Scenario: Effect keeps the layer order
+- **WHEN** sprite A with `layer = 0` has a live shift effect and overlapping sprite B with `layer = 1` has none
+- **THEN** A is drawn at its shifted pose and B is drawn over A
+
+#### Scenario: A volume entity has a color only from a change
+- **WHEN** a volume entity has no `ColorChange` this frame
+- **THEN** it has no `DrawnColor` during render and is drawn with its own colors

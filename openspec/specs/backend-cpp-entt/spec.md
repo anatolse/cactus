@@ -569,7 +569,7 @@ The cpp-entt backend SHALL compile bounded foreach statements into C++ iteration
 - **THEN** generated code emits the body statements inside the C++ loop with `hit` bound to the current element
 
 ### Requirement: cpp-entt backend stores projected traits as transient registry components
-The cpp-entt backend SHALL materialize projected traits as normal EnTT registry components during the current frame. The backend SHALL track projected component writes so that frame cleanup can remove components that were added only by projection and restore durable components that existed before being temporarily projected over. Newly generated helper identifiers for this tracking SHALL NOT use the `cactus` prefix.
+The cpp-entt backend SHALL materialize projected traits as normal EnTT registry components during the current frame, except a fused projection (`projection-fusion`). The backend SHALL track projected component writes so that frame cleanup can remove components that were added only by projection and restore durable components that existed before being temporarily projected over. Newly generated helper identifiers for this tracking SHALL NOT use the `cactus` prefix.
 
 #### Scenario: Project writes registry component
 - **WHEN** generated code executes `project DamageFlash to target`
@@ -592,6 +592,10 @@ The cpp-entt backend SHALL materialize projected traits as normal EnTT registry 
 - **WHEN** an entity did not have durable `DamageFlash` before the frame and generated code projects `DamageFlash` to that entity
 - **THEN** rules during the frame observe `DamageFlash`
 - **AND** frame cleanup removes `DamageFlash` from that entity
+
+#### Scenario: A fused projection stores nothing
+- **WHEN** a program draws stdlib sprites with no effect
+- **THEN** no `DrawnPose` or `DrawnColor` component is emplaced during the frame
 
 ### Requirement: cpp-entt backend coalesces projected registry components
 The cpp-entt backend SHALL maintain at most one projected value per `(entity, trait)` during a frame. Repeated projections to the same key SHALL patch or replace the current registry component while preserving the original pre-frame durable snapshot for cleanup.
@@ -1832,7 +1836,7 @@ The cpp-entt backend SHALL route recognized stdlib mesh render-rule bindings thr
 The cpp-entt backend SHALL find each projected trait that no archetype, `add` command, durable write, native creation or `single` declaration can give an entity, and SHALL keep its projections with no per-entity record of a previous value, dropping all of them in bulk when the frame ends. A projected trait an entity can own SHALL still restore that entity's own value; when every projection of a frame was of an entity without its own value, its projections SHALL also be dropped in bulk.
 
 #### Scenario: The flat picture
-- **WHEN** a program draws 5000 sprites with no effect
+- **WHEN** a program draws 5000 sprites and an effect changes the pose of some of them
 - **THEN** the generated code tracks `DrawnPose`, `DrawnColor`, `PoseChange` and `ColorChange` frame by frame, and the frame removes no projection one by one
 
 #### Scenario: A trait an entity can own

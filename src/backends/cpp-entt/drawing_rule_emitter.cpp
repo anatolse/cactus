@@ -1216,7 +1216,7 @@ bool is_window_space_renderer(const SymbolId& rule) {
 }  // namespace
 
 std::string drawing_rule_callee(const DecoratedProgram& program, const SymbolId& rule) {
-    return system_function_name(program.module_name, rule.local_name, "draw").ref();
+    return rule_function_name(rule, program, "draw").ref();
 }
 
 bool draws_after_window_space(const DecoratedProgram& program, const SymbolId& rule) {
@@ -1269,7 +1269,7 @@ std::string emit_drawing_rule_function(const RuleNode& rule, const DecoratedProg
     const std::string fragment_glsl = build_fragment_shader(fragment_body, fragment_ctx, fragment_rows);
 
     std::ostringstream out;
-    out << "void " << system_function_name(program.module_name, rule.name, "draw").name
+    out << "void " << rule_function_name(rule, program, "draw").name
         << "(entt::registry& registry) {\n";
     out << "    static const char* kVertexShader = R\"GLSL(\n" << vertex_glsl << ")GLSL\";\n";
     out << "    static const char* kFragmentShader = R\"GLSL(\n" << fragment_glsl << ")GLSL\";\n";

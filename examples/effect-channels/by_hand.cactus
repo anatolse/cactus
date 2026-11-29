@@ -1,13 +1,14 @@
 module by_hand
 
 # The stdlib jolt built by hand: an effect trait with its own clock, a
-# relation to the target, and one fold that projects the drawn pose.
+# relation to the target, and one fold that projects a pose change.
 
 use std.core as core
 use std.math as math
 use std.math.ease as ease
 use std.transform.flat as tf
 use std.render.layers as layers
+use std.render.picture as picture
 
 const:
     LENGTH = 200ms
@@ -53,7 +54,5 @@ rule DrawShakes:
     on core.render:
         if rows == 0:
             return
-        project tf.DrawnPose to thing:
-            position = thing[tf.WorldTransform].position + total
-            rotation = thing[tf.WorldTransform].rotation
-            scale = thing[tf.WorldTransform].scale
+        project picture.PoseChange to thing:
+            shift = total

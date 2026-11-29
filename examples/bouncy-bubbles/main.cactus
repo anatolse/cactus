@@ -156,7 +156,7 @@ rule ResolveBubbleBounce:
 # shapes.Shape.size are the same canonical local box (540x20) for every wall;
 # rotation alone decides whether a given wall reads as horizontal or vertical,
 # both for collision (see DetectWallContact) and for rendering, since
-# ShapeRenderer pivots a Rectangle around WorldTransform.position using
+# DrawShapes pivots a Rectangle around WorldTransform.position using
 # Shape.origin. origin = size / 2 makes that pivot the box's own center
 # (matching what SquareCollider already assumes) instead of raylib's default
 # top-left corner.

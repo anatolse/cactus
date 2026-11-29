@@ -7,6 +7,7 @@
 #define CACTUS_GENERATED_NO_MAIN
 #include CACTUS_HEADLESS_GENERATED_CPP
 
+#include "fake_raylib/drawn_picture_probe.hpp"
 #include "fake_raylib/fake_raylib.hpp"
 #include "fake_raylib/fake_raylib_assertions.hpp"
 #include "fake_raylib/headless_frame_driver.hpp"
@@ -22,8 +23,8 @@ namespace fake = cactus_raylib_fake;
 using WorldTransform = cactus_gen::stdlib::transform::flat::WorldTransform;
 using Shape        = cactus_gen::stdlib::render::shapes::Shape;
 using SeenRing       = cactus_gen::effect_channels::SeenRing;
-
-constexpr float kRadToDeg = 57.29577951F;
+using DrawnPose      = cactus_gen::stdlib::transform::flat::DrawnPose;
+using DrawnColor     = cactus_gen::stdlib::render::picture::DrawnColor;
 
 auto& slots() {
     return cactus_gen::detail::generated_named_slots().effect_channels;
@@ -35,14 +36,9 @@ bool near_color(const Color actual, const Color expected) {
            close(actual.a, expected.a);
 }
 
-const fake::RecordedDrawRectanglePro* rectangle_at(const Vector2 position) {
-    return fake::find_call<fake::RecordedDrawRectanglePro>(fake::call_log(), [&](const auto& call) {
-        return fake::approx_equal(Vector2{.x = call.rec.x, .y = call.rec.y}, position);
-    });
-}
-
 struct World {
     entt::registry registry;
+    cactus_headless_test::DrawnPictureProbe<DrawnPose, DrawnColor> probe{registry};
 
     World() {
         fake::reset();
@@ -55,55 +51,61 @@ struct World {
         fake::clear_call_log();
         cactus_headless_test::drive_frame(registry);
     }
+
+    [[nodiscard]] DrawnPose pose(entt::entity entity) const {
+        return probe.pose(entity).value();
+    }
+
+    [[nodiscard]] DrawnColor paint(entt::entity entity) const {
+        return probe.paint(entity).value();
+    }
 };
 
 }  // namespace
 
 TEST_CASE("effect channels: shifts of one target sum", "[example-behavior][effect-channels]") {
     World world;
-    CHECK(rectangle_at(Vector2{.x = 103.0F, .y = 102.0F}) != nullptr);
+    CHECK(fake::approx_equal(world.pose(slots().Shifted).position, Vector2{.x = 103.0F, .y = 102.0F}));
 }
 
 TEST_CASE("effect channels: scales of one target multiply per axis", "[example-behavior][effect-channels]") {
     World world;
-    const auto* scaled = rectangle_at(Vector2{.x = 200.0F, .y = 100.0F});
-    REQUIRE(scaled != nullptr);
-    CHECK(std::abs(scaled->rec.width - 10.8F) < 0.001F);
-    CHECK(std::abs(scaled->rec.height - 10.8F) < 0.001F);
+    const auto scaled = world.pose(slots().Scaled);
+    CHECK(std::abs(scaled.scale.x - 1.08F) < 0.0001F);
+    CHECK(std::abs(scaled.scale.y - 1.08F) < 0.0001F);
 }
 
 TEST_CASE("effect channels: turns of one target sum", "[example-behavior][effect-channels]") {
     World world;
-    const auto* turned = rectangle_at(Vector2{.x = 300.0F, .y = 100.0F});
-    REQUIRE(turned != nullptr);
-    CHECK(std::abs(turned->rotation - (0.75F * kRadToDeg)) < 0.001F);
+    CHECK(std::abs(world.pose(slots().Turned).rotation - 0.75F) < 0.0001F);
 }
 
 TEST_CASE("effect channels: tints of one target multiply", "[example-behavior][effect-channels]") {
     World world;
-    const auto* tinted = rectangle_at(Vector2{.x = 100.0F, .y = 200.0F});
-    REQUIRE(tinted != nullptr);
-    CHECK(near_color(tinted->color, Color{.r = 128, .g = 128, .b = 64, .a = 128}));
+    CHECK(near_color(to_raylib_color(world.paint(slots().Tinted).tint),
+                     Color{.r = 255, .g = 255, .b = 128, .a = 128}));
 }
 
 TEST_CASE("effect channels: glows of one target add past white", "[example-behavior][effect-channels]") {
     World world;
-    const auto* glowing = rectangle_at(Vector2{.x = 200.0F, .y = 200.0F});
-    REQUIRE(glowing != nullptr);
-    CHECK(fake::colors_equal(glowing->color, Color{.r = 255, .g = 255, .b = 255, .a = 255}));
+    const auto glow = world.paint(slots().Glowing).glow;
+    CHECK(std::abs(glow.r - ((128.0F + 160.0F) / 255.0F)) < 0.0001F);
+    CHECK(glow.a == 0.0F);
 }
 
 TEST_CASE("effect channels: a channel eases from start to end", "[example-behavior][effect-channels]") {
     World world;
-    CHECK(rectangle_at(Vector2{.x = 301.0F, .y = 200.0F}) != nullptr);
+    CHECK(fake::approx_equal(world.pose(slots().Eased).position, Vector2{.x = 301.0F, .y = 200.0F}));
 }
 
 TEST_CASE("effect channels: a target with no effect is drawn as authored", "[example-behavior][effect-channels]") {
     World world;
-    const auto* plain = rectangle_at(Vector2{.x = 400.0F, .y = 200.0F});
-    REQUIRE(plain != nullptr);
-    CHECK(plain->rec.width == 10.0F);
-    CHECK(fake::colors_equal(plain->color, Color{.r = 128, .g = 128, .b = 128, .a = 255}));
+    const auto pose  = world.pose(slots().Plain);
+    const auto paint = world.paint(slots().Plain);
+    CHECK(fake::approx_equal(pose.position, Vector2{.x = 400.0F, .y = 200.0F}));
+    CHECK(fake::approx_equal(pose.scale, Vector2{.x = 1.0F, .y = 1.0F}));
+    CHECK(fake::colors_equal(to_raylib_color(paint.tint), Color{.r = 255, .g = 255, .b = 255, .a = 255}));
+    CHECK(fake::colors_equal(to_raylib_color(paint.glow), Color{.r = 0, .g = 0, .b = 0, .a = 0}));
 }
 
 TEST_CASE("effect channels: the simulation keeps its truth", "[example-behavior][effect-channels]") {

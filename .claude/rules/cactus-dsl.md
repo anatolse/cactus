@@ -115,8 +115,11 @@ exception — see `examples/CLAUDE.md`).
   renderer's color. Prefer an effect entity from `std.render.effects`: a template with
   `effects.Effect`, a channel (`fx.Shift`, `fx.Scale`, `fx.Turn`, `effects.Tint`, `effects.Glow`)
   and a `time.Span` with `time.Ending.Expires`, linked with `add fx.Affects(effect, target)`.
-  Effects on one target never need an order. Write your own `project tf.DrawnPose` /
-  `project picture.DrawnColor` rule in `group: layers.picture` only for a picture no channel gives.
+  Effects on one target never need an order. Write your own `project picture.PoseChange` /
+  `project picture.ColorChange` rule in `group: layers.picture` only for a picture no channel gives;
+  never project a flat `DrawnPose` or `DrawnColor` yourself.
+- For a sprite or shape look the stdlib renderers lack (outline, dissolve), copy `DrawSprites` or
+  `DrawShapes` into the game and change its fragment handler.
 - Start several effects of one event from one handler: two rules of one activation that each
   `spawn` need an `after:` between them.
 

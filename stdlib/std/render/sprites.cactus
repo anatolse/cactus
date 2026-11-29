@@ -1,39 +1,33 @@
 module std.render.sprites
 
-use std.camera.viewport as vp
+use std.core as core
+use std.math as math
 use std.render.layers as layers
 use std.render.picture as picture
+use std.render.textures as textures
 use std.transform.flat as tf
 
-# ── 2D Sprite Rendering Traits ────────────────────────────────────────────────
-# Passive traits — the backend reads these and renders automatically.
-# No user rule is needed. An entity with WorldTransform + Renderer is drawn.
-
-# Renders a static texture at the entity's transform position.
-# texture:  asset handle for the texture to draw (immutable after spawn)
-# size:     draw size in world units
-# color:    tint color (RGBA hex; #FFFFFFFF = no tint)
-# visible:  set false to skip rendering without removing the trait
-# layer:    draw order (lower values drawn first / behind)
+# A texture drawn at the entity's drawn pose: its top-left corner at the
+# position, `size` times the scale, turned about that corner, tinted by `color`.
+# Lower layers are drawn first. The texture holds `frame_count` frames of equal
+# width side by side; frame `frame` is shown, wrapped by the count.
 pub trait Renderer:
     let texture: texture_id
     var size: vec2 = vec2(1.0, 1.0)
     var color: color = #FFFFFFFF
     var visible: bool = true
     var layer: int = 0
-
-# Renders a single row sprite-sheet animation.
-# texture:     asset handle for the sprite sheet
-# frame:       current frame index (0-based)
-# frame_count: total number of frames in the sheet
-# fps:         playback speed in frames per second
-# playing:     set false to pause animation
-pub trait AnimatedSprite:
-    let texture: texture_id
+    var flip_x: bool = false
+    var flip_y: bool = false
     var frame: int = 0
     var frame_count: int = 1
+
+# Plays the entity's Renderer frames at `fps` frames per second of tick time.
+pub trait Animation:
     var fps: float = 12.0
     var playing: bool = true
+    # The part of a frame played since the last frame change.
+    var clock: float = 0.0
 
 # Fills the screen / canvas with a solid color (UI background).
 # color:   fill color (RGBA hex)
@@ -42,27 +36,48 @@ pub trait Canvas2D:
     var color: color = #FFFFFFFF
     var visible: bool = true
 
-extern rule SpriteRenderer:
+# A frame count below 1 counts as 1.
+pub func frames(count: int) int:
+    if count < 1:
+        return 1
+    return count
+
+# The texture point for a quad's `uv`: flipped, then moved into the shown frame.
+pub func frame_uv(uv: vec2, flip_x: bool, flip_y: bool, frame: int, frame_count: int) vec2:
+    var u = uv.x
+    var w = uv.y
+    if flip_x:
+        u = 1.0 - u
+    if flip_y:
+        w = 1.0 - w
+    let count = frames(frame_count)
+    return vec2((frame % count + u) / count, w)
+
+rule Animate:
     each:
-        tf.WorldTransform
-        Renderer
+        Renderer as sprite
+        Animation as anim
+    where: anim.playing
+
+    on core.tick as step:
+        let played = anim.clock + step.dt * anim.fps
+        let whole = math.floor(played)
+        anim.clock = played - whole
+        sprite.frame = (sprite.frame + whole) % frames(sprite.frame_count)
+
+rule DrawSprites:
+    each:
+        tf.DrawnPose as pose
+        picture.DrawnColor as paint
+        Renderer as sprite
+    order by: sprite.layer asc
     group: layers.sprites
+    where: sprite.visible
 
-    on render:
-        reads:
-            tf.WorldTransform
-            tf.DrawnPose
-            Renderer
-            picture.DrawnColor
-            vp.OnlyIn
-            vp.Exclusive
-        effects:
-            graphics
+    on render.vertex as v:
+        v.world_position = picture.box_corner(v.corner, sprite.size, vec2(0.0, 0.0), pose.position, pose.rotation, pose.scale)
+        v.uv_out = frame_uv(v.uv, sprite.flip_x, sprite.flip_y, sprite.frame, sprite.frame_count)
+        v.tint_out = picture.drawn(sprite.color, paint.tint, paint.glow)
 
-extern rule SpriteAnimation:
-    each:
-        AnimatedSprite
-
-    on tick:
-        writes:
-            AnimatedSprite
+    on render.fragment as f:
+        f.frag_color = textures.sample(sprite.texture, f.uv) * f.tint

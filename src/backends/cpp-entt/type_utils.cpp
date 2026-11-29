@@ -5,6 +5,7 @@
 #include "common/duration.hpp"
 #include "common/joined.hpp"
 
+#include "frontend/archetype_reachability.hpp"
 #include "frontend/single_traits.hpp"
 #include "frontend/symbol_identity.hpp"
 
@@ -15,6 +16,7 @@
 #include <charconv>
 #include <cstdint>
 #include <numbers>
+#include <ranges>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -195,6 +197,25 @@ DetailName system_function_name(const std::string& module_name,
                                 const std::string& system_name,
                                 const std::string& suffix) {
     return detail_name(module_name, snake_case(system_name) + "_" + suffix);
+}
+
+DetailName rule_function_name(const SymbolId& rule, const DecoratedProgram& program, const std::string& suffix) {
+    const bool shared = std::ranges::any_of(program.ast->declarations, [&](const auto& declaration) {
+        const auto* other = std::get_if<RuleNode>(&declaration);
+        return other != nullptr && other->resolved_rule_id.has_value() &&
+               other->resolved_rule_id->local_name == rule.local_name && *other->resolved_rule_id != rule;
+    });
+    if (!shared) {
+        return system_function_name(program.module_name, rule.local_name, suffix);
+    }
+    std::string module = rule.module.name;
+    std::ranges::replace(module, '.', '_');
+    return system_function_name(program.module_name, module + "_" + snake_case(rule.local_name), suffix);
+}
+
+DetailName rule_function_name(const RuleNode& rule, const DecoratedProgram& program, const std::string& suffix) {
+    return rule.resolved_rule_id.has_value() ? rule_function_name(*rule.resolved_rule_id, program, suffix)
+                                             : system_function_name(program.module_name, rule.name, suffix);
 }
 
 DetailName extern_rule_function_name(const ExternRuleNode& rule,
@@ -848,6 +869,37 @@ std::vector<const ResolvedTrait*> EnttCodegenUtils::round_single_traits(const De
     auto singles = single_traits(program);
     std::erase_if(singles, [&](const ResolvedTrait* trait) { return !given.contains(*trait->symbol_id); });
     return singles;
+}
+
+std::unordered_set<SymbolId> EnttCodegenUtils::frame_only_traits(const DecoratedProgram& program) {
+    std::unordered_set<SymbolId> projected;
+    std::unordered_set<SymbolId> owned;
+    for (const auto& handler : program.execution_graph.handlers) {
+        const auto& projects = handler.contract.projects;
+        projected.insert(projects.begin(), projects.end());
+        // A projection is also a write of its handler.
+        for (const auto& trait :
+             handler.contract.writes | std::views::filter([&](const SymbolId& t) { return !projects.contains(t); })) {
+            owned.insert(trait);
+        }
+        for (const auto& command : handler.contract.commands) {
+            if (command.kind == HandlerCommandKind::Add && command.target.has_value()) {
+                owned.insert(*command.target);
+            }
+        }
+    }
+    for (const auto& node : program.persistence.archetypes) {
+        for (const auto& baseline : node.baseline_traits) {
+            owned.insert(baseline.trait);
+        }
+    }
+    const auto singles = single_trait_ids(program);
+    owned.insert(singles.begin(), singles.end());
+    const auto native = native_created_traits();
+    std::erase_if(projected, [&](const SymbolId& trait) {
+        return owned.contains(trait) || native.contains(make_canonical_id(trait));
+    });
+    return projected;
 }
 
 void EnttCodegenUtils::require_round_tracked(const DecoratedProgram& program,

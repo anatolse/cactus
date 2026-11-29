@@ -539,7 +539,7 @@ TEST_CASE("Drawing rules: an ungrouped drawing rule draws under the standard lay
             "    shapes.Shape\n",
         "use std.render.shapes as shapes\n");
     REQUIRE_FALSE(linked.has_errors());
-    const auto shapes = make_symbol_id(SymbolKind::Rule, "std.render.shapes", "ShapeRenderer");
+    const auto shapes = make_symbol_id(SymbolKind::Rule, "std.render.shapes", "DrawShapes");
     CHECK(std::ranges::any_of(linked.program->execution_graph.schedule_edges, [&](const ScheduleEdge& edge) {
         return edge.before.rule == kFire && edge.after.rule == shapes;
     }));

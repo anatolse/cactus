@@ -7,6 +7,7 @@
 #define CACTUS_GENERATED_NO_MAIN
 #include CACTUS_HEADLESS_GENERATED_CPP
 
+#include "fake_raylib/drawing_rule_draws.hpp"
 #include "fake_raylib/fake_raylib.hpp"
 #include "fake_raylib/fake_raylib_assertions.hpp"
 #include "fake_raylib/headless_frame_driver.hpp"
@@ -62,8 +63,10 @@ struct World {
 TEST_CASE("out-of-range colors: 2D renderers receive each channel clamped and rounded once",
           "[example-behavior][unbound-color-channels]") {
     World world;
-    CHECK(drew_with(&cactus_raylib_fake::RecordedDrawRectanglePro::color, kExpected));
-    CHECK(drew_with(&cactus_raylib_fake::RecordedDrawTexturePro::tint, kExpected));
+    // Shapes and sprites pass the color to their shader, which clamps only the drawn pixel.
+    // One row in each of the two viewports.
+    CHECK(cactus_headless_test::drawing_rule_rows("DrawShapes") == 2);
+    CHECK(cactus_headless_test::drawing_rule_rows("DrawSprites") == 2);
     CHECK(drew_with(&cactus_raylib_fake::RecordedDrawTextPro::tint, kExpected));
     CHECK(drew_with(&cactus_raylib_fake::RecordedDrawTextEx::tint, kExpected));
     CHECK(drew_with(&cactus_raylib_fake::RecordedDrawLineEx::color, kExpected));

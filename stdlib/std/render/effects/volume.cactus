@@ -110,7 +110,7 @@ rule FoldTint:
     on core.render:
         if rows == 0:
             return
-        project picture.DrawnColor to thing:
+        project picture.ColorChange to thing:
             tint = total
 
 rule FoldGlow:
@@ -127,7 +127,7 @@ rule FoldGlow:
     on core.render:
         if rows == 0:
             return
-        project picture.DrawnColor to thing:
+        project picture.ColorChange to thing:
             glow = total
 
 rule ComposePose:

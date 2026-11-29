@@ -273,4 +273,77 @@ TEST_CASE("ProjectedTraitTracker: cleanup restores durable values for entities t
     CHECK(registry.get<DataComponent>(successor).value == 9);
 }
 
+TEST_CASE("ProjectedTraitTracker: clear drops components no entity had before in bulk, keeping other entities' own",
+          "[runtime][projected-trait]") {
+    entt::registry registry;
+    const auto first   = registry.create();
+    const auto second  = registry.create();
+    const auto owner   = registry.create();
+    const auto outside = registry.create();
+    registry.emplace<DataComponent>(owner, DataComponent{.value = 3});
+    registry.emplace<DataComponent>(outside, DataComponent{.value = 4});
+
+    ProjectedTraitTracker<DataComponent> tracker;
+    for (int frame = 0; frame < 2; ++frame) {
+        tracker.project(registry, first).value  = 1;
+        tracker.project(registry, second).value = 2;
+        tracker.project(registry, owner).value  = 30;
+        tracker.clear(registry);
+
+        CHECK_FALSE(registry.all_of<DataComponent>(first));
+        CHECK_FALSE(registry.all_of<DataComponent>(second));
+        CHECK(registry.get<DataComponent>(owner).value == 3);
+        CHECK(registry.get<DataComponent>(outside).value == 4);
+    }
+
+    // Only fresh projections: no entity keeps a component.
+    tracker.project(registry, first).value  = 1;
+    tracker.project(registry, second).value = 2;
+    registry.remove<DataComponent>(owner);
+    registry.remove<DataComponent>(outside);
+    tracker.clear(registry);
+    CHECK(registry.storage<DataComponent>().empty());
+}
+
+TEST_CASE("ProjectedTraitTracker: a fresh projection that a durable write took over survives a bulk clear",
+          "[runtime][projected-trait]") {
+    entt::registry registry;
+    const auto kept    = registry.create();
+    const auto dropped = registry.create();
+
+    ProjectedTraitTracker<TagComponent> tracker;
+    tracker.project(registry, kept);
+    tracker.project(registry, dropped);
+    tracker.cancel(kept);
+    tracker.clear(registry);
+
+    CHECK(registry.all_of<TagComponent>(kept));
+    CHECK_FALSE(registry.all_of<TagComponent>(dropped));
+}
+
+TEST_CASE("ProjectedTraitTracker (frame only): a trait no entity ever owns is projected and dropped with no "
+          "bookkeeping",
+          "[runtime][projected-trait]") {
+    entt::registry registry;
+    const auto first  = registry.create();
+    const auto second = registry.create();
+
+    ProjectedTraitTracker<DataComponent, true> tracker;
+    for (int frame = 0; frame < 2; ++frame) {
+        tracker.project(registry, first).value = 1;
+        auto& again                            = tracker.project(registry, first);
+        CHECK(again.value == 1);
+        tracker.project(registry, second).value = 2;
+        CHECK(tracker.is_projected(first));
+        CHECK(tracker.durable_value(registry, first) == nullptr);
+        tracker.clear(registry);
+        CHECK(registry.storage<DataComponent>().empty());
+    }
+
+    const auto stale = registry.create();
+    registry.destroy(stale);
+    tracker.project(registry, stale).value = 3;
+    CHECK(registry.storage<DataComponent>().empty());
+}
+
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison,readability-function-cognitive-complexity)

@@ -505,7 +505,7 @@ void emit_prepare_function(std::ostringstream& out,
     if (contract != nullptr) {
         emit_relation_prepares(prepare, *contract, program);
     }
-    out << "void " << system_function_name(program.module_name, sys.name, "on").name
+    out << "void " << rule_function_name(sys, program, "on").name
         << "_prepare(entt::registry& registry, const " << handler_trigger_cpp_type(handler, program) << "&) {\n";
     out << "    (void)registry;\n";
     out << prepare.str();
@@ -893,18 +893,6 @@ void emit_hierarchy_propagation(std::ostringstream& out,
 
 bool is_follow_bodies(const ExternRuleNode& sys) {
     return symbol_is(sys.resolved_rule_id, SymbolKind::Rule, "std.physics.volume", "FollowBodies");
-}
-
-bool is_shape_renderer(const ExternRuleNode& sys) {
-    return symbol_is(sys.resolved_rule_id, SymbolKind::Rule, "std.render.shapes", "ShapeRenderer");
-}
-
-bool is_sprite_renderer(const ExternRuleNode& sys) {
-    return symbol_is(sys.resolved_rule_id, SymbolKind::Rule, "std.render.sprites", "SpriteRenderer");
-}
-
-bool is_sprite_animation(const ExternRuleNode& sys) {
-    return symbol_is(sys.resolved_rule_id, SymbolKind::Rule, "std.render.sprites", "SpriteAnimation");
 }
 
 bool is_mesh_renderer(const ExternRuleNode& sys) {
@@ -1520,15 +1508,15 @@ std::vector<std::string> emit_sort_key_extractors(std::ostringstream& out,
 }
 
 // Stable-sorts the vector `rows` by keys evaluated once per row, using the
-// runtime's total key order: later keys break earlier ties, and `tie_break`
-// (over row indices `cactus_lhs`/`cactus_rhs`) decides rows equal on every key.
-// `row_keys[i]` lowers key i for the row named `cactus_row`.
+// runtime's total key order: later keys break earlier ties, and with
+// `by_creation` rows equal on every key keep creation order. `row_keys[i]`
+// lowers key i for the row named `cactus_row`, an entity when `by_creation`.
 void emit_keyed_sort(std::ostringstream& out,
                      const RuleNode& sys,
                      const std::string& rows,
                      const std::vector<std::string>& row_keys,
                      int indent,
-                     const std::string& tie_break = "false") {
+                     bool by_creation = false) {
     const std::string ind(static_cast<size_t>(indent) * 4, ' ');
     out << ind << "{\n";
     for (std::size_t i = 0; i < row_keys.size(); ++i) {
@@ -1540,6 +1528,15 @@ void emit_keyed_sort(std::ostringstream& out,
         out << ind << "    " << keys << ".reserve(" << rows << ".size());\n";
         out << ind << "    for (const auto& cactus_row : " << rows << ") {\n";
         out << ind << "        " << keys << ".push_back(" << key_of << "(cactus_row));\n";
+        out << ind << "    }\n";
+    }
+    if (by_creation) {
+        out << ind
+            << "    const auto& cactus_ordinals = registry.storage<cactus::runtime::entt_backend::CreationOrdinal>();\n";
+        out << ind << "    std::vector<std::uint64_t> cactus_ties;\n";
+        out << ind << "    cactus_ties.reserve(" << rows << ".size());\n";
+        out << ind << "    for (const auto cactus_row : " << rows << ") {\n";
+        out << ind << "        cactus_ties.push_back(cactus_ordinals.get(cactus_row).value);\n";
         out << ind << "    }\n";
     }
     out << ind << "    std::vector<std::size_t> cactus_order(" << rows << ".size());\n";
@@ -1555,7 +1552,8 @@ void emit_keyed_sort(std::ostringstream& out,
         out << ind << "            return cactus_cmp < 0;\n";
         out << ind << "        }\n";
     }
-    out << ind << "        return " << tie_break << ";\n";
+    out << ind << "        return " << (by_creation ? "cactus_ties[cactus_lhs] < cactus_ties[cactus_rhs]" : "false")
+        << ";\n";
     out << ind << "    });\n";
     out << ind << "    auto cactus_sorted = " << rows << ";\n";
     out << ind << "    for (std::size_t cactus_i = 0; cactus_i < cactus_order.size(); ++cactus_i) {\n";
@@ -1629,14 +1627,7 @@ SortedRows emit_sort_call(std::ostringstream& out,
         row_keys.push_back(key_name + "(cactus_row)");
     }
     // The snapshot is in pool order, so equal keys fall back to creation order.
-    emit_keyed_sort(out,
-                    sys,
-                    snapshot_name,
-                    row_keys,
-                    indent,
-                    "registry.get<cactus::runtime::entt_backend::CreationOrdinal>(" + snapshot_name +
-                        "[cactus_lhs]).value < registry.get<cactus::runtime::entt_backend::CreationOrdinal>(" +
-                        snapshot_name + "[cactus_rhs]).value");
+    emit_keyed_sort(out, sys, snapshot_name, row_keys, indent, true);
     if (permute_anchor) {
         out << ind << "registry.storage<" << anchor << ">().sort_as(" << snapshot_name << ".begin(), "
             << snapshot_name << ".end());\n";
@@ -9427,7 +9418,7 @@ std::string EnttSystemEmitter::emit_system(const RuleNode& sys, const DecoratedP
         const HandlerTriggerSpelling trigger{.spelling = lifecycle ? "" : handler.event_name,
                                              .binding  = trigger_binding};
         const HandlerTriggerScope trigger_scope(trigger);
-        out << "void " << system_function_name(program.module_name, sys.name, "on").name << "(entt::registry& registry";
+        out << "void " << rule_function_name(sys, program, "on").name << "(entt::registry& registry";
         out << ", const " << handler_trigger_cpp_type(handler, program) << "& " << trigger_binding;
         // Recipient is meaningful only for event-triggered handlers dispatched
         // through generated_dispatch_event; phase dispatch always calls with
@@ -9454,7 +9445,7 @@ std::string EnttSystemEmitter::emit_system(const RuleNode& sys, const DecoratedP
                                         .structure_deferred = !program.execution_graph.phases.empty(),
                                         .prepare            = prepared ? &prepare : nullptr};
         emit_keep_skip_check(out, sys, identity, body_codegen,
-                             system_function_name(program.module_name, sys.name, "on").name + "(registry, " +
+                             rule_function_name(sys, program, "on").name + "(registry, " +
                                  trigger_binding + ", cactus_recipient)");
         std::ostringstream body;
         {
@@ -9594,15 +9585,8 @@ EnttSystemEmitter::ViewSelection renderer_view_selection(const ExternRuleNode& s
                  : EnttSystemEmitter::ViewSelection{};
 }
 
-const std::array<SingleViewRendererSpec, 6>& single_view_renderer_specs() {
-    static const std::array<SingleViewRendererSpec, 6> specs{{
-        {.matches = is_sprite_renderer,
-         .call_body =
-             [](const std::string& t, const std::string& d, const std::string& c) {
-                 return "cactus::runtime::entt_backend::submit_sprite(" + t + ".position, " + d + ".size, " + t +
-                        ".scale, " + c +
-                        ", " + d + ".texture, " + d + ".visible, " + d + ".layer)";
-             }},
+const std::array<SingleViewRendererSpec, 5>& single_view_renderer_specs() {
+    static const std::array<SingleViewRendererSpec, 5> specs{{
         {.matches = is_mesh_renderer,
          .call_body =
              [](const std::string& t, const std::string& d, const std::string& c) {
@@ -9748,64 +9732,6 @@ EnttSystemEmitter::emit_extern_system(  // NOLINT(readability-function-cognitive
             << ">(entity); });\n";
         out << "}\n\n";
 
-        return out.str();
-    }
-
-    if (is_shape_renderer(sys)) {
-        const auto [wt, shape]       = renderer_filter(sys, program);
-        const std::string shape_type = EnttCodegenUtils::enum_cpp_name("std.render.shapes.ShapeType", program);
-        const auto wt_var            = component_local(wt);
-        const auto shape_var         = component_local(shape);
-        const auto selection         = renderer_view_selection(sys, program);
-        out << tick_signature;
-        out << selection.declaration;
-        out << "    auto view = registry.view<" << wt << ", " << shape << ">();\n";
-        out << "    cactus::runtime::raylib::BeginMode2D(cactus::runtime::entt_backend::get_active_camera_2d());\n";
-        out << "    view.each([&](entt::entity entity, const " << wt << "& " << wt_var << ", const " << shape << "& "
-            << shape_var << ") {\n";
-        out << "        (void)entity;\n";
-        out << "        if (!" << shape_var << ".visible) {\n";
-        out << "            return;\n";
-        out << "        }\n";
-        out << selection.skip;
-        const auto pose  = emit_drawn_pose(out, sys, program, wt_var);
-        const auto color = drawn_color_expr(sys, program, shape_var + ".color");
-        out << "        switch (" << shape_var << ".type) {\n";
-        out << "            case " << shape_type << "::Rectangle:\n";
-        out << "                cactus::runtime::entt_backend::draw_shape_rectangle(" << pose << ".position,\n";
-        out << "                               " << shape_var << ".size,\n";
-        out << "                               " << shape_var << ".origin,\n";
-        out << "                               " << pose << ".scale,\n";
-        out << "                               " << pose << ".rotation,\n";
-        out << "                               " << color << ");\n";
-        out << "                break;\n";
-        out << "            case " << shape_type << "::Circle:\n";
-        out << "                cactus::runtime::entt_backend::draw_shape_circle(" << pose << ".position,\n";
-        out << "                            " << shape_var << ".size.x,\n";
-        out << "                            " << shape_var << ".origin,\n";
-        out << "                            " << pose << ".scale,\n";
-        out << "                            " << color << ");\n";
-        out << "                break;\n";
-        out << "        }\n";
-        out << "    });\n";
-        out << "    cactus::runtime::raylib::EndMode2D();\n";
-        out << "}\n\n";
-        return out.str();
-    }
-
-    if (is_sprite_animation(sys)) {
-        const std::string anim = filter_trait_cpp(sys, "AnimatedSprite", program);
-        const auto anim_var    = component_local(anim);
-        out << tick_signature;
-        out << "    auto view = registry.view<" << anim << ">();\n";
-        out << "    view.each([&](entt::entity entity, " << anim << "& " << anim_var << ") {\n";
-        out << "        (void)entity;\n";
-        out << "        constexpr float kFixedDt = 1.0F / 60.0F;\n";
-        out << "        cactus::runtime::entt_backend::advance_animated_sprite(" << anim_var << ".texture, " << anim_var
-            << ".frame, " << anim_var << ".frame_count, " << anim_var << ".fps, " << anim_var
-            << ".playing, kFixedDt);\n";
-        out << "    });\n";
-        out << "}\n\n";
         return out.str();
     }
 

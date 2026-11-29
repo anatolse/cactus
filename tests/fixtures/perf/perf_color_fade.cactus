@@ -47,16 +47,14 @@ rule Fill:
 
 rule DrawFlash:
     each:
-        tf.WorldTransform as xf
+        tf.WorldTransform
         Flash
     group: layers.picture
 
     on render:
-        project tf.DrawnPose:
-            position = xf.position + vec2(1.0, 0.0)
-            rotation = xf.rotation
-            scale = xf.scale
-        project picture.DrawnColor:
+        project picture.PoseChange:
+            shift = vec2(1.0, 0.0)
+        project picture.ColorChange:
             glow = #20202000
 
 rule BlendAndFade:

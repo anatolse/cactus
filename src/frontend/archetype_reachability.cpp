@@ -48,7 +48,9 @@ std::optional<std::size_t> named_bound(const ReachabilityFacts& facts, const Rel
     return binding.relation.has_value() ? std::nullopt : named_bound(facts, binding.required_traits);
 }
 
-const NativeCreation* native_creation(std::string_view function) {
+namespace {
+
+const std::map<std::string, NativeCreation, std::less<>>& native_creations() {
     static const std::map<std::string, NativeCreation, std::less<>> table{
         {"std.editor.spawn_template", NativeCreation{.pub_templates = true}},
         {"std.editor.camera_enter",
@@ -60,8 +62,24 @@ const NativeCreation* native_creation(std::string_view function) {
                              "std.transform.volume.WorldTransform"}}}},
         {"std.editor.palette_label_slot", NativeCreation{.trait_sets = {{"std.render.text.ScreenLabel"}}}},
     };
-    const auto found = table.find(function);
-    return found == table.end() ? nullptr : &found->second;
+    return table;
+}
+
+}  // namespace
+
+const NativeCreation* native_creation(std::string_view function) {
+    const auto found = native_creations().find(function);
+    return found == native_creations().end() ? nullptr : &found->second;
+}
+
+std::set<std::string> native_created_traits() {
+    std::set<std::string> traits;
+    for (const auto& [function, creation] : native_creations()) {
+        for (const auto& set : creation.trait_sets) {
+            traits.insert(set.begin(), set.end());
+        }
+    }
+    return traits;
 }
 
 namespace {

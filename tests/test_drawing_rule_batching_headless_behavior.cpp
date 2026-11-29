@@ -7,12 +7,10 @@
 #define CACTUS_GENERATED_NO_MAIN
 #include CACTUS_HEADLESS_GENERATED_CPP
 
+#include "fake_raylib/drawing_rule_draws.hpp"
 #include "fake_raylib/fake_raylib.hpp"
 
 #include <catch2/catch_test_macros.hpp>
-
-#include <algorithm>
-#include <string>
 
 namespace {
 
@@ -35,16 +33,7 @@ struct World {
     }
 };
 
-struct Draws {
-    int rows       = -1;
-    int draw_calls = -1;
-};
-
-Draws draws_of(const std::string& rule) {
-    const auto& all   = backend::render_debug_state().drawing_rule_draws;
-    const auto found = std::ranges::find(all, rule, &backend::RenderDebugState::DrawingRuleDraws::rule);
-    return found == all.end() ? Draws{} : Draws{.rows = found->rows, .draw_calls = found->draw_calls};
-}
+using cactus_headless_test::drawing_rule_draws;
 
 }  // namespace
 
@@ -55,19 +44,19 @@ TEST_CASE("drawing rule batching: a rule draws its rows in one call per texture 
     world.frame();
 
     // No texture: one call, however many rows.
-    CHECK(draws_of("Stack").rows == 2);
-    CHECK(draws_of("Stack").draw_calls == 1);
-    CHECK(draws_of("Glows").rows == 2);
-    CHECK(draws_of("Glows").draw_calls == 1);
+    CHECK(drawing_rule_draws("Stack").rows == 2);
+    CHECK(drawing_rule_draws("Stack").draw_calls == 1);
+    CHECK(drawing_rule_draws("Glows").rows == 2);
+    CHECK(drawing_rule_draws("Glows").draw_calls == 1);
     // Tiles A, A, B, A: three runs.
-    CHECK(draws_of("Tiles").rows == 4);
-    CHECK(draws_of("Tiles").draw_calls == 3);
+    CHECK(drawing_rule_draws("Tiles").rows == 4);
+    CHECK(drawing_rule_draws("Tiles").draw_calls == 3);
     // Only rows that pass where: are drawn.
-    CHECK(draws_of("Dots").rows == 3);
-    CHECK(draws_of("Dots").draw_calls == 1);
+    CHECK(drawing_rule_draws("Dots").rows == 3);
+    CHECK(drawing_rule_draws("Dots").draw_calls == 1);
     // No drawn rows: no call.
-    CHECK(draws_of("Ghosts").rows == 0);
-    CHECK(draws_of("Ghosts").draw_calls == 0);
+    CHECK(drawing_rule_draws("Ghosts").rows == 0);
+    CHECK(drawing_rule_draws("Ghosts").draw_calls == 0);
 }
 
 TEST_CASE("drawing rule batching: the counters count draw calls beside rows, quads and texture binds",

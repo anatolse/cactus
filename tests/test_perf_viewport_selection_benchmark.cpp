@@ -43,10 +43,11 @@ TEST_CASE("perf: an Exclusive viewport draws only its own rows, one OnlyIn looku
     World world(kSize);
     const auto work = cactus_perf::work_of([&] { world.tick(); });
     CHECK(work.view_selections == kSelectionsPerFrame);
-    CHECK(work.drawing_rows == kViews * kSize);
+    // Two drawing rules per dot: Dots and the stdlib DrawShapes.
+    CHECK(work.drawing_rows == 2 * kViews * kSize);
     // Main draws the unlimited dots, Mask the limited ones.
-    CHECK(work.drawing_quads == (kSize - kMasked) + kMasked);
-    CHECK(work.drawing_draw_calls == kViews);
+    CHECK(work.drawing_quads == 2 * ((kSize - kMasked) + kMasked));
+    CHECK(work.drawing_draw_calls == 2 * kViews);
 }
 
 TEST_CASE("perf: viewport selection over dots", "[perf][viewport][drawing-rule][time]") {

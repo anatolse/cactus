@@ -7,6 +7,7 @@
 #define CACTUS_GENERATED_NO_MAIN
 #include CACTUS_HEADLESS_GENERATED_CPP
 
+#include "fake_raylib/drawn_picture_probe.hpp"
 #include "fake_raylib/fake_raylib.hpp"
 #include "fake_raylib/fake_raylib_assertions.hpp"
 #include "fake_raylib/headless_frame_driver.hpp"
@@ -72,6 +73,18 @@ struct World {
 };
 
 }  // namespace
+
+TEST_CASE("drawn picture volume: a volume entity has a drawn color only from a color change",
+          "[example-behavior][drawn-picture]") {
+    World world;
+    world.picture_off();
+    cactus_headless_test::DrawnPictureProbe<cactus_gen::stdlib::transform::volume::DrawnPose,
+                                            cactus_gen::stdlib::render::picture::DrawnColor>
+        probe{world.registry};
+    world.frame();
+    CHECK_FALSE(probe.paint(slots().Block).has_value());
+    CHECK_FALSE(probe.pose(slots().Block).has_value());
+}
 
 TEST_CASE("drawn picture volume: a mesh is drawn at its drawn pose and color",
           "[example-behavior][drawn-picture]") {

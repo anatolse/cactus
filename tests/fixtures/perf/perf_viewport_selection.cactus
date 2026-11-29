@@ -6,7 +6,7 @@ use std.camera.flat as cam
 use std.camera.viewport as vp
 use std.render.shapes as shapes
 
-# Dots drawn by a drawing rule and by the shape renderer in two viewports.
+# Dots drawn by a drawing rule and by the stdlib shape rule in two viewports.
 # Main draws the dots that have no OnlyIn; Mask is Exclusive and draws only
 # the dots limited to it, every tenth one. The test sets the count before
 # `on load` spawns them.

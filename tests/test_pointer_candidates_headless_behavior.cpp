@@ -61,7 +61,7 @@ entt::entity declared_button(entt::registry& registry) {
     const auto view = registry.view<cactus_gen::pointer_candidates_runtime::PointerEventLog>();
     REQUIRE(view.size() == 1);
     const auto button = view.front();
-    registry.emplace<cactus_gen::stdlib::ui::ComputedLayout>(
+    registry.emplace_or_replace<cactus_gen::stdlib::ui::ComputedLayout>(
         button,
         cactus_gen::stdlib::ui::ComputedLayout{.position          = {.x = 0.0F, .y = 0.0F},
                                                .size              = {.x = 50.0F, .y = 50.0F},

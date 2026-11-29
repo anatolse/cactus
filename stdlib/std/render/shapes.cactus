@@ -1,18 +1,18 @@
 module std.render.shapes
 
-use std.camera.viewport as vp
+use std.math as math
+use std.math.vec2 as v2
 use std.render.layers as layers
 use std.render.picture as picture
 use std.transform.flat as tf
-
-# ── Simple Primitive Shape Rendering Traits ──────────────────────────────────
-# Passive traits — the backend reads these and renders automatically.
 
 pub enum ShapeType:
     Rectangle
     # Circle reuses Shape.size.x as its diameter; size.y is ignored.
     Circle
 
+# A filled shape at the entity's drawn pose, tinted by `color`; lower layers are
+# drawn first.
 pub trait Shape:
     var type: ShapeType
     var size: vec2
@@ -20,17 +20,72 @@ pub trait Shape:
     var visible: bool = true
     # Offset from WorldTransform.position to the shape's un-rotated reference
     # point — the top-left corner for Rectangle, the center for Circle.
-    # Default (0,0) means position itself is that reference point, matching
-    # this renderer's original position-is-top-left (Rectangle) /
-    # position-is-center (Circle) behavior. WorldTransform.rotation pivots
-    # a Rectangle around position; set origin = size / 2 to rotate around the
-    # rectangle's own center instead of its corner.
+    # Default (0,0) means position itself is that reference point. Rotation
+    # pivots a Rectangle around position; set origin = size / 2 to rotate around
+    # the rectangle's own center instead of its corner. A circle does not turn.
     var origin: vec2 = vec2(0.0, 0.0)
+    var layer: int = 0
 
-extern rule ShapeRenderer:
-    each: tf.WorldTransform, Shape
+# A straight segment `width` wide from the entity's drawn position to the world
+# point `end`.
+pub trait Line:
+    var end: vec2
+    var width: float = 1.0
+    var color: color = #FFFFFFFF
+    var visible: bool = true
+    var layer: int = 0
+
+# The quad corner of a shape: a circle's box is centered on its point and
+# scaled per axis, so unequal axes make an ellipse.
+func shape_corner(corner: vec2, type: ShapeType, size: vec2, origin: vec2, position: vec2, rotation: float, scale: vec2) vec2:
+    if type == ShapeType.Circle:
+        let radius = size.x * 0.5
+        return position + (corner * radius - origin) * scale
+    return picture.box_corner(corner, size, origin, position, rotation, scale)
+
+# Covers `paint` inside a circle and fades its last pixel, `radius` pixels from
+# the center.
+func disc(uv: vec2, radius: float, paint: color) color:
+    let from_center = v2.length(uv * 2.0 - vec2(1.0, 1.0))
+    let edge = math.clamp((1.0 - from_center) * radius, 0.0, 1.0)
+    return paint * color(1.0, 1.0, 1.0, edge)
+
+rule DrawShapes:
+    each:
+        tf.DrawnPose as pose
+        picture.DrawnColor as paint
+        Shape as shape
+    order by: shape.layer asc
     group: layers.shapes
+    where: shape.visible
 
-    on render:
-        reads: tf.WorldTransform, tf.DrawnPose, Shape, picture.DrawnColor, vp.OnlyIn, vp.Exclusive
-        effects: graphics
+    on render.vertex as v:
+        v.world_position = shape_corner(v.corner, shape.type, shape.size, shape.origin, pose.position, pose.rotation, pose.scale)
+        v.tint_out = picture.drawn(shape.color, paint.tint, paint.glow)
+
+    on render.fragment as f:
+        if shape.type == ShapeType.Circle:
+            let radius = shape.size.x * 0.5 * math.min(pose.scale.x, pose.scale.y)
+            f.frag_color = disc(f.uv, radius, f.tint)
+        else:
+            f.frag_color = f.tint
+
+rule DrawLines:
+    each:
+        tf.DrawnPose as pose
+        picture.DrawnColor as paint
+        Line as line
+    order by: line.layer asc
+    group: layers.shapes
+    after: DrawShapes
+    where: line.visible
+
+    on render.vertex as v:
+        let along = line.end - pose.position
+        let direction = v2.normalize(along)
+        let across = vec2(0.0 - direction.y, direction.x)
+        v.world_position = pose.position + along * ((v.corner.x + 1.0) * 0.5) + across * (v.corner.y * line.width * 0.5)
+        v.tint_out = picture.drawn(line.color, paint.tint, paint.glow)
+
+    on render.fragment as f:
+        f.frag_color = f.tint

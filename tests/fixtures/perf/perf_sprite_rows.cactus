@@ -2,12 +2,13 @@ module perf_sprite_rows
 
 use std.core
 use std.transform.flat as tf
+use std.render.shapes as shapes
 use std.render.sprites as sprites
 use std.render.textures as textures
 
-# The same textured, tinted quads drawn two ways: by a drawing rule (kind 0)
-# or by the extern sprite renderer (kind 1). The test sets the kind and the
-# size before `on load` spawns them.
+# Quads drawn three ways: textured by a minimal drawing rule (kind 0), as
+# stdlib sprites (kind 1) or as stdlib shapes, rectangles and circles (kind 2).
+# The test sets the kind and the size before `on load` spawns them.
 
 asset Moss: texture = "moss.png"
 
@@ -33,13 +34,31 @@ template Plain():
     sprites.Renderer:
         texture = Moss
 
+template Box():
+    tf.WorldTransform
+    shapes.Shape:
+        type = shapes.ShapeType.Rectangle
+        size = vec2(4.0, 4.0)
+
+template Disc():
+    tf.WorldTransform
+    shapes.Shape:
+        type = shapes.ShapeType.Circle
+        size = vec2(4.0, 4.0)
+
 rule Fill:
     on load:
         for i in range(0, Field[Board].size):
-            if Field[Board].kind == 0:
-                spawn Drawn()
-            else:
-                spawn Plain()
+            match Field[Board].kind:
+                0 =>
+                    spawn Drawn()
+                1 =>
+                    spawn Plain()
+                _ =>
+                    if i % 2 == 0:
+                        spawn Box()
+                    else:
+                        spawn Disc()
 
 rule Tiles:
     each:

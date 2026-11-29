@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace cactus {
@@ -103,6 +104,9 @@ public:
     static std::vector<const ResolvedTrait*> single_traits_of(const DecoratedProgram& program, const SymbolId& archetype);
     // The `single` traits some deferred `spawn` or `add` can give; only these need a commit round.
     static std::vector<const ResolvedTrait*> round_single_traits(const DecoratedProgram& program);
+    // Traits some handler projects that no archetype, `add`, durable write, native creation or
+    // `single` declaration gives an entity: every component of one is a projection of this frame.
+    static std::unordered_set<SymbolId> frame_only_traits(const DecoratedProgram& program);
     // Throws when a commit-round guard would read a trait the round does not track.
     static void require_round_tracked(const DecoratedProgram& program, const std::vector<const ResolvedTrait*>& singles);
     static std::string trait_cpp_name(const SymbolId& symbol);
@@ -221,6 +225,9 @@ public:
 DetailName system_function_name(const std::string& module_name,
                                 const std::string& system_name,
                                 const std::string& suffix);
+// A Cactus rule's generated function; a rule whose name another module's rule shares also names its module.
+DetailName rule_function_name(const RuleNode& rule, const DecoratedProgram& program, const std::string& suffix);
+DetailName rule_function_name(const SymbolId& rule, const DecoratedProgram& program, const std::string& suffix);
 // The generated function of a compiler-implemented extern rule, in its own module's detail namespace.
 DetailName extern_rule_function_name(const ExternRuleNode& rule,
                                      const DecoratedProgram& program,

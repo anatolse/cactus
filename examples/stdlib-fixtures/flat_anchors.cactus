@@ -1,0 +1,46 @@
+module flat_anchors
+
+# Where sprites and shapes sit relative to their position, with no camera:
+# a sprite's top-left corner, a rectangle's `origin` point and a circle's
+# center moved by `origin`. Its visual test pins these points.
+
+use std.transform.flat as tf
+use std.render.shapes as shapes
+use std.render.sprites as sprites
+
+const:
+    QUARTER_TURN = 1.5707963
+
+asset Quadrants: texture = "assets/quadrants.png"
+
+template Box(at: vec2, size: vec2, origin: vec2, turn: float):
+    tf.WorldTransform:
+        position = at
+        rotation = turn
+    shapes.Shape:
+        type = shapes.ShapeType.Rectangle
+        size = size
+        origin = origin
+        color = #FF0000FF
+
+template Disc(at: vec2, origin: vec2):
+    tf.WorldTransform:
+        position = at
+    shapes.Shape:
+        type = shapes.ShapeType.Circle
+        size = vec2(40.0, 40.0)
+        origin = origin
+        color = #00FF00FF
+
+entity Tile:
+    tf.WorldTransform:
+        position = vec2(100.0, 100.0)
+    sprites.Renderer:
+        texture = Quadrants
+        size = vec2(40.0, 40.0)
+
+entity Corner from Box(at = vec2(200.0, 100.0), size = vec2(40.0, 20.0), origin = vec2(0.0, 0.0), turn = 0.0)
+entity Centered from Box(at = vec2(300.0, 100.0), size = vec2(40.0, 20.0), origin = vec2(20.0, 10.0), turn = 0.0)
+entity Turned from Box(at = vec2(400.0, 100.0), size = vec2(40.0, 10.0), origin = vec2(0.0, 0.0), turn = QUARTER_TURN)
+entity Round from Disc(at = vec2(500.0, 100.0), origin = vec2(0.0, 0.0))
+entity Moved from Disc(at = vec2(600.0, 100.0), origin = vec2(10.0, 0.0))

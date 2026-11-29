@@ -135,14 +135,6 @@ entt::entity& pointer_captured_entity_storage() noexcept {
 
 constexpr int kPointerPrimaryMouseButton = 0;  // raylib MOUSE_BUTTON_LEFT
 
-struct SpriteSubmission {
-    Vector2 position{};
-    Vector2 size{};
-    CactusColor color{};
-    int runtime_id{-1};
-    int layer{0};
-};
-
 struct MeshSubmission {
     Vector3 position{};
     Quat rotation{};
@@ -265,11 +257,6 @@ struct ModelResourceEntry {
 std::pmr::unsynchronized_pool_resource& render_queue_resource() noexcept {
     static std::pmr::unsynchronized_pool_resource resource;
     return resource;
-}
-
-std::pmr::vector<SpriteSubmission>& sprite_queue() noexcept {
-    static std::pmr::vector<SpriteSubmission> queue{&render_queue_resource()};
-    return queue;
 }
 
 std::pmr::vector<MeshSubmission>& mesh_queue() noexcept {
@@ -1995,50 +1982,6 @@ void flush_text_3d_queue() noexcept try {
     std::terminate();
 }
 
-void flush_sprite_queue() noexcept try {
-    if (sprite_queue().empty()) {
-        return;
-    }
-
-    std::ranges::stable_sort(sprite_queue(), [](const auto& lhs, const auto& rhs) { return lhs.layer < rhs.layer; });
-    render_debug_state_storage().used_default_2d_camera = true;
-    render_debug_state_storage().drawn_sprite_layers.clear();
-    for (const auto& submission : sprite_queue()) {
-        render_debug_state_storage().drawn_sprite_layers.push_back(submission.layer);
-    }
-
-    if (!cactus::runtime::raylib::IsWindowReady()) {
-        return;
-    }
-
-    Camera2D camera{};
-    camera.offset   = Vector2{.x = 0.0F, .y = 0.0F};
-    camera.target   = Vector2{.x = 0.0F, .y = 0.0F};
-    camera.rotation = 0.0F;
-    camera.zoom     = 1.0F;
-
-    cactus::runtime::raylib::BeginMode2D(camera);
-    for (const auto& submission : sprite_queue()) {
-        Texture2D* texture = ensure_texture_resource(submission.runtime_id);
-        if (texture == nullptr) {
-            continue;
-        }
-        const Rectangle src{.x      = 0.0F,
-                            .y      = 0.0F,
-                            .width  = static_cast<float>(texture->width),
-                            .height = static_cast<float>(texture->height)};
-        const Rectangle dst{.x      = submission.position.x,
-                            .y      = submission.position.y,
-                            .width  = submission.size.x,
-                            .height = submission.size.y};
-        cactus::runtime::raylib::DrawTexturePro(
-            *texture, src, dst, Vector2{.x = 0.0F, .y = 0.0F}, 0.0F, submission.color);
-    }
-    cactus::runtime::raylib::EndMode2D();
-} catch (...) {
-    std::terminate();
-}
-
 void submit_model_impl(const Vector3 position,
                        const Quat rotation,
                        const Vector3 scale,
@@ -2096,7 +2039,6 @@ void release_render_resources() noexcept {
 
 void reset_render_debug_state() noexcept {
     render_debug_state_storage() = {};
-    sprite_queue().clear();
     mesh_queue().clear();
     model_queue().clear();
     point_light_queue().clear();
@@ -2145,7 +2087,6 @@ void begin_render_frame() noexcept {
         }
         return stale;
     });
-    sprite_queue().clear();
     mesh_queue().clear();
     model_queue().clear();
     point_light_queue().clear();
@@ -2153,12 +2094,10 @@ void begin_render_frame() noexcept {
     text_2d_queue().clear();
     text_3d_queue().clear();
     screen_label_queue().clear();
-    render_debug_state_storage().used_default_2d_camera    = false;
     render_debug_state_storage().used_default_3d_camera    = false;
     render_debug_state_storage().active_point_lights       = 0;
     render_debug_state_storage().active_directional_lights = 0;
     render_debug_state_storage().used_lit_mesh_shader      = false;
-    render_debug_state_storage().drawn_sprite_layers.clear();
     render_debug_state_storage().submitted_mesh_colors.clear();
     render_debug_state_storage().submitted_model_colors.clear();
     render_debug_state_storage().uploaded_light_colors.clear();
@@ -2173,12 +2112,10 @@ static void flush_viewport_queues() noexcept {
     flush_mesh_queue();
     flush_model_queue();
     flush_text_3d_queue();
-    flush_sprite_queue();
     flush_text_2d_queue();
     mesh_queue().clear();
     model_queue().clear();
     text_3d_queue().clear();
-    sprite_queue().clear();
     point_light_queue().clear();
     directional_light_queue().clear();
     text_2d_queue().clear();
@@ -2289,55 +2226,6 @@ entt::entity active_viewport_entity() noexcept {
 
 void flush_viewport_3d() noexcept {
     flush_viewport_queues();
-}
-
-void submit_sprite(const Vector2 position,
-                   const Vector2 size,
-                   const Vector2 scale,
-                   const CactusColor color,
-                   const AssetHandle texture,
-                   const bool visible,
-                   const int layer) noexcept try {
-    if (!visible) {
-        return;
-    }
-    const auto resolved = shared_asset_registry().resolve(AssetKind::Texture, texture);
-    if (!resolved.ready()) {
-        note_missing_asset();
-        return;
-    }
-    sprite_queue().push_back(SpriteSubmission{
-        .position   = position,
-        .size       = Vector2{.x = size.x * scale.x, .y = size.y * scale.y},
-        .color      = color,
-        .runtime_id = resolved.runtime_id,
-        .layer      = layer,
-    });
-    ++render_debug_state_storage().submitted_sprites;
-} catch (...) {
-    std::terminate();
-}
-
-void advance_animated_sprite(const AssetHandle texture,
-                             int& frame,
-                             const int frame_count,
-                             const float fps,
-                             const bool playing,
-                             const float dt) noexcept {
-    const auto resolved = shared_asset_registry().resolve(AssetKind::Texture, texture);
-    if (!resolved.valid()) {
-        note_missing_asset();
-        return;
-    }
-    if (!playing || frame_count <= 0 || fps <= 0.0F) {
-        return;
-    }
-    const auto step = static_cast<int>(dt * fps);
-    if (step <= 0) {
-        return;
-    }
-    frame = (frame + step) % frame_count;
-    ++render_debug_state_storage().advanced_animated_sprites;
 }
 
 void submit_mesh(const Vector3 position,
@@ -3864,34 +3752,6 @@ Ray screen_to_world_ray(const Vector2 screen, const Camera3D& camera) noexcept {
     const Rectangle rect = active_viewport_rect();
     const Vector2 local{.x = screen.x - rect.x, .y = screen.y - rect.y};
     return GetScreenToWorldRayEx(local, camera, static_cast<int>(rect.width), static_cast<int>(rect.height));
-}
-
-void draw_shape_rectangle(const Vector2 position,
-                          const Vector2 size,
-                          const Vector2 origin,
-                          const Vector2 scale,
-                          const float rotation_rad,
-                          const CactusColor color) noexcept {
-    constexpr float kRadToDeg = 180.0F / std::numbers::pi_v<float>;
-    cactus::runtime::raylib::DrawRectanglePro(
-        Rectangle{.x = position.x, .y = position.y, .width = size.x * scale.x, .height = size.y * scale.y},
-        Vector2{.x = origin.x * scale.x, .y = origin.y * scale.y},
-        rotation_rad * kRadToDeg,
-        color);
-}
-
-void draw_shape_circle(const Vector2 position,
-                       const float diameter,
-                       const Vector2 origin,
-                       const Vector2 scale,
-                       const CactusColor color) noexcept {
-    const Vector2 center{.x = position.x - (origin.x * scale.x), .y = position.y - (origin.y * scale.y)};
-    const float radius = diameter / 2.0F;
-    if (scale.x == scale.y) {
-        cactus::runtime::raylib::DrawCircleV(center, radius * scale.x, color);
-        return;
-    }
-    cactus::runtime::raylib::DrawEllipseV(center, radius * scale.x, radius * scale.y, color);
 }
 
 Shader* ensure_drawing_rule_shader(DrawingRuleShaderState& state,

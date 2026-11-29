@@ -12,9 +12,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <filesystem>
-#include <optional>
 #include <string>
-#include <vector>
 
 namespace {
 
@@ -44,40 +42,18 @@ struct World {
     }
 };
 
-// The most recent draw at destination x, or nullopt.
-std::optional<cactus_raylib_fake::RecordedDrawTexturePro> draw_at(float x) {
-    std::optional<cactus_raylib_fake::RecordedDrawTexturePro> found;
-    for (const auto& call : cactus_raylib_fake::call_log()) {
-        if (const auto* draw = std::get_if<cactus_raylib_fake::RecordedDrawTexturePro>(&call);
-            draw != nullptr && draw->dest.x == x) {
-            found = *draw;
-        }
-    }
-    return found;
-}
-
 }  // namespace
 
-TEST_CASE("a texture's decoded size reaches UI measurement and sprites", "[runtime][codegen-entt][asset-runtime]") {
+TEST_CASE("a texture's decoded size reaches UI measurement", "[runtime][codegen-entt][asset-runtime]") {
     World world;
     world.frame();
     CHECK(world.measured().ground.x == 64.0F);
     CHECK(world.measured().ground.y == 32.0F);
-    const auto ground = draw_at(0.0F);
-    REQUIRE(ground.has_value());
-    CHECK(ground->texture.width == 64);
-    CHECK(ground->texture.height == 32);
-    CHECK(ground->source.width == 64.0F);
 }
 
 TEST_CASE("consumers of one texture share a single load", "[runtime][codegen-entt][asset-runtime]") {
     World world;
     world.frame(3);
-    const auto first  = draw_at(0.0F);
-    const auto second = draw_at(100.0F);
-    REQUIRE(first.has_value());
-    REQUIRE(second.has_value());
-    CHECK(first->texture.id == second->texture.id);
     // Ground is read once, whatever the frame count; the missing file never is.
     CHECK(backend::render_debug_state().texture_file_loads == 1);
 }
@@ -91,10 +67,6 @@ TEST_CASE("a missing texture is a checkerboard with one diagnostic and no retrie
     const auto& diagnostics = backend::render_debug_state().texture_diagnostics;
     REQUIRE(diagnostics.size() == 1);
     CHECK(diagnostics.front().find("does_not_exist.png") != std::string::npos);
-    const auto missing = draw_at(200.0F);
-    REQUIRE(missing.has_value());
-    CHECK(missing->texture.width == 32);
-    CHECK(missing->texture.height == 32);
     CHECK(backend::render_debug_state().texture_file_loads == 1);
 }
 

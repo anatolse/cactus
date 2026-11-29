@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -21,6 +22,8 @@ struct NativeCreation {
 
 // Null unless the function, by canonical id, creates entities.
 [[nodiscard]] const NativeCreation* native_creation(std::string_view function);
+// Canonical ids of every trait a stdlib native function may give a new entity.
+[[nodiscard]] std::set<std::string> native_created_traits();
 
 // How many entities can carry every required trait: 1 when one of them is
 // `single`, else the count when only named entities can; nullopt when a

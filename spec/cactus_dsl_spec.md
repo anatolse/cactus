@@ -3041,11 +3041,10 @@ rule Shade:
 
 ### 7.13 The Drawn Picture (`DrawnPose`, `DrawnColor`)
 
-A visual effect changes what is drawn, not what is true. The simulation keeps `WorldTransform` and each renderer's own color; a rule `project`s the picture, a frame-local value that renderers draw in their place (`project`, §3.16). Nothing to undo next frame: with no projection the truth is drawn again.
+A visual effect changes what is drawn, not what is true. The simulation keeps `WorldTransform` and each renderer's own color; a rule `project`s a change to the picture, a frame-local value (`project`, §3.16), and renderers draw the changed picture. Nothing to undo next frame: with no projection the truth is drawn again.
 
 ```cactus
 use std.core as core
-use std.transform.flat as tf
 use std.render.layers as layers
 use std.render.picture as picture
 
@@ -3053,20 +3052,17 @@ trait Hit:
     var shake: vec2 = vec2(0.0, 0.0)
 
 rule ShowHit:
-    each:
-        tf.WorldTransform as xf
-        Hit as hit
+    each: Hit as hit
     group: layers.picture
     on core.render:
-        project tf.DrawnPose:
-            position = xf.position + hit.shake
-            rotation = xf.rotation
-            scale = xf.scale
-        project picture.DrawnColor:
+        project picture.PoseChange:
+            shift = hit.shake
+        project picture.ColorChange:
             glow = #FFFFFF00 * 0.5
 ```
 
 - `std.transform.flat.DrawnPose` and `std.transform.volume.DrawnPose` have the fields of their `WorldTransform`. A renderer that draws at the entity's `WorldTransform` draws at its `DrawnPose` when the entity has one this frame.
+- Every flat entity has a `DrawnPose` and a `DrawnColor` during render. `std.render.picture` projects them from `PoseChange` (`shift`, `turn`, `scale`; the pose is the `WorldTransform` moved, turned and scaled by it) and `ColorChange` (`tint`, `glow`), or from the `WorldTransform` and the defaults when the entity has no change. A flat picture rule projects a change, never `DrawnPose` or `DrawnColor` itself. A volume entity has a `DrawnColor` only from a `ColorChange`, and its picture rule projects the volume `DrawnPose` directly.
 - Every renderer that draws a size multiplies it by the pose's scale. A rectangle's `origin` scales with it, so it keeps turning around the same point; a circle with unequal axes is drawn as an ellipse; 2D text stretches per axis around its center.
 - `std.render.picture.DrawnColor` has `tint` (default `#FFFFFFFF`) and `glow` (default `#00000000`). Every renderer with a color of its own, lights included, draws `own × tint + glow`, per channel and unclamped; drawing clamps once.
 - Picture rules join `layers.picture`: it runs in `core.render` after the last `WorldTransform` write and before every drawing layer.
@@ -3102,9 +3098,18 @@ rule ShakeOnHit:
 
 - `std.render.effects` declares the marker `Effect` and the color channels `Tint` (effects on one target multiply) and `Glow` (they add). `std.render.effects.flat` and `std.render.effects.volume` each declare `relation Affects` from `Effect` to their `WorldTransform`, and the pose channels `Shift` (add) and `Scale` (multiply per axis); flat also has `Turn` (add, radians). Volume has no turn channel: rotations don't commute.
 - A channel has `start`, `end`, `curve: ease.Curve = Linear` and `at: float = 1.0`; its value is `start + (end - start) * ease.apply(curve, at)`. While the effect carries a `time.Span`, `at` follows the span's progress; without one it keeps the value last written, so a permanent effect sets only `end`, and a game rule may write any field.
-- The folds run in `layers.picture` and project `DrawnPose` and `DrawnColor` only for targets with at least one `Affects` row. They never write `WorldTransform` or a renderer's color.
+- The folds run in `layers.picture` and project `PoseChange` and `ColorChange` (flat) or the volume `DrawnPose` and `ColorChange` (volume) only for targets with at least one `Affects` row. They never write `WorldTransform` or a renderer's color.
 - A game adds its own channel the same way: a trait with the four fields, a rule that sets `at` from the span, and a `pairs:` rule over `Affects` that folds it with `reduce per` and projects a frame-local trait. Groups of `reduce per` are outer, so the fold returns early when `count()` is `0`.
 - Two rules of one activation that each `spawn` need an order between them, since the order of spawns is observable; without one it is a compile error. Start several effects of one event from one handler, or give the rules an `after:`.
+
+### 7.15 Flat Renderers (`std.render.sprites`, `std.render.shapes`)
+
+Sprites, shapes and lines are drawn by drawing rules written in Cactus (§3.11.1). Each draws an entity at its `DrawnPose` with its own color times `DrawnColor.tint` plus `glow`, through the active flat camera, lower `layer` first and creation order within a layer, and skips it while `visible` is false.
+
+- `sprites.Renderer` (`texture`, `size`, `color`, `visible`, `layer`, `flip_x`, `flip_y`, `frame`, `frame_count`): the top-left corner sits at the position; the quad is `size` times the scale, turned by the rotation about that corner. The texture holds `frame_count` frames of equal width side by side; frame `frame` is shown, wrapped by the count, and a count below 1 counts as 1. `flip_x` and `flip_y` mirror the image. `sprites.Animation` (`fps`, `playing`) advances `Renderer.frame` by `fps` frames per second of `tick` time and keeps the part of a frame between ticks.
+- `shapes.Shape` (`type`, `size`, `color`, `visible`, `origin`, `layer`): a `Rectangle`'s point `origin`, from its top-left corner, sits at the position, and it turns about that point; a `Circle` has diameter `size.x`, its center at the position minus `origin`, does not turn, and becomes an ellipse when the scale's axes differ.
+- `shapes.Line` (`end`, `width`, `color`, `visible`, `layer`): a segment `width` wide from the drawn position to the world point `end`. Lines draw after shapes, in the same layer.
+- The rules are `DrawSprites`, `DrawShapes` and `DrawLines`. A game that wants another look copies one into its own module and changes the fragment handler; `sprites.frame_uv`, `picture.box_corner` and `picture.drawn` keep the copy short.
 
 ## 8. Deferred and Migration Notes
 

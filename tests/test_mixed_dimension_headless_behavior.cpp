@@ -7,6 +7,8 @@
 #define CACTUS_GENERATED_NO_MAIN
 #include CACTUS_HEADLESS_GENERATED_CPP
 
+#include "fake_raylib/drawing_rule_draws.hpp"
+#include "fake_raylib/drawn_picture_probe.hpp"
 #include "fake_raylib/fake_raylib.hpp"
 #include "fake_raylib/fake_raylib_assertions.hpp"
 #include "fake_raylib/headless_frame_driver.hpp"
@@ -29,6 +31,8 @@ bool drew(Predicate predicate) {
 
 struct World {
     entt::registry registry;
+    cactus_headless_test::DrawnPictureProbe<flat::DrawnPose, cactus_gen::stdlib::render::picture::DrawnColor> probe{
+        registry};
 
     explicit World(bool window_ready = true) {
         cactus_raylib_fake::reset();
@@ -55,9 +59,11 @@ struct World {
 TEST_CASE("mixed dimensions: the sprite and the mesh each read their own Renderer",
           "[example-behavior][mixed-module-extern-rules]") {
     World world;
-    CHECK(drew<cactus_raylib_fake::RecordedDrawTexturePro>([](const auto& call) {
-        return cactus_raylib_fake::colors_equal(call.tint, Color{.r = 255, .g = 0, .b = 0, .a = 255});
-    }));
+    // One row in each of the two viewports.
+    CHECK(cactus_headless_test::drawing_rule_rows("DrawSprites") == 2);
+    CHECK(cactus_raylib_fake::colors_equal(
+        to_raylib_color(world.registry.get<cactus_gen::stdlib::render::sprites::Renderer>(slots().Sprite).color),
+        Color{.r = 255, .g = 0, .b = 0, .a = 255}));
     CHECK(drew<cactus_raylib_fake::RecordedDrawMesh>([](const auto& call) {
         return cactus_raylib_fake::colors_equal(call.diffuse_color, Color{.r = 0, .g = 0, .b = 255, .a = 255});
     }));
@@ -66,10 +72,9 @@ TEST_CASE("mixed dimensions: the sprite and the mesh each read their own Rendere
 TEST_CASE("mixed dimensions: each renderer draws the drawn pose of its own transform kind",
           "[example-behavior][drawn-picture]") {
     World world;
-    CHECK(drew<cactus_raylib_fake::RecordedDrawTexturePro>([](const auto& call) {
-        return cactus_raylib_fake::approx_equal(Vector2{.x = call.dest.x, .y = call.dest.y},
-                                                Vector2{.x = 0.0F, .y = 5.0F});
-    }));
+    const auto sprite = world.probe.pose(slots().Sprite);
+    REQUIRE(sprite.has_value());
+    CHECK(cactus_raylib_fake::approx_equal(sprite->position, Vector2{.x = 0.0F, .y = 5.0F}));
     CHECK(drew<cactus_raylib_fake::RecordedDrawMesh>([](const auto& call) {
         return cactus_raylib_fake::approx_equal(call.transform, Vector3{.x = -2.0F, .y = 5.0F, .z = 0.0F});
     }));

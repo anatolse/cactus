@@ -126,13 +126,6 @@ CACTUS_RL_WRAP_VOID(DrawTextPro,
 CACTUS_RL_WRAP_VOID(DrawTexturePro,
                     (Texture2D texture, Rectangle source, Rectangle dest, Vector2 origin, float rotation, CactusColor tint),
                     (texture, source, dest, origin, rotation, draw_color(tint)))
-CACTUS_RL_WRAP_VOID(DrawRectanglePro,
-                    (Rectangle rec, Vector2 origin, float rotation, CactusColor color),
-                    (rec, origin, rotation, draw_color(color)))
-CACTUS_RL_WRAP_VOID(DrawCircleV, (Vector2 center, float radius, CactusColor color), (center, radius, draw_color(color)))
-CACTUS_RL_WRAP_VOID(DrawEllipseV,
-                    (Vector2 center, float radiusH, float radiusV, CactusColor color),
-                    (center, radiusH, radiusV, draw_color(color)))
 CACTUS_RL_WRAP_VOID(rlPushMatrix, (), ())
 CACTUS_RL_WRAP_VOID(rlPopMatrix, (), ())
 CACTUS_RL_WRAP_VOID(rlTranslatef, (float x, float y, float z), (x, y, z))

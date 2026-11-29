@@ -69,7 +69,9 @@ pub entity Note:
     text.TextLabel:
         text = "plain"
 
+# World points are screen pixels.
 pub entity View:
     tf.WorldTransform
-    cam.Camera
+    cam.Camera:
+        offset = vec2(400.0, 300.0)
     vp.Viewport

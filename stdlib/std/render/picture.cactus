@@ -1,9 +1,83 @@
 module std.render.picture
 
-# How the entity's own colors are drawn this frame, when a rule projects it:
-# every renderer draws `own color * tint + glow`, per channel, unclamped until
-# output. Project it from `std.render.layers.picture`, never store it: the
-# renderers' own colors stay what the game set.
+use std.core as core
+use std.math.vec2 as v2
+use std.render.layers as layers
+use std.transform.flat as tf
+
+# How the entity's own colors are drawn this frame: every renderer draws
+# `own color * tint + glow`, per channel, unclamped until output. The renderers'
+# own colors stay what the game set. Every flat entity has one during render;
+# change it by projecting a ColorChange, never DrawnColor itself.
 pub trait DrawnColor:
     var tint: color = #FFFFFFFF
     var glow: color = #00000000
+
+# This frame's change to where a flat entity is drawn. Project it from
+# `layers.picture`; the drawn pose is the WorldTransform changed by it.
+pub trait PoseChange:
+    var shift: vec2 = vec2(0.0, 0.0)
+    var turn: float = 0.0
+    var scale: vec2 = vec2(1.0, 1.0)
+
+# This frame's change to an entity's colors. Project it from `layers.picture`;
+# it becomes the entity's DrawnColor.
+pub trait ColorChange:
+    var tint: color = #FFFFFFFF
+    var glow: color = #00000000
+
+# The color a renderer draws for its own color under a DrawnColor.
+pub func drawn(own: color, tint: color, glow: color) color:
+    return own * tint + glow
+
+# Where a corner of a drawing rule's quad lands for a box of `size` whose point
+# `origin`, from its top-left corner, sits at `position`: scaled and turned
+# about that point.
+pub func box_corner(corner: vec2, size: vec2, origin: vec2, position: vec2, rotation: float, scale: vec2) vec2:
+    let local = ((corner + vec2(1.0, 1.0)) * 0.5 * size - origin) * scale
+    return position + v2.rotate(local, rotation)
+
+rule ComposePose:
+    each:
+        tf.WorldTransform as xf
+        PoseChange as change
+    group: layers.picture
+
+    on core.render:
+        project tf.DrawnPose:
+            position = xf.position + change.shift
+            rotation = xf.rotation + change.turn
+            scale = xf.scale * change.scale
+
+# The domains are disjoint; the conflict check asks for an order anyway.
+rule PlainPose:
+    each: tf.WorldTransform as xf
+    without: PoseChange
+    group: layers.picture
+    after: ComposePose
+
+    on core.render:
+        project tf.DrawnPose:
+            position = xf.position
+            rotation = xf.rotation
+            scale = xf.scale
+
+rule ComposeColor:
+    each: ColorChange as change
+    group: layers.picture
+
+    on core.render:
+        project DrawnColor:
+            tint = change.tint
+            glow = change.glow
+
+rule PlainColor:
+    each: tf.WorldTransform
+    without: ColorChange
+    group: layers.picture
+    after: ComposeColor
+
+    on core.render:
+        project DrawnColor:
+            tint = #FFFFFFFF
+            glow = #00000000

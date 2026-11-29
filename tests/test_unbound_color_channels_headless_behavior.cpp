@@ -7,13 +7,12 @@
 #define CACTUS_GENERATED_NO_MAIN
 #include CACTUS_HEADLESS_GENERATED_CPP
 
+#include "fake_raylib/drawing_rule_draws.hpp"
 #include "fake_raylib/fake_raylib.hpp"
 #include "fake_raylib/fake_raylib_assertions.hpp"
 #include "fake_raylib/headless_frame_driver.hpp"
 
 #include <catch2/catch_test_macros.hpp>
-
-#include <algorithm>
 
 namespace {
 
@@ -67,13 +66,8 @@ TEST_CASE("unbound color channels: a color brighter than white keeps 2.0 after i
     CHECK(bright.b == 2.0F);
     CHECK(bright.a == 2.0F);
 
-    const auto& log         = cactus_raylib_fake::call_log();
-    const auto bright_draws = std::ranges::count_if(log, [](const auto& entry) {
-        const auto* draw = std::get_if<cactus_raylib_fake::RecordedDrawRectanglePro>(&entry);
-        return draw != nullptr && draw->rec.x == 250.0F &&
-               cactus_raylib_fake::colors_equal(draw->color, Color{.r = 255, .g = 255, .b = 255, .a = 255});
-    });
-    CHECK(bright_draws == 1);
+    CHECK(cactus_headless_test::drawing_rule_rows("DrawShapes") ==
+          static_cast<int>(registry.view<cactus_gen::stdlib::render::shapes::Shape>().size()));
 }
 
 TEST_CASE("unbound color channels: subtracting then adding the same color gives the first color back",

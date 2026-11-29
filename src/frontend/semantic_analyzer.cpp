@@ -14931,6 +14931,9 @@ TypeInfo SemanticAnalyzer::infer_expr_type(const ExprNode& expr,
         if (left.kind == TypeKind::Int && right.kind == TypeKind::Int) {
             return make_int_type();
         }
+        if (left.kind == TypeKind::Unknown || right.kind == TypeKind::Unknown) {
+            return make_unknown_type();
+        }
         return left;
     }
     if (const auto* if_expr = std::get_if<IfExpr>(&expr.expr)) {

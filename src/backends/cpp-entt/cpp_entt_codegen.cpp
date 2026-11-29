@@ -339,7 +339,7 @@ std::optional<std::string> cactus_handler_callee(const DecoratedProgram& program
             return candidate.resolved_trigger.has_value() && *candidate.resolved_trigger == identity.trigger;
         });
         if (handler != rule->handlers.end()) {
-            return system_function_name(program.module_name, rule->name, "on").ref();
+            return rule_function_name(*rule, program, "on").ref();
         }
     }
     return std::nullopt;
@@ -2346,7 +2346,18 @@ std::string emit_projected_trait_registry_helpers(const DecoratedProgram& progra
     out << "namespace cactus_gen::detail {\n\n";
     // Tracking storage and logic are runtime-hosted (ProjectedTraitTracker); one tracker per trait type.
     out << "template <class T>\n";
-    out << "cactus::runtime::entt_backend::ProjectedTraitTracker<T> projected;  // "
+    out << "inline constexpr bool frame_only = false;\n";
+    std::vector<std::string> frame_only;
+    for (const auto& trait : EnttCodegenUtils::frame_only_traits(program)) {
+        frame_only.push_back(EnttCodegenUtils::trait_cpp_name(trait));
+    }
+    std::ranges::sort(frame_only);
+    for (const auto& type : frame_only) {
+        out << "template <>\n";
+        out << "inline constexpr bool frame_only<" << type << "> = true;\n";
+    }
+    out << "\ntemplate <class T>\n";
+    out << "cactus::runtime::entt_backend::ProjectedTraitTracker<T, frame_only<T>> projected;  // "
            "NOLINT(cppcoreguidelines-avoid-non-const-global-variables)\n\n";
     out << "template <class T>\n";
     out << "[[maybe_unused]] decltype(auto) project(entt::registry& registry, entt::entity entity) {\n";

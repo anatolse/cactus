@@ -286,18 +286,6 @@ void DrawTexturePro(Texture2D texture,
         .texture = texture, .source = source, .dest = dest, .origin = origin, .rotation = rotation, .tint = tint});
 }
 
-void DrawRectanglePro(Rectangle rec, Vector2 origin, float rotation, Color color) noexcept {
-    record(RecordedDrawRectanglePro{.rec = rec, .origin = origin, .rotation = rotation, .color = color});
-}
-
-void DrawCircleV(Vector2 center, float radius, Color color) noexcept {
-    record(RecordedDrawCircleV{.center = center, .radius = radius, .color = color});
-}
-
-void DrawEllipseV(Vector2 center, float radiusH, float radiusV, Color color) noexcept {
-    record(RecordedDrawEllipseV{.center = center, .radiusH = radiusH, .radiusV = radiusV, .color = color});
-}
-
 void rlPushMatrix() noexcept {
     record(RecordedPushMatrix{});
 }

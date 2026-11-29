@@ -7,6 +7,7 @@
 #define CACTUS_GENERATED_NO_MAIN
 #include CACTUS_HEADLESS_GENERATED_CPP
 
+#include "fake_raylib/drawing_rule_draws.hpp"
 #include "fake_raylib/fake_raylib.hpp"
 #include "fake_raylib/fake_raylib_assertions.hpp"
 #include "fake_raylib/headless_frame_driver.hpp"
@@ -92,45 +93,43 @@ TEST_CASE("refactor-bouncy-bubbles-colliders: every wall, including the tilted o
 
 TEST_CASE("refactor-bouncy-bubbles-colliders: wall Shape.origin pivots rendering at the collider's own center",
           "[runtime][codegen-entt][example][bouncy-bubbles][render]") {
-    // WallTemplate sets shapes.Shape.origin = (270, 10) = size/2, so
-    // ShapeRenderer must draw every wall as a 540x20 rectangle rotated around
-    // its own WorldTransform.position — matching what SquareCollider already
-    // assumes — instead of raylib's default top-left-corner pivot. This is
-    // the fix for the collider/render origin mismatch the oriented-box
-    // collision math would otherwise have relative to the old
-    // top-left-anchored DrawRectangleV render call.
+    // WallTemplate sets shapes.Shape.origin = (270, 10) = size/2, so DrawShapes
+    // turns every 540x20 wall about its own WorldTransform.position — matching
+    // what SquareCollider already assumes — instead of its top-left corner.
     cactus_raylib_fake::reset();
     entt::registry registry;
     cactus_headless_test::drive_one_frame(registry, 1.0F / 60.0F);
 
+    using WorldTransform = cactus_gen::stdlib::transform::flat::WorldTransform;
+    using Shape          = cactus_gen::stdlib::render::shapes::Shape;
     struct ExpectedWall {
         Vector2 position;
-        float rotation_deg;
+        float rotation;
     };
-    constexpr float kRadToDeg = 180.0F / std::numbers::pi_v<float>;
     const std::array<ExpectedWall, 4> expected_walls{{
-        {.position = {.x = 400.0F, .y = 40.0F}, .rotation_deg = 0.0F},
-        {.position = {.x = 400.0F, .y = 560.0F}, .rotation_deg = 3.14159265F * kRadToDeg},
-        {.position = {.x = 140.0F, .y = 300.0F}, .rotation_deg = 4.71238898F * kRadToDeg},
-        {.position = {.x = 660.0F, .y = 300.0F}, .rotation_deg = 1.62315620F * kRadToDeg},
+        {.position = {.x = 400.0F, .y = 40.0F}, .rotation = 0.0F},
+        {.position = {.x = 400.0F, .y = 560.0F}, .rotation = 3.14159265F},
+        {.position = {.x = 140.0F, .y = 300.0F}, .rotation = 4.71238898F},
+        {.position = {.x = 660.0F, .y = 300.0F}, .rotation = 1.62315620F},
     }};
 
     for (const auto& wall : expected_walls) {
-        const cactus_raylib_fake::RecordedDrawRectanglePro* match = nullptr;
-        for (const auto& entry : cactus_raylib_fake::call_log()) {
-            const auto* draw = std::get_if<cactus_raylib_fake::RecordedDrawRectanglePro>(&entry);
-            if (draw != nullptr && cactus_raylib_fake::approx_equal(Vector2{.x = draw->rec.x, .y = draw->rec.y},
-                                                                     wall.position)) {
-                match = draw;
-                break;
+        const Shape* match       = nullptr;
+        const WorldTransform* xf = nullptr;
+        for (const auto [entity, pose, shape] : registry.view<WorldTransform, Shape>().each()) {
+            if (cactus_raylib_fake::approx_equal(pose.position, wall.position) && shape.size.x > 100.0F) {
+                match = &shape;
+                xf    = &pose;
             }
         }
         INFO("wall at (" << wall.position.x << ", " << wall.position.y << ")");
         REQUIRE(match != nullptr);
-        CHECK(match->rec.width == Catch::Approx(540.0F));
-        CHECK(match->rec.height == Catch::Approx(20.0F));
+        CHECK(match->size.x == Catch::Approx(540.0F));
+        CHECK(match->size.y == Catch::Approx(20.0F));
         CHECK(cactus_raylib_fake::approx_equal(match->origin, Vector2{.x = 270.0F, .y = 10.0F}));
-        CHECK(match->rotation == Catch::Approx(wall.rotation_deg).margin(0.01));
+        CHECK(xf->rotation == Catch::Approx(wall.rotation).margin(0.0001));
     }
+    CHECK(cactus_headless_test::drawing_rule_rows("DrawShapes") ==
+          static_cast<int>(registry.view<WorldTransform, Shape>().size_hint()));
 }
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison)

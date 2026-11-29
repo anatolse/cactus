@@ -1780,6 +1780,33 @@ cactus_add_visual_test(test_drawn_picture_volume_visual
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_drawn_picture_volume_visual.cpp
 )
 
+# Real-GL visual test: flat renderers draw the pose's scale.
+cactus_add_visual_test(test_drawn_scale_visual
+    CACTUS_SOURCE examples/stdlib-fixtures/drawn_scale.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_drawn_scale_visual.cpp
+)
+
+# Real-GL visual test: sprites, shapes and lines drawn by the stdlib drawing rules.
+cactus_add_visual_test(test_flat_renderers_visual
+    CACTUS_SOURCE examples/stdlib-fixtures/flat_renderers.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_flat_renderers_visual.cpp
+)
+
+cactus_add_headless_behavior_test(test_flat_renderers_headless_behavior
+    CACTUS_SOURCE examples/stdlib-fixtures/flat_renderers.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_flat_renderers_headless_behavior.cpp
+)
+
+# Real-GL visual test: sprites and shapes keep the reference points of the extern renderers.
+cactus_add_visual_test(test_flat_anchors_visual
+    CACTUS_SOURCE examples/stdlib-fixtures/flat_anchors.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_flat_anchors_visual.cpp
+)
+
 # Real-GL visual test (stdlib-render-models capability): proves a
 # ModelRenderer.color alpha below 255 actually renders dimmer/more
 # transparent, which CACTUS_RAYLIB_FAKE structurally cannot exercise.

@@ -39,8 +39,9 @@ TEST_CASE("perf: with no OnlyIn and no Exclusive, no renderer tests what a viewp
     World world(kSize);
     const auto work = cactus_perf::work_of([&] { world.tick(); });
     CHECK(work.view_selections == 0);
-    CHECK(work.drawing_rows == kViews * kSize);
-    CHECK(work.drawing_quads == kViews * kSize);
+    // Two drawing rules per dot: Dots and the stdlib DrawShapes.
+    CHECK(work.drawing_rows == 2 * kViews * kSize);
+    CHECK(work.drawing_quads == 2 * kViews * kSize);
 }
 
 TEST_CASE("perf: two viewports without selection over dots", "[perf][viewport][drawing-rule][time]") {

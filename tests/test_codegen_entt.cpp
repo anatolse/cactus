@@ -1211,66 +1211,23 @@ TEST_CASE("Codegen EnTT: hierarchy destroy helper delegates to runtime library",
                       "cactus::runtime::entt_backend::hierarchy_index<::cactus_gen::Parent>(registry), entity);"));
 }
 
-TEST_CASE("Codegen EnTT: sprite and animation extern rules bind to asset runtime adapters", "[codegen-entt][assets]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(
-        "module std.render.sprites\n"
-        "trait WorldTransform:\n"
-        "    var position: vec2\n"
-        "    var rotation: float\n"
-        "    var scale: vec2\n"
-        "trait Renderer:\n"
-        "    let texture: texture_id\n"
-        "    var size: vec2\n"
-        "    var color: color\n"
-        "    var visible: bool\n"
-        "    var layer: int\n"
-        "trait AnimatedSprite:\n"
-        "    let texture: texture_id\n"
-        "    var frame: int\n"
-        "    var frame_count: int\n"
-        "    var fps: float\n"
-        "    var playing: bool\n"
-        "event run\n"
-        "extern rule SpriteRenderer:\n"
-        "    each:\n"
-        "        WorldTransform\n"
-        "        Renderer\n"
-        "    on run:\n"
-        "        reads:\n"
-        "            WorldTransform\n"
-        "            Renderer\n"
-        "extern rule SpriteAnimation:\n"
-        "    each:\n"
-        "        AnimatedSprite\n"
-        "    on run:\n"
-        "        writes:\n"
-        "            AnimatedSprite\n",
-        program);
-
-    const auto code = CppEnttCodegen::generate(decorated);
-    CHECK(code.contains("cactus::runtime::entt_backend::submit_sprite("));
-    CHECK(code.contains("renderer_comp.layer"));
-    CHECK(code.contains("cactus::runtime::entt_backend::advance_animated_sprite("));
-}
-
 TEST_CASE("Codegen EnTT: render glue brackets frames without inferring generic event dispatch",
           "[codegen-entt][assets]") {
     ProgramNode program;
     auto decorated = full_pipeline(
-        "module std.render.sprites\n"
+        "module std.render.meshes\n"
         "trait WorldTransform:\n"
-        "    var position: vec2\n"
-        "    var rotation: float\n"
-        "    var scale: vec2\n"
+        "    var position: vec3\n"
+        "    var rotation: quat\n"
+        "    var scale: vec3\n"
         "trait Renderer:\n"
-        "    let texture: texture_id\n"
-        "    var size: vec2\n"
-        "    var color: color\n"
+        "    let mesh: mesh_id\n"
+        "    let material: material_id\n"
         "    var visible: bool\n"
-        "    var layer: int\n"
+        "    var cast_shadow: bool\n"
+        "    var color: color\n"
         "event run\n"
-        "extern rule SpriteRenderer:\n"
+        "extern rule MeshRenderer:\n"
         "    each:\n"
         "        WorldTransform\n"
         "        Renderer\n"
@@ -1284,7 +1241,7 @@ TEST_CASE("Codegen EnTT: render glue brackets frames without inferring generic e
     CHECK(code.contains("cactus::runtime::entt_backend::begin_render_frame();"));
     CHECK(code.contains("cactus::runtime::entt_backend::end_render_frame();"));
     const auto render = generated_function(code, "void generated_render_project");
-    CHECK(!render.contains("sprite_renderer_tick(registry);"));
+    CHECK(!render.contains("mesh_renderer_tick(registry);"));
 }
 
 TEST_CASE("Codegen EnTT: mesh renderer extern rule binds to backend runtime without user callback",
@@ -1350,57 +1307,6 @@ TEST_CASE("Codegen EnTT: directional light render extern rule binds to backend r
     CHECK(!code.contains("void directional_light_render_update("));
 }
 
-TEST_CASE("Codegen EnTT: shape renderer draws Circle shapes via draw_shape_circle alongside Rectangle",
-          "[codegen-entt][render][shapes]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(
-        "module std.render.shapes\n"
-        "trait WorldTransform:\n"
-        "    var position: vec2\n"
-        "    var rotation: float\n"
-        "    var scale: vec2\n"
-        "enum ShapeType:\n"
-        "    Rectangle\n"
-        "    Circle\n"
-        "trait Shape:\n"
-        "    var type: ShapeType\n"
-        "    var size: vec2\n"
-        "    var color: color\n"
-        "    var visible: bool\n"
-        "    var origin: vec2\n"
-        "event render\n"
-        "extern rule ShapeRenderer:\n"
-        "    each:\n"
-        "        WorldTransform\n"
-        "        Shape\n"
-        "    on render:\n"
-        "        reads:\n"
-        "            WorldTransform\n"
-        "            Shape\n"
-        "        effects:\n"
-        "            graphics\n",
-        program);
-
-    const auto code = CppEnttCodegen::generate(decorated);
-    // Circle draws via draw_shape_circle, passing size.x as diameter and origin through.
-    CHECK(code.contains("case ::cactus_gen::ShapeType::Circle:"));
-    CHECK(code.contains("draw_shape_circle(world_transform_comp.position"));
-    CHECK(code.contains("shape_comp.size.x,"));
-    CHECK(code.contains("shape_comp.origin,"));
-    // Rectangle draws via draw_shape_rectangle, passing origin and rotation through.
-    CHECK(code.contains("case ::cactus_gen::ShapeType::Rectangle:"));
-    CHECK(code.contains("draw_shape_rectangle(world_transform_comp.position"));
-    CHECK(code.contains("world_transform_comp.rotation,"));
-}
-
-// editor-debug-draw: each std.debug event has exactly one generic, non-branching,
-// non-looping handler — unlike every filter/phase extern rule above (which iterates a
-// `registry.view<...>().each(...)`), these take the event occurrence directly (event
-// dispatch already delivers exactly one invocation per `emit`), so "emit once -> one draw
-// call", "emit N times -> N draw calls", and "emit zero times -> no draw call" all follow
-// structurally from there being no view, no loop, and no conditional around the single
-// draw call in the generated body — checked here as "the body is exactly one unconditional
-// raylib call reading occurrence fields." Declared and tested independent of std.editor.
 TEST_CASE("Codegen EnTT: std.debug 2D event renderers issue one unconditional raylib call each",
           "[codegen-entt][render][debug-draw]") {
     ProgramNode program;
@@ -3010,8 +2916,12 @@ TEST_CASE("Codegen EnTT: rule order by emits registry sort for single key", "[co
             CHECK(code.contains("return s.layer;"));
             CHECK(code.contains("cactus::num::key_order("));
             CHECK(code.contains("cactus_keys_0[cactus_rhs], false);"));
-            // Equal keys fall back to creation order, not the snapshot's pool order.
-            CHECK(code.contains("[cactus_lhs]).value < registry.get<cactus::runtime::entt_backend::CreationOrdinal>("));
+            // Equal keys fall back to creation order, not the snapshot's pool order,
+            // read once per row rather than once per comparison.
+            CHECK(code.contains("registry.storage<cactus::runtime::entt_backend::CreationOrdinal>();"));
+            CHECK(code.contains("cactus_ties.push_back(cactus_ordinals.get(cactus_row).value);"));
+            CHECK(code.contains("return cactus_ties[cactus_lhs] < cactus_ties[cactus_rhs];"));
+            CHECK_FALSE(code.contains("[cactus_lhs]).value < registry.get<"));
         }
     }
 }
@@ -5566,19 +5476,19 @@ TEST_CASE("Codegen EnTT: stdlib extern rule lowering uses canonical C++ names fo
           "[codegen-entt][canonical-identity]") {
     ProgramNode program;
     auto decorated = full_pipeline(
-        "module std.render.sprites\n"
+        "module std.render.meshes\n"
         "trait WorldTransform:\n"
-        "    var position: vec2\n"
-        "    var rotation: float\n"
-        "    var scale: vec2\n"
+        "    var position: vec3\n"
+        "    var rotation: quat\n"
+        "    var scale: vec3\n"
         "trait Renderer:\n"
-        "    let texture: texture_id\n"
-        "    var size: vec2\n"
-        "    var color: color\n"
+        "    let mesh: mesh_id\n"
+        "    let material: material_id\n"
         "    var visible: bool\n"
-        "    var layer: int\n"
+        "    var cast_shadow: bool\n"
+        "    var color: color\n"
         "event tick\n"
-        "extern rule SpriteRenderer:\n"
+        "extern rule MeshRenderer:\n"
         "    each:\n"
         "        WorldTransform\n"
         "        Renderer\n"
@@ -5587,16 +5497,16 @@ TEST_CASE("Codegen EnTT: stdlib extern rule lowering uses canonical C++ names fo
         "            WorldTransform\n"
         "            Renderer\n",
         program);
-    decorated.traits.at("WorldTransform").module_name = "std.transform.flat";
-    decorated.traits.at("Renderer").module_name       = "std.render.sprites";
+    decorated.traits.at("WorldTransform").module_name = "std.transform.volume";
+    decorated.traits.at("Renderer").module_name       = "std.render.meshes";
 
     const auto code = CppEnttCodegen::generate(decorated);
-    const auto tick = generated_function(code, "void sprite_renderer_tick");
+    const auto tick = generated_function(code, "void mesh_renderer_tick");
     CHECK(
-        tick.contains("registry.view<::cactus_gen::stdlib::transform::flat::WorldTransform, "
-                      "::cactus_gen::stdlib::render::sprites::Renderer>()"));
-    CHECK(tick.contains("flat_world_transform_comp.position"));
-    CHECK(tick.contains("sprites_renderer_comp.layer"));
+        tick.contains("registry.view<::cactus_gen::stdlib::transform::volume::WorldTransform, "
+                      "::cactus_gen::stdlib::render::meshes::Renderer>()"));
+    CHECK(tick.contains("volume_world_transform_comp.position"));
+    CHECK(tick.contains("meshes_renderer_comp.color"));
 }
 
 TEST_CASE("Codegen EnTT: ambiguous simple-name trait lookup fails loudly under canonical keys",
@@ -6308,29 +6218,27 @@ TEST_CASE("Codegen EnTT: compiler-owned contracted effects execute only through 
           "[codegen-entt][external-handler][effects][6.4]") {
     ProgramNode program;
     auto decorated = full_pipeline(
-        "module std.render.sprites\n"
+        "module std.render.meshes\n"
         "pub extern event frame:\n"
         "    dt: float\n"
         "trait WorldTransform:\n"
-        "    var position: vec2\n"
-        "    var rotation: float\n"
-        "    var scale: vec2\n"
+        "    var position: vec3\n"
+        "    var rotation: quat\n"
+        "    var scale: vec3\n"
         "trait Renderer:\n"
-        "    let texture: texture_id\n"
-        "    var size: vec2\n"
-        "    var color: color\n"
+        "    let mesh: mesh_id\n"
+        "    let material: material_id\n"
         "    var visible: bool\n"
-        "    var layer: int\n"
-        "trait AnimatedSprite:\n"
-        "    let texture: texture_id\n"
-        "    var frame: int\n"
-        "    var frame_count: int\n"
-        "    var fps: float\n"
-        "    var playing: bool\n"
+        "    var cast_shadow: bool\n"
+        "    var color: color\n"
+        "trait DirectionalLight:\n"
+        "    var direction: vec3\n"
+        "    var color: color\n"
+        "    var enabled: bool\n"
         "phase render:\n"
         "    from:\n"
         "        frame\n"
-        "extern rule SpriteRenderer:\n"
+        "extern rule MeshRenderer:\n"
         "    each:\n"
         "        WorldTransform\n"
         "        Renderer\n"
@@ -6340,14 +6248,14 @@ TEST_CASE("Codegen EnTT: compiler-owned contracted effects execute only through 
         "            Renderer\n"
         "        effects:\n"
         "            graphics\n"
-        "extern rule SpriteAnimation:\n"
+        "extern rule DirectionalLightRender:\n"
         "    each:\n"
-        "        AnimatedSprite\n"
+        "        DirectionalLight\n"
         "    after:\n"
-        "        SpriteRenderer\n"
+        "        MeshRenderer\n"
         "    on render:\n"
-        "        writes:\n"
-        "            AnimatedSprite\n"
+        "        reads:\n"
+        "            DirectionalLight\n"
         "        effects:\n"
         "            graphics\n",
         program);
@@ -6361,9 +6269,11 @@ TEST_CASE("Codegen EnTT: compiler-owned contracted effects execute only through 
     const auto code = CppEnttCodegen::generate(decorated);
     const auto dispatch = generated_function(code,
                                              "void generated_dispatch_phase(entt::registry& registry, const "
-                                             "::cactus_gen::stdlib::render::sprites::RenderPhase& phase)");
-    const auto first    = dispatch.find("::cactus_gen::detail::stdlib::render::sprites::sprite_renderer_tick(registry);");
-    const auto second   = dispatch.find("::cactus_gen::detail::stdlib::render::sprites::sprite_animation_tick(registry);");
+                                             "::cactus_gen::stdlib::render::meshes::RenderPhase& phase)");
+    const std::string mesh_call  = "::cactus_gen::detail::stdlib::render::meshes::mesh_renderer_tick(registry);";
+    const std::string light_call = "::cactus_gen::detail::stdlib::render::meshes::directional_light_render_tick(registry);";
+    const auto first             = dispatch.find(mesh_call);
+    const auto second            = dispatch.find(light_call);
     REQUIRE(first != std::string::npos);
     REQUIRE(second != std::string::npos);
     CHECK(first < second);
@@ -6371,19 +6281,17 @@ TEST_CASE("Codegen EnTT: compiler-owned contracted effects execute only through 
     // collisions — two distinct nodes that resolve to two different
     // underlying functions in the same phase batch still each get exactly
     // one call.
-    CHECK(count_occurrences(without_linearization_harness(dispatch),
-                            "::cactus_gen::detail::stdlib::render::sprites::sprite_renderer_tick(registry);") == 1);
-    CHECK(count_occurrences(without_linearization_harness(dispatch),
-                            "::cactus_gen::detail::stdlib::render::sprites::sprite_animation_tick(registry);") == 1);
+    CHECK(count_occurrences(without_linearization_harness(dispatch), mesh_call) == 1);
+    CHECK(count_occurrences(without_linearization_harness(dispatch), light_call) == 1);
 
-    CHECK(!code.contains("cactus_external__std_render_sprites__SpriteRenderer"));
-    CHECK(!code.contains("cactus_external__std_render_sprites__SpriteAnimation"));
+    CHECK(!code.contains("cactus_external__std_render_meshes__MeshRenderer"));
+    CHECK(!code.contains("cactus_external__std_render_meshes__DirectionalLightRender"));
     const auto update = generated_function(code, "void generated_update_project(");
     const auto render = generated_function(code, "void generated_render_project(");
-    CHECK(!update.contains("sprite_renderer_tick"));
-    CHECK(!update.contains("sprite_animation_tick"));
-    CHECK(!render.contains("sprite_renderer_tick"));
-    CHECK(!render.contains("sprite_animation_tick"));
+    CHECK(!update.contains("mesh_renderer_tick"));
+    CHECK(!update.contains("directional_light_render_tick"));
+    CHECK(!render.contains("mesh_renderer_tick"));
+    CHECK(!render.contains("directional_light_render_tick"));
 }
 
 TEST_CASE(
@@ -9333,6 +9241,48 @@ TEST_CASE("Codegen EnTT: drawing-rule float division stays a plain GLSL operator
     CHECK(!code.contains("cactus_div"));
 }
 
+TEST_CASE("Codegen EnTT: sprites and shapes are drawn by drawing rules, with no runtime submit path",
+          "[codegen-entt][drawing-rules]") {
+    const auto example =
+        std::filesystem::path(CACTUS_TEST_SOURCE_DIR) / "examples" / "stdlib-fixtures" / "flat_renderers.cactus";
+    cactus_test::ProgramPipeline pipeline(std::filesystem::path(CACTUS_TEST_BINARY_DIR) / "codegen_entt_linked" /
+                                          "flat_renderers_no_adapter");
+    auto linked = pipeline.link(example);
+    INFO(linked.describe());
+    REQUIRE_FALSE(linked.has_errors());
+    linked.program->module_name = "flat_renderers";
+    const auto code = CppEnttCodegen::generate(*linked.program);
+    CHECK(code.contains("void draw_sprites_draw(entt::registry& registry)"));
+    CHECK(code.contains("void draw_shapes_draw(entt::registry& registry)"));
+    CHECK(code.contains("void draw_lines_draw(entt::registry& registry)"));
+    CHECK_FALSE(code.contains("submit_sprite("));
+    CHECK_FALSE(code.contains("draw_shape_rectangle("));
+    CHECK_FALSE(code.contains("draw_shape_circle("));
+}
+
+TEST_CASE("Codegen EnTT: a trait no entity can own is projected frame by frame with no bookkeeping",
+          "[codegen-entt][projected-trait]") {
+    const auto code = drawing_rule_codegen(
+        "frame_only", "", kDrawVertex, kDrawFragment, "", "", "use std.render.picture as picture\n");
+    CHECK(code.contains("ProjectedTraitTracker<T, frame_only<T>> projected;"));
+    CHECK(code.contains("inline constexpr bool frame_only<::cactus_gen::stdlib::transform::flat::DrawnPose> = true;"));
+    CHECK(code.contains("inline constexpr bool frame_only<::cactus_gen::stdlib::render::picture::DrawnColor> = true;"));
+    CHECK_FALSE(code.contains("frame_only<::cactus_gen::stdlib::transform::flat::WorldTransform> = true;"));
+}
+
+// A function body is first typed without its parameters; that pass must not prove `a + uv.x` an int.
+TEST_CASE("Codegen EnTT: an int plus a vector field divided by an int stays a float division in GLSL",
+          "[codegen-entt][drawing-rules][numeric-semantics]") {
+    const auto code = drawing_rule_codegen("int_plus_field_division",
+                                           "",
+                                           kDrawVertex,
+                                           "        f.frag_color = f.tint * shade(f.uv, particle.level, 2)\n",
+                                           "",
+                                           "func shade(uv: vec2, a: int, b: int) float:\n"
+                                           "    return (a + uv.x) / b\n");
+    CHECK(!code.contains("cactus_div"));
+}
+
 // ── Limit clause (dsl-rule-limit) ───────────────────────────────────────────
 
 static const std::string& limit_traits() {
@@ -11945,6 +11895,27 @@ static std::string linked_codegen(const std::string& case_name,
     return CppEnttCodegen::generate(*linked.program);
 }
 
+TEST_CASE("Codegen EnTT: rules of two modules with one name get their own functions",
+          "[codegen-entt][canonical-identity]") {
+    const std::string rule = "pub trait Count:\n"
+                             "    var n: int = 0\n"
+                             "rule Step:\n"
+                             "    each: Count as c\n"
+                             "    on core.tick:\n"
+                             "        c.n += 1\n";
+    const auto code        = linked_codegen("same_rule_names",
+                                     {{"left", "module left\nuse std.core as core\n" + rule},
+                                      {"right", "module right\nuse std.core as core\n" + rule},
+                                      {"both",
+                                       "module both\nuse left as left\nuse right as right\n"
+                                       "entity A:\n    left.Count\n"
+                                       "entity B:\n    right.Count\n"}},
+                                     "both");
+    CHECK(code.contains("void left_step_on(entt::registry& registry"));
+    CHECK(code.contains("void right_step_on(entt::registry& registry"));
+    CHECK_FALSE(code.contains("void step_on(entt::registry& registry"));
+}
+
 // A sprite next to a mesh; both data traits are named Renderer. `extra` adds use lines.
 static std::string sprites_and_meshes_source(const std::string& extra = "") {
     return R"(module sprites_and_meshes
@@ -11983,11 +11954,12 @@ TEST_CASE("Codegen EnTT: drawing rules take their place among the standard rende
     REQUIRE_FALSE(linked.has_errors());
     linked.program->module_name = "drawing_rules";
     const auto code = CppEnttCodegen::generate(*linked.program);
-    CHECK(count_occurrences(code, "kVertexShader = R\"GLSL(") == 6);
-    CHECK(count_occurrences(code, "kFragmentShader = R\"GLSL(") == 6);
+    // Six rules of the example, and the stdlib DrawShapes and DrawLines.
+    CHECK(count_occurrences(code, "kVertexShader = R\"GLSL(") == 8);
+    CHECK(count_occurrences(code, "kFragmentShader = R\"GLSL(") == 8);
     const auto dispatch = without_linearization_harness(generated_function(
         code, "void generated_dispatch_phase(entt::registry& registry, const ::cactus_gen::stdlib::core::RenderPhase&"));
-    const auto shapes  = dispatch.find("shape_renderer_tick(registry);");
+    const auto shapes  = dispatch.find("draw_shapes_draw(registry);");
     const auto fire    = dispatch.find("fire_draw(registry);");
     const auto beams   = dispatch.find("beams_draw(registry);");
     const auto corners = dispatch.find("corners_draw");
@@ -12007,14 +11979,14 @@ TEST_CASE("Codegen EnTT: sprite and mesh renderers each read their own module's 
           "[codegen-entt][stdlib][mixed-module-extern-rules]") {
     const auto code =
         linked_codegen("sprites_and_meshes", {{"sprites_and_meshes", sprites_and_meshes_source()}}, "sprites_and_meshes");
-    const auto mesh   = generated_function(code, "void mesh_renderer_tick(");
-    const auto sprite = generated_function(code, "void sprite_renderer_tick(");
+    const auto mesh = generated_function(code, "void mesh_renderer_tick(");
     REQUIRE(!mesh.empty());
-    REQUIRE(!sprite.empty());
     CHECK(mesh.contains("::cactus_gen::stdlib::render::meshes::Renderer"));
     CHECK(!mesh.contains("::cactus_gen::stdlib::render::sprites::Renderer"));
-    CHECK(sprite.contains("::cactus_gen::stdlib::render::sprites::Renderer"));
-    CHECK(!sprite.contains("::cactus_gen::stdlib::render::meshes::Renderer"));
+    // The sprite drawing rule's domain; its shader text breaks generated_function's brace matching.
+    CHECK(code.contains("registry.view<::cactus_gen::stdlib::transform::flat::DrawnPose, "
+                        "::cactus_gen::stdlib::render::picture::DrawnColor, "
+                        "::cactus_gen::stdlib::render::sprites::Renderer>()"));
 }
 
 TEST_CASE("Codegen EnTT: a trait that shares a stdlib trait's short name never enters an extern rule",
@@ -12023,7 +11995,7 @@ TEST_CASE("Codegen EnTT: a trait that shares a stdlib trait's short name never e
     std::string shadows = "module shadows\n";
     for (const auto* name :
          {"Renderer",     "BillboardRenderer", "PointLight",     "DirectionalLight", "TextLabel",  "ScreenLabel",
-          "Shape",        "AnimatedSprite",    "ModelRenderer",  "ModelAnimator",    "ModelPlayback", "AnimationCue",
+          "ModelRenderer",  "ModelAnimator",    "ModelPlayback", "AnimationCue",
           "LocalTransform", "WorldTransform",  "Volume",           "VolumeRenderer", "Cell",
           "Cutaway",      "TextureFlipbook",   "ScreenSize",     "ComputedLayout",   "Visual",     "Panel",
           "Text",         "Image",             "Button",         "FrameAnimation",   "PointerState", "Node"}) {

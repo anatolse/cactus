@@ -10,32 +10,17 @@
 #define CACTUS_GENERATED_NO_MAIN
 #include CACTUS_VISUAL_GENERATED_CPP
 
+#include "pixel_inspection.hpp"
+#include "visual_frame.hpp"
+
 #include <catch2/catch_test_macros.hpp>
 #include <raylib.h>
 
-#include <cstdlib>
 #include <string>
 
 namespace {
 
 using Picture = cactus_gen::drawn_picture::Picture;
-
-void draw_frame(entt::registry& registry) {
-    BeginDrawing();
-    ClearBackground(RAYWHITE);
-    cactus::runtime::entt_backend::generated_inject_external_event(
-        cactus_gen::stdlib::core::frameEvent{.dt = 1.0F / 60.0F});
-    cactus::runtime::entt_backend::generated_drain_external_events(registry);
-    EndDrawing();
-}
-
-// Draw twice: TakeScreenshot reads the buffer drawn most recently.
-Image capture(entt::registry& registry, const std::string& path) {
-    draw_frame(registry);
-    draw_frame(registry);
-    TakeScreenshot(path.c_str());
-    return LoadImage(path.c_str());
-}
 
 // The flat camera centers world (0, 0) on the screen.
 Color pixel_at_world(const Image& image, const float x, const float y) {
@@ -45,9 +30,7 @@ Color pixel_at_world(const Image& image, const float x, const float y) {
 }
 
 bool near_color(const Color actual, const Color expected) {
-    constexpr int kTolerance = 8;
-    const auto close         = [](unsigned char a, unsigned char b) { return std::abs(int{a} - int{b}) <= kTolerance; };
-    return close(actual.r, expected.r) && close(actual.g, expected.g) && close(actual.b, expected.b);
+    return cactus_visual_test::colors_close(actual, expected, 8);
 }
 
 }  // namespace
@@ -63,11 +46,11 @@ TEST_CASE("drawn picture visual: a shape is drawn where and how its picture says
     cactus::runtime::entt_backend::generated_load_project(registry);
 
     const std::string output_dir = CACTUS_VISUAL_TEST_OUTPUT_DIR;
-    const Image drawn            = capture(registry, output_dir + "/drawn_picture_on.png");
+    const Image drawn            = cactus_visual_test::capture(registry, output_dir + "/drawn_picture_on.png", RAYWHITE);
     for (auto&& [entity, picture] : registry.view<Picture>().each()) {
         picture.shown = false;
     }
-    const Image truth = capture(registry, output_dir + "/drawn_picture_off.png");
+    const Image truth = cactus_visual_test::capture(registry, output_dir + "/drawn_picture_off.png", RAYWHITE);
     CloseWindow();
     REQUIRE(drawn.data != nullptr);
     REQUIRE(truth.data != nullptr);
@@ -81,6 +64,14 @@ TEST_CASE("drawn picture visual: a shape is drawn where and how its picture says
 
     // A glow above white saturates once at output.
     CHECK(near_color(pixel_at_world(drawn, -195.0F, 105.0F), Color{.r = 255, .g = 255, .b = 255, .a = 255}));
+
+    // The tile is drawn moved by (10, 5) and tinted half-transparent red; as authored it starts at (200, 0).
+    const Color tile = pixel_at_world(drawn, 240.0F, 20.0F);
+    CHECK(tile.r > 16);
+    CHECK(tile.g < 8);
+    CHECK(tile.b < 8);
+    CHECK(near_color(pixel_at_world(drawn, 205.0F, 2.0F), black));
+    CHECK_FALSE(near_color(pixel_at_world(truth, 205.0F, 2.0F), black));
 
     UnloadImage(drawn);
     UnloadImage(truth);

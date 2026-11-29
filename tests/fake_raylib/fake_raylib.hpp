@@ -86,23 +86,6 @@ struct RecordedDrawTexturePro {
     float rotation;
     Color tint;
 };
-struct RecordedDrawRectanglePro {
-    Rectangle rec;
-    Vector2 origin;
-    float rotation;
-    Color color;
-};
-struct RecordedDrawCircleV {
-    Vector2 center;
-    float radius;
-    Color color;
-};
-struct RecordedDrawEllipseV {
-    Vector2 center;
-    float radiusH;
-    float radiusV;
-    Color color;
-};
 struct RecordedPushMatrix {};
 struct RecordedPopMatrix {};
 struct RecordedTranslate {
@@ -194,9 +177,6 @@ using RecordedCall = std::variant<RecordedClearBackground,
                                   RecordedDrawTextEx,
                                   RecordedDrawTextPro,
                                   RecordedDrawTexturePro,
-                                  RecordedDrawRectanglePro,
-                                  RecordedDrawCircleV,
-                                  RecordedDrawEllipseV,
                                   RecordedPushMatrix,
                                   RecordedPopMatrix,
                                   RecordedTranslate,
@@ -301,9 +281,6 @@ void DrawTexturePro(Texture2D texture,
                     Vector2 origin,
                     float rotation,
                     Color tint) noexcept;
-void DrawRectanglePro(Rectangle rec, Vector2 origin, float rotation, Color color) noexcept;
-void DrawCircleV(Vector2 center, float radius, Color color) noexcept;
-void DrawEllipseV(Vector2 center, float radiusH, float radiusV, Color color) noexcept;
 void rlPushMatrix() noexcept;
 void rlPopMatrix() noexcept;
 void rlTranslatef(float x, float y, float z) noexcept;

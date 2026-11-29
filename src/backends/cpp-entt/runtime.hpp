@@ -208,16 +208,6 @@ template <typename Viewport>
 void begin_mode_3d(const Camera3D& camera) noexcept;
 void end_mode_3d() noexcept;
 
-// ── Shape rendering (std.render.shapes ShapeRenderer) ──────────────────────────
-// origin is the offset from position to the shape's un-rotated reference
-// point (top-left for a rectangle, center for a circle); rotation_rad pivots
-// a rectangle around position and is converted to degrees for raylib here so
-// generated code never carries that conversion. scale multiplies both size and
-// origin, so the pivot stays on the same point of the shape.
-void draw_shape_rectangle(
-    Vector2 position, Vector2 size, Vector2 origin, Vector2 scale, float rotation_rad, CactusColor color) noexcept;
-void draw_shape_circle(Vector2 position, float diameter, Vector2 origin, Vector2 scale, CactusColor color) noexcept;
-
 // ── Drawing rules ─────────────────────────────────────────────────────────────
 struct DrawingRuleShaderState {
     Shader shader{};
@@ -306,8 +296,6 @@ struct RenderDebugState {
         int draw_calls{0};
     };
 
-    int submitted_sprites{0};
-    int advanced_animated_sprites{0};
     int submitted_meshes{0};
     int submitted_models{0};
     int drawn_models{0};
@@ -320,14 +308,11 @@ struct RenderDebugState {
     int active_directional_lights{0};
     int missing_assets{0};
     int submitted_ui_primitives{0};
-    bool used_default_2d_camera{false};
     bool used_default_3d_camera{false};
     bool used_lit_mesh_shader{false};
-    std::vector<int> drawn_sprite_layers;
     // Resolved (material-placeholder color × Renderer.color tint) for each
-    // mesh submission this frame, in submission order — mirrors
-    // drawn_sprite_layers as the observable-without-a-window channel for
-    // std.render.meshes.Renderer's color tint.
+    // mesh submission this frame, in submission order — the
+    // observable-without-a-window channel for std.render.meshes.Renderer's color tint.
     std::vector<Color> submitted_mesh_colors;
     std::vector<CactusColor> submitted_model_colors;
     // Each active light's color as uploaded to the lighting shader this frame, in slot order.
@@ -531,20 +516,12 @@ void release_render_resources() noexcept;
 [[nodiscard]] const RenderDebugState& render_debug_state() noexcept;
 void begin_render_frame() noexcept;
 void end_render_frame() noexcept;
-// Draws and clears the queued 3D meshes/models/text, sprites, and 2D text
+// Draws and clears the queued 3D meshes/models/text and 2D text
 // immediately, using the currently active cameras. Called once per viewport so
 // each split-screen region renders within its scissor rect. Screen labels are
 // deliberately excluded — they are window-global and flush in end_render_frame.
 void flush_viewport_3d() noexcept;
 
-void submit_sprite(
-    Vector2 position, Vector2 size, Vector2 scale, CactusColor color, AssetHandle texture, bool visible, int layer) noexcept;
-void advance_animated_sprite(AssetHandle texture,
-                             int& frame,
-                             int frame_count,
-                             float fps,
-                             bool playing,
-                             float dt) noexcept;
 void submit_mesh(Vector3 position,
                  Quat rotation,
                  Vector3 scale,
@@ -2924,8 +2901,10 @@ template <typename Drawn, typename World>
 // safe to exercise directly, not only behind the `if (registry.valid(...))`
 // guard codegen's call sites also keep. Tag components (no fields) and
 // data-bearing components share the same template, selected via
-// `std::is_empty_v<Component>`.
-template <typename Component>
+// `std::is_empty_v<Component>`. `FrameOnly` marks a trait no entity can own
+// (no archetype, `add` or write gives it): every component of it is this
+// frame's projection, so nothing needs remembering.
+template <typename Component, bool FrameOnly = false>
 class ProjectedTraitTracker {
 public:
     // Generated code holds trackers as globals; an allocation failure this early terminates anyway.
@@ -2936,16 +2915,8 @@ public:
     // `clear` restores the value that existed before the *first* projection
     // (backend-cpp-entt "Repeated projection coalesces").
     void remember(entt::registry& registry, entt::entity entity) {
-        if (!registry.valid(entity) || find(entity) != nullptr) {
-            return;
-        }
-        slots_.set(entity, static_cast<std::uint32_t>(entries_.size()));
-        if constexpr (std::is_empty_v<Component>) {
-            entries_.push_back({.entity = entity, .previous = registry.all_of<Component>(entity)});
-        } else {
-            const auto* existing = registry.try_get<Component>(entity);
-            entries_.push_back(
-                {.entity = entity, .previous = existing != nullptr ? Previous{*existing} : Previous{std::nullopt}});
+        if (!FrameOnly && registry.valid(entity) && find(entity) == nullptr) {
+            record(registry.storage<Component>(), entity);
         }
     }
 
@@ -2962,19 +2933,24 @@ public:
             if (!registry.valid(entity)) {
                 return;
             }
-            remember(registry, entity);
-            registry.emplace_or_replace<Component>(entity);
+            auto& storage = registry.storage<Component>();
+            if (!FrameOnly && find(entity) == nullptr) {
+                record(storage, entity);
+            }
+            if (!storage.contains(entity)) {
+                storage.emplace(entity);
+            }
         } else {
             if (!registry.valid(entity)) {
                 static Component discarded{};
                 discarded = Component{};
                 return discarded;
             }
-            remember(registry, entity);
-            if (auto* current = registry.try_get<Component>(entity); current != nullptr) {
-                return *current;
+            auto& storage = registry.storage<Component>();
+            if (!FrameOnly && find(entity) == nullptr) {
+                return record(storage, entity) ? storage.get(entity) : storage.emplace(entity);
             }
-            return registry.emplace<Component>(entity);
+            return storage.contains(entity) ? storage.get(entity) : storage.emplace(entity);
         }
     }
 
@@ -2984,13 +2960,14 @@ public:
     void cancel(entt::entity entity) {
         if (auto* entry = find(entity); entry != nullptr) {
             entry->live = false;
+            fresh_ -= entry->previous ? 0U : 1U;
         }
     }
 
     // True while this entity's component is a frame-local projection rather
     // than durable structure, which world capture must not record.
     [[nodiscard]] bool is_projected(entt::entity entity) const {
-        return find(entity) != nullptr;
+        return FrameOnly || find(entity) != nullptr;
     }
 
     // The value a deferred field patch must write: the remembered
@@ -2999,7 +2976,7 @@ public:
     [[nodiscard]] Component* durable_value(entt::registry& registry, entt::entity entity)
         requires(!std::is_empty_v<Component>)
     {
-        if (!registry.valid(entity)) {
+        if (FrameOnly || !registry.valid(entity)) {
             return nullptr;
         }
         if (auto* entry = find(entity); entry != nullptr) {
@@ -3013,6 +2990,20 @@ public:
     // entity destroyed after being projected (no longer valid) is skipped,
     // matching total entity_id semantics. Storage is kept for the next frame.
     void clear(entt::registry& registry) {
+        if constexpr (FrameOnly) {
+            registry.storage<Component>().clear();
+            return;
+        }
+        if (entries_.empty()) {
+            return;
+        }
+        // Every entry is a fresh projection, and only those hold the component: drop them all at once.
+        auto& storage = registry.storage<Component>();
+        if (fresh_ == entries_.size() && storage.size() == fresh_) {
+            storage.clear();
+            reset();
+            return;
+        }
         for (const auto& entry : entries_) {
             if (!entry.live || !registry.valid(entry.entity)) {
                 continue;
@@ -3023,11 +3014,12 @@ public:
                 } else {
                     registry.emplace_or_replace<Component>(entry.entity, *entry.previous);
                 }
-            } else if (registry.all_of<Component>(entry.entity)) {
-                registry.remove<Component>(entry.entity);
+            } else if (storage.contains(entry.entity)) {
+                storage.erase(entry.entity);
+                count_projection_remove();
             }
         }
-        entries_.clear();
+        reset();
     }
 
 private:
@@ -3051,8 +3043,29 @@ private:
         return entry.entity == entity && entry.live ? &entry : EntryPointer{nullptr};
     }
 
+    // Tracks a first projection of `entity` this frame; true when it already had the component.
+    template <typename Storage>
+    bool record(Storage& storage, entt::entity entity) {
+        slots_.set(entity, static_cast<std::uint32_t>(entries_.size()));
+        const bool had = storage.contains(entity);
+        fresh_ += had ? 0 : 1;
+        if constexpr (std::is_empty_v<Component>) {
+            entries_.push_back({.entity = entity, .previous = had});
+        } else {
+            entries_.push_back(
+                {.entity = entity, .previous = had ? Previous{storage.get(entity)} : Previous{std::nullopt}});
+        }
+        return had;
+    }
+
+    void reset() noexcept {
+        entries_.clear();
+        fresh_ = 0;
+    }
+
     SparseSlots slots_;
     std::vector<Entry> entries_;
+    std::size_t fresh_ = 0;  // live entries whose entity had no component of its own
 };
 
 // ── Hierarchy (hierarchy-forest) ─────────────────────────────────────────────

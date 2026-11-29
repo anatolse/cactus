@@ -95,6 +95,6 @@ rule DrawColor:
 
     on core.render:
         if p.shown:
-            project picture.DrawnColor:
+            project picture.ColorChange:
                 tint = p.tint
                 glow = p.glow

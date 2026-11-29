@@ -1147,28 +1147,6 @@ TEST_CASE("Runtime stdlib: EnTT screen label submissions count visible labels on
     CHECK(cactus::runtime::entt_backend::render_debug_state().submitted_screen_labels == 2);
 }
 
-TEST_CASE("Runtime stdlib: EnTT sprite submissions preserve layer ordering and default 2D camera fallback",
-          "[runtime][assets][entt]") {
-    auto& registry = shared_asset_registry();
-    registry.clear();
-    registry.register_texture(31U, "back", 31);
-    registry.register_texture(32U, "front", 32);
-
-    cactus::runtime::entt_backend::reset_render_debug_state();
-    cactus::runtime::entt_backend::begin_render_frame();
-    constexpr Vector2 kOrigin{.x = 0.0F, .y = 0.0F};
-    constexpr Vector2 kOne{.x = 1.0F, .y = 1.0F};
-    cactus::runtime::entt_backend::submit_sprite(kOrigin, kOne, kOne, color_from_raylib(WHITE), 32U, true, 5);
-    cactus::runtime::entt_backend::submit_sprite(kOrigin, kOne, kOne, color_from_raylib(WHITE), 31U, true, 1);
-    cactus::runtime::entt_backend::end_render_frame();
-
-    CHECK(cactus::runtime::entt_backend::render_debug_state().submitted_sprites == 2);
-    CHECK(cactus::runtime::entt_backend::render_debug_state().used_default_2d_camera);
-    REQUIRE(cactus::runtime::entt_backend::render_debug_state().drawn_sprite_layers.size() == 2);
-    CHECK(cactus::runtime::entt_backend::render_debug_state().drawn_sprite_layers[0] == 1);
-    CHECK(cactus::runtime::entt_backend::render_debug_state().drawn_sprite_layers[1] == 5);
-}
-
 TEST_CASE("Runtime stdlib: EnTT render frame marks default 3D camera for queued meshes", "[runtime][assets][entt]") {
     auto& registry = shared_asset_registry();
     registry.clear();

@@ -39,12 +39,6 @@ pub trait Scale:
     var curve: ease.Curve = ease.Curve.Linear
     var at: float = 1.0
 
-# This frame's folded pose channels of one target.
-trait PoseChange:
-    var shift: vec2 = vec2(0.0, 0.0)
-    var turn: float = 0.0
-    var scale: vec2 = vec2(1.0, 1.0)
-
 pub func shift_value(c: Shift) vec2:
     return v2.lerp(c.start, c.end, ease.apply(c.curve, c.at))
 
@@ -92,7 +86,7 @@ rule FoldShift:
     on core.render:
         if rows == 0:
             return
-        project PoseChange to thing:
+        project picture.PoseChange to thing:
             shift = total
 
 rule FoldTurn:
@@ -109,7 +103,7 @@ rule FoldTurn:
     on core.render:
         if rows == 0:
             return
-        project PoseChange to thing:
+        project picture.PoseChange to thing:
             turn = total
 
 # `product` takes no vectors, so each axis folds on its own.
@@ -128,7 +122,7 @@ rule FoldScale:
     on core.render:
         if rows == 0:
             return
-        project PoseChange to thing:
+        project picture.PoseChange to thing:
             scale = vec2(x, y)
 
 rule FoldTint:
@@ -145,7 +139,7 @@ rule FoldTint:
     on core.render:
         if rows == 0:
             return
-        project picture.DrawnColor to thing:
+        project picture.ColorChange to thing:
             tint = total
 
 rule FoldGlow:
@@ -162,17 +156,5 @@ rule FoldGlow:
     on core.render:
         if rows == 0:
             return
-        project picture.DrawnColor to thing:
+        project picture.ColorChange to thing:
             glow = total
-
-rule ComposePose:
-    each:
-        tf.WorldTransform as xf
-        PoseChange as change
-    group: layers.picture
-
-    on core.render:
-        project tf.DrawnPose:
-            position = xf.position + change.shift
-            rotation = xf.rotation + change.turn
-            scale = xf.scale * change.scale

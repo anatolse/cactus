@@ -20,8 +20,7 @@ constexpr int kDoubleSize = 10000;
 constexpr int kFlashEvery = 10;
 
 // Limits at kSize. Work counts are exact; times are O3 measurements x 1.5.
-constexpr std::uint64_t kConversionsPerFrame = kSize;  // one per drawn shape
-constexpr cactus_perf::TimeLimits kTimes{.base_ms = 1.5, .growth = 3.0};
+constexpr cactus_perf::TimeLimits kTimes{.base_ms = 3.0, .growth = 3.0};
 
 // A color is four float channels; the shape trait carries one.
 static_assert(sizeof(CactusColor) == 16);
@@ -47,21 +46,24 @@ struct World {
 
 }  // namespace
 
-TEST_CASE("perf: a color blend and fade converts each drawn shape's color to bytes once per frame",
+// Shapes hand their float colors to the shader, which converts only the drawn pixel.
+TEST_CASE("perf: a color blend and fade draws every shape with no color conversion on the CPU",
           "[perf][color]") {
     World world(kSize);
     REQUIRE(world.registry.view<shapes::Shape>().size() == static_cast<std::size_t>(kSize));
     const auto work = cactus_perf::work_of([&] { world.tick(); });
-    CHECK(work.color_conversions == kConversionsPerFrame);
+    CHECK(work.color_conversions == 0);
+    CHECK(work.drawing_quads == static_cast<std::uint64_t>(kSize));
     INFO("shape trait size: " << sizeof(shapes::Shape) << " bytes");
     CHECK(sizeof(shapes::Shape) >= sizeof(CactusColor));
 }
 
-TEST_CASE("perf: a drawn picture on every tenth shape still converts each color once", "[perf][color][picture]") {
+TEST_CASE("perf: a drawn picture on every tenth shape converts no color on the CPU", "[perf][color][picture]") {
     World world(kSize, kFlashEvery);
     REQUIRE(world.registry.view<game::Flash>().size() == static_cast<std::size_t>(kSize / kFlashEvery));
     const auto work = cactus_perf::work_of([&] { world.tick(); });
-    CHECK(work.color_conversions == kConversionsPerFrame);
+    CHECK(work.color_conversions == 0);
+    CHECK(work.drawing_quads == static_cast<std::uint64_t>(kSize));
 }
 
 TEST_CASE("perf: a drawn picture on every tenth shape stays within its frame time", "[perf][color][picture][time]") {

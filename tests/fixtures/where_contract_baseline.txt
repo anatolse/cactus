@@ -508,6 +508,26 @@ effect_channels.cactus stdlib-fixtures std.render.effects.flat.FoldTurn/on std.c
     named_writes:
     named_requirements:
     iteration_order: free
+effect_channels.cactus stdlib-fixtures std.render.shapes.DrawLines/on std.core.render
+    reads: std.render.picture.DrawnColor std.render.shapes.Line std.transform.flat.DrawnPose
+    read_fields: std.render.picture.DrawnColor{glow,tint} std.render.shapes.Line{color,end,layer,visible,width} std.transform.flat.DrawnPose{position}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: creation
+effect_channels.cactus stdlib-fixtures std.render.shapes.DrawShapes/on std.core.render
+    reads: std.render.picture.DrawnColor std.render.shapes.Shape std.transform.flat.DrawnPose
+    read_fields: std.render.picture.DrawnColor{glow,tint} std.render.shapes.Shape{color,layer,origin,size,type,visible} std.transform.flat.DrawnPose{position,rotation,scale}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: creation
 exact_duration.cactus examples exact_duration.FieldSum/on std.core.fixed_tick
     reads: exact_duration.Field
     read_fields: exact_duration.Field{wait}
@@ -838,6 +858,26 @@ main.cactus bouncy-bubbles main.DetectBubbleContact/on std.core.tick
     named_writes:
     named_requirements:
     iteration_order: free
+main.cactus bouncy-bubbles std.render.shapes.DrawLines/on std.core.render
+    reads: std.render.picture.DrawnColor std.render.shapes.Line std.transform.flat.DrawnPose
+    read_fields: std.render.picture.DrawnColor{glow,tint} std.render.shapes.Line{color,end,layer,visible,width} std.transform.flat.DrawnPose{position}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: creation
+main.cactus bouncy-bubbles std.render.shapes.DrawShapes/on std.core.render
+    reads: std.render.picture.DrawnColor std.render.shapes.Shape std.transform.flat.DrawnPose
+    read_fields: std.render.picture.DrawnColor{glow,tint} std.render.shapes.Shape{color,layer,origin,size,type,visible} std.transform.flat.DrawnPose{position,rotation,scale}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: creation
 main.cactus first-person-arena main.CatchPlayer/on std.core.fixed_tick
     reads: std.physics.volume.BoxCollider std.physics.volume.CapsuleCollider std.physics.volume.Collider std.physics.volume.SphereCollider std.transform.volume.WorldTransform
     read_fields: std.physics.volume.BoxCollider{*} std.physics.volume.CapsuleCollider{*} std.physics.volume.Collider{layer,mask} std.physics.volume.SphereCollider{*} std.transform.volume.WorldTransform{position,rotation}

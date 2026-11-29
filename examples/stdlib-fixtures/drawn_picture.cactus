@@ -82,17 +82,14 @@ pub entity View:
     vp.Viewport
 
 rule DrawPicture:
-    each:
-        tf.WorldTransform as xf
-        Picture as p
+    each: Picture as p
     group: layers.picture
 
     on core.render:
         if p.shown:
-            project tf.DrawnPose:
-                position = xf.position + p.shift
-                rotation = xf.rotation + p.turn
-                scale = xf.scale
-            project picture.DrawnColor:
+            project picture.PoseChange:
+                shift = p.shift
+                turn = p.turn
+            project picture.ColorChange:
                 tint = p.tint
                 glow = p.glow

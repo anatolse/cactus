@@ -11,6 +11,7 @@
 #include "backends/cpp-entt/keep_versions.hpp"
 #include "backends/cpp-entt/raylib_io.hpp"
 #include "backends/cpp-entt/relation_store.hpp"
+#include "backends/cpp-entt/row_order.hpp"
 #include "backends/cpp-entt/spatial_query.hpp"
 #include "backends/cpp-entt/voxel_surfaces.hpp"
 
@@ -241,6 +242,7 @@ struct DrawingRuleBatch {
     int rows{0};
     int draw_calls{0};
     std::uint64_t digest{0};
+    std::vector<unsigned char> records;  // with drawing_rule_digests() on, in fake builds
 };
 
 #ifdef CACTUS_RAYLIB_FAKE
@@ -304,6 +306,8 @@ struct RenderDebugState {
         int rows{0};
         int draw_calls{0};
         std::uint64_t digest{0};  // with drawing_rule_digests() on
+        std::vector<unsigned char> records;  // the drawn row records, in draw order, with digests on
+        int stride{0};
     };
 
     int submitted_meshes{0};

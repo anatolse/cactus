@@ -3787,6 +3787,7 @@ void begin_drawing_rule(DrawingRuleBatch& batch, [[maybe_unused]] const Shader& 
     batch.rows       = 0;
     batch.draw_calls = 0;
     batch.digest     = cactus::runtime::kFnv1aBasis;
+    batch.records.clear();
 #ifndef CACTUS_RAYLIB_FAKE
     // The fragment stage outputs cover and light premultiplied: one blend state draws both.
     BeginBlendMode(BLEND_ALPHA_PREMULTIPLY);
@@ -3815,6 +3816,8 @@ void end_drawing_rule(DrawingRuleBatch& batch) noexcept try {
     entry.rows += batch.rows;
     entry.draw_calls += batch.draw_calls;
     entry.digest = cactus::runtime::fnv1a_bytes(entry.digest, &batch.digest, sizeof(batch.digest));
+    entry.records.insert(entry.records.end(), batch.records.begin(), batch.records.end());
+    entry.stride = batch.stride;
 } catch (...) {
     std::terminate();
 }
@@ -3891,6 +3894,8 @@ void upload_drawing_rule_rows(DrawingRuleBatch& batch,
 #ifdef CACTUS_RAYLIB_FAKE
     if (drawing_rule_digests() && records != nullptr) {
         batch.digest = cactus::runtime::fnv1a_bytes(batch.digest, records, count * static_cast<std::size_t>(stride));
+        const auto* bytes = static_cast<const unsigned char*>(records);
+        batch.records.assign(bytes, bytes + (count * static_cast<std::size_t>(stride)));
     }
 #else
     ensure_drawing_rule_vao(batch, layout);

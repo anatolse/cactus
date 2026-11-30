@@ -1298,6 +1298,7 @@ std::string emit_drawing_rule_function(const RuleNode& rule, const DecoratedProg
             << " = cactus::runtime::entt_backend::drawing_rule_uniform_location(*shader, \"" << uniform.glsl_name
             << "\");\n";
     }
+    out << EnttSystemEmitter::emit_draw_walk_start(rule, program);
     out << EnttSystemEmitter::emit_draw_prelude(rule, program);
     out << "    cactus::runtime::entt_backend::begin_drawing_rule(cactus_batch, *shader, " << (world ? "true" : "false")
         << ");\n";
@@ -1310,10 +1311,13 @@ std::string emit_drawing_rule_function(const RuleNode& rule, const DecoratedProg
     }
     emit_row_record(out, rows);
     emit_row_runs(out, row_textures);
-    const auto on_row = "        cactus::runtime::entt_backend::count_drawing_row();\n" + selection.skip;
-    out << EnttSystemEmitter::emit_domain_rows(rule, program, on_row, [&](const auto& row_value) {
-            return row_body(rows, row_textures, row_value);
-        });
+    const EnttSystemEmitter::DrawnRows drawn{
+        .count_row  = "        cactus::runtime::entt_backend::count_drawing_row();\n",
+        .select_row = selection.skip,
+        .rewind     = std::string("        cactus_rows.clear();\n") +
+                  (row_textures.empty() ? "" : "        cactus_runs.clear();\n"),
+        .body = [&](const EnttSystemEmitter::RowValue& row_value) { return row_body(rows, row_textures, row_value); }};
+    out << EnttSystemEmitter::emit_domain_rows(rule, program, drawn);
     emit_row_draws(out, row_textures);
     out << "    cactus::runtime::entt_backend::end_drawing_rule(cactus_batch);\n";
     out << "}\n\n";

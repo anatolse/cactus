@@ -23,7 +23,7 @@ constexpr std::uint64_t kSparkQuads        = kSize;         // young sparks
 constexpr std::uint64_t kTiles             = 2ULL * kSize;  // moss tiles, then sand tiles
 constexpr std::uint64_t kRowsPerFrame      = kSparkRows + kTiles;
 constexpr std::uint64_t kQuadsPerFrame     = kSparkQuads + kTiles;
-constexpr std::uint64_t kOrderingsPerFrame = 2;  // one per drawing rule
+constexpr std::uint64_t kOrderingsPerFrame = 0;  // each drawing rule walks a storage already in creation order
 // Row values travel as per-row data; only the board's scale is set, once per draw.
 constexpr std::uint64_t kUniformsPerFrame = 1;
 // Rows that share a texture keep it bound: moss once, sand once.

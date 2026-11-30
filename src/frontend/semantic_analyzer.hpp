@@ -1220,6 +1220,8 @@ struct DecoratedProgram {
     bool retain_all_construction = false;
     // Test only: check every access a handler makes against its contract.
     bool contract_audit = false;
+    // Test only: sort every creation-ordered and `order by:` pass instead of walking storage order.
+    bool always_sort_rows = false;
     // Set by --trace-rules: record handler calls, deliveries, commands and commits at run time.
     bool trace_rules = false;
     // Set by --parallel-handlers: which phase handlers run on worker threads, and in which batches.

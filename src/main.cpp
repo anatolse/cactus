@@ -277,6 +277,7 @@ struct CliArgs {
     bool retain_all_construction = false;
     bool contract_audit          = false;
     bool no_projection_fusion    = false;
+    bool always_sort_rows        = false;
     bool warnings_as_errors = false;
     bool parallel_handlers  = false;
     bool trace_rules        = false;
@@ -355,6 +356,10 @@ static bool set_switch(const char* arg, CliArgs& out) {
     }
     if (std::strcmp(arg, "--no-projection-fusion") == 0) {
         out.no_projection_fusion = true;
+        return true;
+    }
+    if (std::strcmp(arg, "--always-sort-rows") == 0) {
+        out.always_sort_rows = true;
         return true;
     }
     if (std::string_view{arg}.starts_with(kGridCellSizeOption)) {
@@ -514,6 +519,7 @@ static void apply_codegen_options(const CliArgs& args, cactus::DecoratedProgram&
     decorated.retain_all_construction = args.retain_all_construction;
     decorated.contract_audit          = args.contract_audit;
     decorated.trace_rules             = args.trace_rules;
+    decorated.always_sort_rows        = args.always_sort_rows;
     if (args.parallel_handlers) {
         decorated.parallel_handlers = cactus::plan_parallel_handlers(decorated);
     }

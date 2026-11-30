@@ -1,0 +1,169 @@
+module storage_order
+
+# Sprites whose storage order the compiler may walk as creation order. Each
+# tick changes it: a middle sprite is destroyed, an older entity gets a
+# sprite, sprites are spawned, one changes its layer and one blinks. Two game
+# drawing rules draw each sprite at x = 10 * its number, in creation order and
+# by layer, so a test can read the order back.
+
+use std.core as core
+use std.render.layers as layers
+use std.render.picture as picture
+use std.render.sprites as sprites
+use std.render.textures as textures
+use std.transform.flat as tf
+use std.camera.flat as cam
+use std.camera.viewport as vp
+
+asset Quadrants: texture = "assets/quadrants.png"
+asset Yellow: texture = "assets/yellow.png"
+
+trait Clock:
+    var ticks: int = 0
+
+# Destroyed on tick 2.
+trait Doomed
+
+# Gets a sprite on tick 2, though it is older than every sprite.
+trait Latecomer
+
+# Moves to layer 0 on tick 3.
+trait Climber
+
+# Hidden on odd ticks.
+trait Blink
+
+# Drawn a little lower, by a pose change.
+trait Wobble
+
+# Spawned, and gone on tick 9.
+trait Fleeting
+
+template Tile(at: vec2, layer: int):
+    tf.WorldTransform:
+        position = at
+    sprites.Renderer:
+        texture = Quadrants
+        size = vec2(8.0, 8.0)
+        layer = layer
+
+template Newcomer(at: vec2, layer: int):
+    use Tile(at = at, layer = layer)
+    Fleeting
+
+entity Time:
+    Clock
+
+entity View:
+    tf.WorldTransform
+    cam.Camera
+    vp.Viewport
+
+entity Late:
+    tf.WorldTransform
+    Latecomer
+
+entity A from Tile(at = vec2(10.0, 0.0), layer = 1)
+entity B from Tile(at = vec2(20.0, 0.0), layer = 0):
+    sprites.Renderer:
+        texture = Yellow
+entity C:
+    use Tile(at = vec2(30.0, 0.0), layer = 1)
+    Doomed
+entity D:
+    use Tile(at = vec2(40.0, 0.0), layer = 0)
+    Wobble
+entity E:
+    use Tile(at = vec2(50.0, 0.0), layer = 2)
+    Blink
+entity F:
+    use Tile(at = vec2(60.0, 0.0), layer = 2)
+    Climber
+
+rule Count:
+    each: Clock as c
+    on core.tick:
+        c.ticks += 1
+
+rule Doom:
+    each: Doomed
+    after: Count
+    when: Time[Clock].ticks == 2
+    on core.tick:
+        destroy
+
+rule Arrive:
+    each: Latecomer
+    after: Count
+    when: Time[Clock].ticks == 2
+    on core.tick:
+        add sprites.Renderer:
+            texture = Yellow
+            layer = 1
+
+rule Climb:
+    each:
+        sprites.Renderer as sprite
+        Climber
+    after: Count
+    when: Time[Clock].ticks == 3
+    on core.tick:
+        sprite.layer = 0
+
+rule Blinking:
+    each:
+        sprites.Renderer as sprite
+        Blink
+    after: Count
+    on core.tick:
+        sprite.visible = Time[Clock].ticks % 2 == 0
+
+rule SpawnMore:
+    each: Clock as c
+    after: Count
+    where: c.ticks % 2 == 1
+    on core.tick:
+        spawn Newcomer(at = vec2(200.0 + 10.0 * c.ticks, 0.0), layer = c.ticks % 3)
+
+rule Fade:
+    each: Fleeting
+    after: Count
+    when: Time[Clock].ticks == 9
+    on core.tick:
+        destroy
+
+rule Wobbling:
+    each: Wobble
+    group: layers.picture
+    on core.render:
+        project picture.PoseChange:
+            shift = vec2(0.0, 1.0)
+
+rule DrawInOrder:
+    each:
+        tf.DrawnPose as pose
+        sprites.Renderer as sprite
+    group: layers.sprites
+    after: sprites.DrawSprites
+    where: sprite.visible
+
+    on render.vertex as v:
+        v.world_position = pose.position + v.corner * 2.0
+
+    on render.fragment as f:
+        f.frag_color = f.tint
+
+rule DrawByLayer:
+    each:
+        tf.DrawnPose as pose
+        sprites.Renderer as sprite
+    order by: sprite.layer asc
+    group: layers.sprites
+    after: DrawInOrder
+    where: sprite.visible
+
+    on render.vertex as v:
+        v.world_position = pose.position + v.corner * 2.0
+
+    on render.fragment as f:
+        f.frag_color = textures.sample(sprite.texture, f.uv) * f.tint

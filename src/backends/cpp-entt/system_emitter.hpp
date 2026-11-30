@@ -19,13 +19,22 @@ public:
     static std::string emit_fused_value(const FusionPlan& plan, const DecoratedProgram& program);
     // Lowers an expression of the row the domain loop is at.
     using RowValue = std::function<std::string(const ExprNode&)>;
+    // What a drawing rule's domain loop runs per row. With each trait's component and alias bound,
+    // `count_row` runs, then `select_row` leaves out rows; rows failing `where:` are then skipped and
+    // `body` runs. A loop that met its rows out of key order runs `rewind`, then `body` again for
+    // each selected row in key order, without counting it again.
+    struct DrawnRows {
+        std::string count_row;
+        std::string select_row;
+        std::string rewind;
+        std::function<std::string(const RowValue&)> body;
+    };
     // A loop over `rule`'s unary domain: every `each:` trait, no `without:` trait, in `order by:`
-    // order, else oldest first. Per row, with each trait's component and alias bound, `on_row` runs,
-    // then rows failing `where:` are skipped, then the code `body` returns runs.
-    static std::string emit_domain_rows(const RuleNode& rule,
-                                        const DecoratedProgram& program,
-                                        const std::string& on_row,
-                                        const std::function<std::string(const RowValue&)>& body);
+    // order, else oldest first.
+    static std::string emit_domain_rows(const RuleNode& rule, const DecoratedProgram& program, const DrawnRows& drawn);
+    // Puts the storage the domain loop walks back in creation order; emitted before anything binds a
+    // component. Empty when the loop walks no storage.
+    static std::string emit_draw_walk_start(const RuleNode& rule, const DecoratedProgram& program);
     // A drawing rule's guards before it draws: its named entities alive and bound, and its `when:`.
     static std::string emit_draw_prelude(const RuleNode& rule, const DecoratedProgram& program);
     // The active viewport's OnlyIn/Exclusive test, declared as `selection`, and the check that leaves

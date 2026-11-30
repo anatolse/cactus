@@ -8533,6 +8533,9 @@ TEST_CASE("Codegen EnTT: a drawing rule still rejects vec2 + color", "[codegen-e
     CHECK(linked.has_errors());
 }
 
+// Where a drawing rule's loop over its walked storage starts.
+static constexpr const char* kWalkedRows = "cactus_walk.reach()";
+
 TEST_CASE("Codegen EnTT: a drawing rule reads each row's value from its own trait", "[codegen-entt][drawing-rules]") {
     const auto draw = draw_function(drawing_rule_codegen("row_values", ""));
     CHECK(draw.contains("particle_comp.age"));
@@ -8543,13 +8546,17 @@ TEST_CASE("Codegen EnTT: a drawing rule reads each row's value from its own trai
 TEST_CASE("Codegen EnTT: a drawing rule draws only entities with every each: trait, oldest first",
           "[codegen-entt][drawing-rules]") {
     const auto draw = draw_function(drawing_rule_codegen("domain", ""));
-    CHECK(draw.contains("WorldTransform, ::cactus_gen::drawing_codegen::Particle>()"));
-    CHECK(draw.contains("cactus::runtime::entt_backend::creation_ordered(registry, view)"));
+    // The rows come oldest first from one storage held in creation order, tested for the other trait.
+    CHECK(draw.contains("creation_ordered_storage<"));
+    CHECK(draw.contains("cactus_walk.reach()"));
+    CHECK(draw.contains(".contains(entity)) {"));
+    CHECK_FALSE(draw.contains("creation_ordered(registry, view)"));
 }
 
 TEST_CASE("Codegen EnTT: a drawing rule skips entities with a without: trait", "[codegen-entt][drawing-rules]") {
     const auto draw = draw_function(drawing_rule_codegen("without", "    without: Hidden\n"));
-    CHECK(draw.contains("entt::exclude<::cactus_gen::drawing_codegen::Hidden>"));
+    CHECK(draw.contains("registry.storage<::cactus_gen::drawing_codegen::Hidden>()"));
+    CHECK(draw.contains("if (cactus_any_drawing_codegen_hidden_comp && cactus_pool_drawing_codegen_hidden_comp.contains(entity)) {"));
 }
 
 TEST_CASE("Codegen EnTT: a drawing rule skips rows that fail where: before recording them",
@@ -8565,10 +8572,26 @@ TEST_CASE("Codegen EnTT: a drawing rule skips rows that fail where: before recor
 }
 
 TEST_CASE("Codegen EnTT: a drawing rule draws in order by: order", "[codegen-entt][drawing-rules]") {
-    const auto draw   = draw_function(drawing_rule_codegen("order_by", "    order by: particle.depth asc\n"));
-    const auto sorted = extract_temp_name(draw, "cactus_gen_sort_entities_");
-    CHECK(draw.contains("auto entity : " + sorted + ")"));
+    const auto draw = draw_function(drawing_rule_codegen("order_by", "    order by: particle.depth asc\n"));
+    // The walk notes whether each row's keys follow the row before; only rows that came out of order are
+    // gathered with their keys and sorted.
+    CHECK(draw.contains("cactus_key_compare(cactus_previous, cactus_current) > 0"));
+    CHECK(draw.contains("if (cactus_disordered) {"));
+    CHECK(draw.contains("cactus_keyed.push_back("));
+    CHECK(draw.contains("count_key_sort();"));
     CHECK(!draw.contains("creation_ordered(registry, view)"));
+}
+
+TEST_CASE("Codegen EnTT: a drawing rule sorts only the rows that pass where:", "[codegen-entt][drawing-rules]") {
+    const auto draw = draw_function(drawing_rule_codegen(
+        "order_by_where", "    order by: particle.depth asc\n", kDrawVertex, kDrawFragment, "    where: particle.age < 1.0\n"));
+    const auto gather = draw.find("if (cactus_disordered) {");
+    REQUIRE(gather != std::string::npos);
+    const auto guard = draw.find("particle.age < 1.0", gather);
+    const auto push  = draw.find("cactus_keyed.push_back(", gather);
+    REQUIRE(guard != std::string::npos);
+    REQUIRE(push != std::string::npos);
+    CHECK(guard < push);
 }
 
 TEST_CASE("Codegen EnTT: int, vec3 and enum row values reach the shader", "[codegen-entt][drawing-rules]") {
@@ -8768,7 +8791,7 @@ TEST_CASE("Codegen EnTT: a row's texture is a sampler bound per texture run",
     CHECK(code.contains("frag_color = cactus_sample(u_skin_image, uv);"));
     CHECK(code.contains("vec4 cactus_sample(sampler2D texture_unit, vec2 uv)"));
     const auto draw = tiles_draw(code);
-    const auto loop = draw.find("auto entity :");
+    const auto loop = draw.find(kWalkedRows);
     const auto bind = draw.find("bind_drawing_rule_texture(");
     REQUIRE(loop != std::string::npos);
     REQUIRE(bind != std::string::npos);
@@ -8779,7 +8802,7 @@ TEST_CASE("Codegen EnTT: a row's texture is a sampler bound per texture run",
 
 TEST_CASE("Codegen EnTT: an asset texture is bound once per draw", "[codegen-entt][drawing-rules][textures]") {
     const auto draw = tiles_draw(texture_codegen("asset", "        f.light = textures.sample(Soft, f.uv)\n"));
-    const auto loop = draw.find("auto entity :");
+    const auto loop = draw.find(kWalkedRows);
     const auto bind = draw.find("bind_drawing_rule_texture(");
     REQUIRE(loop != std::string::npos);
     REQUIRE(bind != std::string::npos);
@@ -8788,7 +8811,7 @@ TEST_CASE("Codegen EnTT: an asset texture is bound once per draw", "[codegen-ent
 
 TEST_CASE("Codegen EnTT: a named entity's texture is bound once per draw", "[codegen-entt][drawing-rules][textures]") {
     const auto draw = tiles_draw(texture_codegen("named", "        f.light = textures.sample(Tile[Skin].image, f.uv)\n"));
-    const auto loop = draw.find("auto entity :");
+    const auto loop = draw.find(kWalkedRows);
     const auto bind = draw.find("bind_drawing_rule_texture(");
     REQUIRE(loop != std::string::npos);
     REQUIRE(bind != std::string::npos);
@@ -8871,7 +8894,7 @@ TEST_CASE("Codegen EnTT: a named surface is bound once per draw", "[codegen-entt
     CHECK(code.contains("vec4 cactus_sample_surface(sampler2D surface, vec2 uv)"));
     CHECK(code.contains("frag_color = cactus_sample_surface(u_read_"));
     const auto draw = draw_of(code, "shows_draw");
-    const auto loop = draw.find("auto entity :");
+    const auto loop = draw.find(kWalkedRows);
     const auto bind = draw.find("bind_drawing_rule_surface(");
     REQUIRE(loop != std::string::npos);
     REQUIRE(bind != std::string::npos);
@@ -8883,7 +8906,7 @@ TEST_CASE("Codegen EnTT: a linked surface is bound per run of rows", "[codegen-e
     const auto code = surface_codegen(
         "link", shows_rule("        f.frag_color = textures.sample_surface(mirror.source[vp.Surface], f.uv)\n"));
     const auto draw = draw_of(code, "shows_draw");
-    const auto loop = draw.find("auto entity :");
+    const auto loop = draw.find(kWalkedRows);
     REQUIRE(loop != std::string::npos);
     CHECK(draw.find("surface_owner(", loop) != std::string::npos);
     CHECK(draw.contains("cactus_runs.push_back("));
@@ -8901,7 +8924,7 @@ TEST_CASE("Codegen EnTT: a row's own surface is bound per run of rows", "[codege
                                       "    on render.fragment as f:\n"
                                       "        f.frag_color = textures.sample_surface(surface, f.uv)\n");
     const auto draw = draw_of(code, "thumbnails_draw");
-    const auto loop = draw.find("auto entity :");
+    const auto loop = draw.find(kWalkedRows);
     REQUIRE(loop != std::string::npos);
     CHECK(draw.find("surface_owner(", loop) != std::string::npos);
     CHECK(draw.contains("bind_drawing_rule_surface("));
@@ -8990,7 +9013,7 @@ TEST_CASE("Codegen EnTT: a named read is set once per draw, a link read once per
     const auto start = code.find("void beams_draw(entt::registry& registry)");
     REQUIRE(start != std::string::npos);
     const auto draw = code.substr(start, code.find("\n}\n\n", code.find("kFragmentShader", start)) - start);
-    const auto loop = draw.find("auto entity :");
+    const auto loop = draw.find(kWalkedRows);
     REQUIRE(loop != std::string::npos);
     const auto named = draw.find("ScreenSize");
     REQUIRE(named != std::string::npos);
@@ -9772,8 +9795,8 @@ static const std::string& iteration_order_traits() {
     return value;
 }
 
-static constexpr const char* kCreationOrderedLoop =
-    "for (auto entity : cactus::runtime::entt_backend::creation_ordered(registry, view))";
+// A pass in creation order walks one storage held in that order.
+static constexpr const char* kCreationOrderedLoop = "cactus_walk.reach())";
 
 TEST_CASE("Codegen EnTT: a unary pass that observes its order iterates in creation order",
           "[codegen-entt][rule-order-by]") {
@@ -9798,7 +9821,8 @@ TEST_CASE("Codegen EnTT: a limit without order by takes rows in creation order",
                                           "    on tick:\n"
                                           "        surface.code = 1\n",
                                       "Oldest");
-    const auto loop  = code.find(kCreationOrderedLoop);
+    // A limited pass stops at its limit, so it keeps sorting its rows by creation ordinal.
+    const auto loop  = code.find("for (auto entity : cactus::runtime::entt_backend::creation_ordered(registry, view))");
     const auto taken = code.find("int cactus_gen_taken_");
     REQUIRE(loop != std::string::npos);
     REQUIRE(taken != std::string::npos);
@@ -11995,10 +12019,8 @@ TEST_CASE("Codegen EnTT: sprite and mesh renderers each read their own module's 
     REQUIRE(!mesh.empty());
     CHECK(mesh.contains("::cactus_gen::stdlib::render::meshes::Renderer"));
     CHECK(!mesh.contains("::cactus_gen::stdlib::render::sprites::Renderer"));
-    // The sprite drawing rule's domain; its shader text breaks generated_function's brace matching.
-    CHECK(code.contains("registry.view<::cactus_gen::stdlib::transform::flat::DrawnPose, "
-                        "::cactus_gen::stdlib::render::picture::DrawnColor, "
-                        "::cactus_gen::stdlib::render::sprites::Renderer>()"));
+    // The sprite drawing rule walks its own module's Renderer; its shader text breaks generated_function's brace matching.
+    CHECK(code.contains("creation_ordered_storage<::cactus_gen::stdlib::render::sprites::Renderer>(registry)"));
 }
 
 TEST_CASE("Codegen EnTT: a trait that shares a stdlib trait's short name never enters an extern rule",
@@ -12104,7 +12126,7 @@ TEST_CASE("Codegen EnTT: without fusion the projector stores its projection", "[
     CHECK(code.contains(std::string("::cactus_gen::detail::project<") + kCopyCpp + ">(registry, entity)"));
 }
 
-TEST_CASE("Codegen EnTT: a drawing rule reads the plain picture from both sources in one sorted pass",
+TEST_CASE("Codegen EnTT: a drawing rule reads the plain picture from both sources in one walk",
           "[codegen-entt][projection-fusion][drawing-rules]") {
     const auto example =
         std::filesystem::path(CACTUS_TEST_SOURCE_DIR) / "examples" / "stdlib-fixtures" / "flat_renderers.cactus";
@@ -12120,9 +12142,12 @@ TEST_CASE("Codegen EnTT: a drawing rule reads the plain picture from both source
     const auto start   = code.find("void draw_sprites_draw(entt::registry& registry) {");
     REQUIRE(start != std::string::npos);
     const auto sprites = code.substr(start, code.find("end_drawing_rule(cactus_batch);", start) - start);
-    CHECK(count_occurrences(sprites, "cactus_fused_rows.emplace_back(entity, ") == 4);
-    CHECK(count_occurrences(sprites, "cactus_keys_0.push_back(") == 1);
-    CHECK(sprites.contains("plain_pose_fused(registry.get<::cactus_gen::stdlib::transform::flat::WorldTransform>(entity))"));
+    // The draw walks once; a second walk gathers key rows only when layers came out of order.
+    CHECK(count_occurrences(sprites, "cactus_walk.reach()") == 2);
+    CHECK_FALSE(sprites.contains("cactus_fused_rows"));
+    CHECK(count_occurrences(sprites, "cactus_keyed.push_back(") == 1);
+    CHECK(sprites.contains("cactus_pool_flat_drawn_pose_comp.contains(entity)"));
+    CHECK(sprites.contains("plain_pose_fused(cactus_pool_flat_world_transform_comp.get(entity))"));
     CHECK_FALSE(code.contains("void plain_pose_on("));
     CHECK_FALSE(code.contains("void plain_color_on("));
 }

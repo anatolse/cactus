@@ -447,6 +447,8 @@ struct HandlerBodyCodegen {
     bool uses_paint_order           = false;  // the body reads the pass's paint-order cache
     // In a parallel level, shared-structure sync runs here, once on the main thread, not in the body.
     std::ostringstream* prepare = nullptr;
+    // Runs at the top of the handler, before it binds any component.
+    std::ostringstream* walk_start = nullptr;
     std::string keep_check_rule;     // a keep whose run may be skipped: the name check mode reports
     std::string keep_output_record;  // run by its commands once applied: what it now keeps
     std::string keep_self_call;      // check mode runs the keep again in full through this call
@@ -1522,6 +1524,7 @@ void emit_keyed_sort(std::ostringstream& out,
                      const std::string& entity_member = {}) {
     const std::string ind(static_cast<size_t>(indent) * 4, ' ');
     out << ind << "{\n";
+    out << ind << "    cactus::runtime::entt_backend::count_key_sort();\n";
     for (std::size_t i = 0; i < row_keys.size(); ++i) {
         const auto key_of = "cactus_key_of_" + std::to_string(i);
         const auto keys   = "cactus_keys_" + std::to_string(i);
@@ -6101,6 +6104,23 @@ static void emit_fused_source_loops(std::ostringstream& out,
     }
 }
 
+// The `order by:` key extractors of a fused reader. The keys never read a fused trait, so they
+// bind only the reader's other traits.
+static std::vector<std::string> emit_stored_key_extractors(std::ostringstream& out,
+                                                           const RuleNode& rule,
+                                                           const std::vector<FusedRead>& fused,
+                                                           const DecoratedProgram& program,
+                                                           int depth) {
+    FilterClause keyed = rule.filter;
+    std::erase_if(keyed.entries, [&](const FilterEntry& entry) {
+        return std::ranges::any_of(fused, [&](const FusedRead& read) { return entry.resolved_trait_id == read.plan->trait; });
+    });
+    keyed.trait_names.clear();
+    const auto key_domain = build_handler_domain(keyed, rule.exclude, program);
+    return emit_sort_key_extractors(out, rule, key_domain.filter_bindings_list, key_domain.filter_traits, program,
+                                    key_domain.filter_cpp_overrides, depth, &keyed);
+}
+
 // Collects every source's rows into `cactus_fused_rows`, with the plain bits of its source,
 // in the rule's `order by:` order, else oldest first.
 static void emit_fused_rows(std::ostringstream& out,
@@ -6119,16 +6139,8 @@ static void emit_fused_rows(std::ostringstream& out,
         out << indent << "cactus::runtime::entt_backend::sort_in_creation_order(registry, cactus_fused_rows);\n";
         return;
     }
-    // The sort keys never read a fused trait, so they bind only the reader's other traits.
-    FilterClause keyed = rule.filter;
-    std::erase_if(keyed.entries, [&](const FilterEntry& entry) {
-        return std::ranges::any_of(fused, [&](const FusedRead& read) { return entry.resolved_trait_id == read.plan->trait; });
-    });
-    keyed.trait_names.clear();
-    const auto key_domain = build_handler_domain(keyed, rule.exclude, program);
-    const int depth       = static_cast<int>(indent.size() / 4);
-    const auto key_names  = emit_sort_key_extractors(out, rule, key_domain.filter_bindings_list, key_domain.filter_traits,
-                                                     program, key_domain.filter_cpp_overrides, depth, &keyed);
+    const int depth      = static_cast<int>(indent.size() / 4);
+    const auto key_names = emit_stored_key_extractors(out, rule, fused, program, depth);
     std::vector<std::string> row_keys;
     row_keys.reserve(key_names.size());
     for (const auto& name : key_names) {
@@ -6204,6 +6216,308 @@ static void emit_fused_pass(std::ostringstream& out,
     emit_fused_row_bindings(out, domain, fused, program, "            ");
     out << "            " << call;
     out << "        }\n";
+}
+
+// ── Storage walks ──────────────────────────────────────────────────────────
+
+// A creation-ordered pass over one storage held in creation order: the walked trait's
+// rows, each tested for the reader's other traits and its fused reads' sources.
+struct StorageWalk {
+    std::string walked;
+    bool walked_data = false;
+    std::vector<std::string> required;
+    std::vector<std::string> excluded;
+    std::vector<FilterBinding> bindings;  // the reader's stored bindings
+    std::vector<FusedRead> fused;
+    std::vector<std::string> pools;  // every storage a row is tested against or read from, but the walked one
+
+    [[nodiscard]] std::string start() const {
+        return "cactus::runtime::entt_backend::creation_ordered_storage<" + walked + ">(registry)";
+    }
+
+    // Puts the storage back in creation order before anything binds a component.
+    [[nodiscard]] std::string start_statement() const {
+        return "    (void)" + start() + ";\n";
+    }
+};
+
+static std::string pool_name(const std::string& cpp) {
+    return "cactus_pool_" + component_local(cpp);
+}
+
+static void add_pool(StorageWalk& walk, const std::string& cpp) {
+    if (cpp != walk.walked && !std::ranges::contains(walk.pools, cpp)) {
+        walk.pools.push_back(cpp);
+    }
+}
+
+// A component of the walked `entity`, from its pool.
+static std::string walked_component(const StorageWalk& walk, const std::string& cpp) {
+    return cpp == walk.walked ? component_local(cpp) : pool_name(cpp) + ".get(entity)";
+}
+
+static std::optional<StorageWalk> storage_walk(const RuleNode& rule,
+                                               const std::optional<HandlerIdentity>& reader,
+                                               const HandlerDomainCodegen& domain,
+                                               const std::vector<FusedRead>& fused,
+                                               const DecoratedProgram& program) {
+    if (!reader.has_value()) {
+        return std::nullopt;
+    }
+    const auto walked = EnttCodegenUtils::walked_storage(program, rule, *reader);
+    if (!walked.has_value()) {
+        return std::nullopt;
+    }
+    StorageWalk walk{.walked      = EnttCodegenUtils::trait_cpp_name(*walked),
+                     .walked_data = trait_has_data(program, *walked),
+                     .required    = {},
+                     .excluded    = domain.exclude_cpp_types,
+                     .bindings    = stored_bindings(domain.filter_bindings_list, fused),
+                     .fused       = fused,
+                     .pools       = {}};
+    for (const auto& cpp : domain.filter_cpp_types) {
+        if (cpp != walk.walked && !std::ranges::contains(fused, cpp, &FusedRead::cpp)) {
+            walk.required.push_back(cpp);
+        }
+    }
+    for (const auto& cpp : walk.required) {
+        add_pool(walk, cpp);
+    }
+    for (const auto& cpp : walk.excluded) {
+        add_pool(walk, cpp);
+    }
+    for (const auto& read : fused) {
+        if (stored_elsewhere(*read.plan, program)) {
+            add_pool(walk, read.cpp);
+        }
+        for (const auto& trait : read.plan->selection) {
+            add_pool(walk, EnttCodegenUtils::trait_cpp_name(trait));
+        }
+        for (const auto& trait : read.plan->exclusion) {
+            add_pool(walk, EnttCodegenUtils::trait_cpp_name(trait));
+        }
+        for (const auto& param : fused_value_params(*read.plan, program)) {
+            add_pool(walk, param.cpp);
+        }
+    }
+    return walk;
+}
+
+// A walked row's membership of a pool, and whether the pool has any row this pass.
+static std::string has_name(const std::string& cpp) {
+    return "cactus_has_" + component_local(cpp);
+}
+
+static std::string any_name(const std::string& cpp) {
+    return "cactus_any_" + component_local(cpp);
+}
+
+// Whether every walked row has `cpp`: the walked trait or one the walk requires.
+static bool walk_requires(const StorageWalk& walk, const std::string& cpp) {
+    return cpp == walk.walked || std::ranges::contains(walk.required, cpp);
+}
+
+// The pools a fused read's plain domain tests beyond the reader's own traits; each is tested once per row.
+static std::vector<std::string> plain_tested_pools(const StorageWalk& walk) {
+    std::vector<std::string> pools;
+    const auto add = [&](const SymbolId& trait) {
+        const auto cpp = EnttCodegenUtils::trait_cpp_name(trait);
+        if (!walk_requires(walk, cpp) && !std::ranges::contains(pools, cpp)) {
+            pools.push_back(cpp);
+        }
+    };
+    for (const auto& read : walk.fused) {
+        std::ranges::for_each(read.plan->selection, add);
+        std::ranges::for_each(read.plan->exclusion, add);
+    }
+    return pools;
+}
+
+// Whether the walked `entity` is outside a fused read's plain domain, or empty when it never is;
+// the walk already tested its reader traits.
+static std::string walked_plain_rejection(const StorageWalk& walk, const FusionPlan& plan) {
+    std::vector<std::string> tests;
+    for (const auto& trait : plan.selection) {
+        const auto cpp = EnttCodegenUtils::trait_cpp_name(trait);
+        if (!walk_requires(walk, cpp)) {
+            tests.push_back("!" + has_name(cpp));
+        }
+    }
+    for (const auto& trait : plan.exclusion) {
+        const auto cpp = EnttCodegenUtils::trait_cpp_name(trait);
+        tests.push_back(walk_requires(walk, cpp) ? std::string{"true"} : has_name(cpp));
+    }
+    return join_strings(tests, " || ");
+}
+
+// A walked row's fused value: the plain one where `plain_test` holds, else the one another rule stored.
+static std::string walked_fused_binding(const StorageWalk& walk,
+                                        const FusedRead& read,
+                                        const DecoratedProgram& program,
+                                        const std::string& plain_test) {
+    auto value =
+        fused_value_call(*read.plan, program, [&](const std::string& cpp) { return walked_component(walk, cpp); });
+    if (stored_elsewhere(*read.plan, program)) {
+        value = plain_test + " ? " + value + " : " + pool_name(read.cpp) + ".get(entity)";
+    }
+    return "[[maybe_unused]] auto " + read.local + " = " + value + ";\n";
+}
+
+// A walked row's source for one fused read: skips the row outside both sources and binds the
+// stored or the plain value. Returns the name of the row's "plain" flag.
+static std::string emit_walked_fused_read(std::ostringstream& out,
+                                          const StorageWalk& walk,
+                                          const FusedRead& read,
+                                          const DecoratedProgram& program,
+                                          const std::string& row) {
+    const auto plain  = "cactus_plain_" + read.local;
+    const bool stored = stored_elsewhere(*read.plan, program);
+    out << row << "const bool " << plain << " = ";
+    if (stored) {
+        out << "!cactus_stored_" << read.local << " || !" << pool_name(read.cpp) << ".contains(entity);\n";
+    } else {
+        out << "true;\n";
+    }
+    if (const auto rejection = walked_plain_rejection(walk, *read.plan); !rejection.empty()) {
+        out << row << "if (" << plain << " && (" << rejection << ")) {\n"
+            << row << "    continue;\n"
+            << row << "}\n";
+    }
+    if (trait_has_data(program, read.plan->trait)) {
+        out << row << walked_fused_binding(walk, read, program, plain);
+    }
+    return plain;
+}
+
+// The walked storage and the pools a walk tests, with whether each has any row this pass.
+static void emit_walk_pools(std::ostringstream& out,
+                            const StorageWalk& walk,
+                            const DecoratedProgram& program,
+                            const std::string& indent) {
+    out << indent << "auto& cactus_walk = " << walk.start() << ";\n";
+    for (const auto& cpp : walk.pools) {
+        out << indent << "[[maybe_unused]] auto& " << pool_name(cpp) << " = registry.storage<" << cpp << ">();\n";
+    }
+    for (const auto& read : walk.fused) {
+        if (stored_elsewhere(*read.plan, program)) {
+            out << indent << "const bool cactus_stored_" << read.local << " = !" << pool_name(read.cpp) << ".empty();\n";
+        }
+    }
+    const auto tested = plain_tested_pools(walk);
+    auto flagged      = tested;
+    std::ranges::copy_if(walk.excluded, std::back_inserter(flagged), [&](const std::string& cpp) {
+        return !std::ranges::contains(tested, cpp);
+    });
+    // An empty pool, such as a projected change no entity has this frame, needs no lookup per row.
+    for (const auto& cpp : flagged) {
+        out << indent << "const bool " << any_name(cpp) << " = !" << pool_name(cpp) << ".empty();\n";
+    }
+}
+
+// The loop header of a walk over the pools `emit_walk_pools` bound, through each row's tests and
+// bindings. With `plain_bits`, the row's fused sources are kept as `cactus_plain`. The caller
+// closes the loop.
+static void emit_walk_rows(std::ostringstream& out,
+                           const StorageWalk& walk,
+                           const DecoratedProgram& program,
+                           const std::string& indent,
+                           bool plain_bits) {
+    const auto tested = plain_tested_pools(walk);
+    out << indent << "for ([[maybe_unused]] auto&& [entity" << (walk.walked_data ? ", " + component_local(walk.walked) : "")
+        << "] : cactus_walk.reach()) {\n";
+    const auto row = indent + "    ";
+    for (const auto& cpp : walk.required) {
+        out << row << "if (!" << pool_name(cpp) << ".contains(entity)) {\n" << row << "    continue;\n" << row << "}\n";
+    }
+    for (const auto& cpp : walk.excluded) {
+        out << row << "if (" << any_name(cpp) << " && " << pool_name(cpp) << ".contains(entity)) {\n"
+            << row << "    continue;\n"
+            << row << "}\n";
+    }
+    for (const auto& cpp : tested) {
+        out << row << "const bool " << has_name(cpp) << " = " << any_name(cpp) << " && " << pool_name(cpp)
+            << ".contains(entity);\n";
+    }
+    for (const auto& cpp : filter_bindings_with_data_cpp_types(walk.bindings, program)) {
+        if (cpp != walk.walked) {
+            out << row << "[[maybe_unused]] auto& " << component_local(cpp) << " = " << pool_name(cpp)
+                << ".get(entity);\n";
+        }
+    }
+    std::vector<std::string> bits;
+    for (std::size_t index = 0; index < walk.fused.size(); ++index) {
+        const auto plain = emit_walked_fused_read(out, walk, walk.fused[index], program, row);
+        bits.push_back("(" + plain + " ? " + std::to_string(1U << index) + "U : 0U)");
+    }
+    if (plain_bits) {
+        out << row << "[[maybe_unused]] const unsigned cactus_plain = " << (bits.empty() ? "0U" : join_strings(bits, " | "))
+            << ";\n";
+    }
+}
+
+static void emit_storage_walk(std::ostringstream& out,
+                              const StorageWalk& walk,
+                              const DecoratedProgram& program,
+                              const std::string& indent) {
+    emit_walk_pools(out, walk, program, indent);
+    emit_walk_rows(out, walk, program, indent, false);
+}
+
+// Binds a walked row again by its entity and its fused sources' bits, `cactus_plain`.
+static void emit_walked_row_bindings(std::ostringstream& out,
+                                     const StorageWalk& walk,
+                                     const DecoratedProgram& program,
+                                     const std::string& indent) {
+    for (const auto& cpp : filter_bindings_with_data_cpp_types(walk.bindings, program)) {
+        out << indent << "[[maybe_unused]] auto& " << component_local(cpp) << " = "
+            << (cpp == walk.walked ? "cactus_walk" : pool_name(cpp)) << ".get(entity);\n";
+    }
+    for (std::size_t index = 0; index < walk.fused.size(); ++index) {
+        const auto& read = walk.fused[index];
+        if (trait_has_data(program, read.plan->trait)) {
+            out << indent
+                << walked_fused_binding(
+                       walk, read, program, "(cactus_plain & " + std::to_string(1U << index) + "U) != 0U");
+        }
+    }
+}
+
+// Where a walk's storage is put back in creation order: once on the main thread before a
+// parallel level, else at the top of the handler, before anything binds its components.
+// False when the handler has no such place; the pass then sorts its rows instead.
+static bool request_walk_start(const StorageWalk& walk) {
+    const auto* body = active_scope<HandlerBodyCodegen>();
+    if (body == nullptr) {
+        return false;
+    }
+    auto* sink = body->prepare != nullptr ? body->prepare : body->walk_start;
+    if (sink == nullptr) {
+        return false;
+    }
+    if (const auto line = walk.start_statement(); !sink->view().contains(line)) {
+        *sink << line;
+    }
+    return true;
+}
+
+// A broadcast pass in creation order over a walked storage: `call` runs per row. False, emitting
+// nothing, when no storage can be walked.
+static bool emit_walked_pass(std::ostringstream& out,
+                             const RuleNode& sys,
+                             const EventHandlerNode& handler,
+                             const HandlerDomainCodegen& domain,
+                             const std::vector<FusedRead>& fused,
+                             const DecoratedProgram& program,
+                             const std::string& call) {
+    const auto walk = storage_walk(sys, handler_identity(sys, handler), domain, fused, program);
+    if (!walk.has_value() || !request_walk_start(*walk)) {
+        return false;
+    }
+    emit_storage_walk(out, *walk, program, "        ");
+    out << "            " << call;
+    out << "        }\n";
+    out << "    }\n";
+    return true;
 }
 
 static void emit_filtered_handler_body(std::ostringstream& out,
@@ -6305,11 +6619,17 @@ static void emit_filtered_handler_body(std::ostringstream& out,
         return;
     }
     out << "    } else {\n";
+    std::ostringstream call;
+    call << handler_body_name << "(entity";
+    call_args(call);
+    call << ");\n";
+    // A pass whose projections change its own domain fixes its rows before the first one runs.
+    const bool fixed_rows = contract != nullptr && contract->observes_own_projection();
+    if (iterate_in_creation_order && sys.order_by.empty() && !limited && !fixed_rows &&
+        emit_walked_pass(out, sys, handler, domain, fused, program, call.str())) {
+        return;
+    }
     if (!fused.empty()) {
-        std::ostringstream call;
-        call << handler_body_name << "(entity";
-        call_args(call);
-        call << ");\n";
         emit_fused_pass(out, sys, domain, fused, program, call.str(), iterate_in_creation_order);
         out << "    }\n";
         return;
@@ -6362,15 +6682,148 @@ static void emit_filtered_handler_body(std::ostringstream& out,
     out << "    }\n";
 }
 
+static std::optional<HandlerIdentity> drawing_identity(const RuleNode& rule) {
+    if (!rule.resolved_rule_id.has_value()) {
+        return std::nullopt;
+    }
+    return HandlerIdentity{.rule = *rule.resolved_rule_id, .trigger = drawing_rule_trigger()};
+}
+
+std::string EnttSystemEmitter::emit_draw_walk_start(const RuleNode& rule, const DecoratedProgram& program) {
+    const auto identity = drawing_identity(rule);
+    const auto walk     = storage_walk(
+        rule, identity, build_handler_domain(rule.filter, rule.exclude, program), fused_reads(program, identity), program);
+    return walk.has_value() ? walk->start_statement() : std::string{};
+}
+
+// A walked row with its `order by:` keys, the buffer that holds the pass's rows, and their key order.
+static void emit_keyed_row_record(std::ostringstream& out,
+                                  const RuleNode& rule,
+                                  const StorageWalk& walk,
+                                  const DecoratedProgram& program) {
+    const auto extractors = emit_stored_key_extractors(out, rule, walk.fused, program, 1);
+    for (std::size_t index = 0; index < extractors.size(); ++index) {
+        out << "    using cactus_key_" << index << " = std::decay_t<decltype(" << extractors[index]
+            << "(entt::entity{}))>;\n";
+    }
+    out << "    struct cactus_keyed_row {\n";
+    out << "        entt::entity entity{entt::null};\n";
+    out << "        unsigned plain{0U};\n";
+    for (std::size_t index = 0; index < extractors.size(); ++index) {
+        out << "        cactus_key_" << index << " key_" << index << "{};\n";
+    }
+    out << "    };\n";
+    out << "    static std::vector<cactus_keyed_row> cactus_keyed;\n";
+    out << "    cactus_keyed.clear();\n";
+    out << "    const auto cactus_key_compare = [](const cactus_keyed_row& cactus_lhs, const cactus_keyed_row& cactus_rhs) {\n";
+    for (std::size_t index = 0; index < rule.order_by.size(); ++index) {
+        out << "        if (const int cactus_cmp = cactus::num::key_order(cactus_lhs.key_" << index << ", cactus_rhs.key_"
+            << index << ", " << (rule.order_by[index].descending ? "true" : "false") << ");\n";
+        out << "            cactus_cmp != 0) {\n";
+        out << "            return cactus_cmp;\n";
+        out << "        }\n";
+    }
+    out << "        return 0;\n";
+    out << "    };\n";
+}
+
+// The row a walk is at, with its `order by:` keys and its fused sources' bits, `plain`.
+static std::string keyed_row_value(const RuleNode& rule,
+                                   const EnttSystemEmitter::RowValue& rewrite,
+                                   const std::string& plain) {
+    std::string value = "cactus_keyed_row{.entity = entity, .plain = " + plain;
+    for (std::size_t index = 0; index < rule.order_by.size(); ++index) {
+        value += ", .key_" + std::to_string(index) + " = " + rewrite(*rule.order_by[index].expression);
+    }
+    return value + "}";
+}
+
+// After a walk whose keys came out of order: walks again to gather each drawn row with its keys,
+// sorts them, and writes the rows again in key order.
+static void emit_key_order_repair(std::ostringstream& out,
+                                  const RuleNode& rule,
+                                  const StorageWalk& walk,
+                                  const HandlerDomainCodegen& domain,
+                                  const DecoratedProgram& program,
+                                  const EnttSystemEmitter::DrawnRows& drawn,
+                                  const EnttSystemEmitter::RowValue& rewrite) {
+    out << "    if (cactus_disordered) {\n";
+    out << "        cactus::runtime::entt_backend::count_key_sort();\n";
+    out << "        cactus_keyed.clear();\n";
+    emit_walk_rows(out, walk, program, "        ", true);
+    emit_filter_alias_bindings(out, domain.filter, program, 3);
+    out << drawn.select_row;
+    emit_where_guard(out, where_at(rule, nullptr, ClauseStage::Row), rewrite, "continue");
+    out << "            cactus_keyed.push_back(" << keyed_row_value(rule, rewrite, "cactus_plain") << ");\n";
+    out << "        }\n";
+    if (rule.order_by.size() == 1) {
+        out << "        cactus::runtime::entt_backend::stable_sort_rows_by_key(\n";
+        out << "            cactus_keyed, cactus_key_compare, [](const cactus_keyed_row& cactus_row) { return cactus_row.key_0; }, "
+            << (rule.order_by.front().descending ? "true" : "false") << ");\n";
+    } else {
+        out << "        cactus::runtime::entt_backend::stable_sort_rows(cactus_keyed, cactus_key_compare);\n";
+    }
+    out << drawn.rewind;
+    out << "        for (const auto& cactus_row : cactus_keyed) {\n";
+    out << "        [[maybe_unused]] const auto entity = cactus_row.entity;\n";
+    out << "        [[maybe_unused]] const unsigned cactus_plain = cactus_row.plain;\n";
+    emit_walked_row_bindings(out, walk, program, "        ");
+    emit_filter_alias_bindings(out, domain.filter, program, 2);
+    out << drawn.body(rewrite);
+    out << "        }\n";
+    out << "    }\n";
+}
+
+// The draw loop over a walked storage. With `order by:`, the loop only notes whether each row's keys
+// follow the row before; rows that came out of key order are gathered, sorted and written again,
+// with `rewind` first dropping what `body` wrote.
+static std::string emit_walked_domain_rows(const RuleNode& rule,
+                                           const StorageWalk& walk,
+                                           const HandlerDomainCodegen& domain,
+                                           const DecoratedProgram& program,
+                                           const EnttSystemEmitter::DrawnRows& drawn,
+                                           const EnttSystemEmitter::RowValue& rewrite) {
+    std::ostringstream out;
+    const bool keyed = !rule.order_by.empty();
+    if (keyed) {
+        emit_keyed_row_record(out, rule, walk, program);
+        out << "    cactus_keyed_row cactus_previous{};\n";
+        out << "    bool cactus_seen       = false;\n";
+        out << "    bool cactus_disordered = false;\n";
+    }
+    emit_storage_walk(out, walk, program, "    ");
+    emit_filter_alias_bindings(out, domain.filter, program, 2);
+    out << drawn.count_row << drawn.select_row;
+    emit_where_guard(out, where_at(rule, nullptr, ClauseStage::Row), rewrite, "continue");
+    if (keyed) {
+        // The compare reads only the keys, so the row's sources are not gathered here.
+        out << "        const auto cactus_current = " << keyed_row_value(rule, rewrite, "0U") << ";\n";
+        out << "        cactus_disordered = cactus_disordered ||\n";
+        out << "                            (cactus_seen && cactus_key_compare(cactus_previous, cactus_current) > 0);\n";
+        out << "        cactus_previous = cactus_current;\n";
+        out << "        cactus_seen     = true;\n";
+    }
+    out << drawn.body(rewrite);
+    out << "    }\n";
+    if (keyed) {
+        emit_key_order_repair(out, rule, walk, domain, program, drawn, rewrite);
+    }
+    return out.str();
+}
+
 std::string EnttSystemEmitter::emit_domain_rows(const RuleNode& rule,
                                                 const DecoratedProgram& program,
-                                                const std::string& on_row,
-                                                const std::function<std::string(const RowValue&)>& body) {
+                                                const EnttSystemEmitter::DrawnRows& drawn) {
     std::ostringstream out;
-    const auto domain = build_handler_domain(rule.filter, rule.exclude, program);
-    const auto fused  = rule.resolved_rule_id.has_value()
-                            ? fused_reads(program, HandlerIdentity{.rule = *rule.resolved_rule_id, .trigger = drawing_rule_trigger()})
-                            : std::vector<FusedRead>{};
+    const auto domain      = build_handler_domain(rule.filter, rule.exclude, program);
+    const auto identity    = drawing_identity(rule);
+    const auto fused       = fused_reads(program, identity);
+    const RowValue rewrite = [&](const ExprNode& expr) {
+        return rewrite_expr(expr, domain.filter_traits, program, {}, domain.filter_cpp_overrides);
+    };
+    if (const auto walk = storage_walk(rule, identity, domain, fused, program); walk.has_value()) {
+        return emit_walked_domain_rows(rule, *walk, domain, program, drawn, rewrite);
+    }
     if (fused.empty()) {
         const auto sorted = emit_sort_call(
             out, rule, domain.filter_bindings_list, domain.filter_traits, program, domain.filter_cpp_overrides, 1, false);
@@ -6387,17 +6840,9 @@ std::string EnttSystemEmitter::emit_domain_rows(const RuleNode& rule,
         emit_fused_row_bindings(out, domain, fused, program, "        ");
     }
     emit_filter_alias_bindings(out, domain.filter, program, 2);
-    out << on_row;
-    emit_where_guard(
-        out,
-        where_at(rule, nullptr, ClauseStage::Row),
-        [&](const ExprNode& predicate) {
-            return rewrite_expr(predicate, domain.filter_traits, program, {}, domain.filter_cpp_overrides);
-        },
-        "continue");
-    out << body([&](const ExprNode& expr) {
-        return rewrite_expr(expr, domain.filter_traits, program, {}, domain.filter_cpp_overrides);
-    });
+    out << drawn.count_row << drawn.select_row;
+    emit_where_guard(out, where_at(rule, nullptr, ClauseStage::Row), rewrite, "continue");
+    out << drawn.body(rewrite);
     out << "    }\n";
     return out.str();
 }
@@ -9811,13 +10256,16 @@ std::string EnttSystemEmitter::emit_system(const RuleNode& sys, const DecoratedP
             out << "    cactus::runtime::entt_backend::count_repeat_pass();\n";
             out << "    [&] {\n";
         }
-        emit_named_requirements(out, contract, program);
-        emit_when_gate(out, sys, program);
-        emit_uncovered_write_touches(out, contract, handler);
+        std::ostringstream gates;
+        emit_named_requirements(gates, contract, program);
+        emit_when_gate(gates, sys, program);
+        emit_uncovered_write_touches(gates, contract, handler);
+        std::ostringstream walk_start;
         HandlerBodyCodegen body_codegen{.contract           = contract,
                                         .structure_deferred = !program.execution_graph.phases.empty(),
-                                        .prepare            = prepared ? &prepare : nullptr};
-        emit_keep_skip_check(out, sys, identity, body_codegen,
+                                        .prepare            = prepared ? &prepare : nullptr,
+                                        .walk_start         = &walk_start};
+        emit_keep_skip_check(gates, sys, identity, body_codegen,
                              rule_function_name(sys, program, "on").name + "(registry, " +
                                  trigger_binding + ", cactus_recipient)");
         std::ostringstream body;
@@ -9835,6 +10283,7 @@ std::string EnttSystemEmitter::emit_system(const RuleNode& sys, const DecoratedP
                                .selectionless         = selectionless,
                                .trigger_binding       = &trigger_binding});
         }
+        out << walk_start.str() << gates.str();
         if (body_codegen.uses_paint_order) {
             out << "    static thread_local cactus::runtime::entt_backend::HierarchyPaintOrder cactus_paint_order;\n";
             out << "    const auto cactus_paint_pass = cactus_paint_order.pass();\n";

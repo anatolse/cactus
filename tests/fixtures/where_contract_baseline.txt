@@ -2218,6 +2218,56 @@ staged_predicates.cactus stdlib-fixtures staged_predicates.UnaryGated/on std.cor
     named_writes:
     named_requirements: staged_predicates.Game/staged_predicates.Match
     iteration_order: creation
+storage_order.cactus stdlib-fixtures std.render.sprites.Animate/on std.core.tick
+    reads: std.render.sprites.Animation std.render.sprites.Renderer
+    read_fields: std.render.sprites.Animation{clock,fps,playing} std.render.sprites.Renderer{frame,frame_count}
+    write_fields: std.render.sprites.Animation{clock} std.render.sprites.Renderer{frame}
+    write_kinds: std.render.sprites.Animation.clock=3/0 std.render.sprites.Renderer.frame=3/0
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+storage_order.cactus stdlib-fixtures std.render.sprites.DrawSprites/on std.core.render
+    reads: std.render.picture.DrawnColor std.render.sprites.Renderer std.transform.flat.DrawnPose
+    read_fields: std.render.picture.DrawnColor{glow,tint} std.render.sprites.Renderer{color,flip_x,flip_y,frame,frame_count,layer,size,texture,visible} std.transform.flat.DrawnPose{position,rotation,scale}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: creation
+storage_order.cactus stdlib-fixtures storage_order.DrawByLayer/on std.core.render
+    reads: std.render.sprites.Renderer std.transform.flat.DrawnPose
+    read_fields: std.render.sprites.Renderer{layer,texture,visible} std.transform.flat.DrawnPose{position}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: creation
+storage_order.cactus stdlib-fixtures storage_order.DrawInOrder/on std.core.render
+    reads: std.render.sprites.Renderer std.transform.flat.DrawnPose
+    read_fields: std.render.sprites.Renderer{visible} std.transform.flat.DrawnPose{position}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: creation
+storage_order.cactus stdlib-fixtures storage_order.SpawnMore/on std.core.tick
+    reads: storage_order.Clock
+    read_fields: storage_order.Clock{ticks}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: creation
 team_score_reduce_runtime.cactus fixtures team_score_reduce_runtime.RecountTeam/on team_score_reduce_runtime.Recount
     reads: team_score_reduce_runtime.Member team_score_reduce_runtime.Team
     read_fields: team_score_reduce_runtime.Member{team} team_score_reduce_runtime.Team{recount_members,recounts}

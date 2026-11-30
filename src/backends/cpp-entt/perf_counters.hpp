@@ -34,6 +34,7 @@ struct PerfCounters {
     std::uint64_t view_selections   = 0;  // drawn entities tested against the active viewport's OnlyIn/Exclusive
     std::uint64_t projection_removes = 0;  // projected components removed one by one at frame end
     std::uint64_t projections        = 0;  // projected components stored or patched
+    std::uint64_t key_sorts          = 0;  // row sets sorted by `order by:` keys
 
     PerfCounters& operator+=(const PerfCounters& other) noexcept {
         commands += other.commands;
@@ -62,6 +63,7 @@ struct PerfCounters {
         view_selections += other.view_selections;
         projection_removes += other.projection_removes;
         projections += other.projections;
+        key_sorts += other.key_sorts;
         return *this;
     }
 };
@@ -89,6 +91,10 @@ inline void count_commands(std::size_t count) noexcept {
 
 inline void count_ordering() noexcept {
     ++counting_target().orderings;
+}
+
+inline void count_key_sort() noexcept {
+    ++counting_target().key_sorts;
 }
 
 inline void count_candidate() noexcept {
@@ -180,6 +186,7 @@ inline void count_propagated_node() noexcept {
 #else
 inline void count_commands(std::size_t /*count*/) noexcept {}
 inline void count_ordering() noexcept {}
+inline void count_key_sort() noexcept {}
 inline void count_candidate() noexcept {}
 inline void count_carrier_lookup() noexcept {}
 inline void count_parallel_batch(std::size_t /*tasks*/) noexcept {}

@@ -21,8 +21,8 @@ constexpr int kDoubleSize = 120;  // about twice the spans of kSize
 // Limits at kSize. Work counts are exact; times are O3 measurements x 1.5.
 constexpr std::uint64_t kCommandsPerFrame = 0;
 // The plain, expiring and repeating rules of both clocks visit their rows in creation order: they can
-// destroy or emit. The bouncing rules do neither.
-constexpr std::uint64_t kOrderingsPerFrame = 6;
+// destroy or emit. They walk storages already in that order, so nothing is sorted.
+constexpr std::uint64_t kOrderingsPerFrame = 0;
 constexpr std::size_t kBytesPerSpan        = 16;
 constexpr cactus_perf::TimeLimits kTimes{.base_ms = 0.75, .growth = 2.6};
 

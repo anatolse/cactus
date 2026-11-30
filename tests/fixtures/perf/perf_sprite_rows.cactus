@@ -2,12 +2,17 @@ module perf_sprite_rows
 
 use std.core
 use std.transform.flat as tf
+use std.render.picture as picture
 use std.render.shapes as shapes
 use std.render.sprites as sprites
 use std.render.textures as textures
 
-# Quads drawn three ways: textured by a minimal drawing rule (kind 0), as
-# stdlib sprites (kind 1) or as stdlib shapes, rectangles and circles (kind 2).
+# Quads drawn three ways: by a game drawing rule that draws the same picture
+# as a stdlib sprite from its own trait (kind 0), as stdlib sprites (kind 1) or
+# as stdlib shapes, rectangles and circles (kind 2).
+# Kind 3 spreads stdlib sprites over four layers and hides every fifth. Kind 4
+# destroys one middle sprite and spawns one every tick. Kind 5 puts older
+# sprites on lower layers.
 # The test sets the kind and the size before `on load` spawns them.
 
 asset Moss: texture = "moss.png"
@@ -15,11 +20,22 @@ asset Moss: texture = "moss.png"
 trait Board:
     let size: int = 1000
     let kind: int = 0
+    var frame: int = 0
 
+trait Slot:
+    let index: int
+
+# Everything a stdlib sprite draws, in one game trait.
 trait Skin:
     let image: texture_id
     let size: vec2 = vec2(1.0, 1.0)
+    let own: color = #FFFFFFFF
     let tint: color = #FFFFFFFF
+    let glow: color = #00000000
+    let flip_x: bool = false
+    let flip_y: bool = false
+    let frame: int = 0
+    let frame_count: int = 1
 
 entity Field:
     Board
@@ -33,6 +49,18 @@ template Plain():
     tf.WorldTransform
     sprites.Renderer:
         texture = Moss
+
+template Layered(layer: int, shown: bool):
+    tf.WorldTransform
+    sprites.Renderer:
+        texture = Moss
+        layer = layer
+        visible = shown
+
+template Churned(index: int):
+    use Plain()
+    Slot:
+        index = index
 
 template Box():
     tf.WorldTransform
@@ -54,11 +82,32 @@ rule Fill:
                     spawn Drawn()
                 1 =>
                     spawn Plain()
+                3 =>
+                    spawn Layered(layer = i % 4, shown = i % 5 != 0)
+                4 =>
+                    spawn Churned(index = i)
+                5 =>
+                    spawn Layered(layer = i / 1000, shown = true)
                 _ =>
                     if i % 2 == 0:
                         spawn Box()
                     else:
                         spawn Disc()
+
+rule Churn:
+    each: Slot as slot
+    where: slot.index == Field[Board].size / 2 + Field[Board].frame
+    when: Field[Board].kind == 4
+    on tick:
+        destroy
+
+rule Feed:
+    each: Board as board
+    after: Churn
+    where: board.kind == 4
+    on tick:
+        spawn Churned(index = board.size + board.frame)
+        board.frame += 1
 
 rule Tiles:
     each:
@@ -66,8 +115,9 @@ rule Tiles:
         Skin as skin
 
     on render.vertex as v:
-        v.world_position = xf.position + v.corner * skin.size * 0.5
-        v.tint_out = skin.tint
+        v.world_position = picture.box_corner(v.corner, skin.size, vec2(0.0, 0.0), xf.position, xf.rotation, xf.scale)
+        v.uv_out = sprites.frame_uv(v.uv, skin.flip_x, skin.flip_y, skin.frame, skin.frame_count)
+        v.tint_out = picture.drawn(skin.own, skin.tint, skin.glow)
 
     on render.fragment as f:
         f.frag_color = textures.sample(skin.image, f.uv) * f.tint

@@ -6,6 +6,7 @@
 #include "common/joined.hpp"
 
 #include "frontend/archetype_reachability.hpp"
+#include "frontend/projection_fusion.hpp"
 #include "frontend/single_traits.hpp"
 #include "frontend/symbol_identity.hpp"
 
@@ -1037,12 +1038,20 @@ const ResolvedTrait* EnttCodegenUtils::find_trait(const DecoratedProgram& progra
     return find_trait(program, resolved.has_value() ? make_canonical_id(*resolved) : spelling);
 }
 
+namespace {
+
+bool any_rule_projects(const DecoratedProgram& program, const SymbolId& trait) {
+    return std::ranges::any_of(program.execution_graph.handlers,
+                               [&](const HandlerNode& handler) { return handler.contract.projects.contains(trait); });
+}
+
+}  // namespace
+
 bool EnttCodegenUtils::may_be_present(const DecoratedProgram& program, const SymbolId& trait) {
     if (find_trait(program, make_canonical_id(trait)) == nullptr) {
         return false;
     }
-    if (std::ranges::any_of(program.execution_graph.handlers,
-                            [&](const auto& node) { return node.contract.projects.contains(trait); })) {
+    if (any_rule_projects(program, trait)) {
         return true;
     }
     const auto& facts = program.reachability;
@@ -1124,6 +1133,72 @@ const ResolvedStruct* EnttCodegenUtils::find_struct(const DecoratedProgram& prog
 
 bool EnttCodegenUtils::in_parallel_level(const DecoratedProgram& program, const HandlerIdentity& handler) {
     return program.parallel_handlers.has_value() && program.parallel_handlers->level_of(handler) != nullptr;
+}
+
+namespace {
+
+// The anchor storages ordinary rules permute by `order by:`; nullopt when an anchor is unresolved.
+std::optional<std::unordered_set<SymbolId>> permuted_storages(const DecoratedProgram& program) {
+    std::unordered_set<SymbolId> permuted;
+    if (program.ast == nullptr) {
+        return permuted;
+    }
+    for (const auto& declaration : program.ast->declarations) {
+        const auto* rule = std::get_if<RuleNode>(&declaration);
+        if (rule == nullptr || rule->order_by.empty() || is_drawing_rule(*rule)) {
+            continue;
+        }
+        if (rule->filter.entries.empty() || !rule->filter.entries.front().resolved_trait_id.has_value()) {
+            return std::nullopt;
+        }
+        permuted.insert(*rule->filter.entries.front().resolved_trait_id);
+    }
+    return permuted;
+}
+
+// How many archetypes carry `trait`, and how many `add` commands give it.
+std::size_t trait_carriers(const DecoratedProgram& program, const SymbolId& trait) {
+    const auto archetypes = std::ranges::count_if(program.persistence.archetypes, [&](const auto& node) {
+        return std::ranges::contains(node.baseline_traits, trait, &PersistenceBaselineTrait::trait);
+    });
+    std::size_t adds = 0;
+    for (const auto& handler : program.execution_graph.handlers) {
+        adds += static_cast<std::size_t>(std::ranges::count_if(handler.contract.commands, [&](const auto& command) {
+            return command.kind == HandlerCommandKind::Add && command.target == trait;
+        }));
+    }
+    return static_cast<std::size_t>(archetypes) + adds;
+}
+
+}  // namespace
+
+std::optional<SymbolId> EnttCodegenUtils::walked_storage(const DecoratedProgram& program,
+                                                         const RuleNode& rule,
+                                                         const HandlerIdentity& reader) {
+    const auto permuted = permuted_storages(program);
+    if (program.always_sort_rows || !permuted.has_value()) {
+        return std::nullopt;
+    }
+    const auto fused = fused_reads_of(program, reader);
+    std::optional<SymbolId> chosen;
+    std::size_t chosen_carriers = 0;
+    for (const auto& entry : rule.filter.entries) {
+        if (!entry.resolved_trait_id.has_value()) {
+            return std::nullopt;
+        }
+        const auto& trait = *entry.resolved_trait_id;
+        if (std::ranges::contains(fused, trait, &FusionPlan::trait) || any_rule_projects(program, trait) ||
+            permuted->contains(trait)) {
+            continue;
+        }
+        // The trait fewer templates and adds give likely has the smaller storage to walk.
+        const auto carriers = trait_carriers(program, trait);
+        if (!chosen.has_value() || carriers < chosen_carriers) {
+            chosen          = trait;
+            chosen_carriers = carriers;
+        }
+    }
+    return chosen;
 }
 
 const ResolvedFunc* EnttCodegenUtils::find_func(const DecoratedProgram& program, const SymbolId& symbol) {

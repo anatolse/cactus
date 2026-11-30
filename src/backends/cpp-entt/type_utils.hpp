@@ -166,6 +166,12 @@ public:
     static const ResolvedFunc*   find_func(const DecoratedProgram& program, const SymbolId& symbol);
     // Built with --parallel-handlers and planned into a parallel level.
     static bool in_parallel_level(const DecoratedProgram& program, const HandlerIdentity& handler);
+    // The `each:` trait whose storage a creation-ordered unary pass of `reader` walks as creation
+    // order: one it reads stored, that no rule projects and no `order by:` pass permutes, carried by
+    // the fewest archetypes and adds, the first of those.
+    static std::optional<SymbolId> walked_storage(const DecoratedProgram& program,
+                                                  const RuleNode& rule,
+                                                  const HandlerIdentity& reader);
     static const ResolvedConst*  find_const(const DecoratedProgram& program, const SymbolId& symbol);
     static const ExprNode*       find_const_initializer(const ProgramNode& ast, const SymbolId& symbol);
     // Emitted `inline constexpr` (strings as `std::string_view`); other constants stay `inline const`.

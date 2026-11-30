@@ -248,6 +248,30 @@ target_compile_definitions(test_projection_fusion_headless_behavior PRIVATE
 add_dependencies(test_projection_fusion_headless_behavior projection_fusion_fused projection_fusion_stored)
 add_test(NAME test_projection_fusion_headless_behavior COMMAND test_projection_fusion_headless_behavior)
 
+# The fixture built to walk storage as creation order and built to sort every pass must draw the same rows.
+foreach(order_variant IN ITEMS walked sorted)
+    set(order_flags)
+    if(order_variant STREQUAL "sorted")
+        set(order_flags --always-sort-rows)
+    endif()
+    cactus_add_persistence_roundtrip_subprocess(storage_order_${order_variant}
+        CACTUS_SOURCE examples/stdlib-fixtures/storage_order.cactus
+        BACKEND cpp-entt
+        MAIN_SOURCE storage_order_main.cpp
+        CODEGEN_FLAGS ${order_flags}
+        DEFINITIONS CACTUS_WORLD_DIGEST CACTUS_CHECK_STORAGE_ORDER
+    )
+endforeach()
+add_executable(test_storage_order_headless_behavior EXCLUDE_FROM_ALL test_storage_order_headless_behavior.cpp)
+target_include_directories(test_storage_order_headless_behavior PRIVATE "${CMAKE_SOURCE_DIR}/src")
+target_link_libraries(test_storage_order_headless_behavior PRIVATE Catch2::Catch2WithMain)
+target_compile_definitions(test_storage_order_headless_behavior PRIVATE
+    CACTUS_WALKED_EXE="$<TARGET_FILE:storage_order_walked>"
+    CACTUS_SORTED_EXE="$<TARGET_FILE:storage_order_sorted>"
+)
+add_dependencies(test_storage_order_headless_behavior storage_order_walked storage_order_sorted)
+add_test(NAME test_storage_order_headless_behavior COMMAND test_storage_order_headless_behavior)
+
 # Coverage gate threshold evaluation (no instrumented build needed)
 function(cactus_add_coverage_threshold_case CASE_NAME)
     cmake_parse_arguments(CASE "TESTS_FAILED" "SUMMARY;THRESHOLD;EXPECT;EXPECT_OUTPUT" "" ${ARGN})
@@ -443,6 +467,14 @@ target_compile_definitions(test_projection_fusion PRIVATE
 )
 add_test(NAME ProjectionFusionTests COMMAND test_projection_fusion)
 
+add_executable(test_walked_storage test_walked_storage.cpp)
+target_link_libraries(test_walked_storage PRIVATE cactus_backend_cpp_entt Catch2::Catch2WithMain)
+target_compile_definitions(test_walked_storage PRIVATE
+    CACTUS_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    CACTUS_TEST_BINARY_DIR="${CMAKE_BINARY_DIR}"
+)
+add_test(NAME WalkedStorageTests COMMAND test_walked_storage)
+
 add_executable(test_semantic_disjoint_domains test_semantic_disjoint_domains.cpp)
 target_link_libraries(test_semantic_disjoint_domains PRIVATE cactus_frontend Catch2::Catch2WithMain)
 add_test(NAME SemanticDisjointDomainsTests COMMAND test_semantic_disjoint_domains)
@@ -593,6 +625,10 @@ add_test(NAME RuntimeVoxelSurfacesTests COMMAND test_runtime_voxel_surfaces)
 add_executable(test_runtime_binding_index test_runtime_binding_index.cpp)
 target_link_libraries(test_runtime_binding_index PRIVATE cactus_runtime_common cactus_runtime_cpp_entt Catch2::Catch2WithMain)
 add_test(NAME RuntimeBindingIndexTests COMMAND test_runtime_binding_index)
+
+add_executable(test_row_order test_row_order.cpp)
+target_link_libraries(test_row_order PRIVATE cactus_runtime_common cactus_runtime_cpp_entt Catch2::Catch2WithMain)
+add_test(NAME RowOrderTests COMMAND test_row_order)
 
 add_executable(test_runtime_cell_tables test_runtime_cell_tables.cpp)
 target_link_libraries(test_runtime_cell_tables PRIVATE cactus_runtime_common Catch2::Catch2WithMain)

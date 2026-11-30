@@ -1851,8 +1851,12 @@ When two linked modules declare rules with the same name, the cpp-entt backend S
 - **THEN** the generated code defines `left_step_on` and `right_step_on`, and no bare `step_on`
 
 ### Requirement: Order by reads each row's creation order once
-A rule with `order by:` SHALL break ties between rows equal on every key by creation order, read once per row before sorting.
+A rule with `order by:` SHALL break ties between rows equal on every key by creation order. It SHALL read each row's creation order at most once, before sorting. It SHALL read none when the storage it walks holds creation order (`ordered-row-iteration`).
 
 #### Scenario: Equal layers
 - **WHEN** 5000 sprites share one `layer`
 - **THEN** the sort reads 5000 creation ordinals, not one pair per comparison
+
+#### Scenario: Equal layers in storage order
+- **WHEN** 5000 sprites share one `layer` and the walked storage holds creation order
+- **THEN** the pass reads no creation ordinal

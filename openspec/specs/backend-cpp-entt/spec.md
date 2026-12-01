@@ -1290,7 +1290,7 @@ nodes scheduled in that phase resolve to the same underlying function.
   had called it, since the duplicate call was idempotent
 
 ### Requirement: Generated restore entry points and staged construction
-The backend SHALL generate a typed restore entry point that reconstructs recorded nodes from the same schema its capture path produces. Node initialization SHALL be reusable independently of whole-tree template spawn, so a single recorded child can be created without its siblings. Reconstruction SHALL build a staged registry and staged runtime resources, publish them atomically into the live world, and retire the replaced world's resources through backend cleanup without dispatching authored destroy handlers. Generated restore integration SHALL compile under the C++23 generated-code target.
+The backend SHALL generate a typed restore entry point that reconstructs recorded nodes from the same schema its capture path produces. Node initialization SHALL be reusable independently of whole-tree template spawn, so a single recorded child can be created without its siblings. Reconstruction SHALL build a staged registry and staged runtime resources, publish them atomically into the live world, and retire the replaced world's resources through backend cleanup without dispatching authored destroy handlers. Generated restore integration SHALL compile under the C++23 generated-code target. Restoring one recorded trait SHALL be a single runtime template instantiated per trait type. Generated code SHALL supply only the persisted trait types in layout order and each trait's construction-retention policy (never, always, or a per-node mask). It SHALL NOT emit one numbered function per trait or a table of function pointers.
 
 #### Scenario: Single recorded child is created without siblings
 - **WHEN** a document contains one child of a hierarchical archetype whose other children were destroyed
@@ -1303,6 +1303,10 @@ The backend SHALL generate a typed restore entry point that reconstructs recorde
 #### Scenario: Staged failure releases staged resources
 - **WHEN** staged resource preparation fails
 - **THEN** the staged registry and its resources are discarded and the live registry is untouched
+
+#### Scenario: Restore dispatch is a type list
+- **WHEN** a program persists 124 trait types
+- **THEN** the generated restore code names them in one type list with their retention policies, contains no `generated_restore_trait_<N>` functions or function-pointer table, and passes the generated-code clang-tidy check
 
 ### Requirement: Startup arrival activation for load-time entities
 When the linked program declares at least one `on added` trigger, the graph-driven generated `main()` SHALL run one arrival activation after `generated_init_project` completes and before the `std.core.load` boot activation (or, when there is none, before the first frame occurrence). That activation SHALL deliver `on added T` for every load-time entity and every watched trait it carries, in entity creation order then trait canonical-identity order, then drain and commit like any activation. It SHALL NOT run when the program declares no `on added` trigger, and world restore SHALL NOT run it.
@@ -1860,3 +1864,36 @@ A rule with `order by:` SHALL break ties between rows equal on every key by crea
 #### Scenario: Equal layers in storage order
 - **WHEN** 5000 sprites share one `layer` and the walked storage holds creation order
 - **THEN** the pass reads no creation ordinal
+
+### Requirement: Relation-tested pair passes walk relation rows
+For a pair handler whose `where:` has a row-stage conjunct `R(x, y)` whose two ends are the rule's two entity bindings, and which has no spatial or equality plan, the cpp-entt backend SHALL, for each left snapshot member, read `R`'s rows at that member's end. It SHALL keep only partners that satisfy the right binding's traits and filter, and SHALL dispatch them in right-binding creation order. Every candidate SHALL still be checked against the full `where:` clause. The pass SHALL execute exactly the tuples the directed-product pass would execute, in the same left-binding-major creation order, including targeted delivery, `order by:` and `limit:`.
+
+#### Scenario: Relation rows match the product
+- **WHEN** a pair rule over walkable tiles `a` and `b` filters by `Neighbor(a, b)`
+- **THEN** the generated program executes the same tuples, in the same order, as the same rule compiled with `--no-indexed-joins`
+
+#### Scenario: Either binding direction
+- **WHEN** the conjunct is written `R(b, a)` instead of `R(a, b)`
+- **THEN** the pass reads rows at the matching end and the tuple order still matches the product
+
+### Requirement: Disjunctive pair passes plan a union of branches
+For a pair handler whose only planned predicate is a disjunction in which every branch has its own plan (binding identity `x == y`, an equality key, or relation rows), the cpp-entt backend SHALL gather candidates from each branch, remove duplicate tuples, sort them into left-binding-major creation order, and check each against the full `where:` clause. The pass SHALL execute exactly the tuples the directed-product pass would execute, in the same order.
+
+#### Scenario: Identity or relation
+- **WHEN** a pair rule's `where:` is `tile == heart or Reach(heart, tile)`
+- **THEN** the pass visits the heart's own tile and its `Reach` rows only, and executes the same tuples in the same order as the product
+
+#### Scenario: Tuple in both branches runs once
+- **WHEN** a tuple satisfies both branches of the disjunction
+- **THEN** the pass executes it once
+
+### Requirement: Ranged cell bindings plan grid region passes
+When one binding of a pair handler requires a trait whose integer `let` fields are ranged (`in range(...)`) with a range bound that is fixed per owning entity, such as `voxel.Cell.x/y/z` per `volume`, the cpp-entt backend SHALL keep a dense slot index for that trait over its ranged fields. When the `where:` clause, after inlining pure functions, bounds those fields by values of the other binding (with `<=`, `<`, `>=`, `>` comparisons, or a squared-distance bound from a point), the pass SHALL visit only the slots inside the bounds. Every candidate SHALL still be checked against the full `where:` clause. The pass SHALL execute exactly the tuples the directed-product pass would execute, in the same left-binding-major creation order. The index SHALL follow trait addition, removal and commit like other derived indexes, and SHALL be rebuilt after world restore.
+
+#### Scenario: Rectangle designation
+- **WHEN** a pair rule pairs a selector with `voxel.Cell` cells and its `where:` calls a pure function testing `lo.x <= cell.x and cell.x <= hi.x` and the same for `z`
+- **THEN** the pass visits only cells inside that rectangle and executes the same tuples, in the same order, as the product
+
+#### Scenario: Sight radius
+- **WHEN** a pair rule's `where:` bounds the squared distance from a unit's position to a cell's center by 36.0
+- **THEN** the pass visits only cells whose slots lie within the radius' bounding square

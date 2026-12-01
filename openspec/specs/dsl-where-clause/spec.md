@@ -182,7 +182,7 @@ acceleration.
 - **THEN** the predicate is evaluated as an ordinary (non-accelerated) predicate, with no compile error
 
 ### Requirement: Unaccelerated pair rules produce a warning diagnostic
-When a pair rule has no broad-phase-eligible predicate in its `where:` clause, no broad-phase-eligible collider aggregate (`first_hit` over a sweep, or `sum` over a push-out) in its `reduce:` clause, and no equality join, including a pair rule with neither clause, the compiler SHALL emit one warning diagnostic located at the rule's `pairs:` clause: `pair rule '<Rule>' is not accelerated: no recognized overlap predicate in where:, so every (<left>, <right>) tuple is checked`, where `<left>` and `<right>` are the binding names. When the existing linear-distance warning fires for one of the rule's predicates, it SHALL replace this warning, so the rule gets one warning. These warnings SHALL NOT be errors and SHALL NOT change compilation output.
+The compiler SHALL choose one pair plan for every pair rule: spatial broad phase, collider aggregate (`first_hit` over a sweep, or `sum` over a push-out), equality index, relation rows, union, grid region, bounded product, or directed product. A binding is bounded when archetype reachability shows that every archetype that can hold all of its required traits belongs to a named entity; its bound is the number of those named entities, and the author SHALL NOT state it. A pair rule with a bounded binding and no other plan SHALL be planned as a bounded product. The backend SHALL emit the pair pass from that plan. When the chosen plan is the directed product, the compiler SHALL emit one warning diagnostic located at the rule's `pairs:` clause: `pair rule '<Rule>' is not accelerated: no recognized overlap predicate in where:, so every (<left>, <right>) tuple is checked`, where `<left>` and `<right>` are the binding names. When the existing linear-distance warning fires for one of the rule's predicates, it SHALL replace this warning, so the rule gets one warning. Test-only flags that force the product in generated code SHALL NOT change warnings. These warnings SHALL NOT be errors and SHALL NOT change compilation output.
 
 #### Scenario: Pair rule without where: is flagged
 - **WHEN** a pair rule `ComposePose` with bindings `rig` and `body` has no `where:` clause and no `reduce:` clause
@@ -206,6 +206,34 @@ When a pair rule has no broad-phase-eligible predicate in its `where:` clause, n
 
 #### Scenario: Equality join rule is not flagged
 - **WHEN** a pair rule's `where:` equates a `let` field of its indexed binding with a value of the other binding, with or without `reduce:`
+- **THEN** no unaccelerated pair rule warning is emitted for that rule
+
+#### Scenario: Relation-tested rule is not flagged
+- **WHEN** a pair rule with bindings `a` and `b` has the row-stage `where:` conjunct `Neighbor(a, b)` and no other recognized predicate
+- **THEN** no unaccelerated pair rule warning is emitted for that rule
+
+#### Scenario: Union of planned branches is not flagged
+- **WHEN** a pair rule's only `where:` predicate is `tile == heart or Reach(heart, tile)`
+- **THEN** no unaccelerated pair rule warning is emitted for that rule
+
+#### Scenario: Union with an unplanned branch is flagged
+- **WHEN** a pair rule's only `where:` predicate is `Reach(heart, tile) or tile[Tile].lit`
+- **THEN** compilation emits the unaccelerated pair rule warning for that rule
+
+#### Scenario: Grid region rule is not flagged
+- **WHEN** a pair rule binds a `voxel.Cell` and its `where:` calls a pure function that bounds `cell.x` and `cell.z` between fields of the other binding
+- **THEN** no unaccelerated pair rule warning is emitted for that rule
+
+#### Scenario: Binding held only by named entities is not flagged
+- **WHEN** trait `Player` is held only by named entities `Human` and `Enemy`, no template or `add` gives it to another archetype, and a pair rule `CountUnits` pairs `player: Player` with `unit: Unit` and filters by an unrecognized predicate
+- **THEN** the rule is planned as a bounded product with bound 2 and no unaccelerated pair rule warning is emitted for it
+
+#### Scenario: Binding spawned from a template is not bounded
+- **WHEN** trait `Viewport` is held by a template spawned in an `on load` handler, and a pair rule pairs `port: Viewport` with `unit: Unit` with no other plan
+- **THEN** compilation emits the unaccelerated pair rule warning for that rule
+
+#### Scenario: Forcing the product does not add warnings
+- **WHEN** a relation-tested pair rule is compiled with `--no-indexed-joins`
 - **THEN** no unaccelerated pair rule warning is emitted for that rule
 
 #### Scenario: Linear-distance warning replaces the generic warning

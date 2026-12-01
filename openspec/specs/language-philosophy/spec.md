@@ -436,7 +436,11 @@ The goal SHALL be that a definition the compiler cannot show to be correct does 
 ### Requirement: Known correctness gaps are listed
 Every class of definition that the compiler accepts today although it may break one of the four properties SHALL be listed in this requirement, with the property it breaks. A change that makes the compiler reject a class, or makes the class correct by definition, SHALL remove its entry. A new feature SHALL NOT add an entry. A class found later that was already accepted SHALL be added as soon as it is found, and that addition is not a new feature.
 
-No class is known today. The order of every result that crosses the native boundary is declared and enforced as `native-result-ordering` requires, so a native function or emitter cannot leak storage order without a failing test.
+| Class | Property |
+|---|---|
+| Declared entities are created in source order: module order, then position in the file. Ties in `best`, `first_hit`, `order by`, spatial queries and draw order go to the oldest entity. So moving an entity declaration within a file or to another module, or renaming a module, can change the result. | Determinacy |
+
+The order of every result that crosses the native boundary is declared and enforced as `native-result-ordering` requires, so a native function or emitter cannot leak storage order without a failing test.
 
 #### Scenario: Closing a gap removes its entry
 - **WHEN** a change makes the compiler reject conflicts that only declaration order orients

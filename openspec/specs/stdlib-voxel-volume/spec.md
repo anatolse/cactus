@@ -164,3 +164,22 @@ Each point of a smooth surface SHALL take the texture of the nearest solid cell,
 #### Scenario: An isolated dig
 - **WHEN** one cell in the middle of a large smooth volume is dug
 - **THEN** only the chunks within one cell of it are rebuilt
+
+### Requirement: Flipbook textures animate volume surfaces
+`std.voxel.volume` SHALL provide a trait `TextureFlipbook` with `let texture: texture_id` and `let fps: float`, placeable on any entity. A flipbook texture file SHALL be a vertical strip of square frames; the frame count SHALL be the image height divided by its width, read when the texture loads, and SHALL NOT be stated by the author. Every volume surface drawn with that texture SHALL show frame `floor(t * fps) mod frames`, where `t` is presentation time in seconds, with each frame mapped to the full cell face. Flipbook playback SHALL be visual only: it SHALL NOT change cell state, SHALL NOT be persisted, and SHALL NOT rebuild surface batches. A texture with no flipbook SHALL draw as a still texture. A strip whose height is not a positive whole multiple of its width SHALL fail to load with an error naming the asset. Two flipbooks for the same texture SHALL be a runtime error naming the texture.
+
+#### Scenario: Lava frames advance
+- **WHEN** a flipbook with `fps = 4.0` names a strip of 8 square frames, and lava cells use that texture
+- **THEN** at presentation time 1.0 s lava faces show frame 4, and at 2.5 s they show frame 2
+
+#### Scenario: No surface rebuild
+- **WHEN** a flipbook advances to its next frame and no cell changed
+- **THEN** no surface batch is rebuilt
+
+#### Scenario: Still texture unchanged
+- **WHEN** a texture has no flipbook
+- **THEN** its faces draw exactly as before this requirement
+
+#### Scenario: Bad strip shape
+- **WHEN** a flipbook names a 64×100 image
+- **THEN** loading fails with an error naming the asset

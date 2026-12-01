@@ -39,62 +39,6 @@ The graph SHALL connect an event producer to every consumer of that event regard
 - **WHEN** DetectContacts may emit Contact to a body and ResolveContact consumes Contact
 - **THEN** one static event-flow edge connects the handlers and runtime routing selects the recipient
 
-### Requirement: Commit-synthesized and scheduler-boundary producer edges
-Every execution-graph event producer SHALL carry a typed producer kind rather than an implied handler identity. Beyond handler-to-handler production, the graph SHALL represent two further event-producer kinds so every consumer node's trigger resolves to a declared producer:
-
-- **Commit-synthesized producer**: a trigger delivered by the activation commit step itself as a direct consequence of applying buffered structural commands. This covers trait lifecycle triggers: `on added T` is produced by commits that apply a `Spawn` of a template carrying `T` or an `Add` of `T`; `on removed T` by commits that apply a `Remove` of `T`. The producer is the commit step, not any `HandlerIdentity`.
-- **Scheduler-boundary producer**: an event injected exactly once by the scheduler at a fixed program boundary rather than per real-frame or per-command (`std.core.load` at the boot boundary, after initial entities exist and before the first frame occurrence; `std.core.unload` at the teardown boundary, after the last frame occurrence and before shutdown). The startup arrival activation's `on added` deliveries for load-time entities are also a scheduler-boundary production.
-
-Producer kind SHALL be determined only from resolved canonical identities and contract metadata the graph already carries — the consumer's canonical trigger identity and kind, and the structural commands recorded on handler contracts. Rule names, import aliases, and source spelling SHALL NOT determine producer kind.
-
-Host-injected external events (`pub extern event`, e.g. `frame`) originate outside the graph's own commit and scheduler machinery. They remain distinct in origin from both kinds above and are represented as their own producer kind rather than folded into either.
-
-#### Scenario: Commit-synthesized edge for spawn
-- **WHEN** a rule declares `on added Dying` and another handler's contract records `add Dying`
-- **THEN** the graph records a producer edge into the `on added Dying` handler's node, attributed to the commit step rather than to any `HandlerIdentity`
-
-#### Scenario: Scheduler-boundary edge for load
-- **WHEN** a rule declares `on load`
-- **THEN** the graph records a producer edge into that handler's node attributed to the scheduler's boot boundary, distinct from an `EventFlowEdge` whose producer is another handler
-
-#### Scenario: Handler-emitted producer edges are unaffected
-- **WHEN** a handler declares `emits: EntityMoved` and another handler consumes `EntityMoved`
-- **THEN** the graph continues to record this as the existing handler-to-handler `EventFlowEdge`, unaffected by the new producer kinds
-
-#### Scenario: Producer kind is recoverable without re-deriving it
-- **WHEN** a consumer node's incoming producer edges are inspected
-- **THEN** each edge reports its producer kind directly, so a consumer activated by the commit step is distinguishable from a consumer activated by a handler emitting the same event
-
-#### Scenario: A consumed trigger with no producer of any kind is a distinguishable graph state
-- **WHEN** a handler's trigger is neither `frame`-like extern, commit-synthesized, scheduler-boundary, nor the target of any handler's `emits`
-- **THEN** the graph can identify that the trigger has zero producer edges of any kind
-
-### Requirement: Host external-event source producers
-The graph SHALL represent a host external-event source producer for every consumed event declared `pub extern`, attributing the event's injection to the embedding application rather than to any handler, commit step, or scheduler boundary. An event that is not declared external SHALL NOT receive a host external-event source producer.
-
-#### Scenario: Extern event consumer resolves to a host source
-- **WHEN** a rule declares `on frame` and `frame` is declared `pub extern event`
-- **THEN** the graph records a producer edge into that handler's node attributed to a host external source, distinct from a handler-emitted edge
-
-#### Scenario: Non-extern event gets no host source
-- **WHEN** a consumed event is declared without `extern`
-- **THEN** the graph attributes no host external-event source producer to it
-
-#### Scenario: External and handler production coexist
-- **WHEN** an event is declared `pub extern` and a handler also declares `emits:` for it
-- **THEN** the graph records both the host external-source producer edge and the handler-emitted edge into each consumer
-
-### Requirement: Producer records do not alter scheduling
-Event-producer records SHALL be additive graph data. Introducing or reading them SHALL NOT change per-activation schedule dependencies, stable topological order, dependency levels, phase barriers, or any reported diagnostic. Producer relations describe event activation and MAY participate in cycles; they SHALL NOT participate in schedule-cycle validation. A producer relation inside a cycle is delayed as defined by "Every event cycle passes through a delay".
-
-#### Scenario: Schedule is unchanged by producer representation
-- **WHEN** the same program's execution graph is compared with and without producer records present
-- **THEN** its schedule edges, stable topological order, and dependency levels are identical
-
-#### Scenario: Producer cycles remain legal
-- **WHEN** an `on added Minion` handler emits an event whose consumer queues a further `spawn` of a template carrying `Minion`
-- **THEN** the resulting producer and event-flow cycle is legal, its edges are delayed, and no schedule cycle is reported
-
 ### Requirement: Pair contracts participate in conservative conflicts
 Graph conflict construction SHALL use the conservative trait-field reads, durable writes, projected outputs, commands, and effects inferred for pair handlers. Binding-qualified reads SHALL be retained as provenance but SHALL NOT weaken correctness by removing conservative conflicts.
 
@@ -118,7 +62,7 @@ A handler SHALL accept an optional leading `after:` block naming canonical or qu
 - **THEN** B.tick follows A.tick and B.Damaged follows A.Damaged without adding cross-trigger edges
 
 ### Requirement: Graph validation and deterministic execution
-The compiler SHALL reject cycles in the phase graph and in each handler scheduling graph after combining explicit ordering and contract-conflict edges, and SHALL report a handler-level cycle path. Event-flow and lifecycle edges SHALL be validated separately and MAY be cyclic, because every such cycle passes through a delayed edge. A sequential backend SHALL use a stable topological order; a parallel backend MAY execute nodes in the same dependency level concurrently while preserving activation commit semantics.
+The compiler SHALL reject cycles in the phase graph and in each handler scheduling graph after combining explicit ordering and contract-conflict edges, and SHALL report a handler-level cycle path. Event-flow and lifecycle edges SHALL be validated separately and MAY be cyclic, because every such cycle passes through a delayed edge. A sequential backend SHALL use a stable topological order whose ties do not depend on declaration order, link order or source position; a parallel backend MAY execute nodes in the same dependency level concurrently while preserving activation commit semantics.
 
 #### Scenario: Handler cycle is diagnosed
 - **WHEN** combined ordering creates A.tick -> B.tick -> A.tick
@@ -170,10 +114,9 @@ Every schedule edge SHALL record exactly one reason for its direction, from this
 - **explicit**: an `after:`, `before:` or group ordering the author wrote;
 - **writer before reader**: only one side writes what the other reads;
 - **derivation after writers**: a derived trait's computation runs after the handlers that write its inputs;
-- **importer before public group**: the direction rule for a handler against a `pub group` of a module it imports;
-- **declaration order**: none of the above applies, and stable linked declaration order picked the direction.
+- **importer before public group**: the direction rule for a handler against a `pub group` of a module it imports.
 
-The first four reasons SHALL be *meaningful*: they follow from what the definition says. Declaration order SHALL NOT be a meaningful reason: an edge whose reason is declaration order marks a pair of handlers whose order the definition does not determine. The graph, the module artifact, and the linked program SHALL preserve each edge's reason, so the edges ordered only by declaration order can be listed without re-deriving them.
+Every reason SHALL follow from what the definition says. Declaration order, link order and source position SHALL NOT be a reason: a conflict that no reason orients is rejected as "Unorientable conflicts are compile errors" describes. The graph, the module artifact, and the linked program SHALL preserve each edge's reason.
 
 #### Scenario: Explicit order is recorded as explicit
 - **WHEN** rule B declares `after: A` and their `tick` handlers conflict
@@ -183,9 +126,9 @@ The first four reasons SHALL be *meaningful*: they follow from what the definiti
 - **WHEN** one `tick` handler writes `Transform.position` and another only reads it, with no explicit order
 - **THEN** the edge records the reason writer before reader
 
-#### Scenario: A declaration-order edge is distinguishable
+#### Scenario: No edge is ordered by declaration order
 - **WHEN** two `tick` handlers both assign `Score.value` and nothing else orders them
-- **THEN** their edge records the reason declaration order, and listing the program's declaration-order edges includes it
+- **THEN** no edge is created, and the compiler reports the unorientable conflict naming both handlers
 
 #### Scenario: Reasons survive linking
 - **WHEN** a module is compiled to an artifact and linked into a program

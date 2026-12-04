@@ -61,7 +61,6 @@ TEST_CASE("hierarchy child loop headless: a spawn inside the loop doesn't change
           "[runtime][query][hierarchy]") {
     World world;
     world.item();
-    world.item();
 
     world.inject(fixture::GrowEvent{});
     CHECK(world.registry.get<fixture::Box>(world.box).visits == 2);
@@ -75,12 +74,11 @@ TEST_CASE("hierarchy child loop headless: a spawn inside the loop doesn't change
 TEST_CASE("hierarchy child loop headless: a projected filter trait keeps the snapshot",
           "[runtime][query][hierarchy]") {
     World world;
-    const auto first = world.item();
-    world.registry.emplace<fixture::Marked>(first);
     world.item();
     world.item();
 
-    world.inject(fixture::MarkEvent{});
+    world.registry.get<fixture::Box>(world.box).armed = true;
+    cactus_headless_test::drive_frame(world.registry);
     CHECK(world.registry.get<fixture::Box>(world.box).marked == 1);
 }
 

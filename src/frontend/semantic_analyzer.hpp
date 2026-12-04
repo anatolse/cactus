@@ -1228,6 +1228,8 @@ struct DecoratedProgram {
     std::optional<ParallelPlan> parallel_handlers;
     // Fused projections, by trait canonical id; set on the whole program, never stored.
     std::vector<FusionPlan> fusion;
+    // The phase each projected trait's projectors run on; likewise.
+    std::unordered_map<SymbolId, SymbolId> projection_phase;
     HierarchyFacts hierarchy;        // likewise
     ModulePersistenceMetadata persistence;
     std::vector<ResolvedSourceModule> source_modules;
@@ -2460,14 +2462,14 @@ private:
     // short-circuit shape), false falls through to the shared per-kind walk
     // (where IdentExpr is a no-op and MemberExpr falls back to visiting the
     // object). handle_var_assign(node, locals) runs after node.value has
-    // already been visited for reads. on_project_trait(trait) runs for a
+    // already been visited for reads. on_project_trait(trait, target) runs for a
     // resolved `project` statement's trait id.
     void walk_handler_body(const std::vector<std::unique_ptr<StmtNode>>& body,
                            LocalNames handler_locals,
                            InferredHandlerContract& contract,
                            const std::function<bool(const ExprNode&, const LocalNames&)>& resolve_read,
                            const std::function<void(const VarAssign&, const LocalNames&)>& handle_var_assign,
-                           const std::function<void(const SymbolId&)>& on_project_trait) const;
+                           const std::function<void(const SymbolId&, const EntityTarget&)>& on_project_trait) const;
 
     bool walk_state_arm(const MatchStmt& match,
                         const MatchStmtArm& arm,
@@ -2475,7 +2477,7 @@ private:
                         InferredHandlerContract& contract,
                         const std::function<bool(const ExprNode&, const LocalNames&)>& resolve_read,
                         const std::function<void(const VarAssign&, const LocalNames&)>& handle_var_assign,
-                        const std::function<void(const SymbolId&)>& on_project_trait) const;
+                        const std::function<void(const SymbolId&, const EntityTarget&)>& on_project_trait) const;
     // `add S.V` and `remove S` may replace any variant, so they write the slot and every variant.
     void record_state_writes(HandlerContract& contract, const std::optional<SymbolId>& trait, bool own_row) const;
     // The variants an `add` of `variant` can move its entity out of; empty unless `variant` is a state variant.

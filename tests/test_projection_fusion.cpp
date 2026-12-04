@@ -231,6 +231,17 @@ rule Bump:
 )") == nullptr);
 }
 
+// The world digest at the frame's end observes the projection too.
+TEST_CASE("Projection fusion: a writer of the projector's source after its last reader keeps it stored",
+          "[projection-fusion]") {
+    CHECK(copy_plan("late_writer", kCopyProgram + kMirror + R"(
+rule Bump:
+    each: Src as s
+    on render:
+        s.x = 3.0
+)") == nullptr);
+}
+
 TEST_CASE("Projection fusion: a reader that runs before the projector keeps it stored", "[projection-fusion]") {
     CHECK(copy_plan("reader_first", kCopyProgram + R"(
 rule Mirror:
@@ -252,18 +263,14 @@ rule Mirror:
 )") == nullptr);
 }
 
-TEST_CASE("Projection fusion: a trait an entity can own is not fused", "[projection-fusion]") {
-    auto source = kCopyProgram + kMirror;
-    source.replace(source.find("    Lit\n\nrule Fill"), std::string("    Lit\n").size(), "    Lit\n    Copy\n");
-    CHECK(copy_plan("owned", source) == nullptr);
-}
-
-TEST_CASE("Projection fusion: frame-only traits are the projected traits no entity can own", "[projection-fusion]") {
-    const auto linked = link_program("frame_only", kCopyProgram + kMirror);
+TEST_CASE("Projection fusion: every projected trait has its projectors' phase", "[projection-fusion]") {
+    const auto linked = link_program("projection_phase", kCopyProgram + kMirror);
     INFO(linked.describe());
     REQUIRE_FALSE(linked.has_errors());
-    const auto traits = frame_only_traits(*linked.program);
-    CHECK(traits.contains(make_symbol_id(SymbolKind::Trait, "fusion_case", "Copy")));
-    CHECK_FALSE(traits.contains(make_symbol_id(SymbolKind::Trait, "fusion_case", "Src")));
+    const auto& phases = linked.program->projection_phase;
+    REQUIRE(phases.contains(make_symbol_id(SymbolKind::Trait, "fusion_case", "Copy")));
+    CHECK(phases.at(make_symbol_id(SymbolKind::Trait, "fusion_case", "Copy")) ==
+          make_symbol_id(SymbolKind::Phase, "std.core", "tick"));
+    CHECK_FALSE(phases.contains(make_symbol_id(SymbolKind::Trait, "fusion_case", "Src")));
 }
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison,bugprone-unchecked-optional-access,readability-function-cognitive-complexity)

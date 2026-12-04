@@ -8,6 +8,7 @@
 #include "frontend/module_artifact.hpp"
 #include "frontend/pair_plans.hpp"
 #include "frontend/projection_fusion.hpp"
+#include "frontend/projection_rules.hpp"
 #include "frontend/query_costs.hpp"
 #include "frontend/ranged_fields.hpp"
 #include "frontend/required_links.hpp"
@@ -386,6 +387,8 @@ void run_whole_program_passes(DecoratedProgram& program,
     validate_state_transitions(program, errors);
     validate_single_traits(program, errors);
     report_delayed_cycles(program, errors);
+    derive_projection_phases(program, errors);
+    check_projected_storage(program, errors);
     if (!errors.has_errors()) {
         plan_projection_fusion(program);
     }

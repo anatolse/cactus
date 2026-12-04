@@ -1,0 +1,40 @@
+module perf_ui_frame
+
+use std.core
+use std.ui as ui
+
+# A vertical stack of sized nodes, laid out by the standard UI rules.
+
+trait Board:
+    let size: int = 100
+
+entity Field:
+    Board
+
+pub entity Root:
+    ui.Node:
+        visible = true
+        enabled = true
+        z_index = 0
+        clip_children = false
+    ui.Stack:
+        axis = ui.Axis.Vertical
+        gap = 1.0
+        align = ui.Align.Start
+        padding = vec2(0.0, 0.0)
+
+template Item(owner: entity_id):
+    ui.Node:
+        visible = true
+        enabled = true
+        z_index = 0
+        clip_children = false
+    ui.PreferredSize:
+        min_size = vec2(10.0, 2.0)
+    Parent:
+        parent = owner
+
+rule Fill:
+    on load:
+        for i in range(0, Field[Board].size):
+            spawn Item(owner = Root)

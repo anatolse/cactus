@@ -17,6 +17,12 @@ public:
     static std::string emit_system(const RuleNode& sys, const DecoratedProgram& program);
     // The value a fused projector would project onto a row, computed from the row's components.
     static std::string emit_fused_value(const FusionPlan& plan, const DecoratedProgram& program);
+    // C++ conditions and value of a fused trait at a live `entity`: whether it has one, and the value.
+    struct FusedEntry {
+        std::string present;
+        std::string value;
+    };
+    static FusedEntry fused_entry(const FusionPlan& plan, const DecoratedProgram& program, const std::string& entity);
     // Lowers an expression of the row the domain loop is at.
     using RowValue = std::function<std::string(const ExprNode&)>;
     // What a drawing rule's domain loop runs per row. With each trait's component and alias bound,

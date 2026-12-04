@@ -2,13 +2,9 @@
 
 #include "frontend/semantic_analyzer.hpp"
 
-#include <unordered_set>
 #include <vector>
 
 namespace cactus {
-
-// Projected traits no archetype, `add`, durable write, native creation or `single` gives an entity.
-[[nodiscard]] std::unordered_set<SymbolId> frame_only_traits(const DecoratedProgram& program);
 
 // Records in `program.fusion` each projection its readers can compute from the row instead.
 void plan_projection_fusion(DecoratedProgram& program);

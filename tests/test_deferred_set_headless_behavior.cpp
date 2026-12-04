@@ -78,16 +78,6 @@ TEST_CASE("set patches another entity's trait at the activation commit", "[runti
         CHECK_FALSE(registry.all_of<Health>(director(registry).stripped));
     }
 
-    SECTION("a patch under a projection lands on the durable value and survives cleanup") {
-        const auto tinted = director(registry).tinted;
-        CHECK(registry.get<cactus_gen::deferred_set::TintSeen>(tinted).late == 2);
-        CHECK(registry.get<cactus_gen::deferred_set::Tint>(tinted).level == 3);
-    }
-
-    SECTION("a projection-only trait is not patched") {
-        CHECK_FALSE(registry.all_of<cactus_gen::deferred_set::Highlight>(director(registry).glowing));
-    }
-
     SECTION("a pair handler patch reads the pre-pass values in every tuple") {
         auto view = registry.view<cactus_gen::deferred_set::Push>();
         REQUIRE(view.size() == 3);

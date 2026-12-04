@@ -218,15 +218,8 @@ TEST_CASE("A tick-phase bump changes render presentation the same frame without 
                                               .elapsed    = 0.5F,
                                               .playing    = true});
 
-    // Drives input -> tick -> late_tick -> render directly by phase function,
-    // like test_standard_ui_layout_headless_behavior.cpp, rather than through
-    // the full drive_frame(): that also runs frame-end projected-trait
-    // cleanup, which would remove ComputedLayout before this test could read
-    // it back.
-    const cactus_gen::stdlib::core::InputPhase input_phase{};
-    cactus_gen::detail::standard_ui_layout_runtime::measure_ui_on(registry, input_phase);
-    cactus_gen::detail::standard_ui_layout_runtime::arrange_ui_on(registry, input_phase);
-
+    // Drives tick -> late_tick -> render directly by phase function, like
+    // test_standard_ui_layout_headless_behavior.cpp.
     const cactus_gen::stdlib::core::TickPhase tick_phase{.dt = 1.0F / 60.0F};
     cactus_gen::detail::standard_ui_layout_runtime::animate_ui_bump_on(registry, tick_phase);
 

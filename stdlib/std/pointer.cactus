@@ -45,13 +45,12 @@ pub extern func top_target() entity_id
 
 # The standard router rule (design decisions #8/#9: hover tracking, primary
 # capture, Click validation, input consumption) is declared in std.ui, not
-# here — it must run after std.ui.ArrangeUi within the input phase (so it
-# routes against this frame's freshly-arranged ComputedLayout, not last
-# frame's), which requires a `reads: ComputedLayout` contract entry that only
-# a module already depending on std.ui can express; std.pointer itself stays
-# free of a std.ui dependency (std.ui already depends on std.pointer, for
-# Button's PointerState-driven presentation, and a two-way `use` would be
-# circular). Every other std.pointer capability above — traits, events,
+# here — it routes against the ComputedLayout the previous frame drew, which
+# needs a `reads: ComputedLayout` contract entry that only a module already
+# depending on std.ui can express; std.pointer itself stays free of a std.ui
+# dependency (std.ui already depends on std.pointer, for Button's
+# PointerState-driven presentation, and a two-way `use` would be circular).
+# Every other std.pointer capability above — traits, events,
 # top_target(), and the candidate-provider registration hooks in
 # cpp_entt_codegen.cpp — is fully UI-independent and reusable by a future
 # world-only router if one is ever needed without std.ui.

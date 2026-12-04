@@ -168,21 +168,18 @@ TEST_CASE("publication resets every enumerated holder of a replaced-world handle
     const auto body = function_body(unit->code, "generated_restore_world");
 
     const auto publish_at            = body.find("registry = std::move(staged);");
-    const auto clear_projected_at    = body.find("clear_projected_traits(registry);");
+    const auto reset_projected_at    = body.find("reset_projections(registry);");
     const auto reset_pointer_at      = body.find("reset_pointer_router_state();");
     const auto reset_editor_at       = body.find("reset_editor_camera_rig_state();");
     const auto reset_activation_at   = body.find("generated_reset_scheduler_state();");
     REQUIRE(publish_at != std::string::npos);
-    REQUIRE(clear_projected_at != std::string::npos);
+    REQUIRE(reset_projected_at != std::string::npos);
     REQUIRE(reset_pointer_at != std::string::npos);
     REQUIRE(reset_editor_at != std::string::npos);
     REQUIRE(reset_activation_at != std::string::npos);
 
-    // Frame-local projections are tracked against the pre-publication
-    // registry, so they must be cleared before it is replaced; the
-    // handle-only holders have nothing to do with the registry object
-    // itself and are reset after.
-    CHECK(clear_projected_at < publish_at);
+    // The restored world starts with every projected table empty.
+    CHECK(publish_at < reset_projected_at);
     CHECK(publish_at < reset_pointer_at);
     CHECK(publish_at < reset_editor_at);
     CHECK(publish_at < reset_activation_at);

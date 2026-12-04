@@ -2910,182 +2910,36 @@ template <typename Drawn, typename World>
     return drawn_pose(registry.try_get<Drawn>(entity), world);
 }
 
-// ── Projected-trait tracking (backend-cpp-entt registry-based projected traits)
-// One template instantiated per projected component type, replacing the
-// per-type remember/project/cancel/clear quartet codegen used to emit as
-// inline text. `remember`/`project` guard against a stale/non-live `entity`
-// internally (EnTT's registry::valid() is well-defined — "total" — on any
-// entity value, including a destroyed or never-created one), so this type is
-// safe to exercise directly, not only behind the `if (registry.valid(...))`
-// guard codegen's call sites also keep. Tag components (no fields) and
-// data-bearing components share the same template, selected via
-// `std::is_empty_v<Component>`. `FrameOnly` marks a trait no entity can own
-// (no archetype, `add` or write gives it): every component of it is this
-// frame's projection, so nothing needs remembering.
-template <typename Component, bool FrameOnly = false>
-class ProjectedTraitTracker {
-public:
-    // Generated code holds trackers as globals; an allocation failure this early terminates anyway.
-    ProjectedTraitTracker() noexcept = default;
-
-    // Records the entity's pre-projection state exactly once per frame — a
-    // repeated call for an already-tracked entity is a no-op, so a later
-    // `clear` restores the value that existed before the *first* projection
-    // (backend-cpp-entt "Repeated projection coalesces").
-    void remember(entt::registry& registry, entt::entity entity) {
-        if (!FrameOnly && registry.valid(entity) && find(entity) == nullptr) {
-            record(registry.storage<Component>(), entity);
+// ── Projected traits ─────────────────────────────────────────────────────────
+// No entity stores a projected trait, so every component of one belongs to the
+// current set. A stale entity is a no-op; the data-bearing form returns a
+// scratch value then, so call sites can patch fields without a check.
+template <typename Component>
+std::conditional_t<std::is_empty_v<Component>, void, Component&> project_trait(entt::registry& registry,
+                                                                               entt::entity entity) {
+    count_projection();
+    auto& storage = registry.storage<Component>();
+    if constexpr (std::is_empty_v<Component>) {
+        if (registry.valid(entity) && !storage.contains(entity)) {
+            storage.emplace(entity);
         }
+    } else {
+        if (!registry.valid(entity)) {
+            static Component discarded{};
+            discarded = Component{};
+            return discarded;
+        }
+        return storage.contains(entity) ? storage.get(entity) : storage.emplace(entity);
     }
+}
 
-    // Materializes the projected value as a registry component. Tag
-    // components return void; data-bearing components return a mutable
-    // reference so callers can patch individual fields, mirroring the
-    // per-type `project_<T>` quartet codegen used to emit. A stale/non-live
-    // `entity` is a safe no-op; the data-bearing branch returns a scratch
-    // instance in that case so the call-site field-assignment shape stays
-    // uniform without ever touching the registry with an invalid handle.
-    std::conditional_t<std::is_empty_v<Component>, void, Component&> project(entt::registry& registry,
-                                                                             entt::entity entity) {
-        count_projection();
-        if constexpr (std::is_empty_v<Component>) {
-            if (!registry.valid(entity)) {
-                return;
-            }
-            auto& storage = registry.storage<Component>();
-            if (!FrameOnly && find(entity) == nullptr) {
-                record(storage, entity);
-            }
-            if (!storage.contains(entity)) {
-                storage.emplace(entity);
-            }
-        } else {
-            if (!registry.valid(entity)) {
-                static Component discarded{};
-                discarded = Component{};
-                return discarded;
-            }
-            auto& storage = registry.storage<Component>();
-            if (!FrameOnly && find(entity) == nullptr) {
-                return record(storage, entity) ? storage.get(entity) : storage.emplace(entity);
-            }
-            return storage.contains(entity) ? storage.get(entity) : storage.emplace(entity);
-        }
-    }
-
-    // A durable write (AddTrait/RemoveTrait) to the same (entity, trait) now
-    // owns the component going forward: forget the projected-cleanup
-    // obligation without touching the registry.
-    void cancel(entt::entity entity) {
-        if (auto* entry = find(entity); entry != nullptr) {
-            entry->live = false;
-            fresh_ -= entry->previous ? 0U : 1U;
-        }
-    }
-
-    // True while this entity's component is a frame-local projection rather
-    // than durable structure, which world capture must not record.
-    [[nodiscard]] bool is_projected(entt::entity entity) const {
-        return FrameOnly || find(entity) != nullptr;
-    }
-
-    // The value a deferred field patch must write: the remembered
-    // pre-projection value while projected, so clear() keeps the patch;
-    // null when the entity has no durable component.
-    [[nodiscard]] Component* durable_value(entt::registry& registry, entt::entity entity)
-        requires(!std::is_empty_v<Component>)
-    {
-        if (FrameOnly || !registry.valid(entity)) {
-            return nullptr;
-        }
-        if (auto* entry = find(entity); entry != nullptr) {
-            return entry->previous.has_value() ? &*entry->previous : nullptr;
-        }
-        return registry.try_get<Component>(entity);
-    }
-
-    // Restores or removes every tracked entity's component per the recorded
-    // pre-projection snapshot, then resets tracking for the next frame. An
-    // entity destroyed after being projected (no longer valid) is skipped,
-    // matching total entity_id semantics. Storage is kept for the next frame.
-    void clear(entt::registry& registry) {
-        if constexpr (FrameOnly) {
-            registry.storage<Component>().clear();
-            return;
-        }
-        if (entries_.empty()) {
-            return;
-        }
-        // Every entry is a fresh projection, and only those hold the component: drop them all at once.
-        auto& storage = registry.storage<Component>();
-        if (fresh_ == entries_.size() && storage.size() == fresh_) {
-            storage.clear();
-            reset();
-            return;
-        }
-        for (const auto& entry : entries_) {
-            if (!entry.live || !registry.valid(entry.entity)) {
-                continue;
-            }
-            if (entry.previous) {
-                if constexpr (std::is_empty_v<Component>) {
-                    registry.emplace_or_replace<Component>(entry.entity);
-                } else {
-                    registry.emplace_or_replace<Component>(entry.entity, *entry.previous);
-                }
-            } else if (storage.contains(entry.entity)) {
-                storage.erase(entry.entity);
-                count_projection_remove();
-            }
-        }
-        reset();
-    }
-
-private:
-    using Previous = std::conditional_t<std::is_empty_v<Component>, bool, std::optional<Component>>;
-
-    struct Entry {
-        entt::entity entity{entt::null};
-        Previous previous{};
-        bool live = true;
-    };
-
-    // Slots outlive the entries they named; an entry counts only when its handle matches.
-    template <typename Self>
-    [[nodiscard]] auto* find(this Self& self, entt::entity entity) {
-        using EntryPointer = decltype(self.entries_.data());
-        const auto slot    = self.slots_.get(entity);
-        if (slot >= self.entries_.size()) {
-            return EntryPointer{nullptr};
-        }
-        auto& entry = self.entries_[slot];
-        return entry.entity == entity && entry.live ? &entry : EntryPointer{nullptr};
-    }
-
-    // Tracks a first projection of `entity` this frame; true when it already had the component.
-    template <typename Storage>
-    bool record(Storage& storage, entt::entity entity) {
-        slots_.set(entity, static_cast<std::uint32_t>(entries_.size()));
-        const bool had = storage.contains(entity);
-        fresh_ += had ? 0 : 1;
-        if constexpr (std::is_empty_v<Component>) {
-            entries_.push_back({.entity = entity, .previous = had});
-        } else {
-            entries_.push_back(
-                {.entity = entity, .previous = had ? Previous{storage.get(entity)} : Previous{std::nullopt}});
-        }
-        return had;
-    }
-
-    void reset() noexcept {
-        entries_.clear();
-        fresh_ = 0;
-    }
-
-    SparseSlots slots_;
-    std::vector<Entry> entries_;
-    std::size_t fresh_ = 0;  // live entries whose entity had no component of its own
-};
+// Drops the current set and keeps the storage's capacity for the next activation.
+template <typename Component>
+void reset_projected(entt::registry& registry) {
+    auto& storage = registry.storage<Component>();
+    count_projection_reset(storage.size());
+    storage.clear();
+}
 
 // ── Hierarchy (hierarchy-forest) ─────────────────────────────────────────────
 // The children of every entity, in creation order, kept current by the

@@ -51,14 +51,6 @@ rule Brighten:
         project Glow to self:
             level = shapes.PI
 
-# Projects the trait whose name the `projected_Session` trait spells.
-rule HoldSpeed:
-    after:
-        Defaults
-    on tick:
-        project shapes.Session to Game:
-            speed = 2
-
 rule Wake:
     each:
         Mode.Idle

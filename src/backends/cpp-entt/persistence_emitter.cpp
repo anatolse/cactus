@@ -967,6 +967,12 @@ void emit_trait_capture(std::ostringstream& out,
     out << "}\n\n";
 }
 
+// A save never records a projected trait; a restore starts its table empty.
+bool is_projected(const DecoratedProgram& program, const PersistableTrait& trait) {
+    const auto& symbol = trait.declaration->symbol_id;
+    return symbol.has_value() && program.projection_phase.contains(*symbol);
+}
+
 void emit_attached_traits(std::ostringstream& out,
                           const DecoratedProgram& program,
                           const std::vector<PersistableTrait>& layouts,
@@ -984,16 +990,17 @@ void emit_attached_traits(std::ostringstream& out,
     out << "    (void)out;\n";
     out << "    (void)tables;\n";
     for (const auto& trait : traits) {
-        out << "    if (!::cactus_gen::detail::projected<" << trait.cpp_name << ">.is_projected(entity)) {\n";
-        if (trait.declaration->fields.empty()) {
-            out << "        if (registry.all_of<" << trait.cpp_name << ">(entity)) {\n";
-            out << "            out.begin_trait(tables.traits[" << layout_index(layouts, trait.canonical) << "]);\n";
-            out << "            out.end_trait();\n";
-            out << "        }\n";
-        } else {
-            out << "        generated_capture_trait<" << trait.cpp_name << ">(registry, entity, ids, out, tables);\n";
+        if (is_projected(program, trait)) {
+            continue;
         }
-        out << "    }\n";
+        if (trait.declaration->fields.empty()) {
+            out << "    if (registry.all_of<" << trait.cpp_name << ">(entity)) {\n";
+            out << "        out.begin_trait(tables.traits[" << layout_index(layouts, trait.canonical) << "]);\n";
+            out << "        out.end_trait();\n";
+            out << "    }\n";
+        } else {
+            out << "    generated_capture_trait<" << trait.cpp_name << ">(registry, entity, ids, out, tables);\n";
+        }
     }
     out << "}\n\n";
 }

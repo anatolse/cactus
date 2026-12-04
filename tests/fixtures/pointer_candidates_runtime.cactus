@@ -15,9 +15,12 @@ trait PointerEventLog:
     var release_count: int = 0
     var click_count: int = 0
 
-# The target the end-to-end tests route events to; it owns a layout the test sets.
+# The target the end-to-end tests route events to: a 50x50 window node at the origin.
 entity Button:
-    ui.ComputedLayout
+    ui.Node
+    ui.Anchors
+    ui.PreferredSize:
+        min_size = vec2(50.0, 50.0)
     pointer.PointerTarget
     pointer.PointerState
     PointerEventLog

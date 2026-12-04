@@ -3884,7 +3884,6 @@ static std::string emit_deferred_add_write(const AddTraitStmt& s,
     if (single != nullptr) {
         result << emit_single_guard({single}, target_name, false, ind, program);
     }
-    result << ind << "::cactus_gen::detail::cancel_projected<" << cpp << ">(" << target_name << ");\n";
     result << ind << emit_trait_write(cpp, variant, target_name, value);
     return result.str();
 }
@@ -3924,7 +3923,6 @@ static std::string emit_immediate_ranged_add(const AddTraitStmt& s,
         emit_candidate_value(result, cpp, target, existing_name, value_name, s.args, value_of, ind + "    ");
     }
     result << ind << "    if (" << emit_range_check_passes(ranged, value_name) << ") {\n";
-    result << ind << "        ::cactus_gen::detail::cancel_projected<" << cpp << ">(" << target << ");\n";
     result << ind << "        registry.emplace_or_replace<" << cpp << ">(" << target << ", " << value_name << ");\n";
     result << retain;
     result << ind << "    }\n";
@@ -3993,12 +3991,10 @@ static std::string emit_add_trait_body(const AddTraitStmt& s,
     }
     if (s.args.empty()) {
         if (GUARDED) {
-            return ind + "if (registry.valid(" + target + ")) {\n" + ind +
-                   "    ::cactus_gen::detail::cancel_projected<" + cpp + ">(" + target + ");\n" + ind + "    " +
-                   write_trait(target, "") + retain_line(target, ind + "    ") + ind + "}\n";
+            return ind + "if (registry.valid(" + target + ")) {\n" + ind + "    " + write_trait(target, "") +
+                   retain_line(target, ind + "    ") + ind + "}\n";
         }
-        return ind + "::cactus_gen::detail::cancel_projected<" + cpp + ">(" + target + ");\n" + ind +
-               write_trait(target, "") + retain_line(target, ind);
+        return ind + write_trait(target, "") + retain_line(target, ind);
     }
 
     std::ostringstream result;
@@ -4006,8 +4002,6 @@ static std::string emit_add_trait_body(const AddTraitStmt& s,
         result << ind << "if (registry.valid(" << target << ")) {\n";
     }
     result << ind << (GUARDED ? "    " : "") << "{\n";
-    result << ind << (GUARDED ? "        " : "    ") << "::cactus_gen::detail::cancel_projected<" << cpp << ">("
-           << target << ");\n";
     result << ind << (GUARDED ? "        " : "    ") << "auto* " << existing_name << " = registry.try_get<" << cpp
            << ">(" << target << ");\n";
     result << ind << (GUARDED ? "        " : "    ") << "auto " << value_name << " = "
@@ -4102,20 +4096,17 @@ static std::string emit_remove_trait_stmt(const RemoveTraitStmt& s,
                "    cactus::runtime::entt_backend::generated_queue_structural_command(\n" + ind +
                "        cactus::runtime::entt_backend::StructuralCommand::Kind::Remove,\n" + ind +
                "        [=](entt::registry& registry) {\n" + ind + "            if (!registry.valid(" + target_name +
-               ")) { return; }\n" + ind + "            ::cactus_gen::detail::cancel_projected<" + cpp + ">(" +
-               target_name + ");\n" + ind + "            if (registry.all_of<" + cpp + ">(" + target_name + ")) {\n" +
+               ")) { return; }\n" + ind + "            if (registry.all_of<" + cpp + ">(" + target_name + ")) {\n" +
                ind + "                registry.remove<" + cpp + ">(" + target_name + ");\n" +
                discard_line(target_name, ind + "                ") + ind + "            }\n" + ind + "        }" +
                removed_single + ");\n" + ind + "}\n";
     }
     if (s.target_expr.has_value()) {
-        return ind + "if (registry.valid(" + target + ")) {\n" + ind + "    ::cactus_gen::detail::cancel_projected<" +
-               cpp + ">(" + target + ");\n" + ind + "    if (registry.all_of<" + cpp + ">(" + target + ")) {\n" + ind +
+        return ind + "if (registry.valid(" + target + ")) {\n" + ind + "    if (registry.all_of<" + cpp + ">(" + target + ")) {\n" + ind +
                "        registry.remove<" + cpp + ">(" + target + ");\n" + discard_line(target, ind + "        ") +
                ind + "    }\n" + ind + "}\n";
     }
-    return ind + "::cactus_gen::detail::cancel_projected<" + cpp + ">(" + target + ");\n" + ind +
-           "if (registry.all_of<" + cpp + ">(" + target + ")) {\n" + ind + "    registry.remove<" + cpp + ">(" +
+    return ind + "if (registry.all_of<" + cpp + ">(" + target + ")) {\n" + ind + "    registry.remove<" + cpp + ">(" +
            target + ");\n" + discard_line(target, ind + "    ") + ind + "}\n";
 }
 
@@ -4253,8 +4244,8 @@ static std::string emit_set_trait_stmt(const SetTraitStmt& s,
     result << ind << "    cactus::runtime::entt_backend::generated_queue_structural_command(\n";
     result << ind << "        cactus::runtime::entt_backend::StructuralCommand::Kind::Set,\n";
     result << ind << "        [=](entt::registry& registry) {\n";
-    result << ind << "            auto* " << value_name << " = ::cactus_gen::detail::durable<" << cpp << ">(registry, "
-           << target_name << ");\n";
+    result << ind << "            auto* " << value_name << " = registry.valid(" << target_name
+           << ") ? registry.try_get<" << cpp << ">(" << target_name << ") : nullptr;\n";
     result << ind << "            if (" << value_name << " == nullptr) { return; }\n";
     for (const auto& arg : s.args) {
         result << ind << "            " << value_name << "->" << arg.name << " = " << deferred_field_value_name(arg)
@@ -4309,14 +4300,14 @@ static std::string emit_project_trait_stmt(const ProjectTraitStmt& s,
                              ind + "    ");
         result << ind << "    if (" << emit_range_check_passes(*ranged, candidate_name) << ") {\n";
         result << emit_clamp_projections(*ranged, candidate_name, ind + "        ", program);
-        result << ind << "        ::cactus_gen::detail::project<" << cpp << ">(registry, " << target
+        result << ind << "        ::cactus::runtime::entt_backend::project_trait<" << cpp << ">(registry, " << target
                << ") = " << candidate_name << ";\n";
         result << ind << "    }\n";
     } else if (is_marker) {
-        result << ind << "    ::cactus_gen::detail::project<" << cpp << ">(registry, " << target << ");\n";
+        result << ind << "    ::cactus::runtime::entt_backend::project_trait<" << cpp << ">(registry, " << target << ");\n";
     } else {
         const std::string projected_name = gen_temp_name("projected", s.location);
-        result << ind << "    [[maybe_unused]] auto& " << projected_name << " = ::cactus_gen::detail::project<" << cpp
+        result << ind << "    [[maybe_unused]] auto& " << projected_name << " = ::cactus::runtime::entt_backend::project_trait<" << cpp
                << ">(registry, " << target << ");\n";
         for (const auto& arg : s.args) {
             result << ind << "    " << projected_name << "." << cpp_escaped(arg.name) << " = "
@@ -5955,10 +5946,15 @@ static std::string plain_domain_test(const FusionPlan& plan, const std::string& 
     return test;
 }
 
-// The fused value of a live `entity`: the one another rule projected, else the plain one.
-static std::string fused_value_or_stored(const FusedRead& read, const DecoratedProgram& program, const std::string& entity) {
-    return "registry.all_of<" + read.cpp + ">(" + entity + ") ? registry.get<" + read.cpp + ">(" + entity + ") : " +
-           fused_value_of(*read.plan, program, entity);
+
+EnttSystemEmitter::FusedEntry EnttSystemEmitter::fused_entry(const FusionPlan& plan,
+                                                             const DecoratedProgram& program,
+                                                             const std::string& entity) {
+    const auto cpp    = EnttCodegenUtils::trait_cpp_name(plan.trait);
+    const auto stored = "registry.all_of<" + cpp + ">(" + entity + ")";
+    return FusedEntry{.present = stored + " || (" + plain_domain_test(plan, entity) + ")",
+                      .value   = stored + " ? registry.get<" + cpp + ">(" + entity + ") : " +
+                               fused_value_of(plan, program, entity)};
 }
 
 std::string EnttSystemEmitter::emit_fused_value(const FusionPlan& plan, const DecoratedProgram& program) {
@@ -6186,14 +6182,14 @@ static void emit_recipient_match(std::ostringstream& out,
         checks.push_back("!registry.any_of<" + join_strings(domain.exclude_cpp_types, ", ") + ">(entity)");
     }
     for (const auto& read : fused) {
-        checks.push_back("(registry.all_of<" + read.cpp + ">(entity) || (" + plain_domain_test(*read.plan, "entity") +
-                         "))");
+        checks.push_back("(" + EnttSystemEmitter::fused_entry(*read.plan, program, "entity").present + ")");
     }
     out << "        if (" << (checks.empty() ? "true" : join_strings(checks, " && ")) << ") {\n";
     emit_component_bindings_from_entity(out, stored_bindings(domain.filter_bindings_list, fused), "entity", 3, program);
     for (const auto& read : fused) {
         if (trait_has_data(program, read.plan->trait)) {
-            out << "            auto " << read.local << " = " << fused_value_or_stored(read, program, "entity") << ";\n";
+            out << "            auto " << read.local << " = " << EnttSystemEmitter::fused_entry(*read.plan, program, "entity").value
+                << ";\n";
         }
     }
 }

@@ -23,18 +23,9 @@
 // test_pointer_candidates_headless_behavior.cpp; this file only checks
 // that the real example wires all of it together correctly.
 //
-// ComputedLayout/DesiredSize are frame-local *projected* traits: they are
-// only visible for the remainder of the std.core.input/late_tick/render
-// pipeline that projected them — generated_process_root_event calls
-// clear_projected_traits() at the very end of every frame, which rolls each
-// projected trait back to whatever it held before that frame (nothing, for
-// a fresh entity), removing the component again. So layout values can never
-// be read from the registry *after* drive_frame() returns; they must be
-// read immediately after calling MeasureUi/ArrangeUi directly, exactly as
-// test_standard_ui_layout_headless_behavior.cpp does. This test therefore
-// snapshots layout once via a direct measure/arrange call up front, and
-// drives every subsequent frame using that snapshot's coordinates rather
-// than re-reading ComputedLayout from the registry.
+// ComputedLayout/DesiredSize are projected in late_tick and last until the
+// next late_tick, so a test reads them after drive_frame() returns: the
+// layout that frame drew, which the next frame's pointer routing hits.
 
 namespace {
 
@@ -72,13 +63,9 @@ struct SceneLayout {
     Layout click_button;
 };
 
-// Runs MeasureUi/ArrangeUi's input-phase handlers directly (see file
-// comment) and snapshots the two entities this test cares about before
-// clear_projected_traits would otherwise erase ComputedLayout again.
+// Drives one frame and snapshots the layout it drew for the two entities this test cares about.
 SceneLayout measure_scene(entt::registry& registry) {
-    const cactus_gen::stdlib::core::InputPhase phase{};
-    cactus_gen::detail::main::measure_ui_on(registry, phase);
-    cactus_gen::detail::main::arrange_ui_on(registry, phase);
+    cactus_headless_test::drive_frame(registry);
 
     const auto center_panel   = find_center_panel(registry);
     const auto click_button   = find_click_button(registry);
@@ -124,10 +111,7 @@ TEST_CASE("standard-ui example: layout, top-hit agreement, capture, Click delive
     const auto click_button = find_click_button(registry);
 
     // ── Painter/top-hit agreement ───────────────────────────────────────
-    // pointer_top_target() reads ComputedLayout directly, so — like the
-    // layout snapshot above — it must be checked right after a fresh
-    // measure/arrange pass, not after a full drive_frame() (whose
-    // end-of-frame clear_projected_traits would already have erased it).
+    // pointer_top_target() reads the drawn ComputedLayout directly.
     // The point under the button center resolves to the button itself —
     // the same generic hit-test std.ui's painter order feeds — because the
     // button paints on top of everything behind it at that point.
@@ -215,6 +199,58 @@ TEST_CASE("standard-ui example: capture persists off-target, so releasing outsid
     CHECK_FALSE(registry.get<cactus_gen::stdlib::pointer::PointerState>(click_button).pressed);
     CHECK(registry.get<cactus_gen::main::ClickCounter>(click_button).count == 0);
     CHECK_FALSE(registry.get<cactus_gen::stdlib::ui::BumpAnimation>(click_button).playing);
+}
+
+TEST_CASE("standard-ui example: a click hits what was drawn", "[example-behavior][standard-ui][e2e]") {
+    cactus_raylib_fake::reset();
+    cactus_raylib_fake::set_window_ready(true);
+    cactus_raylib_fake::set_screen_size(kWindowWidth, kWindowHeight);
+    cactus::runtime::entt_backend::reset_pointer_router_state();
+
+    entt::registry registry;
+    cactus::runtime::entt_backend::generated_init_project(registry);
+    cactus::runtime::entt_backend::generated_load_project(registry);
+
+    const auto drawn        = measure_scene(registry);
+    const auto click_button = find_click_button(registry);
+    cactus_raylib_fake::set_mouse_position(
+        Vector2{.x = drawn.click_button.position.x + (drawn.click_button.size.x / 2.0F),
+                .y = drawn.click_button.position.y + (drawn.click_button.size.y / 2.0F)});
+
+    // The panel moves away before the next frame routes the press.
+    registry.get<cactus_gen::stdlib::ui::Anchors>(find_center_panel(registry)).offset.x = 300.0F;
+    cactus_raylib_fake::set_mouse_button_pressed_this_frame(0, true);
+    cactus_headless_test::drive_frame(registry);
+    cactus_raylib_fake::set_mouse_button_pressed_this_frame(0, false);
+
+    CHECK(registry.get<cactus_gen::stdlib::pointer::PointerState>(click_button).pressed);
+    CHECK(registry.get<cactus_gen::stdlib::ui::ComputedLayout>(click_button).position.x ==
+          drawn.click_button.position.x + 300.0F);
+}
+
+TEST_CASE("standard-ui example: a new button is not clickable before it is drawn",
+          "[example-behavior][standard-ui][e2e]") {
+    cactus_raylib_fake::reset();
+    cactus_raylib_fake::set_window_ready(true);
+    cactus_raylib_fake::set_screen_size(kWindowWidth, kWindowHeight);
+    cactus::runtime::entt_backend::reset_pointer_router_state();
+
+    entt::registry registry;
+    cactus::runtime::entt_backend::generated_init_project(registry);
+    cactus::runtime::entt_backend::generated_load_project(registry);
+    const auto click_button = find_click_button(registry);
+    REQUIRE_FALSE(registry.all_of<cactus_gen::stdlib::ui::ComputedLayout>(click_button));
+
+    // Where the first frame draws the button.
+    cactus_raylib_fake::set_mouse_position(Vector2{.x = 480.0F, .y = 358.0F});
+    cactus_raylib_fake::set_mouse_button_pressed_this_frame(0, true);
+    cactus_headless_test::drive_frame(registry);
+    CHECK_FALSE(registry.get<cactus_gen::stdlib::pointer::PointerState>(click_button).pressed);
+    REQUIRE(registry.all_of<cactus_gen::stdlib::ui::ComputedLayout>(click_button));
+
+    cactus_headless_test::drive_frame(registry);
+    cactus_raylib_fake::set_mouse_button_pressed_this_frame(0, false);
+    CHECK(registry.get<cactus_gen::stdlib::pointer::PointerState>(click_button).pressed);
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison)

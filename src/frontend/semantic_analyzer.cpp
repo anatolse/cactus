@@ -4864,7 +4864,7 @@ void SemanticAnalyzer::reject_eliminated_bindings(const RuleNode& rule, const Re
         walk_expression_reads(*root, aggregates, scratch, check_read);
     }
     for (const auto& handler : rule.handlers) {
-        walk_handler_body(handler.body, aggregates, scratch, check_read, check_assign, [](const SymbolId&) {});
+        walk_handler_body(handler.body, aggregates, scratch, check_read, check_assign, [](const SymbolId&, const EntityTarget&) {});
     }
 }
 
@@ -4887,7 +4887,7 @@ void SemanticAnalyzer::reject_unused_reducers(const RuleNode& rule) {
     }
     for (const auto& handler : rule.handlers) {
         walk_handler_body(
-            handler.body, {}, scratch, note, [](const VarAssign&, const LocalNames&) {}, [](const SymbolId&) {});
+            handler.body, {}, scratch, note, [](const VarAssign&, const LocalNames&) {}, [](const SymbolId&, const EntityTarget&) {});
     }
     const auto* keep = rule.keep.has_value() ? &*rule.keep : nullptr;
     if (keep != nullptr) {
@@ -4934,7 +4934,7 @@ void SemanticAnalyzer::check_default_free_reads(const RuleNode& rule) {
     for (const auto& handler : rule.handlers) {
         reader = "the handler on '" + handler.event_name + "'";
         walk_handler_body(
-            handler.body, {}, scratch, note, [](const VarAssign&, const LocalNames&) {}, [](const SymbolId&) {});
+            handler.body, {}, scratch, note, [](const VarAssign&, const LocalNames&) {}, [](const SymbolId&, const EntityTarget&) {});
     }
     reader = "a sort key";
     for (const auto& key : rule.order_by) {
@@ -9874,7 +9874,7 @@ void finalize_write_kinds(HandlerContract& contract) {
 
 void finalize_own_row_traits(HandlerContract& contract) {
     std::erase_if(contract.own_row_traits, [&](const SymbolId& trait) {
-        return contract.other_row_traits.contains(trait) || contract.projects.contains(trait);
+        return contract.other_row_traits.contains(trait);
     });
     contract.other_row_traits.clear();
 }
@@ -10212,7 +10212,7 @@ void SemanticAnalyzer::derive_parameter_reads(const ProgramNode& program) {
         };
         InferredHandlerContract scratch;
         walk_handler_body(
-            body->second->body, {}, scratch, record, [](const VarAssign&, const LocalNames&) {}, [](const SymbolId&) {});
+            body->second->body, {}, scratch, record, [](const VarAssign&, const LocalNames&) {}, [](const SymbolId&, const EntityTarget&) {});
     };
     for (const auto& name : bodies | std::views::keys) {
         derive(name);
@@ -10259,7 +10259,7 @@ struct SemanticAnalyzer::HandlerBodyVisitor {
         visit_stmts;
     std::reference_wrapper<const std::function<bool(const ExprNode&, const LocalNames&)>> resolve_read;
     std::reference_wrapper<const std::function<void(const VarAssign&, const LocalNames&)>> handle_var_assign;
-    std::reference_wrapper<const std::function<void(const SymbolId&)>> on_project_trait;
+    std::reference_wrapper<const std::function<void(const SymbolId&, const EntityTarget&)>> on_project_trait;
     // Handler-wide: a name bound more than once maps to nullopt.
     std::unordered_map<std::string, std::optional<SymbolId>>* spawned_locals;
     // Handler-wide: an immutable local holding one scan's result, by scan index.
@@ -10474,8 +10474,9 @@ struct SemanticAnalyzer::HandlerBodyVisitor {
 
     void operator()(const ProjectTraitStmt& node) const {
         if (node.resolved_trait_id.has_value()) {
-            on_project_trait(*node.resolved_trait_id);
-            add_projection(*contract, *node.resolved_trait_id, entity_of(node.target_expr));
+            const auto target = entity_of(node.target_expr);
+            on_project_trait(*node.resolved_trait_id, target);
+            add_projection(*contract, *node.resolved_trait_id, target);
         }
         for (const auto& field : node.args) {
             visit_expr(*field.value, *locals);
@@ -10655,7 +10656,7 @@ void SemanticAnalyzer::walk_handler_body(  // NOLINT(readability-function-cognit
     InferredHandlerContract& contract,
     const std::function<bool(const ExprNode&, const LocalNames&)>& resolve_read,
     const std::function<void(const VarAssign&, const LocalNames&)>& handle_var_assign,
-    const std::function<void(const SymbolId&)>& on_project_trait) const {
+    const std::function<void(const SymbolId&, const EntityTarget&)>& on_project_trait) const {
     std::function<void(const std::vector<ChildOverrideNode>&, const LocalNames&)> visit_child_overrides;
     std::function<void(const std::vector<std::unique_ptr<StmtNode>>&, LocalNames)> visit_stmts;
     const std::function<void(const ExprNode&, const LocalNames&)> visit_expr = [&](const ExprNode& expr,
@@ -10702,7 +10703,7 @@ bool SemanticAnalyzer::walk_state_arm(const MatchStmt& match,
                                       InferredHandlerContract& contract,
                                       const std::function<bool(const ExprNode&, const LocalNames&)>& resolve_read,
                                       const std::function<void(const VarAssign&, const LocalNames&)>& handle_var_assign,
-                                      const std::function<void(const SymbolId&)>& on_project_trait) const {
+                                      const std::function<void(const SymbolId&, const EntityTarget&)>& on_project_trait) const {
     if (match.kind != MatchKind::State || !arm.alias.has_value() || !arm.resolved_trait_id.has_value()) {
         return false;
     }
@@ -11034,8 +11035,8 @@ SemanticAnalyzer::infer_regular_handler_contract(  // NOLINT(readability-functio
             add_assignment(node, *trait, node.name, true);
         }
     };
-    auto add_projection = [&add_write, &contract](const SymbolId& symbol) {
-        add_write(symbol, std::nullopt, FieldWriteKind{}, false);
+    auto add_projection = [&add_write, &contract](const SymbolId& symbol, const EntityTarget& target) {
+        add_write(symbol, std::nullopt, FieldWriteKind{}, target.kind == EntityTargetKind::Self);
         contract.projects.insert(symbol);
     };
 
@@ -11157,7 +11158,7 @@ InferredHandlerContract SemanticAnalyzer::infer_pair_handler_contract(const Rule
         // filter out the very assignments this needs to see.
         record_pair_binding_write(node, pair_scope, contract);
     };
-    auto on_project_trait  = [&contract](const SymbolId& trait) { contract.projects.insert(trait); };
+    auto on_project_trait = [&contract](const SymbolId& trait, const EntityTarget&) { contract.projects.insert(trait); };
 
     const auto aggregates = reducer_names(rule);
     walk_clause_reads(rule, aggregates, contract, resolve_read);
@@ -11378,7 +11379,7 @@ void SemanticAnalyzer::validate_collider_queries(const ProgramNode& program) {
             return false;
         };
         const auto ignore_assign = [](const VarAssign&, const LocalNames&) {};
-        const auto ignore_project = [](const SymbolId&) {};
+        const auto ignore_project = [](const SymbolId&, const EntityTarget&) {};
         if (func != nullptr) {
             walk_handler_body(func->body, {}, scratch, check, ignore_assign, ignore_project);
             continue;

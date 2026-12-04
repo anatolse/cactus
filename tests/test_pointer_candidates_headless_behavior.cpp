@@ -56,20 +56,16 @@ entt::entity make_flat_box_target(entt::registry& registry, const Vector2 positi
     return entity;
 }
 
-// The fixture's Button, laid out as a 50x50 window at the origin.
+// Draws one frame with the pointer away, so the fixture's 50x50 Button at the origin is hittable.
 entt::entity declared_button(entt::registry& registry) {
     const auto view = registry.view<cactus_gen::pointer_candidates_runtime::PointerEventLog>();
     REQUIRE(view.size() == 1);
     const auto button = view.front();
-    registry.emplace_or_replace<cactus_gen::stdlib::ui::ComputedLayout>(
-        button,
-        cactus_gen::stdlib::ui::ComputedLayout{.position          = {.x = 0.0F, .y = 0.0F},
-                                               .size              = {.x = 50.0F, .y = 50.0F},
-                                               .effective_visible = true,
-                                               .effective_enabled = true,
-                                               .effective_opacity = 1.0F,
-                                               .clip_min          = {.x = 0.0F, .y = 0.0F},
-                                               .clip_max          = {.x = 800.0F, .y = 600.0F}});
+    cactus_raylib_fake::set_mouse_position(Vector2{.x = 900.0F, .y = 900.0F});
+    cactus_headless_test::drive_frame(registry);
+    const auto& layout = registry.get<cactus_gen::stdlib::ui::ComputedLayout>(button);
+    REQUIRE(layout.size.x == 50.0F);
+    REQUIRE(layout.size.y == 50.0F);
     return button;
 }
 
@@ -348,6 +344,7 @@ TEST_CASE("compute_pointer_frame_transitions leaves the primary action unconsume
 TEST_CASE("RoutePointer end-to-end: hover, capture, release-inside Click, and PointerState/log delivery",
           "[runtime][stdlib][pointer][router][e2e]") {
     cactus_raylib_fake::reset();
+    cactus_raylib_fake::set_window_ready(true);
     cactus::runtime::entt_backend::reset_pointer_router_state();
 
     entt::registry registry;
@@ -404,6 +401,7 @@ TEST_CASE("RoutePointer end-to-end: hover, capture, release-inside Click, and Po
 TEST_CASE("RoutePointer end-to-end: release outside the target delivers PointerRelease but not Click",
           "[runtime][stdlib][pointer][router][e2e]") {
     cactus_raylib_fake::reset();
+    cactus_raylib_fake::set_window_ready(true);
     cactus::runtime::entt_backend::reset_pointer_router_state();
 
     entt::registry registry;

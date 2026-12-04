@@ -415,12 +415,10 @@ std::string EnttRestoreEmitter::emit_world_restore(const DecoratedProgram& progr
     out << "                              .message = \"no declared asset or input action named '\" + "
            "ids.unresolved_resource_name() + \"'\"};\n";
     out << "    }\n";
-    // Publication: reset every holder of a replaced-world handle. Frame-local
-    // projections are cleared against the still-live old registry first, so
-    // their trackers reset their own internal state correctly; the handle-
-    // only holders below need no registry and can clear in any order.
-    out << "    ::cactus_gen::detail::clear_projected_traits(registry);\n";
+    // Publication: reset every holder of a replaced-world handle. The restored
+    // world starts with every projected table empty.
     out << "    registry = std::move(staged);\n";
+    out << "    ::cactus_gen::detail::reset_projections(registry);\n";
     out << "    advance_binding_index_epoch();\n";
     out << "    reset_pointer_router_state();\n";
     out << "    reset_editor_camera_rig_state();\n";

@@ -84,17 +84,14 @@ struct Hud {
         registry.emplace<ui::PreferredSize>(entity, ui::PreferredSize{.min_size = {width, height}});
     }
 
+    // One late_tick activation: its start drops the last layout.
     void arrange() {
-        layout::measure_ui_on(registry, cactus_gen::stdlib::core::InputPhase{});
-        layout::arrange_ui_on(registry, cactus_gen::stdlib::core::InputPhase{});
+        cactus_gen::detail::reset_projections(registry);
         layout::measure_ui_on(registry, cactus_gen::stdlib::core::LateTickPhase{});
         layout::arrange_ui_on(registry, cactus_gen::stdlib::core::LateTickPhase{});
     }
 
-    void frame() {
-        arrange();
-        cactus_gen::detail::clear_projected_traits(registry);
-    }
+    void frame() { arrange(); }
 
     struct Arranged {
         ui::ComputedLayout layout;
@@ -108,7 +105,6 @@ struct Hud {
             result.push_back({.layout = registry.get<ui::ComputedLayout>(entity),
                               .desired = registry.get<ui::DesiredSize>(entity)});
         }
-        cactus_gen::detail::clear_projected_traits(registry);
         return result;
     }
 };
@@ -163,14 +159,13 @@ TEST_CASE("Standard UI: a second arrangement pass in one frame sees a z_index ch
     registry.get<ui::Node>(first).z_index = 0;
     registry.get<ui::Node>(last).z_index  = 0;
 
-    layout::measure_ui_on(registry, cactus_gen::stdlib::core::InputPhase{});
-    layout::arrange_ui_on(registry, cactus_gen::stdlib::core::InputPhase{});
+    layout::measure_ui_on(registry, cactus_gen::stdlib::core::LateTickPhase{});
+    layout::arrange_ui_on(registry, cactus_gen::stdlib::core::LateTickPhase{});
     CHECK(registry.get<ui::ComputedLayout>(first).draw_order < registry.get<ui::ComputedLayout>(last).draw_order);
 
     registry.get<ui::Node>(first).z_index = 9;
-    layout::arrange_ui_on(registry, cactus_gen::stdlib::core::InputPhase{});
+    layout::arrange_ui_on(registry, cactus_gen::stdlib::core::LateTickPhase{});
     CHECK(registry.get<ui::ComputedLayout>(last).draw_order < registry.get<ui::ComputedLayout>(first).draw_order);
-    cactus_gen::detail::clear_projected_traits(registry);
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison)

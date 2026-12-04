@@ -1,0 +1,116 @@
+module projection_lifetime_runtime
+
+use std.core
+use std.query as query
+
+# Each projected trait lasts until its projectors' phase runs again.
+
+# `late_tick` lights the lamps the test switches on; `input` reads the light of the frame before.
+trait Lamp:
+    var shining: bool = false
+    var level: int = 0
+
+trait Lit:
+    var level: int = 0
+
+trait Seen:
+    var lit: int = 0
+    var level: int = 0
+
+# `fixed_tick` holds a stamp; the frames with no repetition keep it.
+trait Clock:
+    var steps: int = 0
+
+trait Held:
+    var stamp: int = 0
+
+# `tick` emits Hit only while armed; the flash comes from Hit alone.
+trait Trigger:
+    var armed: bool = false
+
+trait Flash:
+    var strength: float = 0.0
+
+event Hit:
+    strength: float
+
+# One handler projects a depth for a parent, then reads it for the child.
+trait Node
+
+trait Depth:
+    var value: int = 0
+
+entity Board:
+    Seen
+
+entity Tower:
+    Clock
+
+entity Gun:
+    Trigger
+
+entity Base:
+    Node
+    children:
+        entity Middle:
+            Node
+            children:
+                entity Top:
+                    Node
+
+entity Left:
+    Lamp:
+        level = 1
+
+entity Right:
+    Lamp:
+        level = 2
+
+rule Light:
+    each: Lamp as lamp
+    on late_tick:
+        if lamp.shining:
+            project Lit:
+                level = lamp.level
+
+rule Look:
+    each: Seen as seen
+    on input:
+        seen.lit = 0
+        seen.level = 0
+        for lamp in query.all[Lit]():
+            match lamp:
+                Lit as l =>
+                    seen.lit += 1
+                    seen.level += l.level
+
+rule Step:
+    each: Clock as clock
+    on fixed_tick:
+        clock.steps += 1
+        project Held:
+            stamp = clock.steps
+
+rule Fire:
+    each: Trigger as trigger
+    on tick:
+        if trigger.armed:
+            emit Hit:
+                strength = 2.0
+
+rule Glare:
+    each: Trigger
+    on Hit as hit:
+        project Flash:
+            strength = hit.strength
+
+rule Measure:
+    on tick:
+        for item in query.hierarchy_preorder[Node]():
+            var depth = 0
+            let parent = query.parent(of = item)
+            match parent:
+                Depth as above =>
+                    depth = above.value + 1
+            project Depth to item:
+                value = depth

@@ -82,7 +82,7 @@ template <typename Step>
             .color_conversions = after.color_conversions - before.color_conversions,
             .propagated_nodes  = after.propagated_nodes - before.propagated_nodes,
             .view_selections   = after.view_selections - before.view_selections,
-            .projection_removes = after.projection_removes - before.projection_removes,
+            .projection_resets  = after.projection_resets - before.projection_resets,
             .projections        = after.projections - before.projections,
             .key_sorts          = after.key_sorts - before.key_sorts};
 }

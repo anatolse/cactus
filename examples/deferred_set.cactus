@@ -32,15 +32,6 @@ trait Push:
 
 trait Ball
 
-trait Tint:
-    var level: int = 1
-
-trait TintSeen:
-    var late: int = -1
-
-trait Highlight:
-    var level: int = 0
-
 trait Director:
     var watched: entity_id
     var contested: entity_id
@@ -49,8 +40,6 @@ trait Director:
     var doomed: entity_id
     var fresh: entity_id
     var stripped: entity_id
-    var tinted: entity_id
-    var glowing: entity_id
 
 template Target:
     Health
@@ -62,10 +51,6 @@ template Watched:
 
 template Bare:
     Animator
-
-template Tinted:
-    Tint
-    TintSeen
 
 template Stage:
     Probe
@@ -89,8 +74,6 @@ rule Setup:
         let doomed = spawn Target()
         let fresh = spawn Bare()
         let stripped = spawn Target()
-        let tinted = spawn Tinted()
-        let glowing = spawn Bare()
         spawn Mover()
         spawn Mover()
         spawn Mover()
@@ -103,8 +86,6 @@ rule Setup:
             doomed = doomed
             fresh = fresh
             stripped = stripped
-            tinted = tinted
-            glowing = glowing
 
 rule TakeSnapshot:
     each:
@@ -147,14 +128,6 @@ rule FirstWriter:
         remove Health from director.stripped
         set Health on director.stripped:
             current = 1
-        project Tint to director.tinted:
-            level = 2
-        set Tint on director.tinted:
-            level = 3
-        project Highlight to director.glowing:
-            level = 1
-        set Highlight on director.glowing:
-            level = 5
 
 rule SecondWriter:
     each:
@@ -199,12 +172,3 @@ rule Shove:
     on tick:
         set Push on a:
             amount = a[Push].amount + 1.0
-
-rule SeeTint:
-    each:
-        Tint as tint
-        TintSeen as seen
-
-    on late_tick:
-        if seen.late < 0:
-            seen.late = tint.level

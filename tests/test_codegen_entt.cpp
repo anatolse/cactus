@@ -360,7 +360,7 @@ extern rule Monitor:
         generated.contains("requires(std::same_as<T, ::cactus_gen::game::Position>)\n"
                            "    [[nodiscard]] auto project(entt::entity target) const"));
     CHECK(generated.contains("if (!registry.valid(target)) { return static_cast<T*>(nullptr); }"));
-    CHECK(generated.contains("return &::cactus_gen::detail::project<T>(registry, target);"));
+    CHECK(generated.contains("return &::cactus::runtime::entt_backend::project_trait<T>(registry, target);"));
     CHECK(
         generated.contains("void on(const ::cactus_gen::game::SimulatePhase& trigger, entt::entity entity, "
                            "const ::cactus_gen::game::Position&, ::cactus_gen::game::Velocity&, "
@@ -479,8 +479,7 @@ extern rule Heal:
         surface.contains("requires(std::same_as<T, ::cactus_gen::game::Health>)\n"
                          "    void set(entt::entity target, ::cactus_gen::detail::SetPatch<T> patch) const"));
     CHECK(surface.contains("StructuralCommand::Kind::Set"));
-    CHECK(surface.contains("::cactus_gen::detail::durable<T>(registry, target)"));
-    CHECK(!surface.contains("cancel_projected"));
+    CHECK(surface.contains("registry.valid(target) ? registry.try_get<T>(target) : nullptr"));
     CHECK(!surface.contains("retain_construction"));
     CHECK(!surface.contains("::cactus_gen::game::Health&"));
     CHECK(!surface.contains("::cactus_gen::game::Health*"));
@@ -3313,7 +3312,7 @@ TEST_CASE("Codegen EnTT: bounded foreach evaluates iterable once", "[codegen-ent
     CHECK(code.contains("if (registry.valid(hit.victim))"));
 }
 
-TEST_CASE("Codegen EnTT: projected traits use registry components in filters and clear after render",
+TEST_CASE("Codegen EnTT: projected traits use registry components in filters",
           "[codegen-entt][project]") {
     ProgramNode program;
     auto decorated = full_pipeline(
@@ -3343,13 +3342,10 @@ TEST_CASE("Codegen EnTT: projected traits use registry components in filters and
         program);
 
     auto code = CppEnttCodegen::generate(decorated);
-    // Tracking storage is runtime-hosted (ProjectedTraitTracker,
-    // backends/cpp-entt/runtime.hpp) — codegen only instantiates the tracker.
-    CHECK(code.contains("projected<::cactus_gen::DamageFlash>.clear(registry);"));
     const auto projected_name = extract_temp_name(code, "cactus_gen_projected_");
     REQUIRE_FALSE(projected_name.empty());
     CHECK(code.contains("auto& " + projected_name +
-                        " = ::cactus_gen::detail::project<::cactus_gen::DamageFlash>(registry, entity)"));
+                        " = ::cactus::runtime::entt_backend::project_trait<::cactus_gen::DamageFlash>(registry, entity)"));
     CHECK(code.contains(projected_name + ".intensity = 1.0F"));
     CHECK(code.contains(
         "registry.view<::cactus_gen::Health, ::cactus_gen::DamageFlash>(entt::exclude<::cactus_gen::Suppressed>)"));
@@ -3357,7 +3353,6 @@ TEST_CASE("Codegen EnTT: projected traits use registry components in filters and
     CHECK(!code.contains("cactus_projected_DamageFlash"));
     CHECK(!code.contains("cactus_try_get_projected_or_durable_DamageFlash"));
     CHECK(!code.contains("cactus_has_projected_or_durable_Suppressed"));
-    CHECK(code.contains("clear_projected_traits(registry);"));
 }
 
 TEST_CASE("Codegen EnTT: filtered rules use native views and no early-return guards", "[codegen-entt][project]") {
@@ -3386,41 +3381,7 @@ TEST_CASE("Codegen EnTT: filtered rules use native views and no early-return gua
     }
 }
 
-TEST_CASE("Codegen EnTT: projected trait cleanup restores durable or removes projected-only components",
-          "[codegen-entt][project]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(
-        "pub event tick:\n"
-        "    dt: float\n"
-        "trait Health:\n"
-        "    var hp: int\n"
-        "trait Flash:\n"
-        "    var amount: int = 0\n"
-        "rule Producer:\n"
-        "    each:\n"
-        "        Health\n"
-        "    on tick:\n"
-        "        project Flash:\n"
-        "            amount = 2\n"
-        "        project Flash:\n"
-        "            amount = 3\n"
-        "        remove Flash\n",
-        program);
-
-    auto code = CppEnttCodegen::generate(decorated);
-    // Remember/restore-on-clear logic is runtime-hosted (ProjectedTraitTracker,
-    // backends/cpp-entt/runtime.hpp) and covered directly by
-    // test_runtime_projected_trait_tracker.cpp; this codegen-level test only
-    // checks the tracker is instantiated and the `remove Flash` statement
-    // (a separate, non-projected-trait code path) still lowers as before.
-    CHECK(code.contains("projected<::cactus_gen::Flash>.clear(registry);"));
-    CHECK(code.contains("projected<T>.project(registry, entity)"));
-    CHECK(code.contains("registry.remove<::cactus_gen::Flash>(entity)"));
-    CHECK(code.contains("::cactus_gen::detail::cancel_projected<::cactus_gen::Flash>(entity)"));
-    CHECK(code.contains("projected<T>.cancel(entity)"));
-}
-
-TEST_CASE("Codegen EnTT: projected marker traits avoid value snapshots", "[codegen-entt][project]") {
+TEST_CASE("Codegen EnTT: a projected marker trait is projected without a value", "[codegen-entt][project]") {
     ProgramNode program;
     auto decorated = full_pipeline(
         "pub event tick:\n"
@@ -3435,12 +3396,7 @@ TEST_CASE("Codegen EnTT: projected marker traits avoid value snapshots", "[codeg
         program);
 
     auto code = CppEnttCodegen::generate(decorated);
-    // Tag vs. data-bearing storage selection (std::is_empty_v branch) is
-    // runtime-hosted and covered by test_runtime_projected_trait_tracker.cpp;
-    // this codegen-level test only checks the tracker is instantiated.
-    CHECK(code.contains("projected<::cactus_gen::Grounded>.clear(registry);"));
-    CHECK(code.contains("decltype(auto) project(entt::registry& registry, entt::entity entity)"));
-    CHECK(code.contains("::cactus_gen::detail::project<::cactus_gen::Grounded>(registry, entity);"));
+    CHECK(code.contains("::cactus::runtime::entt_backend::project_trait<::cactus_gen::Grounded>(registry, entity);"));
     CHECK(!code.contains("registry.try_get<Grounded>"));
     CHECK(!code.contains("std::optional<Grounded>"));
 }
@@ -3978,7 +3934,7 @@ TEST_CASE("Codegen EnTT: EditorGizmoRenderer2D gates on is_editor_active and emi
     CHECK(tick.contains("editor_is_active(registry)"));
     // Mode drives both the projection and the mode-specific branches, not a hardcoded literal.
     CHECK(tick.contains("editor_active_mode(registry)"));
-    CHECK(tick.contains("::cactus_gen::detail::project<::cactus_gen::EditorGizmo2D>(registry, entity)"));
+    CHECK(tick.contains("::cactus::runtime::entt_backend::project_trait<::cactus_gen::EditorGizmo2D>(registry, entity)"));
     CHECK(tick.contains(".mode = mode;"));
     // Always-drawn AABB outline, independent of mode.
     CHECK(tick.contains("DrawDebugRectOutline2DEvent_buffer.push_back("));
@@ -4191,14 +4147,8 @@ TEST_CASE("Codegen EnTT: editor projected traits generate registry helpers", "[c
 
     auto code = CppEnttCodegen::generate(decorated);
 
-    // Should generate a projected trait tracker for EditorGizmo2D
-    CHECK(code.contains("project<::cactus_gen::EditorGizmo2D>"));
-    CHECK(code.contains("projected<::cactus_gen::EditorGizmo2D>.clear(registry);"));
-    // Should generate a projected trait tracker for EditorGizmo3D
-    CHECK(code.contains("project<::cactus_gen::EditorGizmo3D>"));
-    CHECK(code.contains("projected<::cactus_gen::EditorGizmo3D>.clear(registry);"));
-    // Should have the general projected trait cleanup call
-    CHECK(code.contains("clear_projected_traits(registry)"));
+    CHECK(code.contains("project_trait<::cactus_gen::EditorGizmo2D>"));
+    CHECK(code.contains("project_trait<::cactus_gen::EditorGizmo3D>"));
 }
 
 TEST_CASE("Codegen EnTT: editor extern rules generate correct dispatch calls",
@@ -4316,7 +4266,7 @@ TEST_CASE("Codegen EnTT: EditorGizmoRenderer3D gates on is_editor_active and emi
     CHECK(tick.contains("editor_is_active(registry)"));
     // Mode drives both the projection and the mode-specific branches, not a hardcoded literal.
     CHECK(tick.contains("editor_active_mode(registry)"));
-    CHECK(tick.contains("::cactus_gen::detail::project<::cactus_gen::EditorGizmo3D>(registry, entity)"));
+    CHECK(tick.contains("::cactus::runtime::entt_backend::project_trait<::cactus_gen::EditorGizmo3D>(registry, entity)"));
     CHECK(tick.contains(".mode = mode;"));
     // Always-drawn wire box, independent of mode.
     CHECK(tick.contains("DrawDebugWireBox3DEvent_buffer.push_back("));
@@ -5696,7 +5646,6 @@ TEST_CASE("Codegen EnTT: graph scheduler state owns typed events phases commands
     const auto graph_driven_code = code.substr(0, legacy_start);
     CHECK(!graph_driven_code.contains("begin_render_frame()"));
     CHECK(!graph_driven_code.contains("end_render_frame()"));
-    CHECK(!graph_driven_code.contains("clear_projected_traits(registry);"));
 
     const auto main_start = code.find("int main()");
     const auto main_end   = code.find("#endif  // CACTUS_GENERATED_NO_MAIN", main_start);
@@ -5868,9 +5817,8 @@ TEST_CASE("Codegen EnTT: graph-driven render flush wires per-frame housekeeping 
 
     const auto code = CppEnttCodegen::generate(decorated);
 
-    // reset_consumed_input() fires before the input phase batch, and
-    // clear_projected_traits() fires after the render phase batch, both
-    // within the frame-typed root-event handler.
+    // reset_consumed_input() fires before the input phase batch, within the
+    // frame-typed root-event handler; no projection is cleared at the frame's end.
     const auto root_event_fn = code.find(
         "void generated_process_root_event(entt::registry& registry, const ::cactus_gen::frameEvent& root_event,");
     REQUIRE(root_event_fn != std::string::npos);
@@ -5882,14 +5830,11 @@ TEST_CASE("Codegen EnTT: graph-driven render flush wires per-frame housekeeping 
         "generated_run_phase_batch(registry, root_event, "
         "std::type_identity<::cactus_gen::game::flush::RenderPhase>{});",
         root_event_fn);
-    const auto clear_call = code.find("clear_projected_traits(registry);", root_event_fn);
     REQUIRE(reset_call != std::string::npos);
     REQUIRE(input_call != std::string::npos);
     REQUIRE(render_call != std::string::npos);
-    REQUIRE(clear_call != std::string::npos);
     CHECK(reset_call < input_call);
     CHECK(input_call < render_call);
-    CHECK(render_call < clear_call);
 
     // begin_render_frame()/end_render_frame() bracket exactly the render
     // phase's dispatch call — not the event-cascade drain or activation commit.
@@ -6206,10 +6151,9 @@ TEST_CASE("Codegen EnTT: set queues a durable-value patch without projection can
     REQUIRE(end != std::string::npos);
     const auto command = code.substr(start, end - start);
 
-    CHECK(command.contains("::cactus_gen::detail::durable<::cactus_gen::Health>(registry, "));
+    CHECK(command.contains("registry.try_get<::cactus_gen::Health>("));
     CHECK(command.contains("->current = "));
     CHECK(!command.contains("max"));
-    CHECK(!command.contains("cancel_projected_"));
     CHECK(!command.contains("retain_construction"));
     CHECK(!command.contains("emplace"));
 }
@@ -6784,7 +6728,7 @@ TEST_CASE("Codegen EnTT: pair handler under the graph runtime uses targeted emit
     CHECK(code.contains("generated_emit_targeted_event(::cactus_gen::ContactEvent{.other = wall}, " + emit_target_name +
                         ");"));
     // Project remains an immediate (non-buffered) call, same as unary rules.
-    CHECK(code.contains("::cactus_gen::detail::project<::cactus_gen::GroundContact>(registry, body);"));
+    CHECK(code.contains("::cactus::runtime::entt_backend::project_trait<::cactus_gen::GroundContact>(registry, body);"));
 }
 
 TEST_CASE("Codegen EnTT: pair binding on a marker (zero-field) trait still snapshots correctly",
@@ -9283,10 +9227,10 @@ TEST_CASE("Codegen EnTT: sprites and shapes are drawn by drawing rules, with no 
     CHECK_FALSE(code.contains("draw_shape_circle("));
 }
 
-TEST_CASE("Codegen EnTT: a trait no entity can own is projected frame by frame with no bookkeeping",
+TEST_CASE("Codegen EnTT: a stored projection is reset when its phase starts",
           "[codegen-entt][projected-trait]") {
-    // An effect changes the pose of some rows; the plain rows are computed in the readers.
-    const auto code = drawing_rule_codegen("frame_only",
+    // An effect changes the pose of some rows, so the drawn pose has stored rows too.
+    const auto code = drawing_rule_codegen("stored_reset",
                                            "",
                                            kDrawVertex,
                                            kDrawFragment,
@@ -9298,11 +9242,32 @@ TEST_CASE("Codegen EnTT: a trait no entity can own is projected frame by frame w
                                            "        project picture.PoseChange:\n"
                                            "            turn = p.age\n",
                                            "use std.render.picture as picture\n");
-    CHECK(code.contains("inline constexpr bool frame_only<::cactus_gen::stdlib::render::picture::PoseChange> = true;"));
-    CHECK(code.contains("ProjectedTraitTracker<T, frame_only<T>> projected;"));
-    CHECK(code.contains("inline constexpr bool frame_only<::cactus_gen::stdlib::transform::flat::DrawnPose> = true;"));
-    CHECK(code.contains("inline constexpr bool frame_only<::cactus_gen::stdlib::render::picture::DrawnColor> = true;"));
-    CHECK_FALSE(code.contains("frame_only<::cactus_gen::stdlib::transform::flat::WorldTransform> = true;"));
+    const auto render_batch = code.find("std::type_identity<::cactus_gen::stdlib::core::RenderPhase> tag) {");
+    REQUIRE(render_batch != std::string::npos);
+    const auto dispatch = code.find("begin_render_frame();", render_batch);
+    for (const auto* type : {"::cactus_gen::stdlib::render::picture::PoseChange",
+                             "::cactus_gen::stdlib::transform::flat::DrawnPose"}) {
+        INFO(type);
+        const auto reset =
+            code.find(std::string{"::cactus::runtime::entt_backend::reset_projected<"} + type + ">(registry);", render_batch);
+        REQUIRE(reset != std::string::npos);
+        CHECK(reset < dispatch);
+    }
+    CHECK_FALSE(code.contains("reset_projected<::cactus_gen::stdlib::transform::flat::WorldTransform>"));
+}
+
+TEST_CASE("Codegen EnTT: a projection only fused projectors make is never reset", "[codegen-entt][projected-trait]") {
+    const auto example =
+        std::filesystem::path(CACTUS_TEST_SOURCE_DIR) / "examples" / "stdlib-fixtures" / "drawn_scale.cactus";
+    cactus_test::ProgramPipeline pipeline(std::filesystem::path(CACTUS_TEST_BINARY_DIR) / "codegen_entt_linked" /
+                                          "drawn_scale_fused_reset");
+    auto linked = pipeline.link(example);
+    INFO(linked.describe());
+    REQUIRE_FALSE(linked.has_errors());
+    linked.program->module_name = "drawn_scale";
+    const auto code = CppEnttCodegen::generate(*linked.program);
+    CHECK(code.contains("plain_pose_fused"));
+    CHECK_FALSE(code.contains("reset_projected<::cactus_gen::stdlib::transform::flat::DrawnPose>(registry);"));
 }
 
 // A function body is first typed without its parameters; that pass must not prove `a + uv.x` an int.
@@ -12114,7 +12079,7 @@ TEST_CASE("Codegen EnTT: a fused reader visits stored and plain rows, and comput
     CHECK(reader.contains("registry.view<::cactus_gen::perf_projected_read::Out, ::cactus_gen::perf_projected_read::Src>"
                           "(entt::exclude<::cactus_gen::perf_projected_read::Direct>)"));
     CHECK(reader.contains("mirror_fused(perf_projected_read_src_comp)"));
-    CHECK_FALSE(code.contains(std::string("project<") + kCopyCpp + ">"));
+    CHECK_FALSE(code.contains(std::string("project_trait<") + kCopyCpp + ">"));
     CHECK_FALSE(reader.contains(std::string("registry.view<") + kCopyCpp));
 }
 
@@ -12123,7 +12088,7 @@ TEST_CASE("Codegen EnTT: without fusion the projector stores its projection", "[
     linked.program->fusion.clear();
     const auto code = CppEnttCodegen::generate(*linked.program);
     CHECK(code.contains("void mirror_on("));
-    CHECK(code.contains(std::string("::cactus_gen::detail::project<") + kCopyCpp + ">(registry, entity)"));
+    CHECK(code.contains(std::string("::cactus::runtime::entt_backend::project_trait<") + kCopyCpp + ">(registry, entity)"));
 }
 
 TEST_CASE("Codegen EnTT: a drawing rule reads the plain picture from both sources in one walk",

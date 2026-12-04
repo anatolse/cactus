@@ -76,8 +76,8 @@ TEST_CASE("perf: the plain picture visits each sprite once per rule", "[perf][dr
     const auto work = cactus_perf::work_of([&] { world.tick(); });
     INFO("domain rows " << work.domain_rows);
     CHECK(work.domain_rows <= static_cast<std::uint64_t>(kSize) * kPictureRowsPerSprite);
-    // No entity had a picture of its own, so the frame drops each projection in bulk.
-    CHECK(work.projection_removes == 0);
+    // A fused picture stores nothing to reset.
+    CHECK(work.projection_resets == 0);
 }
 
 TEST_CASE("perf: stdlib sprites with no effect store no picture", "[perf][drawing-rule][sprites][projection-fusion]") {

@@ -1,9 +1,7 @@
 #include "frontend/projection_fusion.hpp"
 
-#include "frontend/archetype_reachability.hpp"
 #include "frontend/execution_graph_scheduler.hpp"
 #include "frontend/keep_inputs.hpp"
-#include "frontend/single_traits.hpp"
 
 #include <algorithm>
 #include <array>
@@ -13,39 +11,9 @@
 #include <string>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace cactus {
-
-std::unordered_set<SymbolId> frame_only_traits(const DecoratedProgram& program) {
-    std::unordered_set<SymbolId> projected;
-    std::unordered_set<SymbolId> owned;
-    for (const auto& handler : program.execution_graph.handlers) {
-        const auto& projects = handler.contract.projects;
-        projected.insert(projects.begin(), projects.end());
-        // A projection is also a write of its handler.
-        for (const auto& trait :
-             handler.contract.writes | std::views::filter([&](const SymbolId& t) { return !projects.contains(t); })) {
-            owned.insert(trait);
-        }
-        for (const auto& command : handler.contract.commands) {
-            if (command.kind == HandlerCommandKind::Add && command.target.has_value()) {
-                owned.insert(*command.target);
-            }
-        }
-    }
-    for (const auto& node : program.persistence.archetypes) {
-        for (const auto& baseline : node.baseline_traits) {
-            owned.insert(baseline.trait);
-        }
-    }
-    const auto singles = single_trait_ids(program);
-    owned.insert(singles.begin(), singles.end());
-    const auto native = native_created_traits();
-    std::erase_if(projected, [&](const SymbolId& trait) {
-        return owned.contains(trait) || native.contains(make_canonical_id(trait));
-    });
-    return projected;
-}
 
 const FusionPlan* fusion_plan_of(const DecoratedProgram& program, const SymbolId& trait) {
     const auto found = std::ranges::find(program.fusion, trait, &FusionPlan::trait);
@@ -234,11 +202,10 @@ public:
         if (program_->ast == nullptr || !program_->reachability.derived) {
             return;
         }
-        const auto frame_only = frame_only_traits(*program_);
         std::vector<FusionPlan> plans;
         for (const auto& handler : graph_->handlers) {
             auto plan = candidate(handler);
-            if (plan.has_value() && frame_only.contains(plan->trait) && !read_by_backend(plan->trait) &&
+            if (plan.has_value() && program_->projection_phase.contains(plan->trait) && !read_by_backend(plan->trait) &&
                 fusable(*plan)) {
                 plans.push_back(std::move(*plan));
             }
@@ -355,7 +322,8 @@ private:
             plan.readers.push_back(handler.identity);
         }
         std::ranges::sort(plan.readers, {}, &HandlerIdentity::canonical_id);
-        return !plan.readers.empty();
+        // The world digest reads the projection at the end of the frame.
+        return !plan.readers.empty() && !window_changes_inputs(plan, std::nullopt);
     }
 
     static bool names_trait(const HandlerNode& handler, const SymbolId& trait) {
@@ -474,15 +442,15 @@ private:
         return phase_follows(second->phase, first->phase);
     }
 
-    // A handler that may run between the projector and `reader`, or commit after the projector, changes
-    // the rows of its domain or the values its fields read.
-    [[nodiscard]] bool window_changes_inputs(const FusionPlan& plan, const HandlerIdentity& reader) const {
+    // A handler that may run between the projector and `reader` (the end of the frame when none),
+    // or commit after the projector, changes the rows of its domain or the values its fields read.
+    [[nodiscard]] bool window_changes_inputs(const FusionPlan& plan, const std::optional<HandlerIdentity>& reader) const {
         std::unordered_set<SymbolId> inputs(plan.selection.begin(), plan.selection.end());
         inputs.insert(plan.exclusion.begin(), plan.exclusion.end());
         const auto* first        = phase_of(plan.projector);
-        const auto* second       = phase_of(reader);
+        const auto* second       = reader.has_value() ? phase_of(*reader) : nullptr;
         const auto before_first  = reach(plan.projector, before_);
-        const auto after_reader  = reach(reader, after_);
+        const auto after_reader  = reader.has_value() ? reach(*reader, after_) : HandlerSet{};
         HandlerSet window;
         for (const auto& handler : graph_->handlers) {
             const auto& identity = handler.identity;
@@ -496,8 +464,9 @@ private:
             }
             const bool past_projector = phase == first ? !before_first.contains(identity)
                                                        : phase_follows(phase->phase, first->phase) || phase == second;
-            const bool before_reader  = phase == second ? !after_reader.contains(identity)
-                                                        : phase_follows(second->phase, phase->phase) || phase == first;
+            const bool before_reader  = second == nullptr || (phase == second ? !after_reader.contains(identity)
+                                                                              : phase_follows(second->phase, phase->phase) ||
+                                                                                    phase == first);
             if (past_projector && before_reader) {
                 window.insert(identity);
             }

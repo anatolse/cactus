@@ -467,6 +467,14 @@ target_compile_definitions(test_projection_fusion PRIVATE
 )
 add_test(NAME ProjectionFusionTests COMMAND test_projection_fusion)
 
+add_executable(test_projection_rules test_projection_rules.cpp)
+target_link_libraries(test_projection_rules PRIVATE cactus_frontend Catch2::Catch2WithMain)
+target_compile_definitions(test_projection_rules PRIVATE
+    CACTUS_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    CACTUS_TEST_BINARY_DIR="${CMAKE_BINARY_DIR}"
+)
+add_test(NAME ProjectionRulesTests COMMAND test_projection_rules)
+
 add_executable(test_walked_storage test_walked_storage.cpp)
 target_link_libraries(test_walked_storage PRIVATE cactus_backend_cpp_entt Catch2::Catch2WithMain)
 target_compile_definitions(test_walked_storage PRIVATE
@@ -901,6 +909,13 @@ cactus_add_headless_behavior_test(test_standard_ui_allocation_headless_behavior
     BACKEND cpp-entt
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_standard_ui_allocation_headless_behavior.cpp
 )
+
+cactus_add_headless_behavior_test(test_projection_lifetime_headless_behavior
+    CACTUS_SOURCE tests/fixtures/projection_lifetime_runtime.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_projection_lifetime_headless_behavior.cpp
+)
+target_compile_definitions(test_projection_lifetime_headless_behavior PRIVATE CACTUS_WORLD_DIGEST)
 
 cactus_add_headless_behavior_test(test_hierarchy_child_loop_headless_behavior
     CACTUS_SOURCE tests/fixtures/hierarchy_child_loop_runtime.cactus
@@ -2089,7 +2104,7 @@ foreach(shape IN ITEMS static_keep union_fold equality_reduce grid_region row_jo
         single_commit plain_commit sweep wide_level reduced_keep required_links keep_chain
         incremental_keep drawing_rule dimension_spread timers clamped sum_encodings color_fade
         unused_transform_kind effect_folds effect_channels sprite_rows viewport_selection viewport_plain
-        projected_read)
+        projected_read earlier_reader ui_frame)
     set(perf_target test_perf_${shape}_benchmark)
     set(perf_codegen_flags)
     if(shape STREQUAL "wide_level")

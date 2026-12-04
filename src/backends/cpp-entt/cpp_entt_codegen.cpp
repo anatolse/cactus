@@ -53,6 +53,8 @@ const ResolvedEvent* find_std_persistence_event(const DecoratedProgram& program,
 std::string emit_persistence_boundary_processor(const DecoratedProgram& program);
 bool program_has_event_handler(const DecoratedProgram& program, const SymbolId& event_symbol);
 const PhasePlan* find_render_phase(const DecoratedProgram& program);
+// Projected traits a non-fused projector stores rows of, by C++ type; `phase` keeps the ones that phase projects.
+std::vector<std::string> stored_projections(const DecoratedProgram& program, const SymbolId* phase = nullptr);
 bool creation_takes_parameters(const std::vector<InitializerSlot>& slots);
 
 bool program_uses_module(const DecoratedProgram& program, std::string_view module_name) {
@@ -242,6 +244,18 @@ std::string emit_world_digest(const DecoratedProgram& program) {
     for (std::size_t index = 0; index < traits.size(); ++index) {
         const auto& trait = *traits[index];
         const auto cpp    = cpp_type_ref(SymbolKind::Trait, trait.module_name, trait.name);
+        // A fused projection is computed from the row, as a stored build would have kept it.
+        if (const auto* plan = trait.symbol_id.has_value() ? fusion_plan_of(program, *trait.symbol_id) : nullptr) {
+            const auto entry = EnttSystemEmitter::fused_entry(*plan, program, "entity");
+            out << "        if (" << entry.present << ") {\n";
+            out << "            [[maybe_unused]] const " << cpp << " component = " << entry.value << ";\n";
+            out << "            digest.add(std::uint64_t{" << index << "});\n";
+            for (const auto& field : trait.fields) {
+                out << "            digest.add(component." << field.name << ");\n";
+            }
+            out << "        }\n";
+            continue;
+        }
         if (trait.fields.empty() && !trait.is_state_slot()) {
             out << "        if (registry.all_of<" << cpp << ">(entity)) {\n";
             out << "            digest.add(std::uint64_t{" << index << "});\n";
@@ -599,11 +613,11 @@ void emit_external_project_capability(std::ostringstream& out,
     out << "    [[nodiscard]] auto project(entt::entity target) const {\n";
     out << "        if constexpr (std::is_empty_v<T>) {\n";
     out << "            if (!registry.valid(target)) { return false; }\n";
-    out << "            ::cactus_gen::detail::project<T>(registry, target);\n";
+    out << "            ::cactus::runtime::entt_backend::project_trait<T>(registry, target);\n";
     out << "            return true;\n";
     out << "        } else {\n";
     out << "            if (!registry.valid(target)) { return static_cast<T*>(nullptr); }\n";
-    out << "            return &::cactus_gen::detail::project<T>(registry, target);\n";
+    out << "            return &::cactus::runtime::entt_backend::project_trait<T>(registry, target);\n";
     out << "        }\n";
     out << "    }\n";
 }
@@ -664,7 +678,6 @@ void emit_external_add_capability(std::ostringstream& out, const DecoratedProgra
                    EnttCodegenUtils::hierarchy_index_expr(program) + ", target, value.parent)) { return; }\n";
         },
         "                ");
-    out << "                ::cactus_gen::detail::cancel_projected<T>(target);\n";
     out << "                registry.emplace_or_replace<T>(target, std::move(value));\n";
     out << per_trait_statements(
         traits,
@@ -692,7 +705,6 @@ void emit_external_remove_capability(std::ostringstream& out,
     out << "            ::cactus::runtime::entt_backend::StructuralCommand::Kind::Remove,\n";
     out << "            [target](entt::registry& registry) {\n";
     out << "                if (!registry.valid(target)) { return; }\n";
-    out << "                ::cactus_gen::detail::cancel_projected<T>(target);\n";
     out << "                if (registry.all_of<T>(target)) { registry.remove<T>(target); }\n";
     out << per_trait_statements(
         traits,
@@ -717,7 +729,7 @@ void emit_external_set_capability(std::ostringstream& out, const HandlerNode& no
     out << "        ::cactus::runtime::entt_backend::generated_queue_structural_command(\n";
     out << "            ::cactus::runtime::entt_backend::StructuralCommand::Kind::Set,\n";
     out << "            [target, patch = std::move(patch)](entt::registry& registry) {\n";
-    out << "                auto* value = ::cactus_gen::detail::durable<T>(registry, target);\n";
+    out << "                auto* value = registry.valid(target) ? registry.try_get<T>(target) : nullptr;\n";
     out << "                if (value == nullptr) { return; }\n";
     out << "                patch.apply(*value);\n";
     out << "            });\n";
@@ -1160,9 +1172,13 @@ void emit_phase_batch(std::ostringstream& out,
     const bool delays                = delivery.phase_delays(phase->phase);
     const auto keep_depth            = deepest_keep_round(program.execution_graph, phase->phase);
     const auto phase_name = EnttCodegenUtils::string_literal_cpp(make_canonical_id(phase->phase));
+    const auto projections = stored_projections(program, &phase->phase);
     // One activation of the phase: one tick of its clock.
     const auto emit_activation = [&](const std::string& indent, std::string_view repetition) {
         out << indent << "scheduler.activation.active = true;\n";
+        for (const auto& type : projections) {
+            out << indent << "::cactus::runtime::entt_backend::reset_projected<" << type << ">(registry);\n";
+        }
         out << rule_trace::hook(
             program, "rule_trace_activation(" + phase_name + ", " + std::string{repetition} + ")", indent);
         if (delivery.cyclic()) {
@@ -1239,7 +1255,6 @@ void emit_root_event_processor(std::ostringstream& out,
                                const DecoratedProgram& program,
                                const ResolvedEvent* event,
                                const ResolvedEvent* frame_event,
-                               const auto* render_phase,
                                const auto& phase_order,
                                const auto& emit_own_activation) {
     const auto root_type     = event_runtime_cpp_type(program, *event->symbol_id);
@@ -1259,11 +1274,6 @@ void emit_root_event_processor(std::ostringstream& out,
             routed_to_phase = true;
             out << "    generated_run_phase_batch(registry, root_event, " << phase_batch_tag(cpp_type_ref(phase->phase))
                 << "{});\n";
-            // Projected-trait cleanup fires once per frame, immediately
-            // after the render phase batch completes.
-            if (is_frame_root && phase == render_phase) {
-                out << "    ::cactus_gen::detail::clear_projected_traits(registry);\n";
-            }
         }
     }
     if (routed_to_phase) {
@@ -1838,7 +1848,7 @@ std::string emit_graph_scheduler_state(const DecoratedProgram& program,
     // Every event gets a processor, not only external ones: a host-clock
     // delayed occurrence of any event runs as its own activation.
     for (const auto* event : all_events) {
-        emit_root_event_processor(out, program, event, frame_event, render_phase, phase_order, emit_own_activation);
+        emit_root_event_processor(out, program, event, frame_event, phase_order, emit_own_activation);
     }
     for (const auto& type : lifecycle_types) {
         out << "void generated_process_root_event(entt::registry& registry, const " << type
@@ -2345,41 +2355,30 @@ std::string emit_graph_handler_dispatch(const DecoratedProgram& program,
     return out.str();
 }
 
+std::vector<std::string> stored_projections(const DecoratedProgram& program, const SymbolId* phase) {
+    const auto stores = [&program](const SymbolId& trait) {
+        return std::ranges::any_of(program.execution_graph.handlers, [&](const HandlerNode& handler) {
+            return handler.contract.projects.contains(trait) && !is_fused_projector(program, handler.identity) &&
+                   !std::ranges::contains(program.reachability.unreachable_handlers, handler.identity);
+        });
+    };
+    std::vector<std::string> types;
+    for (const auto& [trait, projector_phase] : program.projection_phase) {
+        if ((phase == nullptr || projector_phase == *phase) && stores(trait)) {
+            types.push_back(EnttCodegenUtils::trait_cpp_name(trait));
+        }
+    }
+    std::ranges::sort(types);
+    return types;
+}
+
 std::string emit_projected_trait_registry_helpers(const DecoratedProgram& program) {
     std::ostringstream out;
-    out << "// ── Projected Trait Registry Tracking ────────────────────────────────\n\n";
+    out << "// ── Projected traits ─────────────────────────────────────────────────\n\n";
     out << "namespace cactus_gen::detail {\n\n";
-    // Tracking storage and logic are runtime-hosted (ProjectedTraitTracker); one tracker per trait type.
-    out << "template <class T>\n";
-    out << "inline constexpr bool frame_only = false;\n";
-    std::vector<std::string> frame_only;
-    for (const auto& trait : frame_only_traits(program)) {
-        frame_only.push_back(EnttCodegenUtils::trait_cpp_name(trait));
-    }
-    std::ranges::sort(frame_only);
-    for (const auto& type : frame_only) {
-        out << "template <>\n";
-        out << "inline constexpr bool frame_only<" << type << "> = true;\n";
-    }
-    out << "\ntemplate <class T>\n";
-    out << "cactus::runtime::entt_backend::ProjectedTraitTracker<T, frame_only<T>> projected;  // "
-           "NOLINT(cppcoreguidelines-avoid-non-const-global-variables)\n\n";
-    out << "template <class T>\n";
-    out << "[[maybe_unused]] decltype(auto) project(entt::registry& registry, entt::entity entity) {\n";
-    out << "    return projected<T>.project(registry, entity);\n";
-    out << "}\n\n";
-    out << "template <class T>\n";
-    out << "[[maybe_unused]] T* durable(entt::registry& registry, entt::entity entity) {\n";
-    out << "    return projected<T>.durable_value(registry, entity);\n";
-    out << "}\n\n";
-    out << "template <class T>\n";
-    out << "[[maybe_unused]] void cancel_projected(entt::entity entity) {\n";
-    out << "    projected<T>.cancel(entity);\n";
-    out << "}\n\n";
-    out << "void clear_projected_traits(entt::registry& registry) {\n";
-    for (const auto& [name, trait] : program.traits) {
-        out << "    projected<" << cpp_type_ref(SymbolKind::Trait, trait.module_name, trait.name)
-            << ">.clear(registry);\n";
+    out << "inline void reset_projections([[maybe_unused]] entt::registry& registry) {\n";
+    for (const auto& type : stored_projections(program)) {
+        out << "    ::cactus::runtime::entt_backend::reset_projected<" << type << ">(registry);\n";
     }
     out << "}\n\n";
     out << "}  // namespace cactus_gen::detail\n\n";
@@ -4371,7 +4370,6 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program) {
     out << EnttComponentEmitter::emit_state_helpers(program);
     out << emit_relation_declarations(program);
     out << keep_slots.emit_setup(program);
-    out << emit_world_digest(program);
 
     if (const auto collider_helpers = emit_collider_query_helpers(program); !collider_helpers.empty()) {
         out << namespace_block("cactus_gen::detail", collider_helpers) << "\n";
@@ -4610,11 +4608,12 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program) {
         }
     }
 
-    // Fused projections, before the systems and renderers that compute them.
+    // Fused projections, before the systems and renderers that compute them, and the digest.
     for (const auto& plan : program.fusion) {
         out << namespace_block(rule_function_name(*plan.rule, program, "fused").ns,
                                EnttSystemEmitter::emit_fused_value(plan, program));
     }
+    out << emit_world_digest(program);
 
     // System functions
     if (program.ast != nullptr) {
@@ -5258,7 +5257,6 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program) {
     // change the scope of, consistent with task 2.2's scoping of the new
     // debug-draw/screen-ui event dispatch to graph-driven only).
 
-    out << "    ::cactus_gen::detail::clear_projected_traits(registry);\n";
     out << "}\n";
     out << "\n}  // namespace cactus::runtime::entt_backend\n";
 

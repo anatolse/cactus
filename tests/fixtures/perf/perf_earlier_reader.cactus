@@ -1,0 +1,44 @@
+module perf_earlier_reader
+
+use std.core
+
+# Each item projects a copy of its source in `late_tick`. An `input` rule of
+# the next frame reads the copy back, so the copy must outlive the frame.
+
+trait Board:
+    let size: int = 100
+
+trait Src:
+    var x: float = 0.0
+
+trait Copy:
+    var x: float = 0.0
+
+trait Out:
+    var sum: float = 0.0
+
+entity Field:
+    Board
+
+template Item(i: int):
+    Src:
+        x = i * 1.0
+    Out
+
+rule Fill:
+    on load:
+        for i in range(0, Field[Board].size * Field[Board].size):
+            spawn Item(i = i)
+
+rule Mirror:
+    each: Src as s
+    on late_tick:
+        project Copy:
+            x = s.x + 1.0
+
+rule Collect:
+    each:
+        Copy as c
+        Out as o
+    on input:
+        o.sum = c.x

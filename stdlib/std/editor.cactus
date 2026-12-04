@@ -226,8 +226,8 @@ pub extern func screen_size() vec2
 # Entity handle for the Nth pre-spawned palette-button label slot (a small
 # fixed pool, sized to a max template count), or an invalid entity_id if index
 # is out of range. ScreenLabel is entity-attached, not an event, so the
-# palette rule needs a stable per-index entity to `project ScreenLabel to`
-# each frame; see editor-declarative-rendering's task 6.3 design notes.
+# palette rule needs a stable per-index entity to `set` its label on each
+# frame.
 pub extern func palette_label_slot(index: int) entity_id
 
 # Cycles a small fixed 6-color palette by index % 6, for index-based palette
@@ -609,9 +609,9 @@ rule EditorGizmoRenderer3D:
 # palette-tint drift from the old hash-based scheme. Click hit-testing and the
 # EditorState writes happen directly here (self bound to EditorState), not in
 # the generic DrawScreenRect renderer, since a generic per-event handler has
-# no reference to mutate a foreign EditorState entity. Labels are projected
-# onto palette_label_slot(idx) — see its doc comment for why a fixed entity
-# pool is needed instead of one ScreenLabel per rule invocation.
+# no reference to mutate a foreign EditorState entity. Labels are written to
+# palette_label_slot(idx) — see its doc comment for why a fixed entity pool
+# is needed instead of one ScreenLabel per rule invocation.
 rule EditorTemplatePalette:
     each:
         EditorState
@@ -648,13 +648,7 @@ rule EditorTemplatePalette:
 
         if not active:
             for name in names:
-                let idx = template_index(name)
-                let slot = palette_label_slot(idx)
-                project labels.ScreenLabel to slot:
-                    text = ""
-                    position = vec2(0.0, 0.0)
-                    font_size = 14
-                    color = #FFFFFFFF
+                set labels.ScreenLabel on palette_label_slot(template_index(name)):
                     visible = false
             return
 
@@ -672,8 +666,7 @@ rule EditorTemplatePalette:
                 filled = true
                 thickness = 0.0
 
-            let slot = palette_label_slot(idx)
-            project labels.ScreenLabel to slot:
+            set labels.ScreenLabel on palette_label_slot(idx):
                 text = name
                 position = vec2(x + 6.0, y + 6.0)
                 font_size = 14

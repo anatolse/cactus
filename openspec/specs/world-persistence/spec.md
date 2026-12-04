@@ -72,7 +72,7 @@ Construction provenance SHALL be retained for every entity that the program can 
 - **THEN** that archetype's entities keep a construction copy of the trait
 
 ### Requirement: Runtime structure and trait incarnations are recorded
-Records SHALL carry the entity's final attached traits, including marker traits, and SHALL record baseline traits that were removed as absent. Each currently attached trait incarnation SHALL record its own initialization baseline and persist values. Removed traits SHALL contribute no field payloads. Frame-local projected traits SHALL NOT be captured as durable structure.
+Records SHALL carry the entity's final attached traits, including marker traits, and SHALL record baseline traits that were removed as absent. Each currently attached trait incarnation SHALL record its own initialization baseline and persist values. Removed traits SHALL contribute no field payloads. Projected traits SHALL NOT be captured as durable structure.
 
 #### Scenario: Added marker and removed component are recorded
 - **WHEN** an eligible enemy gains Poisoned and loses Shield

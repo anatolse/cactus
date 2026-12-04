@@ -116,16 +116,12 @@ Patches SHALL apply in the deterministic structural command order: handler execu
 - **WHEN** `remove Health from e` is queued before `set Health on e:` in the same activation
 - **THEN** after the commit `e` does not carry `Health`
 
-### Requirement: `set` targets the durable value under a projection
-When the target's trait is currently overlaid by a frame-local projection on top of an existing durable value, a `set` patch SHALL update the durable value that the frame-end projection cleanup restores, and SHALL NOT change the visible projected value for the rest of that frame. When the trait exists on the target only as a projection, the patch SHALL do nothing.
+### Requirement: `set` of a projected trait is rejected
+A `set T on e:` whose trait `T` some reachable handler projects SHALL be a compile error that names `T` and the projector, because a projected trait has no stored value to patch.
 
-#### Scenario: Patch survives projection cleanup
-- **WHEN** `Tint.color` is durably red, a handler projects `Tint` with green, and a `set Tint on e:` assigns blue in the same frame
-- **THEN** readers see green until the end-of-frame cleanup, and blue from the next frame on
-
-#### Scenario: Projection-only trait is not patched
-- **WHEN** `Highlight` exists on `e` only as a projection and `set Highlight on e:` applies
-- **THEN** after the frame-end cleanup `e` does not carry `Highlight`
+#### Scenario: Set of a projected trait does not compile
+- **WHEN** a handler projects `Highlight`, and another handler runs `set Highlight on e:`
+- **THEN** compilation fails with an error naming `Highlight` and the projecting handler
 
 ### Requirement: `set` is allowed in pair handlers
 A pair handler SHALL be allowed to `set` a trait on either binding or on any other `entity_id`. This SHALL NOT count as a durable write through a pair binding, and it SHALL NOT change the membership or values seen by the pass in progress.

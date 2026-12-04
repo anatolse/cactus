@@ -92,7 +92,7 @@ A program with nothing persistable SHALL still build and accept restore requests
 - **THEN** `RestoreFailed` identifies adapter unavailability
 
 ### Requirement: Replacement cancels old gameplay work
-Successful restore SHALL discard pending old-world gameplay event cascades, deferred events, and periodic catch-up work, and SHALL reset frame-local projections and transient runtime caches. It SHALL preserve already accepted persistence requests and their outcome events. Failure SHALL preserve old-world work unchanged. New requests emitted by outcome handlers SHALL belong to a later boundary. Runtime clocks and pending events SHALL NOT be treated as world data.
+Successful restore SHALL discard pending old-world gameplay event cascades, deferred events, and periodic catch-up work, and SHALL drop every projected value and transient runtime cache. It SHALL preserve already accepted persistence requests and their outcome events. Failure SHALL preserve old-world work unchanged. New requests emitted by outcome handlers SHALL belong to a later boundary. Runtime clocks and pending events SHALL NOT be treated as world data.
 
 #### Scenario: Deferred event cannot mutate restored world
 - **WHEN** the old world has a deferred gameplay event and restore succeeds
@@ -105,6 +105,10 @@ Successful restore SHALL discard pending old-world gameplay event cascades, defe
 #### Scenario: Queued outcomes survive replacement
 - **WHEN** a batch contains a restore followed by another accepted request
 - **THEN** the later request and both outcomes are still delivered after replacement
+
+#### Scenario: Projected values do not survive a restore
+- **WHEN** `ArrangeUi` projected `ComputedLayout` before a successful restore
+- **THEN** no entity carries `ComputedLayout` until the next `late_tick` arranges the restored world
 
 ### Requirement: Adapters read documents without owning reconstruction
 An adapter's read SHALL return an owned typed document or an explicit error, and SHALL NOT construct entities, receive registry access, or bypass runtime validation. A document that an adapter reports as valid SHALL still be validated by the runtime before replacement.

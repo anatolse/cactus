@@ -68,7 +68,7 @@ At a call to a `func` with a trait parameter, the argument SHALL be one of:
 - a trait-match arm alias;
 - a trait parameter of the enclosing `func`.
 
-The argument SHALL name the parameter's trait. The call SHALL be legal exactly where reading a field of that trait through the same expression would be legal at the call site. Every restriction on such a read SHALL apply unchanged, including `when:`'s game-wide-only reads, a binding removed by `reduce per`, and frame-local projected traits. The callee SHALL read the values that an inline field read at the call site would read at that point of the handler, including the handler's own earlier writes.
+The argument SHALL name the parameter's trait. The call SHALL be legal exactly where reading a field of that trait through the same expression would be legal at the call site. Every restriction on such a read SHALL apply unchanged, including `when:`'s game-wide-only reads, a binding removed by `reduce per`, and projected traits. The callee SHALL read the values that an inline field read at the call site would read at that point of the handler, including the handler's own earlier writes.
 
 Any other argument expression SHALL be a compile error that names the parameter, including an `entity_id` value, a struct value and a call result. An `each:` trait without an alias is passed by giving it one (`each: Health as hp`).
 

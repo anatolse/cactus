@@ -6,18 +6,16 @@ Define the shipped ECS-backed Standard UI surface, authored layout behavior, det
 
 ## Requirements
 
-### Requirement: `std.ui` exposes the standard node and layout traits
-The `std.ui` module SHALL expose `Node`, `Visual`, `PreferredSize`, `DesiredSize`, `Anchors`, and `ComputedLayout` traits. `Node` SHALL contain logical `visible`, `enabled`, `z_index`, and `clip_children` state. `Visual` SHALL contain presentation `scale` and `opacity`. `PreferredSize` SHALL contain an authored minimum size, `DesiredSize` SHALL contain frame-local measured size, and `ComputedLayout` SHALL contain window-space logical bounds, effective inherited state, effective opacity, ancestor clip bounds, and deterministic painter order.
-
-`DesiredSize` and `ComputedLayout` SHALL be produced by ordinary Cactus `project` statements and SHALL obey the standard projected-trait lifetime and coalescing semantics.
+### Requirement: Standard node traits expose the most recent layout
+`std.ui` SHALL expose `Node` (visible, enabled, z_index, clip_children), `Visual` (scale, opacity), `PreferredSize`, `Anchors`, `DesiredSize` and `ComputedLayout`. Authored `project` statements SHALL produce the last two under standard projection rules. `ComputedLayout` SHALL hold window-space logical bounds, inherited visibility, enabled state and opacity, ancestor clip bounds and deterministic painter order.
 
 #### Scenario: Standard layout traits are importable
 - **WHEN** authored code imports `std.ui as ui`
 - **THEN** it can apply `ui.Node`, `ui.Visual`, `ui.PreferredSize`, and `ui.Anchors` and can filter on projected `ui.DesiredSize` and `ui.ComputedLayout`
 
-#### Scenario: Computed layout is frame-local
-- **WHEN** the standard arrangement rule projects `ComputedLayout` during a frame
-- **THEN** later pointer and render handlers observe that value during the frame and it is absent next frame unless projected again
+#### Scenario: Render and the following input share a layout
+- **WHEN** the standard arrangement rule projects `ComputedLayout` in `late_tick` of a frame
+- **THEN** render handlers of that frame and pointer handlers of the next frame observe that value, and the next frame's arrangement replaces it
 
 ### Requirement: non-UI structural parents provide the window root rectangle
 A `Node` whose direct parent is absent, stale, or does not carry `Node` SHALL be a root of the UI forest and SHALL receive the complete current window rectangle as its parent-provided slot. A non-`Node` structural parent SHALL NOT itself be measured, arranged, rendered, or hit-tested by Standard UI.
@@ -155,16 +153,27 @@ The `std.ui` module SHALL expose `FrameAnimation` for image frame progression an
 - **WHEN** a playing FrameAnimation has positive fps and sufficient elapsed tick time for one frame
 - **THEN** its frame advances modulo the effective frame count
 
-### Requirement: Standard UI runs layout before input and before rendering
-The standard graph SHALL measure and arrange UI in the input phase before generic pointer routing, advance animation during tick, measure and arrange again during late_tick, and render during the render phase. The input layout SHALL provide current logical hit bounds; the late layout SHALL reflect gameplay and animation changes visible in that frame's render.
-
-#### Scenario: Input consumes current layout
-- **WHEN** a layout-affecting value was committed before the input phase
-- **THEN** pointer routing that frame reads the ComputedLayout projected by input measurement and arrangement
+### Requirement: Standard UI lays out once per frame before rendering
+The standard graph SHALL measure and arrange UI once per frame, in `late_tick`, after tick animation, and render it in the render phase. The layout of a frame SHALL be the one that frame draws.
 
 #### Scenario: Tick animation is visible the same frame
 - **WHEN** a tick animation changes Visual presentation
-- **THEN** the later layout/render path uses the updated presentation during that frame's render
+- **THEN** that frame's layout and render use the updated presentation
+
+#### Scenario: One layout pass per frame
+- **WHEN** a frame runs with a Standard UI tree
+- **THEN** measurement and arrangement each visit the tree once
+
+### Requirement: Pointer routing hits the drawn layout
+Pointer routing in the input phase SHALL read the `ComputedLayout` of the previous frame, which is the layout that frame drew. Render and the following input SHALL use the same bounds for a surviving eligible window target because no arrangement runs between them. A node first laid out in a frame SHALL become eligible for layout-based hit testing in the next frame. World collider queries retain their current-position semantics.
+
+#### Scenario: A click hits what was drawn
+- **WHEN** frame N draws a button at one place, and an `input` handler of frame N+1 changes its anchors before pointer routing runs
+- **THEN** the click in frame N+1 is routed against the place frame N drew
+
+#### Scenario: A new button is not clickable before it is drawn
+- **WHEN** a button is spawned in `tick` of frame N
+- **THEN** it is drawn in frame N and can receive a click from frame N+1 on
 
 ### Requirement: Standard UI presents above world content once per frame
 Standard UI SHALL paint in window space after every viewport has drawn its world content for the frame, so world geometry never covers it. When several viewports draw the same frame, each Standard UI primitive SHALL be painted once. Debug overlay drawing is outside this requirement.

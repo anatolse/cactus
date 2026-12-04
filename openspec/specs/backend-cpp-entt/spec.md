@@ -568,42 +568,31 @@ The cpp-entt backend SHALL compile bounded foreach statements into C++ iteration
 - **WHEN** a foreach body emits `Damage` to `hit.entity`
 - **THEN** generated code emits the body statements inside the C++ loop with `hit` bound to the current element
 
-### Requirement: cpp-entt backend stores projected traits as transient registry components
-The cpp-entt backend SHALL materialize projected traits as normal EnTT registry components during the current frame, except a fused projection (`projection-fusion`). The backend SHALL track projected component writes so that frame cleanup can remove components that were added only by projection and restore durable components that existed before being temporarily projected over. Newly generated helper identifiers for this tracking SHALL NOT use the `cactus` prefix.
+### Requirement: cpp-entt backend stores projected traits as registry components
+The cpp-entt backend SHALL materialize projected traits as normal EnTT registry components, except a fused projection (`projection-fusion`). A projected component SHALL stay in the registry while its entity lives, until its trait's set is reset. Newly generated helper identifiers for this tracking SHALL NOT use the `cactus` prefix.
 
-#### Scenario: Project writes registry component
+#### Scenario: Project writes a registry component
 - **WHEN** generated code executes `project DamageFlash to target`
-- **THEN** the backend writes or patches the `DamageFlash` component in the registry for `target` for the duration of the frame
+- **THEN** the backend writes or patches the `DamageFlash` component in the registry for `target`
 
-#### Scenario: Project to stale target is no-op
+#### Scenario: Project to a stale target is a no-op
 - **WHEN** generated code executes `project DamageFlash to target` and `target` is stale/non-live
 - **THEN** the operation is a safe no-op consistent with total `entity_id` semantics
 
-#### Scenario: Projected-trait helpers avoid cactus prefix
+#### Scenario: Projection helpers avoid the cactus prefix
 - **WHEN** the backend emits helper storage or functions for registry-backed projected traits
 - **THEN** the generated helper identifiers do not use the `cactus` prefix
-
-#### Scenario: Project over durable component restores durable value
-- **WHEN** an entity has durable `DamageFlash` before the frame and generated code projects `DamageFlash` to that entity during the frame
-- **THEN** rules during the frame observe the projected value
-- **AND** frame cleanup restores the pre-existing durable `DamageFlash` value
-
-#### Scenario: Project-only component is removed at cleanup
-- **WHEN** an entity did not have durable `DamageFlash` before the frame and generated code projects `DamageFlash` to that entity
-- **THEN** rules during the frame observe `DamageFlash`
-- **AND** frame cleanup removes `DamageFlash` from that entity
 
 #### Scenario: A fused projection stores nothing
 - **WHEN** a program draws stdlib sprites with no effect
 - **THEN** no `DrawnPose` or `DrawnColor` component is emplaced during the frame
 
 ### Requirement: cpp-entt backend coalesces projected registry components
-The cpp-entt backend SHALL maintain at most one projected value per `(entity, trait)` during a frame. Repeated projections to the same key SHALL patch or replace the current registry component while preserving the original pre-frame durable snapshot for cleanup.
+The cpp-entt backend SHALL maintain at most one projected value per `(entity, trait)` at a time. Repeated projections to the same key in one activation SHALL patch or replace the current registry component.
 
 #### Scenario: Repeated projection coalesces
-- **WHEN** `DamageFlash` is projected twice to the same entity in one frame
+- **WHEN** `DamageFlash` is projected twice to the same entity in one activation
 - **THEN** later filter matching observes one `DamageFlash` value for that entity
-- **AND** cleanup restores the value that existed before the first projection, if any
 
 ### Requirement: cpp-entt backend lowers `std.text.format` to C++20 `std::format`
 The cpp-entt backend SHALL compile recognized `std.text.format` calls to C++20 `std::format` expressions. The generated C++ SHALL preserve the source format string and pass each Cactus formatting value in argument order after normal expression lowering.
@@ -646,27 +635,34 @@ For generated rule handlers, the cpp-entt backend SHALL match entities that sati
 - **AND** a later rule excludes `Suppressed`
 - **THEN** the generated handler skips that entity for the current frame
 
-### Requirement: cpp-entt backend clears projected registry components at frame boundary
-The cpp-entt backend SHALL clear projected-trait state at the deterministic frame boundary after render processing completes by removing projected-only registry components and restoring any pre-existing durable component values that were temporarily replaced.
+### Requirement: cpp-entt backend resets a projected trait when its phase starts
+At the start of each activation of the phase a trait's projectors run on, before any handler of that activation, the backend SHALL remove every component of that trait. It SHALL NOT remove projected components at the frame boundary, and SHALL keep no stored value to restore.
 
-#### Scenario: Projected component not visible next frame
-- **WHEN** an entity has projected `Highlighted` during one frame and did not have durable `Highlighted` before projection
-- **THEN** the next frame does not match `Highlighted` unless it is projected again
+#### Scenario: Projected component visible next frame
+- **WHEN** `ArrangeUi` projects `ComputedLayout` in `late_tick` of frame N
+- **THEN** an `input` handler of frame N+1 matches `ComputedLayout` with frame N's values
 
-#### Scenario: Durable component survives projection cleanup
-- **WHEN** an entity had durable `Highlighted` before projection and receives a projected `Highlighted` value during the frame
-- **THEN** the next frame observes the original durable `Highlighted` value unless authored code changed or removed it durably
+#### Scenario: Reset at the phase start
+- **WHEN** a `late_tick` projector projected `Lit` onto `e` in frame N and does not project it in frame N+1
+- **THEN** from the start of `late_tick` in frame N+1, `e` does not match `Lit`
+
+### Requirement: The world digest observes the logical projected table
+When the world digest is enabled it SHALL include projected membership and values in entity creation order. For identical source executions the digest SHALL be identical with and without projection fusion.
+
+#### Scenario: A projector input changes after its last gameplay reader
+- **WHEN** a rule projects a value from an input field and that field changes after the last gameplay read but before the digest
+- **THEN** the digest observes the projected value computed before the change under either fusion setting
 
 ### Requirement: Projected-trait tracking is implemented as a shared runtime template
-The cpp-entt backend SHALL implement per-component-type projected-trait tracking (remember/project/cancel/clear) using a single `ProjectedTraitTracker<Component>` template hosted in the backend runtime and instantiated once per projected component type, rather than emitting an independent copy of the remember/project/cancel/clear function bodies as per-program generated text for each projected trait. Generated per-program output SHALL be limited to a thin per-type tracker instantiation plus the calls needed to route project/cancel/clear operations through it. Tag components (no fields) and data-bearing components SHALL both be supported by the same template, selected via `std::is_empty_v<Component>`.
+The cpp-entt backend SHALL implement per-component-type projected-trait tracking (project/reset) with the shared runtime templates `project_trait<Component>` and `reset_projected<Component>`, hosted in the backend runtime and instantiated once per projected component type, rather than emitting an independent copy of the project/reset function bodies as per-program generated text for each projected trait. Generated per-program output SHALL be limited to the calls that route project/reset operations through these templates. Tag components (no fields) and data-bearing components SHALL both be supported by the same templates, selected via `std::is_empty_v<Component>`.
 
 #### Scenario: Tag and data-bearing projected traits share one template
 - **WHEN** a program projects both a marker trait and a field-bearing trait
-- **THEN** the generated output instantiates `ProjectedTraitTracker` for both component types from the shared runtime template rather than emitting distinct hand-written remember/project/cancel/clear function bodies for each
+- **THEN** the generated output calls `project_trait` for both component types from the shared runtime template rather than emitting distinct hand-written project/reset function bodies for each
 
 #### Scenario: Per-program generated text no longer scales with tracking logic size
 - **WHEN** two programs each project a projected trait
-- **THEN** the per-program generated projected-trait tracking text for each is limited to the tracker instantiation and routing calls for its projected types, with the remember/project/cancel/clear logic itself residing once in the shared runtime template rather than duplicated per program
+- **THEN** the per-program generated projected-trait tracking text for each is limited to the routing calls for its projected types, with the project/reset logic itself residing once in the shared runtime templates rather than duplicated per program
 
 ### Requirement: Backend recognizes TextRenderer2D and emits DrawTextPro-based 2D text rendering
 The cpp-entt backend SHALL recognize the `extern rule TextRenderer2D` from `std.render.text` (identified by its filter containing `std.transform.flat.WorldTransform` and `TextLabel`) and emit a rule body that submits text draw calls for the backend-owned 2D render pass. The generated code SHALL use `DrawTextPro` (or equivalent rotation-capable raylib function) so that `WorldTransform.rotation` (radians) is applied to the rendered text.
@@ -1081,7 +1077,7 @@ When the cpp-entt backend generates the graph-driven main loop (`graph_driven_fr
 
 - Input-consumption reset (`reset_consumed_input()`) SHALL execute before the input phase activates for that frame occurrence.
 - The render-frame flush boundary (`begin_render_frame()` / `end_render_frame()`) SHALL wrap the render phase activation's system dispatch, so render-phase extern rules (mesh/sprite/light/text renderers, the viewport loop, and the editor HUD overlay) submit draw work that reaches the screen.
-- Projected-trait cleanup (`clear_projected_traits(registry)`) SHALL execute once per frame after the render phase activation completes.
+- Projected traits SHALL be reset at the start of each activation of their projectors' phase, and SHALL NOT be cleared at the frame boundary.
 
 This SHALL hold regardless of custom phase names — the program's identified render phase (the phase already used to decide which extern rules are render-phase systems) is the one wrapped by the render-frame flush boundary, not necessarily a phase literally named `render`.
 
@@ -1093,9 +1089,9 @@ This SHALL hold regardless of custom phase names — the program's identified re
 - **WHEN** a graph-driven program declares a `MeshRenderer`-recognized render-phase extern rule
 - **THEN** the generated render phase activation calls `begin_render_frame()`, then the render-phase system dispatch, then `end_render_frame()`, in that order, every frame
 
-#### Scenario: Projected traits are cleared after the render phase completes
-- **WHEN** a graph-driven program projects a trait during a frame
-- **THEN** `clear_projected_traits(registry)` executes after that frame's render phase activation returns, and the projection is not visible on the next frame unless re-projected
+#### Scenario: Projected traits are reset when their phase starts
+- **WHEN** a graph-driven program projects a trait in the render phase
+- **THEN** the trait's components are removed at the start of the next render phase activation, before `begin_render_frame()`, and stay visible until then
 
 #### Scenario: Legacy main loop is unaffected
 - **WHEN** `graph_driven_frame` is false
@@ -1146,12 +1142,12 @@ The cpp-entt backend SHALL lower assignment and compound assignment to an alread
 - **WHEN** an authored Stack arrangement rule advances an outer cursor inside a child foreach body
 - **THEN** each later child observes the advanced cursor rather than the initial value
 
-### Requirement: cpp-entt lowers external project capabilities
-The cpp-entt backend SHALL preserve resolved external projected outputs in linked program data and SHALL expose contract-bounded projection operations to external handlers. Such operations SHALL use standard projected-trait coalescing, stale-target safety, durable-value restoration, and post-render cleanup.
+### Requirement: cpp-entt lowers phase-bound external project capabilities
+The cpp-entt backend SHALL preserve resolved external projected outputs in linked program data and SHALL expose contract-bounded projection operations to external handlers. Such operations SHALL use standard projected-trait coalescing, stale-target safety and the projection lifetime of `dsl-projected-traits`.
 
-#### Scenario: External projection is frame-local
+#### Scenario: External projection follows its phase
 - **WHEN** an external handler projects a contracted trait to a live entity
-- **THEN** later handlers observe it during the frame and projected cleanup removes or restores it at the existing frame boundary
+- **THEN** later handlers observe it until the next activation of the trait's phase resets it
 
 #### Scenario: Undeclared projection is unavailable
 - **WHEN** a trait is absent from an external handler's projects contract

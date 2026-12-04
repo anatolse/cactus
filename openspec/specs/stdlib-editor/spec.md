@@ -61,7 +61,7 @@ The `std.editor` module SHALL declare a `pub trait EditorCategory` with fields `
 - **THEN** a rule filtering on `EditorCategory as cat` can read `cat.category` as `"Vegetation"` and `cat.visible` as `true`
 
 ### Requirement: std.editor module exposes EditorGizmo2D and EditorGizmo3D projection traits
-The `std.editor` module SHALL declare `pub trait EditorGizmo2D` with fields `mode: GizmoMode`, `color: color`, and `size: float`. The module SHALL declare `pub trait EditorGizmo3D` with the same fields. Both traits SHALL be designed for frame-local projection via `project`.
+The `std.editor` module SHALL declare `pub trait EditorGizmo2D` with fields `mode: GizmoMode`, `color: color`, and `size: float`. The module SHALL declare `pub trait EditorGizmo3D` with the same fields. Both traits SHALL be designed for projection via `project`.
 
 #### Scenario: EditorGizmo2D can be projected onto a flat-world entity
 - **WHEN** a rule calls `project EditorGizmo2D:` with `mode = GizmoMode.Translate`, `color = #00FF00FF`, `size = 1.0` on an entity with `std.transform.flat.WorldTransform`

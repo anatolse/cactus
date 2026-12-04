@@ -32,7 +32,7 @@ For every user-defined external handler, the backend SHALL generate a typed user
 - **THEN** final linking reports the missing canonical handler callback
 
 ### Requirement: external handlers support `projects:` contract clauses
-An external handler contract SHALL accept zero or more `projects:` blocks alongside `reads:`, `writes:`, `emits:`, `commands:`, and `effects:`. Each entry SHALL resolve through the external rule's filter aliases or an ordinary canonical trait reference and SHALL declare that the implementation can produce a frame-local projected value of that trait.
+An external handler contract SHALL accept zero or more `projects:` blocks alongside `reads:`, `writes:`, `emits:`, `commands:`, and `effects:`. Each entry SHALL resolve through the external rule's filter aliases or an ordinary canonical trait reference and SHALL declare that the implementation can produce a projected value of that trait, under the projection lifetime and the one-phase rule of `dsl-projected-traits`.
 
 ```cactus
 extern rule ExternalProducer:

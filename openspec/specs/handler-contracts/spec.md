@@ -124,8 +124,8 @@ An `extern rule` handler SHALL declare zero or more `reads:`, `writes:`, `projec
 - **WHEN** an external handler lists `velocity` under reads but no filter binding or trait reference resolves it
 - **THEN** semantic analysis reports the unknown contract entry
 
-### Requirement: Contracts constrain external implementations
-Generated external-handler APIs SHALL expose immutable access for `reads`, mutable durable access for `writes`, frame-local projection capability only for `projects`, event emission only for `emits`, structural operations only for `commands`, and effect services only for declared `effects`. Backends MUST NOT grant undeclared world mutation or projection through the generated contract API.
+### Requirement: Contracts bound external access and projection clocks
+Generated external-handler APIs SHALL expose immutable access for `reads`, mutable durable access for `writes`, projection capability only for `projects`, event emission only for `emits`, structural operations only for `commands`, and effect services only for declared `effects`. Backends MUST NOT grant undeclared world mutation or projection through the generated contract API. A `projects:` entry SHALL follow the projection lifetime and the one-phase rule of `dsl-projected-traits`.
 
 #### Scenario: Read entry is immutable
 - **WHEN** an external handler lists Sprite only under reads
@@ -135,9 +135,13 @@ Generated external-handler APIs SHALL expose immutable access for `reads`, mutab
 - **WHEN** an external handler lists Transform under writes
 - **THEN** its generated C++ callback receives mutable Transform access
 
-#### Scenario: Project entry exposes only frame-local output
+#### Scenario: Project entry exposes only projected output
 - **WHEN** an external handler lists Highlight under projects but not writes
 - **THEN** its generated callback can project Highlight to a live target but cannot durably mutate or attach Highlight through that capability
+
+#### Scenario: An external projector joins the phase rule
+- **WHEN** an external handler on `render` lists `Lit` under projects, and an authored handler on `tick` projects `Lit`
+- **THEN** compilation fails with an error naming `Lit` and both handlers
 
 ### Requirement: external projected outputs participate in producer scheduling
 An external `projects:` entry SHALL create the same project-producer scheduling information as an inferred regular `project` statement. For the same activation, a projected producer SHALL be ordered before handlers that match or read the projected trait according to the ordinary handler-conflict rules.

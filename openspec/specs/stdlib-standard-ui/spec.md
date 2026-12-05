@@ -41,18 +41,26 @@ Standard UI text SHALL participate in measurement, effective visibility and opac
 - **WHEN** a program continues to use `std.render.text.ScreenLabel`
 - **THEN** that low-level label remains valid and does not require conversion to `std.ui.Text`
 
-### Requirement: `std.ui` exposes Stack, Grid, and Overlay containers
-The `std.ui` module SHALL expose `Stack`, `Grid`, `GridItem`, and `Overlay`. Each container SHALL provide symmetric content padding; Stack SHALL provide axis, gap, and cross-axis alignment; Grid SHALL provide columns, cell size, two-axis gap, and cell/span placement; Overlay SHALL allocate its content rectangle to each direct child.
+### Requirement: `std.ui` containers are the variants of one state
+The `std.ui` module SHALL expose a state `Container` with the variants `Stack`, `Grid` and `Overlay`, and the trait `GridItem`. Each variant SHALL provide symmetric content padding; `Stack` SHALL provide axis, gap and cross-axis alignment; `Grid` SHALL provide columns, cell size and two-axis gap; `GridItem` SHALL provide cell and span placement; `Overlay` SHALL allocate its content rectangle to each direct child.
 
-Layout order within Stack and automatic Grid placement SHALL use stable entity creation order and SHALL NOT be changed by `z_index`. If an entity carries more than one container trait, Standard UI SHALL choose `Stack`, then `Grid`, then `Overlay` in that deterministic precedence order.
+#### Scenario: Two containers on one node do not compile
+- **WHEN** one entity names both `ui.Container.Stack` and `ui.Container.Grid`
+- **THEN** compilation fails with an error that names the entity and the state
+
+### Requirement: A node without a container overlays its children
+A node without `Container` SHALL allocate its own rectangle, with no padding, to each direct child.
+
+#### Scenario: A plain node overlays its children
+- **WHEN** a Node without `Container` has two direct children without `Anchors`
+- **THEN** both children fill the node's rectangle
+
+### Requirement: Container child order is creation order
+Layout order within `Stack` and automatic `Grid` placement SHALL use stable entity creation order and SHALL NOT be changed by `z_index`.
 
 #### Scenario: Vertical stack uses stable child order
-- **WHEN** a vertical Stack has three direct Node children created in source order
+- **WHEN** a vertical `Container.Stack` has three direct Node children created in source order
 - **THEN** their slots are allocated top-to-bottom in that creation order regardless of their `z_index` values
-
-#### Scenario: Multiple container traits have deterministic behavior
-- **WHEN** one Node carries both Stack and Grid
-- **THEN** its direct children are laid out using Stack behavior
 
 ### Requirement: Standard UI measurement is authored in Cactus
 The shipped `std.ui` module SHALL implement measurement through an ordinary selectionless Cactus rule that iterates a trait-filtered hierarchy-postorder snapshot and projects `DesiredSize`. The backend SHALL provide bounded hierarchy and intrinsic metric facts but SHALL NOT hardcode Stack, Grid, Overlay, anchor, or widget sizing policy.

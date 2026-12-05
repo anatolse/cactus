@@ -130,6 +130,7 @@ private:
     std::vector<FuncParam> parse_param_list();
     std::vector<FieldNode> parse_template_parameters();
     TemplateArguments parse_template_arguments();
+    [[nodiscard]] bool opens_override_block() const;
     void skip_template_list_spacing();
     [[nodiscard]] bool at_named_argument(std::size_t index) const;
     void parse_call_arguments(CallExpr& call);
@@ -152,10 +153,13 @@ private:
     void skip_list_line();
     void skip_invalid_list_continuation();
     FilterEntry parse_filter_entry(bool allow_alias);
+    std::string parse_cell_source(const std::string& binding);
     FilterClause parse_selection_clause(bool allow_alias);
     std::vector<SortKey> parse_order_by_clause();
     PairClause parse_pairs_clause();
     PairBindingNode parse_pair_binding();
+    void parse_cell_pair_binding(PairBindingNode& binding);
+    void parse_block_without(PairBindingNode& binding, bool& saw_without);
     FilterClause parse_binding_exclusion();
     [[nodiscard]] bool at_pairs_clause() const;
     WhereClause parse_where_clause();

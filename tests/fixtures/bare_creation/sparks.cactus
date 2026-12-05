@@ -1,0 +1,9 @@
+module sparks
+
+pub trait Glow:
+    var heat: int = 1
+    var color: int = 0
+
+pub template Spark(heat: int = 5):
+    Glow:
+        heat = heat

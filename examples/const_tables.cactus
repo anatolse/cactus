@@ -96,11 +96,11 @@ entity Default:
 
 rule Setup:
     on load:
-        let added = spawn Empty()
+        let added = spawn Empty
         add Roster to added:
             unit = UnitDef(speed = 1.0, health = 10, run_clip = 1)
             tag = 1
-        let patched = spawn Squad()
+        let patched = spawn Squad
         set Roster on patched:
             unit = UnitDef(run_clip = 2, health = 20, speed = 2.0)
             tag = 2

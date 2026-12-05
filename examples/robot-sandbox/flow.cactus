@@ -55,8 +55,8 @@ func clamp_int(value: int, lo: int, hi: int) int:
 
 rule ShowMenus:
     on load:
-        spawn hud.HudTemplate()
-        spawn hud.MenuCameraTemplate()
+        spawn hud.HudTemplate
+        spawn hud.MenuCameraTemplate
 
 # ── New game ─────────────────────────────────────────────────────────────────
 
@@ -114,12 +114,12 @@ rule WatchGeneration:
 # Cameras and sky for a new or restored world; the HUD already exists.
 rule BuildWorldViews:
     on game.WorldReady:
-        spawn robot.FirstPersonCamera()
-        spawn robot.StrategyCamera()
-        spawn sky.SunDiscTemplate()
-        spawn sky.MoonDiscTemplate()
-        spawn sky.SunLightTemplate()
-        spawn sky.MoonLightTemplate()
+        spawn robot.FirstPersonCamera
+        spawn robot.StrategyCamera
+        spawn sky.SunDiscTemplate
+        spawn sky.MoonDiscTemplate
+        spawn sky.SunLightTemplate
+        spawn sky.MoonLightTemplate
         game.Game[game.Session].mode = game.Mode.Playing
 
 # ── Pause, options and view ──────────────────────────────────────────────────
@@ -303,7 +303,7 @@ rule LoadDone:
         game.Game[game.Session].busy = false
         game.Game[game.Session].status = LOADED
         game.Game[game.Session].status_time = 0.0
-        spawn hud.HudTemplate()
+        spawn hud.HudTemplate
         emit game.WorldReady:
             fresh = false
 

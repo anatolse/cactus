@@ -36,7 +36,7 @@ rule Start:
         spawn Post(at = 2.0)
 
 rule Snap:
-    each: Room as c
+    each: c in Room
     where:
         c.gas > 0.0 and c.gas < TRACE
 
@@ -44,7 +44,7 @@ rule Snap:
         c.gas = 0.0
 
 rule Fill:
-    each: Room as c
+    each: c in Room
     after:
         Snap
 
@@ -53,10 +53,8 @@ rule Fill:
 
 rule Spread:
     pairs:
-        here:
-            Room
-        there:
-            Room
+        here in Room
+        there in Room
     after:
         Fill
         Snap

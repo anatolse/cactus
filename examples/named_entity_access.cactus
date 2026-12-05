@@ -122,9 +122,9 @@ entity LinkB:
 
 rule SpawnGrunts:
     on load:
-        spawn Grunt()
-        spawn Grunt()
-        spawn Grunt()
+        spawn Grunt
+        spawn Grunt
+        spawn Grunt
 
 # Declared before MoveEnemies so it runs first and closes its gate in the
 # same activation.

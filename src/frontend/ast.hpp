@@ -1082,8 +1082,9 @@ struct FilterEntry {
     // identity for later phases.
     std::string qualified_name;
     std::optional<SymbolId> resolved_trait_id;
-    std::optional<std::string> alias;  // "b" from "as b"
+    std::optional<std::string> alias;  // "b" from "as b", or "c" from "c in T"
     SourceLocation location;
+    bool cell = false;  // `c in T`: the entry visits the cells of T, named by `alias`
 };
 
 struct FilterClause {
@@ -1113,6 +1114,7 @@ struct PairBindingNode {
     std::vector<FilterEntry> traits;  // at least one entry; validated by the parser
     FilterClause exclude;             // the block form's `without:` line; empty entries = none
     SourceLocation location;
+    bool cell = false;  // `name in T`: the binding ranges over the cells of its one trait
     // Set by semantic analysis on a row binding (`r: R`), whose one entry moves out of `traits`.
     std::string relation_name;
     std::optional<SymbolId> resolved_relation_id;
@@ -1357,7 +1359,7 @@ struct CellKeyPath {
     ExprPath path;
 };
 
-// Set by semantic analysis on a rule over the cells of one dimensioned trait: `each: T as c`, or a `pairs:`
+// Set by semantic analysis on a rule over the cells of one dimensioned trait: `each: c in T`, or a `pairs:`
 // rule whose two bindings are cell bindings of T. Both run once per carrier, which the rule's `each:` selects.
 struct CellDomainNode {
     SymbolId trait;

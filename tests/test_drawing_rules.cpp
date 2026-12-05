@@ -196,12 +196,35 @@ TEST_CASE("Drawing rules: a drawing rule draws entities, not cells", "[semantic]
         "    Room\n"
         "rule Fire:\n"
         "    each:\n"
-        "        Room as c\n"
+        "        c in Room\n"
         "    on render.vertex as v:\n"
         "        v.screen_position = v.corner\n"
         "    on render.fragment as f:\n"
         "        f.frag_color = f.tint\n");
     CHECK(has_error(linked, "a drawing rule draws entities"));
+}
+
+TEST_CASE("Drawing rules: a carrier alias of a dimensioned trait draws its carriers",
+          "[semantic][drawing-rules][trait-dimensions]") {
+    const auto linked = link_game(
+        "trait Room:\n"
+        "    let glow: float = 0.5\n"
+        "    dim x: int in range(0, 4)\n"
+        "    var gas: float = 0.0\n"
+        "entity Hall:\n"
+        "    tf.WorldTransform\n"
+        "    Room\n"
+        "rule Fire:\n"
+        "    each:\n"
+        "        tf.WorldTransform as xf\n"
+        "        Room as r\n"
+        "    group: layers.sprites\n"
+        "    on render.vertex as v:\n"
+        "        v.world_position = xf.position + v.corner * 4.0\n"
+        "    on render.fragment as f:\n"
+        "        f.frag_color = f.tint * r.glow\n");
+    REQUIRE_FALSE(linked.has_errors());
+    CHECK(linked.program->execution_graph.drawing_rules.size() == 1);
 }
 
 TEST_CASE("Drawing rules: a stage handler does not read cells", "[semantic][drawing-rules][trait-dimensions]") {

@@ -1,0 +1,60 @@
+module main
+
+# Each bare creation has an empty-application twin; both must give the same
+# entities at the same time.
+
+use std.core
+use sparks as fx
+
+single trait Bare
+
+single trait Empty
+
+trait Launcher:
+    var left: int = 1
+
+template Torch:
+    fx.Glow
+    children:
+        entity Flame from fx.Spark
+        entity Smoke from fx.Spark()
+
+template BareEmber:
+    fx.Glow
+    Bare
+
+template EmptyEmber():
+    fx.Glow
+    Empty
+
+entity BareSpark from fx.Spark
+
+entity EmptySpark from fx.Spark()
+
+entity BareTorch from Torch
+
+entity Lamp from fx.Spark:
+    fx.Glow:
+        color = 2
+
+entity Launch:
+    Launcher
+
+rule Light:
+    on load:
+        let root = spawn fx.Spark
+        set fx.Glow on root:
+            color = 9
+        spawn fx.Spark(heat = 7):
+            fx.Glow:
+                color = 4
+
+rule Burst:
+    each: Launcher as launcher
+    where:
+        launcher.left > 0
+
+    on tick:
+        launcher.left -= 1
+        spawn BareEmber
+        spawn EmptyEmber()

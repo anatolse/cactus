@@ -27,6 +27,11 @@ namespace cactus {
 
 struct StageTranslationLookups;
 
+// Marks a handler local in a set of shadowed names; no source name contains a space.
+[[nodiscard]] inline std::string local_shadow_key(const std::string& name) {
+    return "local " + name;
+}
+
 // ── Decorated AST (resolved output of the semantic analyzer) ───────────────
 
 // Resolved binding for a declared phase field's initializer (e.g. `dt: float = frame.dt`).
@@ -1695,6 +1700,8 @@ private:
     const PairScope* access_pair_scope_ = nullptr;
     // The dimensioned traits a unary rule's `each:` requires, which `self[T]` may name while resolving it.
     std::vector<SymbolId> access_self_traits_;
+    // The aliases of those traits in `each:` (`Stock as stock`), which `stock[...]` indexes like `self[Stock][...]`.
+    std::unordered_map<std::string, const FilterEntry*> access_carrier_aliases_;
     void resolve_named_access_stmts(std::vector<std::unique_ptr<StmtNode>>& stmts,
                                     std::unordered_set<std::string> shadowed,
                                     NamedAccessContext context);
@@ -2347,6 +2354,16 @@ private:
     void extract_cell_rows(RuleNode& rule);
     void extract_cell_pairs(RuleNode& rule);
     [[nodiscard]] const ResolvedTrait* dimensioned_trait(const std::optional<SymbolId>& trait) const;
+    [[nodiscard]] bool valid_cell_source(const FilterEntry& entry, const std::string& binding) const;
+    [[nodiscard]] std::unordered_map<std::string, const FilterEntry*> carrier_aliases(const RuleNode& rule) const;
+    [[nodiscard]] std::optional<std::pair<SymbolId, std::string>> selected_carrier(
+        const std::string& spelling, const std::unordered_set<std::string>& shadowed) const;
+    [[nodiscard]] bool move_short_form_key(TraitAccessExpr& access,
+                                           const std::string& spelling,
+                                           const SourceLocation& location,
+                                           const std::unordered_set<std::string>& shadowed,
+                                           NamedAccessContext context);
+    void check_carrier_alias_members(const RuleNode& rule) const;
     bool resolve_cell_short_form(TraitAccessExpr& access,
                                  const SourceLocation& location,
                                  const std::unordered_set<std::string>& shadowed,

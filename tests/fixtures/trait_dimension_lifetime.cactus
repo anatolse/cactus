@@ -93,10 +93,8 @@ rule Again:
 # A pair of cells bounded by equalities: each cell echoes the mark of the next one.
 rule Echo:
     pairs:
-        here:
-            Board
-        there:
-            Board
+        here in Board
+        there in Board
     after:
         Mark
     where:
@@ -110,11 +108,9 @@ rule Echo:
 
 rule Warm:
     pairs:
-        here:
-            Heat
+        here in Heat:
             without: Frozen
-        there:
-            Heat
+        there in Heat
     where:
         adjacent(here, there)
     reduce per here:

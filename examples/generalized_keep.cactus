@@ -149,7 +149,7 @@ template Patient(current: float = 100.0):
         current = current
 
 # Healthy until a test hurts it.
-entity Healthy from Patient()
+entity Healthy from Patient
 
 # Low from the first tick.
 entity Wounded from Patient(current = 20.0)

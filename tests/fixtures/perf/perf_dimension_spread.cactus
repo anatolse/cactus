@@ -5,6 +5,8 @@ module perf_dimension_spread
 # the cells that hold heat, not the 262144 cells of the table. `stone` differs
 # from its default in every cell, but no rule names it. A second table spreads
 # twice per activation with `repeat: 2`; piles are cell carriers no rule wakes.
+# Audit names the pile trait without a cell binding, so it visits its carrier
+# once, not each of the 64 slots.
 
 use std.core
 
@@ -38,8 +40,12 @@ entity Land:
 entity Flame:
     Burner
 
+trait Ledger:
+    var visits: int = 0
+
 entity Heap:
     Pile
+    Ledger
 
 rule Burn:
     each: Burner as b
@@ -50,10 +56,8 @@ rule Burn:
 
 rule Spread:
     pairs:
-        here:
-            Field
-        there:
-            Field
+        here in Field
+        there in Field
     after:
         Burn
     where:
@@ -65,7 +69,7 @@ rule Spread:
         here.heat += net
 
 rule Cool:
-    each: Field as c
+    each: c in Field
     after:
         Spread
     where:
@@ -76,10 +80,8 @@ rule Cool:
 
 rule Ripple:
     pairs:
-        here:
-            Wave
-        there:
-            Wave
+        here in Wave
+        there in Wave
     after:
         Burn
     where:
@@ -92,7 +94,7 @@ rule Ripple:
         here.heat += net
 
 rule Settle:
-    each: Wave as w
+    each: w in Wave
     after:
         Ripple
     where:
@@ -102,9 +104,15 @@ rule Settle:
         w.heat = 0.0
 
 rule Unload:
-    each: Pile as p
+    each: p in Pile
     where:
         p.cargo > 0
 
     on fixed_tick:
         p.cargo -= 1
+
+rule Audit:
+    each: Pile as pile, Ledger as ledger
+
+    on fixed_tick:
+        ledger.visits += 1

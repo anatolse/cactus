@@ -94,7 +94,7 @@ rule OpenMenu:
     after: hud.OpenViews
 
     on load:
-        spawn MenuShell()
+        spawn MenuShell
 
 rule MenuActions:
     each: MenuButton as button
@@ -309,11 +309,11 @@ rule Loaded:
     on storage.RestoreCompleted:
         state.mode = session.SessionMode.Playing
         state.status = "Game loaded"
-        spawn hud.HudViews()
-        spawn hud.MapView()
-        spawn MenuShell()
-        spawn visuals.SunLight()
-        spawn visuals.Flipbooks()
+        spawn hud.HudViews
+        spawn hud.MapView
+        spawn MenuShell
+        spawn visuals.SunLight
+        spawn visuals.Flipbooks
 
 rule LoadFailed:
     each: session.Session as state

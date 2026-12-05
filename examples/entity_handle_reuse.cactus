@@ -39,7 +39,7 @@ rule Cycle:
         add Marked to Gun[Memory].first
         emit Ping to Gun[Memory].first
         destroy Gun[Memory].current
-        let shot = spawn Bullet()
+        let shot = spawn Bullet
         Gun[Memory].current = shot
         if not Gun[Memory].kept:
             Gun[Memory].first = shot

@@ -7946,4 +7946,82 @@ TEST_CASE("Native field reads: a two-way native conflict needs an explicit order
     CHECK(messages[0].starts_with("unorientable conflict between 'std.transform.flat.A/on std.transform.flat.tick' "
                                   "and 'std.transform.flat.Look/on std.transform.flat.tick'"));
 }
+// ── Bare template creation ──────────────────────────────────────────────────
+
+namespace {
+
+// Error messages of `source`, without their locations.
+std::vector<std::string> creation_errors(const std::string& source) {
+    ErrorReporter errors;
+    Lexer lexer("module test\n" + stdlib_events() + source, "test.cactus", errors);
+    Parser parser(lexer.tokenize(), errors);
+    auto program = parser.parse_program();
+    REQUIRE_FALSE(errors.has_errors());
+    SemanticAnalyzer analyzer(errors);
+    analyzer.analyze(program);
+    std::vector<std::string> messages;
+    for (const auto& diagnostic : errors.diagnostics()) {
+        if (diagnostic.level == DiagnosticLevel::Error) {
+            messages.push_back(diagnostic.message);
+        }
+    }
+    return messages;
+}
+
+const std::string kCreationTemplates = R"(trait Data:
+    var value: int
+trait Mark:
+    var tag: int = 0
+template Needs(value: int):
+    Data:
+        value = value
+template Bare:
+    Data
+template Spark(tag: int = 3):
+    Mark:
+        tag = tag
+entity Shown:
+    Mark
+)";
+
+}  // namespace
+
+TEST_CASE("Semantic: a bare creation is checked like its empty application", "[semantic][template-parameters]") {
+    const std::vector<std::pair<std::string, std::string>> sites{
+        {"entity First from Needs\n", "entity First from Needs()\n"},
+        {"entity First from Bare\n", "entity First from Bare()\n"},
+        {"entity First from Shown\n", "entity First from Shown()\n"},
+        {"rule Make:\n    on load:\n        spawn Needs\n", "rule Make:\n    on load:\n        spawn Needs()\n"},
+        {"rule Make:\n    on load:\n        let made = spawn Bare\n",
+         "rule Make:\n    on load:\n        let made = spawn Bare()\n"},
+        {"rule Make:\n    on load:\n        spawn Shown\n", "rule Make:\n    on load:\n        spawn Shown()\n"},
+        {"template Holder:\n    Mark\n    children:\n        entity Part from Needs\nentity H from Holder\n",
+         "template Holder:\n    Mark\n    children:\n        entity Part from Needs()\nentity H from Holder()\n"}};
+    for (const auto& [bare, empty] : sites) {
+        CAPTURE(bare);
+        const auto bare_errors = creation_errors(kCreationTemplates + bare);
+        INFO((bare_errors.empty() ? std::string() : bare_errors.front()));
+        CHECK_FALSE(bare_errors.empty());
+        CHECK(bare_errors == creation_errors(kCreationTemplates + empty));
+    }
+}
+
+TEST_CASE("Semantic: bare, empty and named creations with overrides are accepted", "[semantic][template-parameters]") {
+    CHECK(creation_errors(kCreationTemplates + R"(entity A from Spark
+entity B from Spark:
+    Mark:
+        tag = 4
+entity C from Spark(tag = 5):
+    Mark:
+        tag = 6
+rule Make:
+    on load:
+        let made = spawn Spark
+        spawn Spark:
+            Mark:
+                tag = 7
+        spawn Spark()
+)")
+              .empty());
+}
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison,readability-function-cognitive-complexity,bugprone-unchecked-optional-access)

@@ -67,17 +67,17 @@ entity Subject:
 
 rule Setup:
     on load:
-        let watched = spawn Watched()
-        let contested = spawn Target()
-        let animated = spawn Target()
-        let bare = spawn Bare()
-        let doomed = spawn Target()
-        let fresh = spawn Bare()
-        let stripped = spawn Target()
-        spawn Mover()
-        spawn Mover()
-        spawn Mover()
-        let stage = spawn Stage()
+        let watched = spawn Watched
+        let contested = spawn Target
+        let animated = spawn Target
+        let bare = spawn Bare
+        let doomed = spawn Target
+        let fresh = spawn Bare
+        let stripped = spawn Target
+        spawn Mover
+        spawn Mover
+        spawn Mover
+        let stage = spawn Stage
         add Director to stage:
             watched = watched
             contested = contested

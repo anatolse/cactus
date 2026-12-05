@@ -1,0 +1,85 @@
+module carriers_and_cells
+
+# A dimensioned trait in `each:` selects its carriers, with or without an
+# alias. Only `slot in Stock` visits the cells: one row per item kind of each
+# carrier. A selected carrier reads and writes its own cells by indexing the
+# trait name or its alias.
+
+use std.core
+
+enum Item:
+    Key
+    Gem
+    Rope
+
+trait Stock:
+    dim item: Item
+    var count: int = 0
+
+trait Visits:
+    var carriers: int = 0
+    var named: int = 0
+    var cells: int = 0
+    var rings: int = 0
+    var cell_rings: int = 0
+
+trait Ringer
+
+event Ring
+
+template Bag():
+    Stock
+    Visits
+
+entity Left:
+    use Bag()
+    Ringer
+
+entity Right:
+    use Bag()
+
+rule Fill:
+    each: Stock, Visits as v
+
+    on tick:
+        Stock[Item.Key].count += 1
+        v.carriers += 1
+
+# The alias names the carrier's trait, so leaving it unused changes nothing.
+rule Name:
+    each: Stock as unused, Visits as v
+
+    on tick:
+        v.named += 1
+
+rule Restock:
+    each: Stock as stock
+    after:
+        Fill
+
+    on tick:
+        stock[Item.Gem].count += stock[Item.Key].count + 1
+
+rule Tour:
+    each: slot in Stock, Visits as v
+
+    on tick:
+        v.cells += 1
+
+rule Call:
+    each: Ringer
+
+    on tick:
+        emit Ring to self
+
+rule Answer:
+    each: Stock as stock, Visits as v
+
+    on Ring:
+        v.rings += 1
+
+rule AnswerCells:
+    each: slot in Stock, Visits as v
+
+    on Ring:
+        v.cell_rings += 1

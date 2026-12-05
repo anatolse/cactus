@@ -53,7 +53,7 @@ template Raider:
 
 rule Reinforce:
     on Reinforcements:
-        spawn Raider()
+        spawn Raider
 
     on Withdraw:
         destroy Withdraw.raider

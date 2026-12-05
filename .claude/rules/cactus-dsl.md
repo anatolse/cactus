@@ -140,8 +140,10 @@ exception — see `examples/CLAUDE.md`).
 
 - For a value per item kind, per board square or per place in a room, declare a trait with
   `dim` lines (`dim item: Item`, `dim x: int in range(0, W)`); its `var` fields hold one value
-  per cell. Read and write cells with `e[T][k].f`, `T[k].f` for a `single` trait, or a rule over
-  cells (`each: T as c`, a `pairs:` rule with `adjacent(a, b)`).
+  per cell. A rule that selects `T` (`each: Stock` or `each: Stock as stock`) runs once per
+  carrier and reads its own cells with `Stock[k].f` or `stock[k].f`; elsewhere use `e[T][k].f`,
+  or `T[k].f` for a `single` trait. Visit cells with a cell binding: `each: c in T`, or a
+  `pairs:` rule with `here in T` and `there in T` bounded by `adjacent(here, there)`.
 - Use entities for things that are born, die or receive events. A cell is not an entity: it has
   no lifecycle, events or commands; its carrier does.
 - Guard a rule over cells with a `where:` condition that is false at the defaults

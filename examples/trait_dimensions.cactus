@@ -49,7 +49,7 @@ entity Pack:
     Picks
 
 rule Restock:
-    each: Stock as s, Restocks
+    each: s in Stock, Restocks
     where:
         s.count < FULL
 
@@ -62,10 +62,10 @@ rule Pick:
     each: Stock, Picks
 
     on tick:
-        self[Stock][Item.Key].count += 1
+        Stock[Item.Key].count += 1
 
 rule Total:
-    each: Stock as s, Tally
+    each: s in Stock, Tally
     after:
         Restock
         Pick
@@ -157,10 +157,8 @@ rule Blow:
 
 rule Spread:
     pairs:
-        here:
-            Room
-        there:
-            Room
+        here in Room
+        there in Room
     after:
         Build
         Throw
@@ -175,7 +173,7 @@ rule Spread:
         here.gas += net
 
 rule Snap:
-    each: Room as c
+    each: c in Room
     after:
         Spread
     where:

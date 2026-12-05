@@ -6777,7 +6777,8 @@ void SemanticAnalyzer::resolve_named_rule_access(RuleNode& rule) {
         resolve_named_access_expr(expr, bindings, NamedAccessContext::Rule);
     };
     access_pair_scope_ = rule.pairs.has_value() || rule.rows.has_value() ? &full_scope : nullptr;
-    access_self_traits_ = self_cell_traits(rule);
+    access_self_traits_     = self_cell_traits(rule);
+    access_carrier_aliases_ = carrier_aliases(rule);
     if (rule.where_clause.has_value()) {
         std::ranges::for_each(rule.where_clause->predicates, [&](auto& predicate) { clause(*predicate); });
     }
@@ -6809,6 +6810,7 @@ void SemanticAnalyzer::resolve_named_rule_access(RuleNode& rule) {
         resolve_named_keep_access(rule, scope, after_scope);
     }
     access_self_traits_.clear();
+    access_carrier_aliases_.clear();
 }
 
 // An unreduced pair keep sees only its recipient binding.
@@ -7281,6 +7283,7 @@ void SemanticAnalyzer::resolve_named_block(std::vector<std::unique_ptr<StmtNode>
     auto inner = shadowed;
     if (bound != nullptr) {
         inner.insert(*bound);
+        inner.insert(local_shadow_key(*bound));
     }
     resolve_named_access_stmts(body, std::move(inner), context);
 }
@@ -7325,6 +7328,7 @@ void SemanticAnalyzer::resolve_named_statement(S& s,
     if constexpr (std::is_same_v<S, LetStmt>) {
         walk(s.value);
         shadowed.insert(s.name);
+        shadowed.insert(local_shadow_key(s.name));
     } else if constexpr (std::is_same_v<S, VarAssign>) {
         walk(s.value);
         resolve_named_assignment(s, shadowed, context);

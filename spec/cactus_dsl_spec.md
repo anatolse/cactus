@@ -551,7 +551,7 @@ Legacy `unit` is no longer valid; use `entity` instead.
 entity_decl     = [ "pub" ] "entity" IDENTIFIER [ "from" template_ref ] ":" NEWLINE INDENT
                   { archetype_entry }
                   DEDENT
-                | [ "pub" ] "entity" IDENTIFIER "from" template_application NEWLINE ;
+                | [ "pub" ] "entity" IDENTIFIER "from" template_ref NEWLINE ;
 
 template_decl   = [ "pub" ] "template" IDENTIFIER [ template_parameters ] ":" NEWLINE INDENT
                   { archetype_entry }
@@ -643,7 +643,7 @@ children_block  = "children" ":" NEWLINE INDENT
 child_decl      = "entity" IDENTIFIER [ "from" template_ref ] ":" NEWLINE INDENT
                   { archetype_entry }        (* overrides when `from` is present *)
                   DEDENT
-                | "entity" IDENTIFIER "from" template_application NEWLINE ;
+                | "entity" IDENTIFIER "from" template_ref NEWLINE ;
 
 (* In template-backed entity bodies and spawn bodies, `children:` entries are
    overrides addressing existing roles instead of declarations: *)
@@ -743,7 +743,8 @@ unary_domain    = [ filter_clause ] [ exclude_clause ] ;
 
 filter_clause   = "each" ":" clause_list(filter_entry) ;
 
-filter_entry    = dotted_name [ "as" IDENTIFIER ] ;
+filter_entry    = dotted_name [ "as" IDENTIFIER ]
+                | IDENTIFIER "in" dotted_name ;            (* a cell binding, §3.8.8 *)
 
 exclude_clause  = "without" ":" clause_list(dotted_name) ;
 
@@ -862,7 +863,9 @@ pairs_clause    = "pairs" ":" NEWLINE INDENT
                   DEDENT ;
 
 pair_binding    = IDENTIFIER ":" ( filter_entry { "," filter_entry } [ "," ] NEWLINE
-                                   | NEWLINE INDENT { filter_entry NEWLINE } [ binding_without ] DEDENT ) ;
+                                   | NEWLINE INDENT { filter_entry NEWLINE } [ binding_without ] DEDENT )
+                | IDENTIFIER "in" dotted_name ( NEWLINE      (* a cell binding, §3.8.8 *)
+                                              | ":" NEWLINE INDENT binding_without DEDENT ) ;
 binding_without = "without" ":" dotted_name { "," dotted_name } NEWLINE ;
 ```
 
@@ -1422,11 +1425,11 @@ valid on an `extern rule`.
 
 #### 3.8.8 Rules over Cells
 
-A dimensioned trait in `each:` without an alias only requires the trait: one row per carrier. With an alias the rule runs over **cells**: one row per carrier and cell. The alias reads and writes each cell field and reads each dimension (`c.gas`, `c.x`); `c.carrier` is the carrier's `entity_id`. `self` is the carrier with every operation it has in a unary rule; other `each:` entries and `without:` filter carriers. `each:` holds at most one aliased dimensioned trait. Rows run carriers in creation order and the cells of one carrier in dimension order, first dimension major. A targeted event selects the rows of its recipient.
+A dimensioned trait in `each:` selects carriers, with or without an alias: one row per carrier. The alias in `Stock as stock` names the carrier's trait, so an unused alias changes nothing; `stock[k].count` and `Stock[k].count` index the carrier's own cells (§3.15), while `stock.count` of a cell field or `stock.item` of a dimension is an error that suggests indexing or a cell binding. The cell binding `c in T` makes the rule run over **cells**: one row per carrier and cell. The binding reads and writes each cell field and reads each dimension (`c.gas`, `c.x`); `c.carrier` is the carrier's `entity_id`. `self` is the carrier with every operation it has in a unary rule; other `each:` entries and `without:` filter carriers. `each:` holds at most one cell binding, its trait must be dimensioned, and an `extern rule` takes none. Rows run carriers in creation order and the cells of one carrier in dimension order, first dimension major. A targeted event selects the rows of its recipient.
 
 ```cactus
 rule Snap:
-    each: Room as c
+    each: c in Room
     where:
         c.gas > 0.0 and c.gas < TRACE
 
@@ -1434,17 +1437,15 @@ rule Snap:
         c.gas = 0.0
 ```
 
-`reduce:` folds every row into one group. `reduce per self:` makes one group per carrier, including a carrier with no surviving row, and its handler runs once per carrier with `self` and the aggregates. `order by:`, `limit:`, `keep` and a lifecycle trigger are errors on a rule over cells, and so is an aliased dimensioned trait in the `each:` of a drawing rule (a drawing rule draws entities). `repeat: N` is allowed (§3.8.7); each pass takes its rows from the world the previous pass left.
+`reduce:` folds every row into one group. `reduce per self:` makes one group per carrier, including a carrier with no surviving row, and its handler runs once per carrier with `self` and the aggregates. `order by:`, `limit:`, `keep` and a lifecycle trigger are errors on a rule over cells, and so is a cell binding in the `each:` of a drawing rule (a drawing rule draws entities); a carrier alias there is fine. `repeat: N` is allowed (§3.8.7); each pass takes its rows from the world the previous pass left.
 
-**Pairs of cells.** A `pairs:` binding whose only entry is a dimensioned trait, without an alias, is a *cell binding*: `here.gas`, `here.x`, `here.carrier`. Both bindings are cell bindings of one trait, and every pair of cells has one carrier. The first binding may hold one `without:` line, which excludes carriers; a `without:` on the second binding is an error that points to the first. A pair of cells must be bounded by a top-level `where:` conjunct: `adjacent(a, b)` (same carrier, one `int` dimension differs by exactly one, every other dimension equal), or `b.carrier == a.carrier` with equalities that fix every dimension of `b` from values that don't read `b`, where an `or` of `and` chains counts when every branch fixes them all. An unbounded pair, a cell binding next to an entity or row binding, bindings of two traits, `b.carrier` fixed to anything but `a.carrier`, and `adjacent` anywhere else are errors. Cell bindings are read-only, except the binding of `reduce per` (which must be the first binding); a pair of cells has no `self`. A cell is not an entity: using an alias or cell binding as an `emit ... to` target, a command target or a relation argument is an error that suggests `self` or `.carrier`.
+**Pairs of cells.** The pair binding `here in T` is a *cell binding*: `here.gas`, `here.x`, `here.carrier`. A colon binding that lists `T` (`a: Stock`) is an ordinary entity binding of the carriers. Both bindings of a pair of cells are cell bindings of one trait, and every pair of cells has one carrier. The first binding may open a block with one `without:` line (`here in Heat:` then `without: Frozen`), which excludes carriers; a `without:` on the second binding is an error that points to the first. A pair of cells must be bounded by a top-level `where:` conjunct: `adjacent(a, b)` (same carrier, one `int` dimension differs by exactly one, every other dimension equal), or `b.carrier == a.carrier` with equalities that fix every dimension of `b` from values that don't read `b`, where an `or` of `and` chains counts when every branch fixes them all. An unbounded pair, a cell binding next to an entity or row binding, bindings of two traits, `b.carrier` fixed to anything but `a.carrier`, and `adjacent` anywhere else are errors. Cell bindings are read-only, except the binding of `reduce per` (which must be the first binding); a pair of cells has no `self`. A cell is not an entity: using an alias or cell binding as an `emit ... to` target, a command target or a relation argument is an error that suggests `self` or `.carrier`.
 
 ```cactus
 rule Spread:
     pairs:
-        here:
-            Room
-        there:
-            Room
+        here in Room
+        there in Room
     where:
         adjacent(here, there)
         not here.wall and not there.wall
@@ -1454,6 +1455,25 @@ rule Spread:
     on tick:
         here.gas += net
 ```
+
+Heat that moves only inside carriers without `Frozen`:
+
+```cactus
+rule Conduct:
+    pairs:
+        here in Heat:
+            without: Frozen
+        there in Heat
+    where:
+        adjacent(here, there)
+    reduce per here:
+        net = sum((there.value - here.value) * RATE)
+
+    on tick:
+        here.value += net
+```
+
+**Migration from aliased cells.** Before explicit cell bindings, `each: T as c` with a dimensioned `T` ran over cells, and a `pairs:` binding whose only entry was a dimensioned trait was a cell binding. Write `each: c in T` and `here in T` for those rules. The old spelling still compiles but now visits each carrier once, so a rule whose alias was unused emits once per carrier instead of once per cell; a rule that reads `c.field` of a cell field through the old alias reports an error that suggests the new form. Rebuild module artifacts from the migrated source.
 
 **The rest law.** A row is *at rest* when every cell field the rule reads or writes holds its default, bit for bit, in every cell the row binds; other cell fields don't matter. The compiler folds the rule with those reads replaced by the defaults, constants evaluated as at run time and every other read unknown. The rule keeps rest when a `where:` predicate folds to `false`; or, without `reduce:`, every path of the handler writes only the row's own cell fields with their defaults and has no `emit`, command or call with effects; or, with `reduce:` or `reduce per self:`, every reducer is a `sum` that folds to zero or an `any` that folds to `false`; or, with `reduce per` a cell binding, the reducers pass and the handler passes with the aggregates at their identities. A constant condition selects its branch; an unknown one needs every branch to pass. A proven rule visits only cells that hold other values (and, for `adjacent`, their neighbours); the result is the same as visiting every cell. An unproven rule visits every cell, and when its trait has an `int` dimension the compiler warns, naming the first statement or reducer it could not prove and suggesting a `where:` condition that is false at the defaults. A trait with only enum dimensions never warns.
 
@@ -1844,11 +1864,12 @@ A call's argument list may span lines and end with a comma. Arguments are positi
 `spawn` is both an expression and a statement surface:
 
 ```ebnf
-spawn_expr      = "spawn" template_ref ":" NEWLINE INDENT
+spawn_expr      = "spawn" template_ref [ ":" NEWLINE INDENT
                   { archetype_trait_entry }
-                  DEDENT
-                | "spawn" template_application ;
+                  DEDENT ] ;
 ```
+
+A creation site that omits the argument list passes zero arguments: `spawn Spark`, `let spark = spawn Spark` and `entity TorchSpark from Spark` mean the same as `spawn Spark()`, `let spark = spawn Spark()` and `entity TorchSpark from Spark()`, with the same parameter defaults, required-parameter and required-field errors, and creation time. A name that is not a template, such as an entity, is an error. An override block is optional after either form and belongs to that creation.
 
 `spawn TemplateName:` is runtime entity creation. It creates an `entity_id` from the named template's already-composed archetype, then applies the spawn body's nested trait override blocks. Unlike body-level `use TemplateName`, `spawn` can run inside handlers and creates a new entity at the activation commit boundary.
 
@@ -2159,14 +2180,14 @@ rule CollectCoins:
 
 **Named access is an implicit requirement.** For every `(Name, Trait)` a handler accesses by name — in its body or in any clause of its rule — the handler runs a pass only while `Name` is alive and carries `Trait`. The runtime checks this once per pass, before `when:` and before any entity or tuple; when it fails the pass does nothing, and no error is raised. The requirement covers the **whole handler**, even when the name appears only in one branch: move such a branch into its own rule if the rest of the handler must keep running. Because `destroy` and `remove` apply at the activation commit, a requirement that holds at the start of a pass holds for the whole pass. A handler that writes a named entity runs as one sequential pass over its domain; a backend never splits it per entity.
 
-**Cell access.** `e[T][k1, ..., kn].field` names a cell field of carrier `e`, with one value per dimension in declaration order, each of the dimension's type. `e` is `self` in a rule whose `each:` requires `T`, a pair binding that requires `T`, or a named entity that declares `T`. For a `single` trait the short form `T[k1, ..., kn].field` names the cell of its one carrier; a missing carrier reads the default and takes no write. `e[T].name` with one bracket reads a `let` field of the carrier; a cell field with one bracket, a `let` field with two, and a wrong number or type of values are errors. Cell access works in handler bodies and rule clauses, wherever the carrier's fields may be read or written, and is an error in `func` bodies, constants and archetype bodies. A value outside its range reads the default, and a write there does nothing. A write is visible to later reads at once; unordered `+=` and `-=` on a `float` or vector cell field merge exactly. A cell access enters the handler's contract as an access of that field of `T` with the statement's write kind. Through `self` or a cell alias it is an own-row access; the short form and a cell binding are not. A keep that reads cells through `self` keeps its level; a keep that reads the short form is full, with the single trait read as its reason.
+**Cell access.** `e[T][k1, ..., kn].field` names a cell field of carrier `e`, with one value per dimension in declaration order, each of the dimension's type. `e` is `self` in a rule whose `each:` requires `T`, a pair binding that requires `T`, or a named entity that declares `T`. In a unary rule that selects `T` in `each:`, `T[k1, ..., kn].field` and, for `T as t`, `t[k1, ..., kn].field` mean `self[T][k1, ..., kn].field`; a handler local of the alias's name hides the alias. Otherwise, for a `single` trait the short form `T[k1, ..., kn].field` names the cell of its one carrier; a missing carrier reads the default and takes no write. `e[T].name` with one bracket reads a `let` field of the carrier; a cell field with one bracket, a `let` field with two, and a wrong number or type of values are errors. Cell access works in handler bodies and rule clauses, wherever the carrier's fields may be read or written, and is an error in `func` bodies, constants and archetype bodies. A value outside its range reads the default, and a write there does nothing. A write is visible to later reads at once; unordered `+=` and `-=` on a `float` or vector cell field merge exactly. A cell access enters the handler's contract as an access of that field of `T` with the statement's write kind. Through `self`, a selected trait or its alias, or a unary cell binding it is an own-row access; the short form of an unselected single trait and a pair cell binding are not. A keep that reads cells through `self` or a selected trait keeps its level; a keep that reads the short form is full, with the single trait read as its reason.
 
 ```cactus
 rule Pick:
     each: Stock, Picks
 
     on tick:
-        self[Stock][Item.Key].count += 1
+        Stock[Item.Key].count += 1
 
 rule Throw:
     each: Grenade as g

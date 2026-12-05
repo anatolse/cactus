@@ -105,13 +105,13 @@ rule StartEffects:
             let jolt = spawn Jolt(push = PUSH)
             add fx.Affects(jolt, Hero)
         if inp.pressed(FlashKey):
-            let flash = spawn HitFlash()
+            let flash = spawn HitFlash
             add fx.Affects(flash, Hero)
         if inp.pressed(PopKey):
-            let pop = spawn PopIn()
+            let pop = spawn PopIn
             add fx.Affects(pop, Hero)
         if inp.pressed(FadeKey):
-            let fade = spawn FadeOut()
+            let fade = spawn FadeOut
             add fx.Affects(fade, Ghost)
         if inp.pressed(TwinKey):
             let jolt = spawn Jolt(push = PUSH)
@@ -121,5 +121,5 @@ rule StartEffects:
 
 rule LightLamp:
     on core.load:
-        let light = spawn Highlight()
+        let light = spawn Highlight
         add fx.Affects(light, Lamp)

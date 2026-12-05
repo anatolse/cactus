@@ -47,7 +47,7 @@ template Light:
 
 rule Link:
     on core.load:
-        let lift = spawn Lift()
+        let lift = spawn Lift
         add fx.Affects(lift, Lifted)
-        let light = spawn Light()
+        let light = spawn Light
         add fx.Affects(light, Lifted)

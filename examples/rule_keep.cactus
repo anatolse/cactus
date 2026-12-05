@@ -129,7 +129,7 @@ template Pool(x: float = 0.0, priority: int, heat: float):
         heat = heat
 
 # In pool A only.
-entity Hiker from Spot()
+entity Hiker from Spot
 
 # In pool C only; C is destroyed by a test.
 entity Camper from Spot(x = 20.0)

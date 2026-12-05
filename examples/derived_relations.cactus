@@ -178,6 +178,6 @@ entity Stuck:
 template Door():
     Gate
 
-entity FirstGate from Door()
-entity SecondGate from Door()
-entity ThirdGate from Door()
+entity FirstGate from Door
+entity SecondGate from Door
+entity ThirdGate from Door

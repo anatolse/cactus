@@ -61,7 +61,7 @@ rule Advance:
     on tick:
         log.step += 1
         if log.step == 1:
-            log.second = spawn Ground()
+            log.second = spawn Ground
         if log.step == 2:
             add Terrain to Other:
                 size = 5
@@ -69,11 +69,11 @@ rule Advance:
             add Terrain to First:
                 size = 7
         if log.step == 4:
-            log.replaced = spawn Ground()
+            log.replaced = spawn Ground
             destroy First
         if log.step == 5:
             destroy log.replaced
-            log.moved_to = spawn Ground()
+            log.moved_to = spawn Ground
         if log.step == 6:
             add Terrain to Other:
                 size = 6
@@ -84,10 +84,10 @@ rule Advance:
                 size = 8
         if log.step == 8:
             destroy log.moved_to
-            log.holder = spawn Holder()
+            log.holder = spawn Holder
         if log.step == 9:
             destroy log.holder
-            log.after_owner = spawn Ground()
+            log.after_owner = spawn Ground
         if log.step == 10:
             destroy log.after_owner
 
@@ -95,4 +95,4 @@ rule SpawnPerRow:
     each: Seed as seed
     on tick:
         if Recorder[Log].step == 11:
-            seed.made = spawn Ground()
+            seed.made = spawn Ground

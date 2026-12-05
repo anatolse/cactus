@@ -280,6 +280,45 @@ TEST_CASE("keep levels: a keep reads its own cells at the delta level and a sing
     CHECK(names(analysis.inputs("Gassy").fields) == std::vector<std::string>{"Gas.density", "Unit.x"});
 }
 
+TEST_CASE("keep levels: indexing a selected trait or its alias reads the keep's own cells",
+          "[keep-levels][trait-dimensions]") {
+    const auto analysis = analyze(
+        "trait Stock:\n"
+        "    dim slot: int in range(0, 3)\n"
+        "    var count: int = 0\n"
+        "single trait Gas:\n"
+        "    dim x: int in range(0, 4)\n"
+        "    var density: float = 0.0\n"
+        "entity Store:\n"
+        "    Stock\n"
+        "entity Cloud:\n"
+        "    Gas\n"
+        "rule ByName:\n"
+        "    each: Stock\n"
+        "    group: keeps\n"
+        "    where:\n"
+        "        Stock[1].count > 0\n"
+        "    keep Marked\n"
+        "rule ByAlias:\n"
+        "    each: Stock as stock\n"
+        "    group: keeps\n"
+        "    where:\n"
+        "        stock[1].count > 0\n"
+        "    keep Seen\n"
+        "rule SelectedSingle:\n"
+        "    each: Gas\n"
+        "    group: keeps\n"
+        "    where:\n"
+        "        Gas[2].density > 0.3\n"
+        "    keep Frozen\n");
+    for (const std::string rule : {"ByName", "ByAlias"}) {
+        CAPTURE(rule);
+        CHECK(analysis.evaluation(rule).level == KeepLevel::Delta);
+        CHECK(names(analysis.inputs(rule).fields) == std::vector<std::string>{"Stock.count"});
+    }
+    CHECK(analysis.evaluation("SelectedSingle").level == KeepLevel::Delta);
+}
+
 TEST_CASE("keep levels: a row domain over a stored relation is delta", "[keep-levels]") {
     const auto analysis = analyze(
         "rule Rows:\n"

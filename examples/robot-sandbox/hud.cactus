@@ -272,14 +272,14 @@ pub template MenuCameraTemplate:
 pub template HudTemplate:
     use Anchored(min = vec2(0.0, 0.0), max = vec2(1.0, 1.0), pivot = vec2(0.0, 0.0))
     children:
-        entity Start from StartMenu()
-        entity Pause from PauseMenu()
-        entity Settings from OptionsMenu()
-        entity Confirm from ConfirmMenu()
+        entity Start from StartMenu
+        entity Pause from PauseMenu
+        entity Settings from OptionsMenu
+        entity Confirm from ConfirmMenu
         entity Busy from ScreenText(screen = Screen.Busy, kind = LabelKind.Busy, size = 28, min = vec2(0.5, 0.35), pivot = vec2(0.5, 0.5), offset = vec2(0.0, 0.0))
         entity Status from ScreenText(screen = Screen.Status, kind = LabelKind.Status, size = 18, min = vec2(0.0, 0.0), pivot = vec2(0.0, 0.0), offset = vec2(16.0, 12.0))
-        entity Clock from ClockBar()
-        entity Tools from Toolbar()
+        entity Clock from ClockBar
+        entity Tools from Toolbar
         entity Preview from ScreenText(screen = Screen.Preview, kind = LabelKind.Preview, size = 18, min = vec2(0.5, 1.0), pivot = vec2(0.5, 1.0), offset = vec2(0.0, -110.0))
         entity Crosshair:
             use Anchored(min = vec2(0.5, 0.5), max = vec2(0.5, 0.5), pivot = vec2(0.5, 0.5))

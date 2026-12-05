@@ -1343,6 +1343,18 @@ cactus_add_headless_behavior_test(test_trait_dimensions_linearization_headless_b
     LINEARIZATION_HARNESS
 )
 
+cactus_add_headless_behavior_test(test_carriers_and_cells_headless_behavior
+    CACTUS_SOURCE examples/carriers_and_cells.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_carriers_and_cells_headless_behavior.cpp
+)
+
+cactus_add_headless_behavior_test(test_bare_creation_headless_behavior
+    CACTUS_SOURCE tests/fixtures/bare_creation/main.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_bare_creation_headless_behavior.cpp
+)
+
 cactus_add_headless_behavior_test(test_trait_dimension_lifetime_headless_behavior
     CACTUS_SOURCE tests/fixtures/trait_dimension_lifetime.cactus
     BACKEND cpp-entt

@@ -78,4 +78,17 @@ TEST_CASE("each pass of a repeating rule over cells follows that pass's stored c
     CHECK(field.heat.stored_count() == 5);
     CHECK(wave.heat.stored_count() == 13);
 }
+
+TEST_CASE("a carrier alias visits each carrier once, a cell binding visits its cells", "[perf][trait-dimensions]") {
+    World world;
+    for (int tick = 0; tick < kWarmupTicks; ++tick) {
+        world.tick();
+    }
+    const auto work = cactus_perf::work_of([&] { world.tick(); });
+    // Audit selects `Pile as pile`: one visit per carrier, where a cell binding would visit all 64 slots.
+    const auto heap = cactus_gen::detail::generated_named_slots().perf_dimension_spread.Heap;
+    CHECK(world.registry.get<game::Ledger>(heap).visits == kWarmupTicks + 1);
+    // The cell rows of this tick before Audit was added.
+    CHECK(work.cell_rows == 1813);
+}
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison)

@@ -27,7 +27,7 @@ template Unit(mode: Mode = Mode.Idle, hp: int = FULL_HP):
         mode = mode
         hp = hp
 
-entity Idler from Unit()
+entity Idler from Unit
 entity Walker from Unit(mode = Mode.Walk)
 entity Runner from Unit(mode = Mode.Run)
 entity Fallen from Unit(hp = 0)

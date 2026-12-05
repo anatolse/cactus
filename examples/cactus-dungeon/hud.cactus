@@ -276,8 +276,8 @@ rule OpenViews:
     after: world.Begin
 
     on load:
-        spawn HudViews()
-        spawn MapView()
+        spawn HudViews
+        spawn MapView
 
 template MapMark(owner: entity_id):
     Parent:

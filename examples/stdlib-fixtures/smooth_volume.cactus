@@ -48,7 +48,7 @@ template CutCamera:
 
 pub entity FullView from View(x = 0.0)
 
-pub entity CutView from CutCamera()
+pub entity CutView from CutCamera
 
 pub entity Sun:
     meshes.DirectionalLight:
@@ -178,7 +178,7 @@ rule DriveStorage:
     on storage.RestoreCompleted:
         control.restores += 1
         spawn View(x = 0.0)
-        spawn CutCamera()
+        spawn CutCamera
 
     on storage.SaveFailed as failed:
         control.failure = failed.message

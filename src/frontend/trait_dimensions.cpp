@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace cactus {
@@ -230,6 +232,14 @@ void SemanticAnalyzer::extract_cell_domains(ProgramNode& program) {
             } else {
                 extract_cell_rows(*rule);
             }
+        } else if (const auto* rule = std::get_if<ExternRuleNode>(&decl)) {
+            for (const auto& entry : rule->filter.entries) {
+                if (entry.cell) {
+                    errors_.error(entry.location,
+                                  "an extern rule selects entities; write '" + entry.qualified_name + "' without '" +
+                                      *entry.alias + " in'");
+                }
+            }
         }
     }
 }
@@ -239,19 +249,36 @@ const ResolvedTrait* SemanticAnalyzer::dimensioned_trait(const std::optional<Sym
     return declaration != nullptr && declaration->is_dimensioned() ? declaration : nullptr;
 }
 
-// `each: T as c` with a dimensioned T: one row per carrier and cell.
+// `binding in T` needs a dimensioned T.
+bool SemanticAnalyzer::valid_cell_source(const FilterEntry& entry, const std::string& binding) const {
+    if (!entry.resolved_trait_id.has_value()) {
+        return false;
+    }
+    if (dimensioned_trait(entry.resolved_trait_id) != nullptr) {
+        return true;
+    }
+    errors_.error(entry.location,
+                  "'" + binding + " in " + entry.qualified_name + "' needs a dimensioned trait; '" +
+                      entry.qualified_name + "' has no `dim` lines");
+    return false;
+}
+
+// `each: c in T` with a dimensioned T: one row per carrier and cell.
 void SemanticAnalyzer::extract_cell_rows(RuleNode& rule) {
+    std::unordered_set<std::string> aliases;
     const FilterEntry* first = nullptr;
     for (const auto& entry : rule.filter.entries) {
-        if (!entry.alias.has_value() || dimensioned_trait(entry.resolved_trait_id) == nullptr) {
+        if (entry.alias.has_value() && !aliases.insert(*entry.alias).second) {
+            errors_.error(entry.location, "alias '" + *entry.alias + "' is declared twice in rule '" + rule.name + "'");
+        }
+        if (!entry.cell || !valid_cell_source(entry, *entry.alias)) {
             continue;
         }
         if (first != nullptr) {
             errors_.error(entry.location,
-                          "`each:` can hold one aliased dimensioned trait; '" + first->qualified_name + " as " +
-                              *first->alias + "' already gives the rows. Read '" + entry.qualified_name +
-                              "' with a cell access 'self[" + entry.qualified_name +
-                              "][...]', or pair cells in `pairs:`");
+                          "`each:` can hold one cell binding; '" + *first->alias + " in " + first->qualified_name +
+                              "' already gives the rows. Read '" + entry.qualified_name + "' with a cell access '" +
+                              entry.qualified_name + "[...]', or pair cells in `pairs:`");
             continue;
         }
         first = &entry;
@@ -265,27 +292,47 @@ void SemanticAnalyzer::extract_cell_rows(RuleNode& rule) {
                                 .location   = first->location};
 }
 
-// A `pairs:` rule whose bindings each hold only a dimensioned trait pairs cells of one carrier. It runs
-// once per carrier, so it becomes a rule over the carriers with the two bindings as its cell aliases.
+// A `pairs:` rule whose bindings are both `name in T` pairs cells of one carrier. It runs once per
+// carrier, so it becomes a rule over the carriers with the two bindings as its cell aliases.
 void SemanticAnalyzer::extract_cell_pairs(RuleNode& rule) {
-    auto& bindings     = rule.pairs->bindings;
-    const auto is_cell = [this](const PairBindingNode& binding) {
-        return !binding.is_row() && binding.traits.size() == 1 && !binding.traits.front().alias.has_value() &&
-               dimensioned_trait(binding.traits.front().resolved_trait_id) != nullptr;
-    };
-    const auto cell_count = std::ranges::count_if(bindings, is_cell);
+    auto& bindings        = rule.pairs->bindings;
+    const auto cell_count = std::ranges::count_if(bindings, &PairBindingNode::cell);
     if (cell_count == 0 || bindings.size() != 2) {
         return;
     }
+    bool valid = true;
+    for (const auto& binding : bindings) {
+        if (!binding.cell) {
+            continue;
+        }
+        if (binding.is_row()) {
+            errors_.error(binding.location,
+                          "'" + binding.name + " in " + binding.relation_name +
+                              "' needs a dimensioned trait; bind a relation row with '" + binding.name + ": " +
+                              binding.relation_name + "'");
+            valid = false;
+        } else if (!binding.traits.empty()) {
+            valid = valid_cell_source(binding.traits.front(), binding.name) && valid;
+        }
+    }
+    if (!valid) {
+        return;
+    }
     if (cell_count == 1) {
-        const auto& cell = is_cell(bindings[0]) ? bindings[0] : bindings[1];
-        errors_.error(cell.location,
-                      "cell binding '" + cell.name +
-                          "' can't be paired with an entity or row binding; read cells with 'e[T][...]'");
+        const auto& cell  = bindings[0].cell ? bindings[0] : bindings[1];
+        const auto& other = bindings[0].cell ? bindings[1] : bindings[0];
+        errors_.error(other.location,
+                      "cell binding '" + cell.name + "' can't be paired with an entity or row binding; write '" +
+                          other.name + " in " + cell.traits.front().qualified_name +
+                          "' for a pair of cells, or read cells with 'e[T][...]'");
         return;
     }
     const auto& left  = bindings[0];
     const auto& right = bindings[1];
+    // The pair-binding check reports the duplicate name on the rule kept as a pair rule.
+    if (left.name == right.name) {
+        return;
+    }
     if (left.traits.front().resolved_trait_id != right.traits.front().resolved_trait_id) {
         errors_.error(right.location,
                       "both cell bindings of a pair must name one trait; '" + left.name + "' names '" +
@@ -311,7 +358,8 @@ void SemanticAnalyzer::extract_cell_pairs(RuleNode& rule) {
         filter.entries.push_back(FilterEntry{.qualified_name    = entry.qualified_name,
                                              .resolved_trait_id = trait,
                                              .alias             = binding.name,
-                                             .location          = binding.location});
+                                             .location          = binding.location,
+                                             .cell              = true});
     }
     filter.trait_names        = {simple};
     filter.resolved_trait_ids = {trait};
@@ -433,6 +481,59 @@ std::vector<SymbolId> SemanticAnalyzer::self_cell_traits(const RuleNode& rule) c
     return traits;
 }
 
+// `Stock as stock` in `each:` with a dimensioned Stock: `stock[...]` indexes the carrier's cells.
+std::unordered_map<std::string, const FilterEntry*> SemanticAnalyzer::carrier_aliases(const RuleNode& rule) const {
+    std::unordered_map<std::string, const FilterEntry*> aliases;
+    if (rule.pairs.has_value() || rule.rows.has_value()) {
+        return aliases;
+    }
+    for (const auto& entry : rule.filter.entries) {
+        if (!entry.cell && entry.alias.has_value() && dimensioned_trait(entry.resolved_trait_id) != nullptr) {
+            aliases.emplace(*entry.alias, &entry);
+        }
+    }
+    return aliases;
+}
+
+// The selected carrier trait `spelling[...]` indexes, with its trait spelling: an alias of it, or its own name.
+std::optional<std::pair<SymbolId, std::string>> SemanticAnalyzer::selected_carrier(
+    const std::string& spelling, const std::unordered_set<std::string>& shadowed) const {
+    if (const auto alias = access_carrier_aliases_.find(spelling); alias != access_carrier_aliases_.end()) {
+        if (shadowed.contains(local_shadow_key(spelling))) {
+            return std::nullopt;
+        }
+        return std::pair{*alias->second->resolved_trait_id, alias->second->qualified_name};
+    }
+    const auto root = spelling.substr(0, spelling.find('.'));
+    if (access_self_traits_.empty() || shadowed.contains(local_shadow_key(root))) {
+        return std::nullopt;
+    }
+    const auto trait = try_resolve_trait_ref_to_symbol(spelling);
+    if (!trait.has_value() || !std::ranges::contains(access_self_traits_, *trait)) {
+        return std::nullopt;
+    }
+    return std::pair{*trait, spelling};
+}
+
+// `T[k]` parses as a trait access whose trait name is the key; make that name the one cell key.
+bool SemanticAnalyzer::move_short_form_key(TraitAccessExpr& access,
+                                           const std::string& spelling,
+                                           const SourceLocation& location,
+                                           const std::unordered_set<std::string>& shadowed,
+                                           NamedAccessContext context) {
+    if (access.trait_name.empty()) {
+        return true;
+    }
+    if (access.cell) {
+        errors_.error(location, "the short form '" + spelling + "[...]' takes one bracket with every dimension");
+        return false;
+    }
+    access.cell_keys.push_back(dotted_expression(access.trait_name, location));
+    resolve_named_access_expr(*access.cell_keys.back(), shadowed, context);
+    access.cell = true;
+    return true;
+}
+
 bool SemanticAnalyzer::resolve_cell_short_form(TraitAccessExpr& access,
                                                const SourceLocation& location,
                                                const std::unordered_set<std::string>& shadowed,
@@ -440,6 +541,18 @@ bool SemanticAnalyzer::resolve_cell_short_form(TraitAccessExpr& access,
     const auto spelling = dotted_name_of(*access.object);
     if (spelling.empty()) {
         return false;
+    }
+    if (const auto carrier = selected_carrier(spelling, shadowed); carrier.has_value()) {
+        if (!move_short_form_key(access, spelling, location, shadowed, context)) {
+            return true;
+        }
+        const auto object_location = access.object->location;
+        access.object = std::make_unique<ExprNode>(ExprNode::Variant{SelfExpr{.location = object_location}},
+                                                   object_location);
+        access.trait_name        = carrier->second;
+        access.resolved_trait_id = carrier->first;
+        access.carrier_self      = true;
+        return true;
     }
     const auto root  = spelling.substr(0, spelling.find('.'));
     // A rule's domain puts its trait names among the shadowed names, so only a pair binding hides a trait here.
@@ -465,18 +578,12 @@ bool SemanticAnalyzer::resolve_cell_short_form(TraitAccessExpr& access,
     }
     if (!declaration->is_single) {
         errors_.error(location,
-                      "the short form '" + spelling + "[...]' needs a single trait; name the carrier: 'e[" + spelling +
-                          "][...]'");
+                      "the short form '" + spelling + "[...]' needs a single trait or a rule that selects '" +
+                          spelling + "'; name the carrier: 'e[" + spelling + "][...]'");
         return true;
     }
-    if (!access.trait_name.empty() && access.cell) {
-        errors_.error(location, "the short form '" + spelling + "[...]' takes one bracket with every dimension");
+    if (!move_short_form_key(access, spelling, location, shadowed, context)) {
         return true;
-    }
-    if (!access.trait_name.empty()) {
-        access.cell_keys.push_back(dotted_expression(access.trait_name, location));
-        resolve_named_access_expr(*access.cell_keys.back(), shadowed, context);
-        access.cell = true;
     }
     access.trait_name        = spelling;
     access.resolved_trait_id = trait;
@@ -533,6 +640,10 @@ void SemanticAnalyzer::check_cell_access(const TraitAccessExpr& access,
     }
     if (fields.empty()) {
         errors_.error(location, "a cell access needs a field after the brackets");
+        return;
+    }
+    if (field == nullptr) {
+        errors_.error(location, "trait '" + trait->name + "' has no field '" + fields.front() + "'");
         return;
     }
     if (access.cell_keys.size() != trait->dimensions.size()) {
@@ -617,6 +728,7 @@ void SemanticAnalyzer::validate_cell_rules(ProgramNode& program) {
         if (rule->cells.has_value()) {
             validate_cell_rule(*rule);
         }
+        check_carrier_alias_members(*rule);
         // `adjacent` is a bound, not a value: only the conjunct a cell pair rule recognized may hold it.
         const auto* consumed = rule->cells.has_value() && rule->cells->adjacent.has_value() &&
                                        rule->where_clause.has_value()
@@ -732,6 +844,50 @@ void SemanticAnalyzer::validate_cell_pair_bound(RuleNode& rule) {
         }
     }
     unbounded();
+}
+
+// `each: Stock as s` names the carrier, so `s.count` of a cell field or `s.item` of a dimension names no cell.
+void SemanticAnalyzer::check_carrier_alias_members(const RuleNode& rule) const {
+    const auto aliases = carrier_aliases(rule);
+    if (aliases.empty()) {
+        return;
+    }
+    const auto check = [&](const std::string& alias, const std::string& member, const SourceLocation& location) {
+        const auto found = aliases.find(alias);
+        if (found == aliases.end()) {
+            return;
+        }
+        const auto& entry = *found->second;
+        const auto* trait = dimensioned_trait(entry.resolved_trait_id);
+        if (trait->find_cell_field(member) == nullptr && !cell_alias_member_type(*trait, member).has_value()) {
+            return;
+        }
+        errors_.error(location,
+                      "'" + alias + "' names the carrier's '" + entry.qualified_name + "', not a cell; index it as '" +
+                          alias + "[...]." + member + "', or visit each cell with '" + alias + " in " +
+                          entry.qualified_name + "'");
+    };
+    const auto visit = [&](const ExprNode& expr) {
+        visit_expression(expr, [&](const ExprNode& node) {
+            const auto* member = std::get_if<MemberExpr>(&node.expr);
+            const auto* owner  = member == nullptr ? nullptr : std::get_if<IdentExpr>(&member->object->expr);
+            if (owner != nullptr) {
+                check(owner->name, member->member, node.location);
+            }
+        });
+    };
+    for_each_rule_body_expression(rule, visit);
+    if (rule.reduce.has_value()) {
+        for_each_reducer_expr(*rule.reduce, visit);
+    }
+    for (const auto& handler : rule.handlers) {
+        for_each_nested_statement(handler.body, [&](const StmtNode& stmt) {
+            const auto* assign = std::get_if<VarAssign>(&stmt.stmt);
+            if (assign != nullptr && assign->target == nullptr && !assign->path.empty()) {
+                check(assign->name, assign->path.front(), assign->location);
+            }
+        });
+    }
 }
 
 // A cell alias or binding is not an entity, and only the `reduce per` binding of a pair of cells is written.

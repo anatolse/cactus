@@ -110,7 +110,7 @@ rule FrameCountdown:
         t.left -= step.delta
 
 rule Regrow:
-    each: Field as f
+    each: f in Field
     where:
         f.wait > 0s
 
@@ -118,7 +118,7 @@ rule Regrow:
         f.wait -= step.delta
 
 rule FieldSum:
-    each: Field as f, FieldTotal
+    each: f in Field, FieldTotal
     after:
         Regrow
     where:

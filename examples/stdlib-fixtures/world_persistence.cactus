@@ -115,7 +115,7 @@ entity Controller:
 
 rule SetupWorld:
     on load:
-        spawn Camera()
+        spawn Camera
 
 rule RestoreGame:
     each:
@@ -130,7 +130,7 @@ rule RestoreGame:
 
 rule RebuildCameraAfterRestore:
     on storage.RestoreCompleted:
-        spawn Camera()
+        spawn Camera
 
 rule SpawnWorld:
     each:

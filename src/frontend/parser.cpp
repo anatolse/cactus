@@ -1206,6 +1206,11 @@ void Parser::skip_template_list_spacing() {
     }
 }
 
+// After a template reference and its optional arguments, only a colon opens an override block.
+bool Parser::opens_override_block() const {
+    return check(TokenType::COLON);
+}
+
 TemplateArguments Parser::parse_template_arguments() {
     TemplateArguments arguments;
     arguments.has_parentheses = match(TokenType::LPAREN);
@@ -1382,7 +1387,7 @@ ChildArchetypeNode Parser::parse_child_declaration() {
         node.template_ref = parse_dotted_name();
         node.arguments = parse_template_arguments();
     }
-    if (node.arguments.has_parentheses && !check(TokenType::COLON)) {
+    if (node.template_ref.has_value() && !opens_override_block()) {
         expect_newline();
         return node;
     }
@@ -1511,7 +1516,7 @@ EntityNode Parser::parse_entity(bool is_pub) {
         node.template_ref = parse_dotted_name();
         node.arguments = parse_template_arguments();
     }
-    if (node.arguments.has_parentheses && !check(TokenType::COLON)) {
+    if (node.template_ref.has_value() && !opens_override_block()) {
         expect_newline();
         return node;
     }
@@ -1842,12 +1847,28 @@ void Parser::parse_clause_list(const SourceLocation& location,
 
 FilterEntry Parser::parse_filter_entry(bool allow_alias) {
     FilterEntry entry;
-    entry.location       = peek().location;
+    entry.location = peek().location;
+    if (allow_alias && check(TokenType::IDENTIFIER) && peek_next().type == TokenType::IN) {
+        entry.alias          = advance().value;
+        entry.cell           = true;
+        entry.qualified_name = parse_cell_source(*entry.alias);
+        return entry;
+    }
     entry.qualified_name = parse_dotted_name();
     if (allow_alias && match(TokenType::AS)) {
         entry.alias = consume(TokenType::IDENTIFIER, "expected alias name").value;
     }
     return entry;
+}
+
+// The trait after `binding in`.
+std::string Parser::parse_cell_source(const std::string& binding) {
+    advance();  // 'in'
+    if (!check(TokenType::IDENTIFIER)) {
+        errors_.error(peek().location, "expected a trait after '" + binding + " in'");
+        return {};
+    }
+    return parse_dotted_name();
 }
 
 namespace {
@@ -1910,6 +1931,10 @@ PairBindingNode Parser::parse_pair_binding() {
     PairBindingNode binding;
     binding.location = peek().location;
     binding.name     = consume(TokenType::IDENTIFIER, "expected pair binding name").value;
+    if (check(TokenType::IN)) {
+        parse_cell_pair_binding(binding);
+        return binding;
+    }
     consume(TokenType::COLON, "expected ':'");
     const bool block = check(TokenType::NEWLINE);
     bool saw_without = false;
@@ -1929,14 +1954,12 @@ PairBindingNode Parser::parse_pair_binding() {
     };
     parse_clause_list(binding.location, "pair binding must declare at least one trait", [&] {
         if (at_contextual_clause("without")) {
-            if (!block) {
-                inline_without();
-            } else if (saw_without) {
-                errors_.error(peek().location, "duplicate `without:` in pair binding '" + binding.name + "'");
+            if (block) {
+                parse_block_without(binding, saw_without);
             } else {
-                binding.exclude = parse_binding_exclusion();
+                inline_without();
+                saw_without = true;
             }
-            saw_without = true;
             return;
         }
         if (saw_without) {
@@ -1945,6 +1968,11 @@ PairBindingNode Parser::parse_pair_binding() {
             return;
         }
         binding.traits.push_back(parse_filter_entry(true));
+        if (const auto& entry = binding.traits.back(); entry.cell) {
+            errors_.error(entry.location,
+                          "write the cell binding as '" + *entry.alias + " in " + entry.qualified_name +
+                              "' in place of '" + binding.name + ":'");
+        }
         if (!block && at_contextual_clause("without")) {
             inline_without();
         }
@@ -1956,6 +1984,47 @@ PairBindingNode Parser::parse_pair_binding() {
     return binding;
 }
 
+// `name in T`, or `name in T:` with one indented `without:` line.
+void Parser::parse_cell_pair_binding(PairBindingNode& binding) {
+    binding.cell = true;
+    FilterEntry entry;
+    entry.location       = peek_next().location;
+    entry.qualified_name = parse_cell_source(binding.name);
+    if (!entry.qualified_name.empty()) {
+        binding.traits.push_back(std::move(entry));
+    }
+    if (!match(TokenType::COLON)) {
+        if (!check(TokenType::NEWLINE)) {
+            errors_.error(peek().location, "expected newline or ':' after cell binding '" + binding.name + "'");
+            skip_list_line();
+        }
+        expect_newline();
+        return;
+    }
+    bool saw_without = false;
+    parse_clause_list(
+        binding.location,
+        "cell binding '" + binding.name + "' opens a block for one `without:` line",
+        [&] {
+            if (!at_contextual_clause("without")) {
+                errors_.error(peek().location, "a cell binding's block holds only `without:`");
+                return;
+            }
+            parse_block_without(binding, saw_without);
+        },
+        false);
+}
+
+// The `without:` line of a pair binding block.
+void Parser::parse_block_without(PairBindingNode& binding, bool& saw_without) {
+    if (saw_without) {
+        errors_.error(peek().location, "duplicate `without:` in pair binding '" + binding.name + "'");
+    } else {
+        binding.exclude = parse_binding_exclusion();
+    }
+    saw_without = true;
+}
+
 // `without: A, B` inside a pair binding block; the list stays on its line.
 FilterClause Parser::parse_binding_exclusion() {
     FilterClause clause;
@@ -1964,7 +2033,8 @@ FilterClause Parser::parse_binding_exclusion() {
     for (bool more = true; more; more = match(TokenType::COMMA)) {
         auto entry = parse_filter_entry(true);
         if (entry.alias.has_value()) {
-            errors_.error(entry.location, "an excluded trait takes no alias");
+            errors_.error(entry.location, entry.cell ? "an excluded trait takes no cell binding"
+                                                     : "an excluded trait takes no alias");
         }
         append_filter_entry(clause, std::move(entry));
     }
@@ -3095,7 +3165,6 @@ IfStmt Parser::parse_if_stmt() {
     return if_stmt;
 }
 
-// Task 4.5-4.6: spawn statement — spawn TemplateName(field = expr, ...)
 SpawnStmt Parser::parse_spawn_stmt() {
     auto loc = peek().location;
     consume(TokenType::SPAWN, "expected 'spawn'");
@@ -3104,7 +3173,7 @@ SpawnStmt Parser::parse_spawn_stmt() {
     spawn_stmt.template_name = template_name;
     spawn_stmt.location      = loc;
     spawn_stmt.arguments = parse_template_arguments();
-    if (spawn_stmt.arguments.has_parentheses && !check(TokenType::COLON)) {
+    if (!opens_override_block()) {
         expect_newline();
         return spawn_stmt;
     }
@@ -3595,7 +3664,7 @@ std::unique_ptr<ExprNode> Parser::parse_spawn_expr() {
     spawn.template_name = parse_dotted_name();
     spawn.location      = loc;
     spawn.arguments     = parse_template_arguments();
-    if (spawn.arguments.has_parentheses && !check(TokenType::COLON)) {
+    if (!opens_override_block()) {
         return std::make_unique<ExprNode>(ExprNode::Variant{std::move(spawn)}, loc);
     }
 

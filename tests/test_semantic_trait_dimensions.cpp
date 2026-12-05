@@ -2,6 +2,7 @@
 // -- Catch2 assertion macros intentionally expand through do-while and expression decomposition.
 #include "common/error_reporter.hpp"
 #include "frontend/lexer.hpp"
+#include "frontend/module_artifact.hpp"
 #include "frontend/parallel_batches.hpp"
 #include "frontend/parser.hpp"
 #include "frontend/program_linker.hpp"
@@ -10,6 +11,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -471,7 +473,7 @@ TEST_CASE("Cells: the short form needs a single dimensioned trait", "[semantic][
                "trait Plain:\n"
                "    var v: int = 0\n"
                "rule R:\n"
-               "    each: Stock\n"
+               "    each: Room\n"
                "    on tick:\n"
                "        " +
                line + "\n";
@@ -540,10 +542,10 @@ std::string heat_rule(const std::string& clauses, const std::string& body) {
 
 }  // namespace
 
-TEST_CASE("Cell rules: an alias gives cell rows, no alias gives carrier rows", "[semantic][trait-dimensions][cell-rules]") {
+TEST_CASE("Cell rules: a cell binding gives cell rows, a selected trait gives carrier rows", "[semantic][trait-dimensions][cell-rules]") {
     const auto analysis = analyze(kStock + kRoom + kEntities +
                                   "rule Decay:\n"
-                                  "    each: Room as c\n"
+                                  "    each: c in Room\n"
                                   "    where:\n"
                                   "        c.gas > 0.0\n"
                                   "    on tick:\n"
@@ -561,8 +563,8 @@ TEST_CASE("Cell rules: an alias gives cell rows, no alias gives carrier rows", "
     CHECK_FALSE(rule_named(*analysis.ast, "Shops").cells.has_value());
 }
 
-TEST_CASE("Cell rules: the alias reads dimensions; self is the carrier", "[semantic][trait-dimensions][cell-rules]") {
-    check_clean(heat_rule("    each: Heat as h\n"
+TEST_CASE("Cell rules: the cell binding reads dimensions; self is the carrier", "[semantic][trait-dimensions][cell-rules]") {
+    check_clean(heat_rule("    each: h in Heat\n"
                           "    without: Frozen\n"
                           "    where:\n"
                           "        h.value > 1.0 and h.x > 2\n",
@@ -570,7 +572,7 @@ TEST_CASE("Cell rules: the alias reads dimensions; self is the carrier", "[seman
                           "        if h.y == 0:\n"
                           "            emit Alarm to self\n"
                           "        let mine = self[Heat][h.x, h.y].value\n"));
-    check_clean(heat_rule("    each: Heat as h\n",
+    check_clean(heat_rule("    each: h in Heat\n",
                           "        if h.value > 3.0:\n"
                           "            emit Alarm to h.carrier\n"));
 }
@@ -584,14 +586,14 @@ TEST_CASE("Cell rules: reduce folds every row, reduce per self folds a carrier's
                 "    Tally\n"
                 "    Stock\n"
                 "rule Total:\n"
-                "    each: Stock as s, Tally\n"
+                "    each: s in Stock, Tally\n"
                 "    reduce per self:\n"
                 "        total = sum(s.count)\n"
                 "    on tick:\n"
                 "        set Tally on self:\n"
                 "            total = total\n"
                 "rule Everything:\n"
-                "    each: Room as c\n"
+                "    each: c in Room\n"
                 "    reduce:\n"
                 "        gas = sum(c.gas)\n"
                 "    on tick:\n"
@@ -599,36 +601,36 @@ TEST_CASE("Cell rules: reduce folds every row, reduce per self folds a carrier's
 }
 
 TEST_CASE("Cell rules: forms a rule over cells can't take", "[semantic][trait-dimensions][cell-rules]") {
-    check_error_at(heat_rule("    each: Heat as h, Room as r\n", "        h.value += 1.0\n") + kRoom,
-                   "`each:` can hold one aliased dimensioned trait",
+    check_error_at(heat_rule("    each: h in Heat, r in Room\n", "        h.value += 1.0\n") + kRoom,
+                   "`each:` can hold one cell binding",
                    18);
-    check_error_at(heat_rule("    each: Heat as h\n"
+    check_error_at(heat_rule("    each: h in Heat\n"
                              "    order by:\n"
                              "        h.value\n",
                              "        h.value += 1.0\n"),
                    "a rule over cells can't declare `order by:`",
                    20);
-    check_error_at(heat_rule("    each: Heat as h\n"
+    check_error_at(heat_rule("    each: h in Heat\n"
                              "    limit: 3\n",
                              "        h.value += 1.0\n"),
                    "a rule over cells can't declare `limit:`",
                    19);
     check_error_at(kHeat +
                        "rule R:\n"
-                       "    each: Heat as h\n"
+                       "    each: h in Heat\n"
                        "    where:\n"
                        "        h.value > 1.0\n"
                        "    keep Hot\n",
                    "a rule over cells can't keep",
                    21);
-    check_error_at(heat_rule("    each: Heat as h\n", "        h.value += 1.0\n") +
+    check_error_at(heat_rule("    each: h in Heat\n", "        h.value += 1.0\n") +
                        "rule Born:\n"
-                       "    each: Heat as h\n"
+                       "    each: h in Heat\n"
                        "    on added Heat:\n"
                        "        h.value = 1.0\n",
                    "a rule over cells can't run on a lifecycle trigger",
                    23);
-    check_error_at(heat_rule("    each: Heat as h\n", "        emit Alarm to h\n"),
+    check_error_at(heat_rule("    each: h in Heat\n", "        emit Alarm to h\n"),
                    "a cell is not an entity; use 'self' or 'h.carrier'",
                    20);
 }
@@ -641,14 +643,11 @@ std::string cell_pair(const std::string& here, const std::string& there, const s
     return kHeat +
            "rule Spread:\n"
            "    pairs:\n"
-           "        here:\n"
-           "            " +
+           "        here in " +
            here + "\n" + there + rest;
 }
 
-const std::string kThere =
-    "        there:\n"
-    "            Heat\n";
+const std::string kThere = "        there in Heat\n";
 
 const std::string kSpreadReduce =
     "    reduce per here:\n"
@@ -692,7 +691,7 @@ TEST_CASE("Cell pairs: equalities bound a pair, also as an or of chains", "[sema
 }
 
 TEST_CASE("Cell pairs: the carrier and exclusions", "[semantic][trait-dimensions][cell-pairs]") {
-    check_clean(cell_pair("Heat\n"
+    check_clean(cell_pair("Heat:\n"
                           "            without: Frozen",
                           kThere,
                           "    where:\n"
@@ -717,26 +716,24 @@ TEST_CASE("Cell pairs: forms a pair of cells can't take", "[semantic][trait-dime
                              "    on tick:\n"
                              "        let x = 1\n"),
                    "can't be paired with an entity or row binding",
-                   19);
+                   20);
     check_error_at(cell_pair("Heat",
-                             "        there:\n"
-                             "            Stock\n",
+                             "        there in Stock\n",
                              "    where:\n"
                              "        adjacent(here, there)\n" +
                                  kSpreadReduce) +
                        kStock,
                    "both cell bindings of a pair must name one trait",
-                   21);
+                   20);
     check_error_at(cell_pair("Heat",
-                             "        there:\n"
-                             "            Heat\n"
+                             "        there in Heat:\n"
                              "            without: Frozen\n",
                              "    where:\n"
                              "        adjacent(here, there)\n" +
                                  kSpreadReduce),
                    "`without:` belongs on the first cell binding 'here'",
-                   23);
-    check_error_at(heat_rule("    each: Heat as h\n"
+                   21);
+    check_error_at(heat_rule("    each: h in Heat\n"
                              "    where:\n"
                              "        adjacent(h, h)\n",
                              "        h.value += 1.0\n"),
@@ -751,7 +748,7 @@ TEST_CASE("Cell pairs: forms a pair of cells can't take", "[semantic][trait-dime
                              "    on tick:\n"
                              "        there.value = net\n"),
                    "cell binding 'there' is read-only",
-                   28);
+                   26);
     check_error_at(cell_pair("Heat",
                              kThere,
                              "    where:\n"
@@ -760,7 +757,7 @@ TEST_CASE("Cell pairs: forms a pair of cells can't take", "[semantic][trait-dime
                              "        there.y == here.y\n" +
                                  kSpreadReduce),
                    "both cells of a pair must have one carrier",
-                   24);
+                   22);
     check_error_at(cell_pair("Heat",
                              kThere,
                              "    where:\n"
@@ -768,7 +765,7 @@ TEST_CASE("Cell pairs: forms a pair of cells can't take", "[semantic][trait-dime
                              "    on tick:\n"
                              "        emit Alarm to there\n"),
                    "a cell is not an entity; use 'there.carrier'",
-                   26);
+                   24);
 }
 
 TEST_CASE("Cell pairs: a pair of cells has no self", "[semantic][trait-dimensions][cell-pairs]") {
@@ -779,11 +776,11 @@ TEST_CASE("Cell pairs: a pair of cells has no self", "[semantic][trait-dimension
                              "    on tick:\n"
                              "        emit Alarm to self\n"),
                    "a pair of cells has no `self`; use 'here.carrier'",
-                   26);
+                   24);
 }
 
 TEST_CASE("Cell pairs: an exclusion that excludes nothing is an error", "[semantic][trait-dimensions][cell-pairs]") {
-    const auto analysis = analyze(cell_pair("Heat\n"
+    const auto analysis = analyze(cell_pair("Heat:\n"
                                             "            without: Hot\n"
                                             "            without: Cold",
                                             kThere,
@@ -796,7 +793,7 @@ TEST_CASE("Cell pairs: an exclusion that excludes nothing is an error", "[semant
 
 TEST_CASE("Cell pairs: the first binding's exclusion is the rule's carrier exclusion",
           "[semantic][trait-dimensions][cell-pairs]") {
-    const auto analysis = analyze(cell_pair("Heat\n"
+    const auto analysis = analyze(cell_pair("Heat:\n"
                                             "            without: Frozen",
                                             kThere,
                                             "    where:\n"
@@ -839,7 +836,7 @@ TEST_CASE("Rest law: diffusion between neighbours is proven", "[semantic][trait-
 TEST_CASE("Rest law: decay by an unknown amount warns, guarded decay is proven", "[semantic][trait-dimensions][rest-law]") {
     const auto unknown = analyze(kRestRoom +
                                  "rule Decay:\n"
-                                 "    each: Room as c\n"
+                                 "    each: c in Room\n"
                                  "    on tick as t:\n"
                                  "        c.gas -= t.dt * 0.1\n");
     INFO(describe(unknown));
@@ -851,7 +848,7 @@ TEST_CASE("Rest law: decay by an unknown amount warns, guarded decay is proven",
 
     const auto guarded = analyze(kRestRoom +
                                  "rule Decay:\n"
-                                 "    each: Room as c\n"
+                                 "    each: c in Room\n"
                                  "    where:\n"
                                  "        c.gas > 0.0\n"
                                  "    on tick as t:\n"
@@ -873,7 +870,7 @@ TEST_CASE("Rest law: other cell fields don't wake a rule", "[semantic][trait-dim
         "entity Map:\n"
         "    World\n"
         "rule Flow:\n"
-        "    each: World as w\n"
+        "    each: w in World\n"
         "    where:\n"
         "        w.water > 0.0\n"
         "    on tick:\n"
@@ -887,7 +884,7 @@ TEST_CASE("Rest law: an enum-only trait never warns", "[semantic][trait-dimensio
     const auto analysis = analyze(kStock + kEntities.substr(0, kEntities.find("entity Hall")) +
                                   "event Low\n"
                                   "rule Restock:\n"
-                                  "    each: Stock as s\n"
+                                  "    each: s in Stock\n"
                                   "    on tick:\n"
                                   "        if s.count < 5:\n"
                                   "            emit Low to self\n");
@@ -900,7 +897,7 @@ TEST_CASE("Rest law: conditions select their branch or need both", "[semantic][t
     const auto constant = analyze(kRestRoom +
                                   "event Puff\n"
                                   "rule Light:\n"
-                                  "    each: Room as c\n"
+                                  "    each: c in Room\n"
                                   "    on tick:\n"
                                   "        if c.gas > 0.5:\n"
                                   "            emit Puff to self\n");
@@ -911,7 +908,7 @@ TEST_CASE("Rest law: conditions select their branch or need both", "[semantic][t
     const auto unknown = analyze(kRestRoom +
                                  "event Puff\n"
                                  "rule Light:\n"
-                                 "    each: Room as c\n"
+                                 "    each: c in Room\n"
                                  "    on tick as t:\n"
                                  "        if t.dt > 0.5:\n"
                                  "            emit Puff to self\n");
@@ -927,7 +924,7 @@ TEST_CASE("Rest law: reduce per self with sum is proven", "[semantic][trait-dime
                                   "    Tally\n"
                                   "    Stock\n"
                                   "rule Total:\n"
-                                  "    each: Stock as s, Tally\n"
+                                  "    each: s in Stock, Tally\n"
                                   "    reduce per self:\n"
                                   "        total = sum(s.count)\n"
                                   "    on tick:\n"
@@ -946,7 +943,7 @@ TEST_CASE("Rest law: product and color sum are not proven", "[semantic][trait-di
                        "entity Lamp:\n"
                        "    Strip\n"
                        "rule Blend:\n"
-                       "    each: Strip as s\n"
+                       "    each: s in Strip\n"
                        "    reduce per self:\n"
                        "        " + reducer + "\n"
                        "    on tick:\n"
@@ -969,13 +966,13 @@ TEST_CASE("Rest law: product and color sum are not proven", "[semantic][trait-di
 TEST_CASE("Cell rules: disjoint carriers write one cell field with no edge", "[semantic][trait-dimensions][disjoint-domains]") {
     const auto analysis = analyze(kHeat +
                                   "rule WarmHot:\n"
-                                  "    each: Heat as h, Hot\n"
+                                  "    each: h in Heat, Hot\n"
                                   "    where:\n"
                                   "        h.value > 0.0\n"
                                   "    on tick:\n"
                                   "        h.value = 1.0\n"
                                   "rule WarmCold:\n"
-                                  "    each: Heat as h, Cold\n"
+                                  "    each: h in Heat, Cold\n"
                                   "    where:\n"
                                   "        h.value > 0.0\n"
                                   "    on tick:\n"
@@ -992,7 +989,7 @@ TEST_CASE("Cell rules: the short form still conflicts with a cell alias", "[sema
                                   "    on tick:\n"
                                   "        Room[1, 1].gas = 1.0\n"
                                   "rule Drain:\n"
-                                  "    each: Room as c\n"
+                                  "    each: c in Room\n"
                                   "    where:\n"
                                   "        c.gas > 0.0\n"
                                   "    on tick:\n"
@@ -1013,7 +1010,7 @@ TEST_CASE("Cell rules: a cell rule may repeat, but not with emit", "[semantic][t
                                             "        here.value += net\n"));
     INFO(describe(repeated));
     CHECK(repeated.silent());
-    check_error_at(heat_rule("    each: Heat as h\n"
+    check_error_at(heat_rule("    each: h in Heat\n"
                              "    where:\n"
                              "        h.value > 3.0\n"
                              "    repeat: 2\n",
@@ -1022,4 +1019,425 @@ TEST_CASE("Cell rules: a cell rule may repeat, but not with emit", "[semantic][t
                    23);
 }
 
+// ── Explicit cell bindings and selected-trait indexing ───────────────────────
+
+namespace {
+
+const std::string kTally =
+    "trait Tally:\n"
+    "    var total: int = 0\n"
+    "entity Counter:\n"
+    "    Stock\n"
+    "    Tally\n";
+
+// A rule over Stock carriers whose handler runs `line`.
+std::string stock_rule(const std::string& each, const std::string& line) {
+    return kStock + kRoom + kEntities + kTally +
+           "rule R:\n"
+           "    each: " +
+           each +
+           "\n"
+           "    on tick:\n"
+           "        " +
+           line + "\n";
+}
+
+// Body line of `line` in stock_rule.
+constexpr int kStockRuleLine = 21;
+
+bool own_row_write(const Analysis& analysis, const std::string& rule, const std::string& trait, const std::string& field) {
+    const auto* contract = analysis.contract(rule);
+    const auto symbol    = make_symbol_id(SymbolKind::Trait, "game", trait);
+    return contract != nullptr && contract->write_fields.contains(symbol) && contract->write_fields.at(symbol).covers(field) &&
+           contract->own_row_traits.contains(symbol);
+}
+
+}  // namespace
+
+TEST_CASE("Cell bindings: both list layouts give one rule over cells", "[semantic][trait-dimensions][cell-bindings]") {
+    for (const std::string each : {"    each: Tally, s in Stock\n", "    each:\n        Tally\n        s in Stock\n"}) {
+        CAPTURE(each);
+        const auto analysis = analyze(kStock + kRoom + kEntities + kTally + "rule R:\n" + each +
+                                      "    reduce per self:\n"
+                                      "        n = sum(s.count)\n"
+                                      "    on tick:\n"
+                                      "        set Tally on self:\n"
+                                      "            total = n\n");
+        INFO(describe(analysis));
+        REQUIRE(analysis.clean());
+        const auto& rule = rule_named(*analysis.ast, "R");
+        REQUIRE(rule.cells.has_value());
+        CHECK(rule.cells->aliases == std::vector<std::string>{"s"});
+    }
+}
+
+TEST_CASE("Cell bindings: an alias of a dimensioned trait names the carrier", "[semantic][trait-dimensions][cell-bindings]") {
+    for (const std::string each : {"Stock", "Stock as stock", "Stock as unused, Tally as t"}) {
+        CAPTURE(each);
+        const auto analysis = analyze(stock_rule(each, "let x = 1"));
+        INFO(describe(analysis));
+        REQUIRE(analysis.clean());
+        CHECK_FALSE(rule_named(*analysis.ast, "R").cells.has_value());
+    }
+}
+
+TEST_CASE("Cell bindings: forms an explicit cell binding can't take", "[semantic][trait-dimensions][cell-bindings]") {
+    check_error_at(stock_rule("t in Tally", "let x = 1"), "'t in Tally' needs a dimensioned trait", 19);
+    check_error_at(stock_rule("s in Stock, c in Room", "let x = 1"),
+                   "`each:` can hold one cell binding; 's in Stock' already gives the rows",
+                   19);
+    check_error_at(stock_rule("s in Stock, Tally as s", "let x = 1"), "alias 's' is declared twice", 19);
+    check_error_at(kHeat +
+                       "rule Spread:\n"
+                       "    pairs:\n"
+                       "        here in Heat\n"
+                       "        here in Heat\n"
+                       "    where:\n"
+                       "        adjacent(here, here)\n"
+                       "    on tick:\n"
+                       "        let x = 1\n",
+                   "duplicate pair binding name 'here' in rule 'Spread'",
+                   20);
+    check_error_at(kHeat +
+                       "rule Spread:\n"
+                       "    pairs:\n"
+                       "        here in Heat\n"
+                       "        there: Hot\n"
+                       "    on tick:\n"
+                       "        let x = 1\n",
+                   "write 'there in Heat' for a pair of cells",
+                   20);
+    check_error_at(kHeat + kStock +
+                       "entity Shop:\n"
+                       "    Stock\n"
+                       "rule Spread:\n"
+                       "    pairs:\n"
+                       "        here in Hot\n"
+                       "        there in Hot\n"
+                       "    on tick:\n"
+                       "        let x = 1\n",
+                   "'here in Hot' needs a dimensioned trait",
+                   24);
+    check_error_at(kHeat +
+                       "extern rule Native:\n"
+                       "    each: h in Heat\n"
+                       "    on tick:\n"
+                       "        writes: Heat\n",
+                   "an extern rule selects entities; write 'Heat' without 'h in'",
+                   18);
+}
+
+TEST_CASE("Cell bindings: two colon bindings of a dimensioned trait pair carriers",
+          "[semantic][trait-dimensions][cell-bindings]") {
+    const auto carriers = analyze(kHeat +
+                                  "rule Compare:\n"
+                                  "    pairs:\n"
+                                  "        a: Heat\n"
+                                  "        b: Heat\n"
+                                  "    on tick:\n"
+                                  "        let x = 1\n");
+    INFO(describe(carriers));
+    REQUIRE(carriers.clean());
+    const auto& rule = rule_named(*carriers.ast, "Compare");
+    CHECK_FALSE(rule.cells.has_value());
+    CHECK(rule.pairs.has_value());
+    check_error_at(kHeat +
+                       "rule Compare:\n"
+                       "    pairs:\n"
+                       "        a in Heat\n"
+                       "        b in Heat\n"
+                       "    on tick:\n"
+                       "        let x = 1\n",
+                   "a pair of cells must be bounded",
+                   18);
+}
+
+TEST_CASE("Cell bindings: errors in one rule leave later rules checked", "[semantic][trait-dimensions][cell-bindings]") {
+    const auto analysis = analyze(kHeat +
+                                  "rule First:\n"
+                                  "    each: h in Hot\n"
+                                  "    on tick:\n"
+                                  "        let x = 1\n"
+                                  "rule Second:\n"
+                                  "    each: Heat as h\n"
+                                  "    on tick:\n"
+                                  "        h.value += 1.0\n");
+    INFO(describe(analysis));
+    CHECK(analysis.error("'h in Hot' needs a dimensioned trait") != nullptr);
+    CHECK(analysis.error("'h' names the carrier's 'Heat', not a cell") != nullptr);
+}
+
+TEST_CASE("Indexing: the selected name and its alias write like self", "[semantic][trait-dimensions][cell-access]") {
+    const std::vector<std::pair<std::string, std::string>> forms{
+        {"Stock", "self[Stock][Item.Key].count += 1"},
+        {"Stock", "Stock[Item.Key].count += 1"},
+        {"Stock as stock", "stock[Item.Key].count += 1"},
+        {"Stock as stock, Tally as t", "t.total = stock[Item.Key].count + Stock[Item.Rope].count"}};
+    for (const auto& [each, line] : forms) {
+        CAPTURE(each, line);
+        const auto analysis = analyze(stock_rule(each, line));
+        INFO(describe(analysis));
+        REQUIRE(analysis.clean());
+        const auto* contract = analysis.contract("R");
+        REQUIRE(contract != nullptr);
+        const auto stock = make_symbol_id(SymbolKind::Trait, "game", "Stock");
+        CHECK(contract->own_row_traits.contains(stock));
+        CHECK(contract->reads.contains(stock));
+        if (line.starts_with("t.")) {
+            CHECK_FALSE(contract->writes.contains(stock));
+        } else {
+            CHECK(own_row_write(analysis, "R", "Stock", "count"));
+            CHECK(contract->write_kinds.at(stock).at("count").kind == WriteKind::Accum);
+        }
+    }
+}
+
+TEST_CASE("Indexing: the selected name and its alias check keys like self", "[semantic][trait-dimensions][cell-access]") {
+    for (const std::string object : {"self[Stock]", "Stock", "stock"}) {
+        CAPTURE(object);
+        const auto rule = [&](const std::string& rest) { return stock_rule("Stock as stock", "let c = " + object + rest); };
+        check_error_at(rule("[3].count"), "dimension 'Stock.item' takes 'Item'", kStockRuleLine);
+        check_error_at(rule("[Item.Key, 1].count"), "'Stock' has 1 dimensions (item); give one value for each",
+                       kStockRuleLine);
+        check_error_at(rule("[Item.Key].missing"), "missing", kStockRuleLine);
+    }
+    check_error_at(stock_rule("Stock as stock", "let c = stock[Stock][Item.Key].count"),
+                   "'stock[...]' takes one bracket with every dimension",
+                   kStockRuleLine);
+}
+
+TEST_CASE("Indexing: a carrier let field reads through the alias without a cell",
+          "[semantic][trait-dimensions][cell-access]") {
+    const std::string grid =
+        "trait Grid:\n"
+        "    let width: int = 4\n"
+        "    dim x: int in range(0, width)\n"
+        "    var v: int = 0\n"
+        "entity Board:\n"
+        "    Grid\n";
+    check_clean(grid +
+                "rule R:\n"
+                "    each: Grid as g\n"
+                "    on tick:\n"
+                "        g[g.width - 1].v = 1\n"
+                "        Grid[0].v += g.width\n");
+    check_error_at(grid +
+                       "rule R:\n"
+                       "    each: Grid as g\n"
+                       "    on tick:\n"
+                       "        let w = g[0].width\n",
+                   "'Grid.width' belongs to the carrier; read it without a cell",
+                   10);
+}
+
+TEST_CASE("Indexing: a local of the alias's name hides the alias", "[semantic][trait-dimensions][cell-access]") {
+    check_clean(stock_rule("Stock as stock", "let c = stock[Item.Key].count"));
+    const auto analysis = analyze(stock_rule("Stock as stock",
+                                             "let stock = 2\n"
+                                             "        let c = stock[Item.Key].count"));
+    INFO(describe(analysis));
+    CHECK_FALSE(analysis.clean());
+}
+
+TEST_CASE("Indexing: a selected single trait is the carrier's own; an unselected one is global",
+          "[semantic][trait-dimensions][cell-access]") {
+    const auto selected = analyze(kStock + kRoom + kEntities +
+                                  "rule Vent:\n"
+                                  "    each: Room\n"
+                                  "    on tick:\n"
+                                  "        Room[1, 2].gas += 0.5\n");
+    INFO(describe(selected));
+    REQUIRE(selected.clean());
+    CHECK(own_row_write(selected, "Vent", "Room", "gas"));
+    const auto global = analyze(kStock + kRoom + kEntities +
+                                "rule Vent:\n"
+                                "    each: Stock\n"
+                                "    on tick:\n"
+                                "        Room[1, 2].gas += 0.5\n");
+    INFO(describe(global));
+    REQUIRE(global.clean());
+    CHECK_FALSE(own_row_write(global, "Vent", "Room", "gas"));
+    CHECK(global.contract("Vent")->write_fields.at(make_symbol_id(SymbolKind::Trait, "game", "Room")).covers("gas"));
+}
+
+TEST_CASE("Indexing: an unselected trait that is not single has no short form",
+          "[semantic][trait-dimensions][cell-access]") {
+    check_error_at(kStock + kRoom + kEntities +
+                       "rule R:\n"
+                       "    each: Room\n"
+                       "    on tick:\n"
+                       "        Stock[Item.Key].count += 1\n",
+                   "the short form 'Stock[...]' needs a single trait or a rule that selects 'Stock'",
+                   16);
+}
+
+TEST_CASE("Indexing: an alias after a reduction is checked like self", "[semantic][trait-dimensions][cell-access]") {
+    const auto with = [](const std::string& line) {
+        return analyze(kStock + kRoom + kEntities +
+                       "rule R:\n"
+                       "    each: Stock as stock\n"
+                       "    reduce:\n"
+                       "        n = count()\n"
+                       "    on tick:\n"
+                       "        " +
+                       line + "\n");
+    };
+    const auto self   = with("self[Stock][Item.Key].count += n");
+    const auto alias  = with("stock[Item.Key].count += n");
+    INFO(describe(self) << "---\n" << describe(alias));
+    CHECK(self.clean() == alias.clean());
+}
+
+TEST_CASE("Indexing: a carrier alias names no cell", "[semantic][trait-dimensions][cell-access]") {
+    const std::string expected = "'s' names the carrier's 'Stock', not a cell; index it as 's[...].count', or visit each cell "
+                          "with 's in Stock'";
+    check_error_at(stock_rule("Stock as s", "let c = s.count"), expected, kStockRuleLine);
+    check_error_at(stock_rule("Stock as s", "s.count += 1"), expected, kStockRuleLine);
+    check_error_at(stock_rule("Stock as s", "let i = s.item"), "'s' names the carrier's 'Stock', not a cell",
+                   kStockRuleLine);
+    check_error_at(kStock + kRoom + kEntities +
+                       "rule R:\n"
+                       "    each: Stock as s\n"
+                       "    where:\n"
+                       "        s.count > 0\n"
+                       "    on tick:\n"
+                       "        let x = 1\n",
+                   expected,
+                   16);
+}
+
+TEST_CASE("Indexing: two aliased dimensioned traits select their common carriers",
+          "[semantic][trait-dimensions][cell-bindings]") {
+    const auto analysis = analyze(kHeat + kStock +
+                                  "entity Both:\n"
+                                  "    Heat\n"
+                                  "    Stock\n"
+                                  "rule R:\n"
+                                  "    each: Heat as h, Stock as s\n"
+                                  "    on tick:\n"
+                                  "        h[1, 2].value += 1.0\n"
+                                  "        s[Item.Key].count += 1\n");
+    INFO(describe(analysis));
+    REQUIRE(analysis.clean());
+    CHECK_FALSE(rule_named(*analysis.ast, "R").cells.has_value());
+    CHECK(own_row_write(analysis, "R", "Heat", "value"));
+    CHECK(own_row_write(analysis, "R", "Stock", "count"));
+}
+
+TEST_CASE("Indexing: an unused alias visits each carrier once", "[semantic][trait-dimensions][cell-bindings]") {
+    const auto analysis = analyze(kStock + kRoom + kEntities +
+                                  "event Seen\n"
+                                  "rule Once:\n"
+                                  "    each: Stock as s\n"
+                                  "    on tick:\n"
+                                  "        emit Seen to self\n"
+                                  "rule Each:\n"
+                                  "    each: s in Stock\n"
+                                  "    on tick:\n"
+                                  "        emit Seen to self\n");
+    INFO(describe(analysis));
+    REQUIRE(analysis.clean());
+    CHECK_FALSE(rule_named(*analysis.ast, "Once").cells.has_value());
+    CHECK(rule_named(*analysis.ast, "Each").cells.has_value());
+}
+// ── Imported dimensioned traits ─────────────────────────────────────────────
+
+namespace {
+
+const std::string kStore =
+    "module store\n"
+    "pub trait Strip:\n"
+    "    dim x: int in range(0, 8)\n"
+    "    var level: float = 0.0\n";
+
+const std::string kStoreUser =
+    "module game\n"
+    "use store as st\n"
+    "extern event frame:\n"
+    "    dt: float\n"
+    "phase tick:\n"
+    "    from:\n"
+    "        frame\n"
+    "entity Shelf:\n"
+    "    st.Strip\n"
+    "rule Carrier:\n"
+    "    each: st.Strip as strip\n"
+    "    on tick:\n"
+    "        strip[1].level += 1.0\n"
+    "rule Cells:\n"
+    "    each: c in st.Strip\n"
+    "    after: Carrier\n"
+    "    where:\n"
+    "        c.level > 0.0\n"
+    "    on tick:\n"
+    "        c.level -= 0.5\n"
+    "rule Spread:\n"
+    "    pairs:\n"
+    "        here in st.Strip\n"
+    "        there in st.Strip\n"
+    "    after: Cells\n"
+    "    where:\n"
+    "        adjacent(here, there)\n"
+    "    reduce per here:\n"
+    "        net = sum((there.level - here.level) * 0.1)\n"
+    "    on tick:\n"
+    "        here.level += net\n";
+
+Analysis analyze_module(const std::string& source, const std::string& name, const ModuleImports& imports = {}) {
+    Analysis analysis;
+    ErrorReporter errors;
+    Lexer lexer(source, name + ".cactus", errors);
+    Parser parser(lexer.tokenize(), errors);
+    analysis.ast = std::make_unique<ProgramNode>(parser.parse_program());
+    if (!errors.has_errors()) {
+        SemanticAnalyzer analyzer(errors);
+        analysis.program = analyzer.analyze(*analysis.ast, imports);
+    }
+    analysis.diagnostics = errors.diagnostics();
+    return analysis;
+}
+
+ImportedSymbols store_through_artifact(const Analysis& store) {
+    const auto build_dir = std::filesystem::temp_directory_path() / "cactus_cell_bindings_artifact";
+    ErrorReporter errors;
+    ModuleArtifact artifact(errors);
+    REQUIRE(artifact.save(store.program, "store", build_dir));
+    auto symbols = artifact.extract_pub_symbols(build_dir / ModuleArtifact::artifact_filename("store"));
+    REQUIRE(symbols.has_value());
+    std::error_code ec;
+    std::filesystem::remove_all(build_dir, ec);
+    return *symbols;
+}
+
+}  // namespace
+
+TEST_CASE("Cell bindings: an imported trait keeps carrier and cell bindings apart, from source or an artifact",
+          "[semantic][trait-dimensions][cell-bindings]") {
+    const auto store = analyze_module(kStore, "store");
+    INFO(describe(store));
+    REQUIRE(store.clean());
+    const auto from_source   = ModuleArtifact::extract_pub_symbols("store", store.program);
+    const auto from_artifact = store_through_artifact(store);
+    for (const auto* symbols : {&from_source, &from_artifact}) {
+        ModuleImports imports;
+        imports.add("st", *symbols);
+        const auto game = analyze_module(kStoreUser, "game", imports);
+        INFO(describe(game));
+        REQUIRE(game.clean());
+        CHECK_FALSE(rule_named(*game.ast, "Carrier").cells.has_value());
+        const auto strip = make_symbol_id(SymbolKind::Trait, "store", "Strip");
+        const auto* carrier = game.contract("Carrier");
+        REQUIRE(carrier != nullptr);
+        CHECK(carrier->own_row_traits.contains(strip));
+        CHECK(carrier->write_fields.at(strip).covers("level"));
+        const auto& cells = rule_named(*game.ast, "Cells");
+        REQUIRE(cells.cells.has_value());
+        CHECK(cells.cells->aliases == std::vector<std::string>{"c"});
+        CHECK(cells.cells->trait == strip);
+        const auto& spread = rule_named(*game.ast, "Spread");
+        REQUIRE(spread.cells.has_value());
+        CHECK(spread.cells->pairs());
+        CHECK(spread.cells->trait == strip);
+    }
+}
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison,readability-function-cognitive-complexity,bugprone-unchecked-optional-access)

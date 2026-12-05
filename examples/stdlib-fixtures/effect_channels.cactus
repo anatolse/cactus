@@ -120,7 +120,7 @@ rule Link:
         add fx.Affects(i, Glowing)
         let j = spawn GlowBy(by = #A0A0A000)
         add fx.Affects(j, Glowing)
-        let k = spawn HalfEased()
+        let k = spawn HalfEased
         add fx.Affects(k, Eased)
         let m = spawn RingOf(width = 3.0)
         add fx.Affects(m, Marked)

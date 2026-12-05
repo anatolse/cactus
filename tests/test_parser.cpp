@@ -5182,4 +5182,201 @@ TEST_CASE("Parser: a number and a unit separated by a space are not a literal", 
     const auto errors = parse_expect_errors("const:\n    GRACE = 5 s\n");
     CHECK(errors.has_errors());
 }
+
+// ── Explicit cell bindings (dsl-parser) ─────────────────────────────────────
+
+TEST_CASE("Parser: a cell entry in each: is the same inline and in a block", "[parser][cell-bindings]") {
+    for (const auto* clause : {"    each: Shop, slot in store.Stock\n", "    each:\n        Shop\n        slot in store.Stock\n"}) {
+        CAPTURE(clause);
+        const auto program = parse(std::string("rule R:\n") + clause + "    on tick:\n        return\n");
+        const auto& rule   = std::get<RuleNode>(program.declarations[0]);
+        REQUIRE(rule.filter.entries.size() == 2);
+        CHECK(rule.filter.entries[0].qualified_name == "Shop");
+        CHECK_FALSE(rule.filter.entries[0].cell);
+        CHECK_FALSE(rule.filter.entries[0].alias.has_value());
+        const auto& slot = rule.filter.entries[1];
+        CHECK(slot.cell);
+        CHECK(slot.qualified_name == "store.Stock");
+        CHECK(slot.alias == "slot");
+        CHECK(slot.location.line == rule.filter.entries[0].location.line + (clause[9] == '\n' ? 1 : 0));
+        CHECK(rule.filter.trait_names == std::vector<std::string>{"Shop", "Stock"});
+    }
+}
+
+TEST_CASE("Parser: an ordinary alias is not a cell entry", "[parser][cell-bindings]") {
+    const auto program = parse("rule R:\n    each: Stock as stock\n    on tick:\n        return\n");
+    const auto& entry  = std::get<RuleNode>(program.declarations[0]).filter.entries[0];
+    CHECK_FALSE(entry.cell);
+    CHECK(entry.alias == "stock");
+}
+
+TEST_CASE("Parser: cell pair bindings with a first-binding exclusion", "[parser][cell-bindings]") {
+    const auto program = parse(
+        "rule Spread:\n"
+        "    pairs:\n"
+        "        here in heat.Heat:\n"
+        "            without: Frozen, Cold\n"
+        "        there in heat.Heat\n"
+        "    on tick:\n"
+        "        return\n");
+    const auto& rule = std::get<RuleNode>(program.declarations[0]);
+    REQUIRE(rule.pairs.has_value());
+    REQUIRE(rule.pairs->bindings.size() == 2);
+    const auto& here  = rule.pairs->bindings[0];
+    const auto& there = rule.pairs->bindings[1];
+    CHECK(here.cell);
+    CHECK(here.name == "here");
+    REQUIRE(here.traits.size() == 1);
+    CHECK(here.traits[0].qualified_name == "heat.Heat");
+    CHECK(here.exclude.trait_names == std::vector<std::string>{"Frozen", "Cold"});
+    CHECK(there.cell);
+    CHECK(there.traits[0].qualified_name == "heat.Heat");
+    CHECK(there.exclude.entries.empty());
+    CHECK(there.location.line == here.location.line + 2);
+}
+
+TEST_CASE("Parser: a colon pair binding stays an entity binding", "[parser][cell-bindings]") {
+    const auto program = parse(
+        "rule Contacts:\n"
+        "    pairs:\n"
+        "        a: Stock\n"
+        "        b: Stock\n"
+        "    on tick:\n"
+        "        return\n");
+    const auto& rule = std::get<RuleNode>(program.declarations[0]);
+    REQUIRE(rule.pairs.has_value());
+    CHECK_FALSE(rule.pairs->bindings[0].cell);
+    CHECK_FALSE(rule.pairs->bindings[1].cell);
+}
+
+TEST_CASE("Parser: malformed cell bindings report the missing source and recover", "[parser][cell-bindings]") {
+    const auto [clause, text] = GENERATE(
+        std::pair<std::string, std::string>{"    each: slot in\n", "expected a trait after 'slot in'"},
+        std::pair<std::string, std::string>{"    each: Shop, slot in\n", "expected a trait after 'slot in'"},
+        std::pair<std::string, std::string>{"    pairs:\n        here in\n        there in Heat\n",
+                                            "expected a trait after 'here in'"},
+        std::pair<std::string, std::string>{"    pairs:\n        here in Heat:\n            Cold\n        there in Heat\n",
+                                            "a cell binding's block holds only `without:`"},
+        std::pair<std::string, std::string>{"    pairs:\n        here: slot in Heat\n        there in Heat\n",
+                                            "write the cell binding as 'slot in Heat'"},
+        std::pair<std::string, std::string>{"    each: Shop\n    without: slot in Heat\n", "expected"});
+    CAPTURE(clause);
+    const auto parsed = parse_collecting_errors("rule Bad:\n" + clause +
+                                                "    on tick:\n        return\nrule Later:\n    on tick:\n        return\n");
+    const auto found = std::ranges::find_if(parsed.diagnostics, [&](const Diagnostic& d) { return d.message.contains(text); });
+    INFO((parsed.diagnostics.empty() ? std::string("no diagnostics") : parsed.diagnostics.front().message));
+    CHECK(found != parsed.diagnostics.end());
+    CHECK(find_rule(parsed.program, "Later") != nullptr);
+}
+
+// ── Bare template creation (dsl-parser) ─────────────────────────────────────
+
+TEST_CASE("Parser: a bare, empty or named entity application with or without overrides", "[parser][bare-creation]") {
+    const auto program = parse(
+        "entity A from fx.Spark\n"
+        "entity B from fx.Spark()\n"
+        "entity C from fx.Spark(heat = 2)\n"
+        "entity D from fx.Spark:\n"
+        "    Glow:\n"
+        "        color = 1\n"
+        "entity E from fx.Spark():\n"
+        "    Glow\n"
+        "entity F:\n"
+        "    Glow\n");
+    REQUIRE(program.declarations.size() == 6);
+    const auto entity = [&](std::size_t index) -> const EntityNode& {
+        return std::get<EntityNode>(program.declarations[index]);
+    };
+    for (std::size_t index = 0; index < 5; ++index) {
+        CAPTURE(index);
+        CHECK(entity(index).template_ref == "fx.Spark");
+    }
+    CHECK_FALSE(entity(0).arguments.has_parentheses);
+    CHECK(entity(0).traits.empty());
+    CHECK(entity(1).arguments.has_parentheses);
+    CHECK(entity(2).arguments.values.size() == 1);
+    CHECK_FALSE(entity(3).arguments.has_parentheses);
+    REQUIRE(entity(3).traits.size() == 1);
+    CHECK(entity(3).traits[0].assignments.size() == 1);
+    CHECK(entity(4).traits.size() == 1);
+    CHECK(entity(5).name == "F");
+}
+
+TEST_CASE("Parser: a bare child keeps its siblings", "[parser][bare-creation]") {
+    const auto program = parse(
+        "template Torch:\n"
+        "    Glow\n"
+        "    children:\n"
+        "        entity Flame from fx.Spark\n"
+        "        entity Smoke from fx.Spark():\n"
+        "            Glow\n"
+        "        entity Ash from Spark\n");
+    const auto& torch = std::get<TemplateNode>(program.declarations[0]);
+    REQUIRE(torch.children.size() == 3);
+    CHECK(torch.children[0].role == "Flame");
+    CHECK(torch.children[0].template_ref == "fx.Spark");
+    CHECK_FALSE(torch.children[0].arguments.has_parentheses);
+    CHECK(torch.children[1].traits.size() == 1);
+    CHECK(torch.children[2].template_ref == "Spark");
+}
+
+TEST_CASE("Parser: bare spawns as statements and expressions", "[parser][bare-creation]") {
+    const auto program = parse(
+        "rule Light:\n"
+        "    on load:\n"
+        "        let root = spawn fx.Spark\n"
+        "        emit Ready to root\n"
+        "        spawn Ember\n"
+        "        spawn Ember:\n"
+        "            Glow:\n"
+        "                color = 4\n"
+        "        let other = spawn fx.Spark:\n"
+        "            Glow\n"
+        "        spawn Ember(heat = 1)\n");
+    const auto& body = std::get<RuleNode>(program.declarations[0]).handlers[0].body;
+    REQUIRE(body.size() == 6);
+    const auto* let = std::get_if<LetStmt>(&body[0]->stmt);
+    REQUIRE(let != nullptr);
+    const auto* spawn = std::get_if<SpawnExpr>(&let->value->expr);
+    REQUIRE(spawn != nullptr);
+    CHECK(spawn->template_name == "fx.Spark");
+    CHECK_FALSE(spawn->arguments.has_parentheses);
+    CHECK(spawn->overrides.empty());
+    CHECK(std::holds_alternative<EmitStmt>(body[1]->stmt));
+    const auto* bare = std::get_if<SpawnStmt>(&body[2]->stmt);
+    REQUIRE(bare != nullptr);
+    CHECK(bare->template_name == "Ember");
+    CHECK(bare->overrides.empty());
+    const auto* overridden = std::get_if<SpawnStmt>(&body[3]->stmt);
+    REQUIRE(overridden != nullptr);
+    CHECK(overridden->overrides.size() == 1);
+    const auto* other = std::get_if<LetStmt>(&body[4]->stmt);
+    REQUIRE(other != nullptr);
+    CHECK(std::get<SpawnExpr>(other->value->expr).overrides.size() == 1);
+    CHECK(std::get<SpawnStmt>(body[5]->stmt).arguments.values.size() == 1);
+}
+
+TEST_CASE("Parser: a malformed bare creation recovers to later declarations and statements",
+          "[parser][bare-creation]") {
+    const auto parsed = parse_collecting_errors(
+        "entity A from fx.Spark extra\n"
+        "entity B from fx.Spark\n"
+        "rule Light:\n"
+        "    on load:\n"
+        "        spawn fx.Spark extra\n"
+        "        spawn Ember\n"
+        "rule Later:\n"
+        "    on tick:\n"
+        "        return\n");
+    // Errors stay on the malformed lines: `entity B` and `spawn Ember` parse without a cascade.
+    REQUIRE_FALSE(parsed.diagnostics.empty());
+    CHECK(std::ranges::all_of(parsed.diagnostics, [](const Diagnostic& d) {
+        return d.location.line == 2 || d.location.line == 6;
+    }));
+    CHECK(find_rule(parsed.program, "Later") != nullptr);
+    CHECK(std::ranges::any_of(parsed.program.declarations, [](const auto& declaration) {
+        const auto* entity = std::get_if<EntityNode>(&declaration);
+        return entity != nullptr && entity->name == "B";
+    }));
+}
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison,readability-function-cognitive-complexity,bugprone-unchecked-optional-access)

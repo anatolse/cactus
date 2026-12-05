@@ -38,7 +38,7 @@ template View:
         clear_color = #305030FF
 
 # The plain view of the night look.
-pub entity Game from View()
+pub entity Game from View
 
 # The light mask: drawn first, at half size, with lamps only.
 pub entity Mask:

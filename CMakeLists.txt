@@ -694,6 +694,12 @@ cactus_add_example(example_blue_square_generated
     OUTPUT "${BLUE_SQUARE_GENERATED_CPP}"
 )
 
+cactus_add_example(example_passenger_boarding_generated
+    SOURCE "examples/passenger-boarding/boarding.cactus"
+    BACKEND "cpp-entt"
+    OUTPUT "${CACTUS_GENERATED_EXAMPLES_DIR}/passenger-boarding.generated.cpp"
+)
+
 cactus_add_example(example_pair_contact_generated
     SOURCE "examples/pair-contact/main.cactus"
     BACKEND "cpp-entt"

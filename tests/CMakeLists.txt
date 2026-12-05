@@ -761,6 +761,12 @@ cactus_add_headless_behavior_test(test_blue_square_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_blue_square_headless_behavior.cpp
 )
 
+cactus_add_headless_behavior_test(test_passenger_boarding_headless_behavior
+    CACTUS_SOURCE examples/passenger-boarding/boarding.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_passenger_boarding_headless_behavior.cpp
+)
+
 cactus_add_headless_behavior_test(test_mesh_renderer_headless_behavior
     CACTUS_SOURCE examples/mesh-renderer/main.cactus
     BACKEND cpp-entt

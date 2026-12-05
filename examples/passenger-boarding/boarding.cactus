@@ -1,0 +1,142 @@
+module boarding
+
+use std.core
+use std.input as keys
+use std.math as math
+use std.math.vec2 as vectors
+use std.time as time
+use std.transform.flat as tf
+use std.render.shapes as shapes
+use std.render.text as labels
+use std.text as text
+
+input Drive: axis
+    negative = keys.Key.A
+    positive = keys.Key.D
+
+input Door: button
+    key = keys.Key.Space
+
+const:
+    STOP = vec2(320.0, 240.0)
+    CURB = vec2(370.0, 340.0)
+    SEAT_OFFSET = vec2(50.0, 12.0)
+
+state Seat:
+    Free
+    Reserved:
+        let ticket: entity_id
+    Occupied
+
+trait Booking:
+    let vehicle: entity_id
+
+template Approach(vehicle: entity_id):
+    Booking:
+        vehicle = vehicle
+    time.Span:
+        length = 1500ms
+
+event UseDoor
+event Depart
+event Arrived:
+    ticket: entity_id
+event BoardingEnded:
+    seated: bool
+
+rule Reserve:
+    each: Seat.Free
+    on UseDoor:
+        let attempt = spawn Approach(vehicle = self)
+        add Seat.Reserved:
+            ticket = attempt
+
+rule EndApproach:
+    each: Booking as booking
+    on time.SpanEnded:
+        emit Arrived to booking.vehicle:
+            ticket = self
+        destroy self
+
+rule Resolve:
+    each: Seat.Reserved as reservation
+    on Arrived as arrival:
+        if arrival.ticket != reservation.ticket: return
+        add Seat.Occupied
+        emit BoardingEnded to self:
+            seated = true
+    on Depart:
+        add Seat.Free
+        emit BoardingEnded to self:
+            seated = false
+
+rule GetOut:
+    each: Seat.Occupied
+    on UseDoor:
+        add Seat.Free
+
+trait Trip:
+    var boarded: int = 0
+    var cancelled: int = 0
+
+template Rectangle(at: vec2, size: vec2, tint: color, layer: int = 0):
+    tf.WorldTransform:
+        position = at
+    shapes.Shape:
+        type = shapes.ShapeType.Rectangle
+        size = size
+        color = tint
+        layer = layer
+
+entity Taxi:
+    use Rectangle(at = STOP, size = vec2(124.0, 48.0), tint = #287EAEFF)
+    Seat
+    Trip
+    labels.ScreenLabel:
+        position = vec2(32.0, 62.0)
+        font_size = 20
+        color = #263C49FF
+
+entity Passenger from Rectangle(at = CURB, size = vec2(20.0, 24.0), tint = #FFB74DFF, layer = 1)
+
+entity StopMark from Rectangle(at = CURB + vec2(-24.0, 28.0), size = vec2(68.0, 4.0), tint = #526675FF)
+
+entity Controls:
+    labels.ScreenLabel:
+        position = vec2(32.0, 26.0)
+        font_size = 23
+        color = #263C49FF
+        text = "SPACE at stop: board / exit     A / D: drive"
+
+rule Driver:
+    each: Trip, tf.WorldTransform as car
+    on input:
+        if keys.axis(Drive) != 0.0:
+            emit Depart to self
+        else if keys.pressed(Door) and math.abs(car.position.x - STOP.x) <= 36.0:
+            emit UseDoor to self
+    on tick:
+        car.position = vec2(math.clamp(car.position.x + keys.axis(Drive) * 200.0 * tick.dt, 24.0, 650.0), STOP.y)
+
+rule ShowPassenger:
+    on late_tick:
+        let seat_at = Taxi[tf.WorldTransform].position + SEAT_OFFSET
+        var at = CURB
+        match Taxi:
+            Seat.Reserved as reservation =>
+                match reservation.ticket:
+                    time.Span as span =>
+                        at = vectors.lerp(CURB, seat_at, time.progress(span))
+            Seat.Occupied =>
+                at = seat_at
+        Passenger[tf.WorldTransform].position = at
+
+rule Mission:
+    each: Trip as trip, labels.ScreenLabel as hud
+    on BoardingEnded as result:
+        if result.seated:
+            trip.boarded += 1
+        else:
+            trip.cancelled += 1
+    on late_tick:
+        hud.text = text.format("Boarded: {}    Cancelled: {}", trip.boarded, trip.cancelled)

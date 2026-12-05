@@ -15,6 +15,7 @@ use std.render.text as labels
 use std.pointer as pointer
 use std.ui as ui
 use std.voxel.volume as voxel
+use std.input as inp
 use world
 use units
 use tasks
@@ -57,15 +58,12 @@ rule UpdateCaption:
             label.value = request.value
 
 pub enum Action:
-    Select
-    Dig
+    Hand
     Lair
     Farm
     Training
     Bridge
     Sell
-    Attack
-    Defend
     Recruit
     Previous
     Next
@@ -127,6 +125,9 @@ relation UnitOwner:
 pub event PauseRequested
 pub event SaveRequested
 pub event LoadRequested
+
+input PauseKey: button
+    key = inp.Key.P
 
 event InspectRoom
 
@@ -205,10 +206,8 @@ pub template HudViews:
         entity Toolbar:
             use Panel(min = vec2(0.0, 1.0), max = vec2(1.0, 1.0), pivot = vec2(0.0, 1.0), offset = vec2(0.0, 0.0), size = vec2(0.0, 58.0), axis = ui.Axis.Horizontal)
             children:
-                entity Select:
-                    use Button(label = "Select", action = Action.Select)
-                entity Dig:
-                    use Button(label = "Dig", action = Action.Dig)
+                entity HandTool:
+                    use Button(label = "Hand", action = Action.Hand)
                 entity Lair:
                     use Button(label = "Lair 50", action = Action.Lair)
                 entity Farm:
@@ -219,10 +218,6 @@ pub template HudViews:
                     use Button(label = "Bridge 30", action = Action.Bridge)
                 entity Sell:
                     use Button(label = "Sell", action = Action.Sell)
-                entity Attack:
-                    use Button(label = "Attack", action = Action.Attack)
-                entity Defend:
-                    use Button(label = "Defend", action = Action.Defend)
                 entity Recruit:
                     use Button(label = "Recruit", action = Action.Recruit)
         entity RoomPanel:
@@ -322,10 +317,8 @@ rule ToolbarActions:
 
     on pointer.Click:
         match button.action:
-            Action.Select =>
-                add controls.Tool.Select to controls.Overview
-            Action.Dig =>
-                add controls.Tool.Dig to controls.Overview
+            Action.Hand =>
+                add controls.Tool.Hand to controls.Overview
             Action.Lair =>
                 add controls.Tool.Build to controls.Overview:
                     kind = rooms.RoomKind.Lair
@@ -346,10 +339,6 @@ rule ToolbarActions:
                     kind = rooms.RoomKind.Bridge
             Action.Sell =>
                 add controls.Tool.Sell to controls.Overview
-            Action.Attack =>
-                add controls.Tool.Attack to controls.Overview
-            Action.Defend =>
-                add controls.Tool.Defend to controls.Overview
             Action.Recruit =>
                 emit knights.RecruitRequested to world.Human
             Action.Previous =>
@@ -363,6 +352,13 @@ rule ToolbarActions:
             Action.Load =>
                 emit LoadRequested
 
+rule PauseKeyPress:
+    after: ui.RoutePointer
+
+    on input:
+        if input.pressed(PauseKey):
+            emit PauseRequested
+
 rule TopValues:
     each:
         world.Player as player
@@ -374,7 +370,7 @@ rule TopValues:
     on tick:
         emit CaptionText:
             kind = CaptionKind.Top
-            value = text.format("Gold: {}  Robots: {}  Knights: {}  Beds: {}  Food ready: {}  {}", player.gold, units.robots, units.knights, rooms.beds, food.ready, session.Game[session.Session].status)
+            value = text.format("Gold: {}  Robots: {}  Knights: {}  Hand: {}/{}  Beds: {}  Food ready: {}  {}", player.gold, units.robots, units.knights, query.count[units.Order.Held](), controls.HAND_SIZE, rooms.beds, food.ready, session.Game[session.Session].status)
 
 rule BrowsableRooms:
     each:
@@ -451,6 +447,7 @@ rule SenseCells:
         unit:
             units.Unit
             tv.WorldTransform as pose
+            without: units.Order.Held
         tile:
             world.Tile
             voxel.Cell as cell
@@ -676,7 +673,7 @@ rule BarValues:
         unit:
             units.Unit as stats
             tv.WorldTransform as parent_pose
-    after: BridgeMarkerColors
+    after: BridgeMarkerColors, visuals.HideHeldUnits
     where: link.parent == unit
     limit: 1 per bar
 
@@ -696,6 +693,21 @@ rule BarValues:
                 draw.color = #60A5FAFF
             _ =>
                 draw.color = #172130FF
+                draw.visible = true
+
+rule HideHeldBars:
+    pairs:
+        bar:
+            Bar
+            Parent as link
+            models.ModelRenderer as draw
+        unit: units.Order.Held
+    after: BarValues
+    where: link.parent == unit
+    limit: 1 per bar
+
+    on tick:
+        draw.visible = false
 
 rule CreateLevelLabels:
     each: units.Unit
@@ -727,3 +739,12 @@ rule LevelLabels:
         let session_mode = session.Game[session.Session].mode
         let playing = session_mode == session.SessionMode.Playing or session_mode == session.SessionMode.Paused
         label.visible = playing and p.in_front and not over_map and stats.health > 0.0
+
+rule HideHeldLabels:
+    each:
+        units.Order.Held
+        labels.ScreenLabel as label
+    after: LevelLabels
+
+    on late_tick:
+        label.visible = false

@@ -2,7 +2,6 @@ module animation
 
 use std.core
 use std.render.models as models
-use session
 use units
 use tasks
 use combat
@@ -17,6 +16,7 @@ pub struct Clips:
 
 const:
     ACTIVITY_HOLD = 250ms
+    CUE_ORDER: list[Pose] = [Pose.Hit, Pose.Attack, Pose.Work, Pose.Walk]
     ROBOT_CLIPS = Clips(idle = 2, walk = 10, work = 5, attack = 5, hit = 4, die = 1)
     KNIGHT_CLIPS = Clips(idle = 2, walk = 24, work = 21, attack = 22, hit = 16, die = 8)
 
@@ -30,23 +30,11 @@ pub enum Pose:
 
 pub trait Motion:
     var pose: Pose = Pose.Idle
-    var walk: duration = 0s
-    var work: duration = 0s
-    var attack: duration = 0s
-    var hit: duration = 0s
 
-pub func pose_for(unit: units.Unit, motion: Motion) Pose:
-    if unit.health <= 0.0:
-        return Pose.Die
-    if motion.hit > 0s:
-        return Pose.Hit
-    if motion.attack > 0s:
-        return Pose.Attack
-    if motion.work > 0s:
-        return Pose.Work
-    if motion.walk > 0s:
-        return Pose.Walk
-    return Pose.Idle
+# How long each activity keeps showing after its last event.
+pub trait Cues:
+    dim cue: Pose
+    var left: duration = 0s
 
 pub func clip_for(kind: units.UnitKind, pose: Pose) int:
     let clips = if kind == units.UnitKind.Robot: ROBOT_CLIPS else: KNIGHT_CLIPS
@@ -59,45 +47,55 @@ pub func clip_for(kind: units.UnitKind, pose: Pose) int:
         Pose.Die => clips.die
 
 rule MarkWalking:
-    each: Motion as motion
+    each: Cues
 
     on tasks.Advance:
-        motion.walk = ACTIVITY_HOLD
+        Cues[Pose.Walk].left = ACTIVITY_HOLD
 
 rule MarkWorking:
-    each: Motion as motion
+    each: Cues
 
     on units.WorkRequested:
-        motion.work = ACTIVITY_HOLD
+        Cues[Pose.Work].left = ACTIVITY_HOLD
 
 rule MarkAttacking:
-    each: Motion as motion
+    each: Cues
 
     on combat.Swing:
-        motion.attack = ACTIVITY_HOLD
+        Cues[Pose.Attack].left = ACTIVITY_HOLD
 
 rule MarkHit:
-    each: Motion as motion
+    each: Cues
 
     on combat.Hit:
-        motion.hit = ACTIVITY_HOLD
+        Cues[Pose.Hit].left = ACTIVITY_HOLD
+
+    on units.Slap:
+        Cues[Pose.Hit].left = ACTIVITY_HOLD
+
+rule FadeCues:
+    each: c in Cues
+    where: c.left > 0s
+
+    on fixed_tick:
+        c.left = if c.left > fixed_tick.delta: c.left - fixed_tick.delta else: 0s
 
 rule Animate:
     each:
         units.Unit as unit
         Motion as motion
+        Cues
         models.ModelAnimator as animator
         models.ModelPlayback as playback
     before: models.animate
 
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
     on tick:
-        motion.walk -= tick.delta
-        motion.work -= tick.delta
-        motion.attack -= tick.delta
-        motion.hit -= tick.delta
-        let pose = pose_for(unit, motion)
+        var pose = Pose.Idle
+        for cue in CUE_ORDER:
+            if pose == Pose.Idle and Cues[cue].left > 0s:
+                pose = cue
+        if unit.health <= 0.0:
+            pose = Pose.Die
         if pose == motion.pose:
             return
         motion.pose = pose

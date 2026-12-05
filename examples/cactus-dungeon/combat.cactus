@@ -1,10 +1,10 @@
 module combat
 
 use std.core
-use session
 use std.math as math
 use std.math.vec3 as vectors
 use std.transform.volume as tv
+use std.time as time
 use std.voxel.volume as voxel
 use world
 use territory
@@ -113,29 +113,8 @@ rule Pursue:
         tasks.Located(goal.from, route.from)
     limit: 1 per goal.from
 
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
     on fixed_tick:
         emit tasks.Step to goal.from:
-            tile = route.next
-
-rule Guard:
-    pairs:
-        actor:
-            units.Unit
-            units.Order.Defend as order
-        route: territory.Route
-    after: Pursue
-    before: tasks.Stride
-    where:
-        route.to == order.target
-        tasks.Located(actor, route.from)
-    limit: 1 per actor
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
-    on fixed_tick:
-        emit tasks.Step to actor:
             tile = route.next
 
 rule FightUnits:
@@ -143,9 +122,11 @@ rule FightUnits:
         actor:
             units.Unit as attacker
             tv.WorldTransform as first
+            without: units.Order.Held
         target:
             units.Unit as defender
             tv.WorldTransform as second
+            without: units.Order.Held
     order by: vectors.distance(first.position, second.position) asc
     after:
         knights.Practice
@@ -161,8 +142,6 @@ rule FightUnits:
         vectors.distance(first.position, second.position) <= 1.5
     limit: 1 per actor
 
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
     on fixed_tick:
         let attack = units.stats_for(attacker)
         let defense = units.stats_for(defender)
@@ -173,8 +152,6 @@ rule FightUnits:
 
 rule TakeHit:
     each: units.Unit as unit
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
 
     on Hit as hit:
         if unit.health <= 0.0:
@@ -189,10 +166,12 @@ rule FightHearts:
         actor:
             units.Unit as attacker
             tv.WorldTransform as pose
+            without: units.Order.Held
         heart:
             world.Heart as target
             voxel.Cell as cell
     after: FightUnits
+    before: tasks.Stride
     where:
         attacker.health > 0.0
         target.health > 0.0
@@ -200,8 +179,6 @@ rule FightHearts:
         not tasks.Friendly(actor, heart)
         vectors.distance(pose.position, vec3(cell.x + 0.5, 1.25, cell.z + 0.5)) <= 1.5
     limit: 1 per actor
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
 
     on fixed_tick:
         let profile = units.stats_for(attacker)
@@ -212,13 +189,10 @@ rule FightHearts:
 rule DamageHeart:
     each: world.Heart as heart
 
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
     on HeartHit as hit:
         heart.health -= hit.amount
 
-pub trait Dying:
-    var time: duration = 0s
+pub trait Dying
 
 rule StartDying:
     each: units.Unit as unit
@@ -226,32 +200,18 @@ rule StartDying:
     after: FightHearts
     where: unit.health <= 0.0
 
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
     on fixed_tick:
         add Dying
-
-rule RemoveDead:
-    each:
-        units.Unit
-        Dying as dying
-    after: StartDying
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
-    on fixed_tick:
-        dying.time += fixed_tick.delta
-        if dying.time >= DEATH_TIME:
-            destroy
+        add time.Span:
+            length = DEATH_TIME
+        add time.Ending.Expires
 
 rule FallenHearts:
     each: world.Heart as heart
     after:
         FightHearts
-        RemoveDead
+        StartDying
     where: heart.health <= 0.0
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
 
     on fixed_tick:
         emit HeartFallen to self
@@ -263,8 +223,6 @@ rule HeartOwner:
         owner: world.OwnedBy
     where: owner.from == heart
 
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
     on HeartFallen:
         emit HeartLost to owner.to
 
@@ -272,8 +230,6 @@ rule RecordLoss:
     each:
         world.Player
         Outcome as outcome
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
 
     on HeartLost:
         if outcome.status != BattleResult.Active:
@@ -286,8 +242,6 @@ rule RecordVictory:
     each:
         world.Player
         Outcome as outcome
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
 
     on PlayerDefeated as request:
         if self == request.player or outcome.status != BattleResult.Active:

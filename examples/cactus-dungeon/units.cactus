@@ -1,7 +1,7 @@
 module units
 
 use std.core
-use session
+use std.time as time
 use world
 
 struct LevelStep:
@@ -29,6 +29,9 @@ const:
     ]
     ROBOT_STATS = BaseStats(health = 100.0, attack = 5.0, defense = 1.0)
     KNIGHT_STATS = BaseStats(health = 300.0, attack = 30.0, defense = 8.0)
+    SLAP_DAMAGE = 5.0
+    SLAP_TIME = 10s
+    SLAP_PACE = 1.5
 
 pub enum UnitKind:
     Robot
@@ -57,24 +60,19 @@ pub trait Unit:
 
 pub state Order:
     Auto
-    Move:
-        let target: world.Tile
     AttackUnit:
         let target: Unit
     AttackHeart:
         let target: world.Heart
-    Defend:
-        let target: world.Tile
+    Held:
+        let rank: int
 
 pub state OrderRequest:
     None
-    Move:
-        let target: entity_id
     Attack:
         let target: entity_id
-    Defend:
-        let target: entity_id
-    Cancel
+
+pub trait Slapped
 
 pub group orders:
     phase: input
@@ -92,51 +90,24 @@ pub event WorkPerformed:
 
 pub event OrderChanged
 
-pub event MoveRequested:
-    target: entity_id
-
 pub event AttackRequested:
     target: entity_id
 
-pub event DefendRequested:
-    target: entity_id
+pub event PickedUp:
+    rank: int
 
-pub event CancelRequested
+pub event Dropped:
+    tile: entity_id
+    at: vec3
 
-rule QueueMove:
-    each: Unit
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
-    on MoveRequested as request:
-        add OrderRequest.Move:
-            target = request.target
+pub event Slap
 
 rule QueueAttack:
     each: Unit
 
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
     on AttackRequested as request:
         add OrderRequest.Attack:
             target = request.target
-
-rule QueueDefend:
-    each: Unit
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
-    on DefendRequested as request:
-        add OrderRequest.Defend:
-            target = request.target
-
-rule QueueCancel:
-    each: Unit
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
-    on CancelRequested:
-        add OrderRequest.Cancel
 
 pub func level_for(xp: int) int:
     var level = 1
@@ -189,20 +160,20 @@ rule PerformWork:
         OrderRequest.None
     where: unit.health > 0.0
 
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
     on WorkRequested as request:
         let profile = stats_for(unit)
+        var pace = 1.0
+        match self:
+            Slapped =>
+                pace = SLAP_PACE
         emit WorkPerformed to request.tile:
             worker = self
-            amount = profile.work_speed * request.dt
+            amount = profile.work_speed * request.dt * pace
 
 rule AwardExperience:
     each: Unit as unit
     after: PerformWork
     where: unit.health > 0.0
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
 
     on GainXP as gained:
         let reward = xp_for(unit.kind, gained.activity)
@@ -214,29 +185,12 @@ rule AwardExperience:
         unit.health += current.max_health - previous.max_health
 
 # A request names its target by id; joining the target proves it before it becomes an order.
-rule ApplyMove:
-    pairs:
-        unit: OrderRequest.Move as request
-        target: world.Tile
-    group: orders
-    where: target == request.target
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
-    on input:
-        add Order.Move to unit:
-            target = target
-        emit OrderChanged to unit
-
 rule ApplyAttackUnit:
     pairs:
         unit: OrderRequest.Attack as request
         target: Unit
     group: orders
-    after: ApplyMove
     where: target == request.target
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
 
     on input:
         add Order.AttackUnit to unit:
@@ -251,47 +205,17 @@ rule ApplyAttackHeart:
     after: ApplyAttackUnit
     where: target == request.target
 
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
     on input:
         add Order.AttackHeart to unit:
             target = target
         emit OrderChanged to unit
-
-rule ApplyDefend:
-    pairs:
-        unit: OrderRequest.Defend as request
-        target: world.Tile
-    group: orders
-    after: ApplyAttackHeart
-    where: target == request.target
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
-    on input:
-        add Order.Defend to unit:
-            target = target
-        emit OrderChanged to unit
-
-rule ApplyCancel:
-    each: OrderRequest.Cancel
-    group: orders
-    after: ApplyDefend
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
-    on input:
-        add Order.Auto
-        emit OrderChanged to self
 
 # A request whose target is gone is dropped and the current order stays.
 rule ClearRequests:
     each: OrderRequest
     without: OrderRequest.None
     group: orders
-    after: ApplyCancel
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
+    after: ApplyAttackHeart
 
     on input:
         add OrderRequest.None
@@ -300,14 +224,25 @@ rule ClearRequests:
 rule DropLostTargets:
     each: Unit
 
-    on lost Order.Move.target:
-        add Order.Auto
-
     on lost Order.AttackUnit.target:
         add Order.Auto
 
     on lost Order.AttackHeart.target:
         add Order.Auto
 
-    on lost Order.Defend.target:
-        add Order.Auto
+rule TakeSlap:
+    each: Unit as unit
+    where: unit.health > 0.0
+
+    on Slap:
+        unit.health -= SLAP_DAMAGE
+        add Slapped
+        add time.Span:
+            length = SLAP_TIME
+
+rule WearOffSlap:
+    each: Slapped
+
+    on time.SpanEnded:
+        remove Slapped
+        remove time.Span

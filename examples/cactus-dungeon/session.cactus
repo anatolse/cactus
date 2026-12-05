@@ -24,7 +24,6 @@ pub entity Game:
 
 rule Clock:
     each: Session as state
-    where: state.mode == SessionMode.Playing
 
-    on tick:
-        state.played += tick.delta
+    on fixed_tick:
+        state.played += fixed_tick.delta

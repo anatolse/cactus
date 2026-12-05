@@ -1,6 +1,7 @@
 module flow
 
 use std.core
+use std.core as core
 use std.query as query
 use std.voxel.volume as voxel
 use std.ui as ui
@@ -126,7 +127,7 @@ rule Screens:
         let heading = match current_mode:
             session.SessionMode.Generating => "Generating dungeon..."
             session.SessionMode.Loading => "Loading dungeon..."
-            session.SessionMode.Options => "WASD, arrows, edges: pan  Q/E: turn  Wheel: zoom"
+            session.SessionMode.Options => "Arrows, edges: scroll  Shift: fast  Del/PgDn: turn  Home/End: zoom  P: pause"
             session.SessionMode.GameOver => if result.status == combat.BattleResult.Won: "Victory" else: "Defeat"
             _ => "Cactus Dungeon"
         emit ShowMenu:
@@ -148,6 +149,13 @@ rule Pause:
                 state.mode = session.SessionMode.Playing
             _ =>
                 return
+
+rule GamePace:
+    each: session.Session as state
+    after: Pause
+
+    on input:
+        core.Clock[core.Pace].scale = if state.mode == session.SessionMode.Playing: 1.0 else: 0.0
 
 rule Menu:
     each: session.Session as state

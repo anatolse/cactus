@@ -10,53 +10,52 @@ use std.camera.volume as camera
 use std.camera.viewport as viewport
 use std.transform.volume as tv
 use std.voxel.volume as voxel
+use std.collision.volume as collision
 use std.ui as ui
 use std.pointer as pointer
 use std.query as query
 use world
 use tasks
+use territory
 use units
 use rooms
 use layers
 
 pub state Tool:
-    Select
-    Dig
+    Hand
     Build:
         let kind: rooms.RoomKind
     Sell
-    Attack
-    Defend
-
-pub trait SelectionStatus:
-    var active: bool = false
-
-pub trait Highlight
 
 pub trait Selector:
     var start: vec2 = vec2(0.0, 0.0)
     var point: vec2 = vec2(0.0, 0.0)
     var dragging: bool = false
-    var box: bool = false
-    var shift: bool = false
-    var defend: bool = false
-    var taken: bool = false
     var cell_start: vec2 = vec2(0.0, 0.0)
     var cell_end: vec2 = vec2(0.0, 0.0)
     var grounded: bool = false
     var wall: bool = false
-    var digging: bool = false
+    var untag: bool = false
+    var taken: bool = false
     var blocked: bool = false
+
+pub trait Hand:
+    persist var picks: int = 0
 
 const:
     ZOOM_MIN = 6.0
     ZOOM_MAX = 24.0
+    ZOOM_RATE = 12.0
     PAN_SPEED = 14.0
+    FAST = 2.0
     EDGE = 8.0
     TURN_RATE = 10.0
     QUARTER = 1.5707964
     PITCH = -1.0303768
     REACH = 0.6
+    CLICK = 4.0
+    HAND_SIZE = 8
+    BODY = vec3(0.7, 1.3, 0.7)
 
 pub trait Rig:
     persist var focus: vec3 = vec3(4.5, 0.0, 4.5)
@@ -64,25 +63,21 @@ pub trait Rig:
     persist var turn: int = 0
     persist var zoom: float clamped(min = ZOOM_MIN, max = ZOOM_MAX) = 12.0
 
-pub event SelectionCommit
-pub event ContextCommit
 pub event DesignationCommit
 
-event CancelOrders
+event PressCommit
 
-event ClearSelection
+event LeftReleased:
+    aimed: bool
+    cell: vec2
 
-event SelectUnit:
-    toggle: bool = false
+event HandClick
 
-enum ContextOrder:
-    Move
-    Attack
-    Defend
+event HandRelease
 
-event OrderChosen:
-    target: entity_id
-    kind: ContextOrder
+event DropAt:
+    tile: entity_id
+    at: vec3
 
 input Pick: button
     mouse = inp.MouseButton.Left
@@ -90,20 +85,11 @@ input Pick: button
 input Context: button
     mouse = inp.MouseButton.Right
 
-input Additive: button
+input Fast: button
     key = inp.Key.Shift
 
-input Forward: button
-    key = inp.Key.W
-
-input Backward: button
-    key = inp.Key.S
-
-input Left: button
-    key = inp.Key.A
-
-input Right: button
-    key = inp.Key.D
+input Control: button
+    key = inp.Key.Ctrl
 
 input ArrowLeft: button
     key = inp.Key.Left
@@ -118,46 +104,34 @@ input ArrowDown: button
     key = inp.Key.Down
 
 input TurnLeft: button
-    key = inp.Key.Q
+    key = inp.Key.Delete
 
 input TurnRight: button
-    key = inp.Key.E
+    key = inp.Key.PageDown
 
-input Cancel: button
-    key = inp.Key.X
+input ZoomIn: button
+    key = inp.Key.Home
+
+input ZoomOut: button
+    key = inp.Key.End
 
 pub entity Overview:
     Rig
     Selector
-    Tool.Select
+    Hand
+    Tool.Hand
     layers.ViewLayer
     camera.Camera:
         far = 500.0
     viewport.Viewport
     tv.WorldTransform
 
-group highlights:
-    phase: tick
-
 func in_view(port: camera.CameraView, pixel: vec2) bool:
     return pixel.x >= port.rect_min.x and pixel.x <= port.rect_min.x + port.rect_size.x and pixel.y >= port.rect_min.y and pixel.y <= port.rect_min.y + port.rect_size.y
 
-func near_pointer(port: camera.CameraView, at: vec3, pointer: Selector) bool:
-    let p = camera.to_screen(port, at)
-    return p.in_front and in_view(port, pointer.point) and vectors.length(p.position - pointer.point) <= 12.0
-
-func in_box(port: camera.CameraView, at: vec3, pointer: Selector) bool:
-    let p = camera.to_screen(port, at)
-    let lo = vec2(math.min(pointer.start.x, pointer.point.x), math.min(pointer.start.y, pointer.point.y))
-    let hi = vec2(math.max(pointer.start.x, pointer.point.x), math.max(pointer.start.y, pointer.point.y))
-    return p.in_front and in_view(port, p.position) and p.position.x >= lo.x and p.position.x <= hi.x and p.position.y >= lo.y and p.position.y <= hi.y
-
-rule PrepareSelection:
-    each: units.Unit
-    without: SelectionStatus
-
-    on input:
-        add SelectionStatus
+func aim_at(port: camera.CameraView, at: vec3, pointer: Selector) collision.RayHit:
+    let r = camera.ray(port, pointer.point)
+    return collision.ray_box(r.origin, r.direction, 500.0, at + vec3(0.0, BODY.y * 0.5, 0.0), BODY)
 
 rule PreparePicking:
     each: Selector
@@ -203,7 +177,6 @@ rule PointerUIStatus:
 rule Pointer:
     each:
         Selector as selector
-        Tool as tool
         voxel.RayProbe
     after: ui.RoutePointer, voxel.probes
     before: units.orders
@@ -219,221 +192,169 @@ rule Pointer:
                 aimed = true
                 aim = vec2(hit.x * 1.0, hit.z * 1.0)
                 aim_height = hit.y
-        if input.pressed(Cancel):
-            emit CancelOrders to self
         if selector.blocked:
             selector.dragging = false
             return
         selector.point = inp.mouse_position()
+        if input.pressed(Context):
+            selector.taken = false
+            emit HandRelease to self
         if input.pressed(Pick):
             selector.start = selector.point
             selector.dragging = true
             selector.grounded = aimed
             selector.wall = aimed and aim_height > 0
-            if aimed:
-                selector.cell_start = aim
+            selector.untag = false
+            selector.cell_start = aim
+            emit PressCommit to self
         if selector.dragging and not input.down(Pick) and not input.released(Pick):
             selector.dragging = false
-        if selector.dragging and input.released(Pick):
-            selector.dragging = false
-            selector.shift = input.down(Additive)
-            selector.box = vectors.length(selector.point - selector.start) > 4.0
-            selector.digging = false
-            match tool:
-                Tool.Select =>
-                    if selector.wall and aimed:
-                        selector.digging = true
-                        selector.cell_end = aim
-                        emit DesignationCommit to self
-                        return
-                    emit SelectionCommit to self
-                Tool.Attack =>
-                    selector.defend = false
-                    selector.taken = false
-                    emit ContextCommit to self
-                Tool.Defend =>
-                    selector.defend = true
-                    selector.taken = false
-                    emit ContextCommit to self
-                _ =>
-                    selector.digging = match tool:
-                        Tool.Dig => true
-                        _ => false
-                    if selector.grounded and aimed:
-                        selector.cell_end = aim
-                        emit DesignationCommit to self
-        if input.pressed(Context):
-            match tool:
-                Tool.Select =>
-                    selector.defend = input.down(Additive)
-                _ =>
-                    add Tool.Select
-                    return
-            selector.defend = input.down(Additive)
-            selector.taken = false
-            emit ContextCommit to self
+        if not selector.dragging or not input.released(Pick):
+            return
+        selector.dragging = false
+        emit LeftReleased to self:
+            aimed = aimed
+            cell = aim
 
-rule ClearBeforeSelection:
-    each: Selector as selector
-
-    on SelectionCommit:
-        if not selector.shift:
-            emit ClearSelection
-
-rule ClearAll:
-    each: SelectionStatus as status
-
-    on ClearSelection:
-        status.active = false
-
-rule PickClick:
+rule PressOnMark:
     pairs:
         port:
-            camera.CameraView as cv
-            Selector as selector
-        unit:
-            units.Unit
-            tv.WorldTransform as pose
-    order by: vectors.length(camera.to_screen(cv, pose.position).position - selector.point) asc
-    after: ClearBeforeSelection
-    where:
-        not selector.box
-        tasks.Commands(unit, world.Human)
-        near_pointer(cv, pose.position, selector)
-    limit: 1 per port
-
-    on SelectionCommit:
-        emit SelectUnit to unit:
-            toggle = selector.shift
-
-rule PickBox:
-    pairs:
-        port:
-            camera.CameraView as cv
-            Selector as selector
-        unit:
-            units.Unit
-            tv.WorldTransform as pose
-    after: PickClick
-    where:
-        selector.box
-        tasks.Commands(unit, world.Human)
-        in_box(cv, pose.position, selector)
-
-    on SelectionCommit:
-        emit SelectUnit to unit
-
-rule SetSelection:
-    each: SelectionStatus as status
-
-    on SelectUnit as request:
-        status.active = if request.toggle: not status.active else: true
-
-rule HighlightSelection:
-    each: SelectionStatus as status
-    group: highlights
-    where: status.active
-    keep Highlight
-
-rule PickEnemy:
-    pairs:
-        port:
-            camera.CameraView as cv
-            Selector as selector
-        unit:
-            units.Unit
-            tv.WorldTransform as pose
-    order by: vectors.length(camera.to_screen(cv, pose.position).position - selector.point) asc
-    where:
-        tasks.Commands(unit, _)
-        not tasks.Commands(unit, world.Human)
-        near_pointer(cv, pose.position, selector)
-    limit: 1 per port
-
-    on ContextCommit:
-        selector.taken = true
-        emit OrderChosen to port:
-            target = unit
-            kind = ContextOrder.Attack
-
-rule PickHeart:
-    pairs:
-        port:
-            camera.CameraView as cv
-            Selector as selector
-        heart:
-            world.Tile
-            world.Heart
-            voxel.Cell as cell
-    after: PickEnemy
-    where:
-        not selector.taken
-        not world.OwnedBy(heart, world.Human)
-        near_pointer(cv, vec3(cell.x + 0.5, 1.5, cell.z + 0.5), selector)
-    limit: 1 per port
-
-    on ContextCommit:
-        selector.taken = true
-        emit OrderChosen to port:
-            target = heart
-            kind = ContextOrder.Attack
-
-rule PickCell:
-    pairs:
-        port:
-            camera.CameraView as cv
             Selector as selector
             voxel.RayHit as hit
         tile:
             world.Tile
             voxel.Cell as cell
-    after: PickHeart
     where:
-        not selector.taken
-        in_view(cv, selector.point)
         cell.x == hit.x
         cell.z == hit.z
+        tasks.DigMark(world.Human, tile)
     limit: 1 per port
 
-    on ContextCommit:
-        emit OrderChosen to port:
-            target = tile
-            kind = if selector.defend: ContextOrder.Defend else: ContextOrder.Move
+    on PressCommit:
+        selector.untag = true
 
-rule DispatchOrders:
+rule ReleaseHand:
+    each:
+        Selector as selector
+        Tool.Hand
+
+    on LeftReleased as release:
+        selector.taken = false
+        if vectors.length(selector.point - selector.start) <= CLICK:
+            selector.cell_end = selector.cell_start
+            emit HandClick to self
+            return
+        if selector.wall and release.aimed:
+            selector.cell_end = release.cell
+            emit DesignationCommit to self
+
+rule ReleaseTool:
+    each: Selector as selector
+    without: Tool.Hand
+    after: ReleaseHand
+
+    on LeftReleased as release:
+        if selector.grounded and release.aimed:
+            selector.cell_end = release.cell
+            emit DesignationCommit to self
+
+rule PickUnit:
     pairs:
-        port: Selector
+        port:
+            camera.CameraView as cv
+            Selector as selector
+            Hand as hand
         unit:
-            units.Unit
-            SelectionStatus as status
+            units.Unit as data
+            tv.WorldTransform as pose
+            without: units.Order.Held
+    order by: aim_at(cv, pose.position, selector).distance asc
     where:
-        status.active
+        data.health > 0.0
         tasks.Commands(unit, world.Human)
+        in_view(cv, selector.point)
+        aim_at(cv, pose.position, selector).hit
+    limit: 1 per port
 
-    on OrderChosen as request:
-        match request.kind:
-            ContextOrder.Move =>
-                emit units.MoveRequested to unit:
-                    target = request.target
-            ContextOrder.Attack =>
-                emit units.AttackRequested to unit:
-                    target = request.target
-            ContextOrder.Defend =>
-                emit units.DefendRequested to unit:
-                    target = request.target
+    on HandClick:
+        selector.taken = true
+        if query.count[units.Order.Held]() >= HAND_SIZE:
+            return
+        hand.picks += 1
+        emit units.PickedUp to unit:
+            rank = hand.picks
 
-rule CancelSelectionOrders:
+rule TagOnClick:
+    each: Selector as selector
+    after: PickUnit
+
+    on HandClick:
+        if selector.taken or not selector.wall:
+            return
+        emit DesignationCommit to self
+
+rule SlapUnit:
     pairs:
-        port: Selector
+        port:
+            camera.CameraView as cv
+            Selector as selector
+            Tool.Hand
         unit:
-            units.Unit
-            SelectionStatus as status
+            units.Unit as data
+            tv.WorldTransform as pose
+            without: units.Order.Held
+    order by: aim_at(cv, pose.position, selector).distance asc
     where:
-        status.active
+        data.health > 0.0
         tasks.Commands(unit, world.Human)
+        in_view(cv, selector.point)
+        aim_at(cv, pose.position, selector).hit
+    limit: 1 per port
 
-    on CancelOrders:
-        emit units.CancelRequested to unit
+    on HandRelease:
+        if query.exists[units.Order.Held]():
+            return
+        emit units.Slap to unit
+
+rule DropTarget:
+    pairs:
+        port:
+            Selector
+            Tool.Hand
+            voxel.RayHit as hit
+        tile:
+            world.Tile
+            territory.Walkable
+            voxel.Cell as cell
+    where:
+        cell.x == hit.x
+        cell.z == hit.z
+        world.OwnedBy(tile, world.Human)
+    limit: 1 per port
+
+    on HandRelease:
+        emit DropAt to port:
+            tile = tile
+            at = tasks.center(cell)
+
+rule DropUnit:
+    pairs:
+        port: Hand
+        unit: units.Order.Held as held
+    order by: held.rank desc
+    limit: 1 per port
+
+    on DropAt as drop:
+        emit units.Dropped to unit:
+            tile = drop.tile
+            at = drop.at
+
+rule ReturnToHand:
+    each: Selector
+    without: Tool.Hand
+
+    on HandRelease:
+        add Tool.Hand
 
 func in_designation(pointer: Selector, cell: voxel.Cell) bool:
     let first = pointer.cell_start
@@ -443,18 +364,35 @@ func in_designation(pointer: Selector, cell: voxel.Cell) bool:
 rule DesignateDig:
     pairs:
         port:
-            camera.CameraView as cv
             Selector as selector
+            Tool.Hand
         tile:
             world.Tile as data
             voxel.Cell as cell
     where:
-        selector.digging
+        not selector.untag
         tasks.diggable(data.kind)
         in_designation(selector, cell)
 
     on DesignationCommit:
         add tasks.DigMark(world.Human, tile)
+
+rule UndesignateDig:
+    pairs:
+        port:
+            Selector as selector
+            Tool.Hand
+        tile:
+            world.Tile
+            voxel.Cell as cell
+    after: DesignateDig
+    where:
+        selector.untag
+        tasks.DigMark(world.Human, tile)
+        in_designation(selector, cell)
+
+    on DesignationCommit:
+        remove tasks.DigMark(world.Human, tile)
 
 rule DesignateBuild:
     pairs:
@@ -508,19 +446,25 @@ rule MoveCamera:
     on tick:
         let pointer = inp.mouse_position()
         let inside = in_view(cv, pointer)
+        let turning = input.down(Control)
         let edge_x = if inside: edge_push(cv.rect_min.x, cv.rect_min.x + cv.rect_size.x, pointer.x) else: 0.0
         let edge_z = if inside: -edge_push(cv.rect_min.y, cv.rect_min.y + cv.rect_size.y, pointer.y) else: 0.0
-        let x = math.clamp(pressed_axis(input.down(Right) or input.down(ArrowRight), input.down(Left) or input.down(ArrowLeft)) + edge_x, -1.0, 1.0)
-        let z = math.clamp(pressed_axis(input.down(Forward) or input.down(ArrowUp), input.down(Backward) or input.down(ArrowDown)) + edge_z, -1.0, 1.0)
-        rig.focus.x = math.clamp(rig.focus.x + (math.cos(rig.yaw) * x - math.sin(rig.yaw) * z) * tick.dt * PAN_SPEED, 1.0, 1.0 * volume.max_x - 1.0)
-        rig.focus.z = math.clamp(rig.focus.z + (-math.sin(rig.yaw) * x - math.cos(rig.yaw) * z) * tick.dt * PAN_SPEED, 1.0, 1.0 * volume.max_z - 1.0)
-        if input.pressed(TurnLeft):
+        let arrows_x = if turning: 0.0 else: pressed_axis(input.down(ArrowRight), input.down(ArrowLeft))
+        let arrows_z = if turning: 0.0 else: pressed_axis(input.down(ArrowUp), input.down(ArrowDown))
+        let x = math.clamp(arrows_x + edge_x, -1.0, 1.0)
+        let z = math.clamp(arrows_z + edge_z, -1.0, 1.0)
+        let pan = tick.dt * PAN_SPEED * (if input.down(Fast): FAST else: 1.0)
+        rig.focus.x = math.clamp(rig.focus.x + (math.cos(rig.yaw) * x - math.sin(rig.yaw) * z) * pan, 1.0, 1.0 * volume.max_x - 1.0)
+        rig.focus.z = math.clamp(rig.focus.z + (-math.sin(rig.yaw) * x - math.cos(rig.yaw) * z) * pan, 1.0, 1.0 * volume.max_z - 1.0)
+        if input.pressed(TurnLeft) or (turning and input.pressed(ArrowLeft)):
             rig.turn -= 1
-        if input.pressed(TurnRight):
+        if input.pressed(TurnRight) or (turning and input.pressed(ArrowRight)):
             rig.turn += 1
         let goal = 1.0 * rig.turn * QUARTER
         rig.yaw = if math.abs(goal - rig.yaw) < 0.001: goal else: rig.yaw + (goal - rig.yaw) * math.min(1.0, tick.dt * TURN_RATE)
-        rig.zoom -= inp.wheel_delta() * 2.0
+        let zoom_in = input.down(ZoomIn) or (turning and input.down(ArrowUp))
+        let zoom_out = input.down(ZoomOut) or (turning and input.down(ArrowDown))
+        rig.zoom += pressed_axis(zoom_out, zoom_in) * ZOOM_RATE * tick.dt - inp.wheel_delta() * 2.0
 
 rule CameraPose:
     each:

@@ -762,6 +762,39 @@ TEST_CASE("integration: std.render.meshes lights carry brightness in color, with
     }
 }
 
+TEST_CASE("integration: std.input binds the Insert, Delete, Home and End keys", "[integration][stdlib][input]") {
+    ProgramNode ast;
+    const auto merged = link_with_stdlib(
+        "module game\n"
+        "use std.input as inp\n"
+        "input Place: button\n"
+        "    key = inp.Key.Insert\n"
+        "input TurnLeft: button\n"
+        "    key = inp.Key.Delete\n"
+        "input ZoomIn: button\n"
+        "    key = inp.Key.Home\n"
+        "input ZoomOut: button\n"
+        "    key = inp.Key.End\n"
+        "trait Probe:\n"
+        "    var turns: int = 0\n"
+        "entity Thing:\n"
+        "    Probe\n"
+        "rule Turn:\n"
+        "    each: Probe as probe\n"
+        "    on input:\n"
+        "        if input.pressed(TurnLeft) or input.down(ZoomIn) or input.down(ZoomOut) or input.down(Place):\n"
+        "            probe.turns += 1\n",
+        "game",
+        integration_build_dir() / "navigation_keys" / "build",
+        ast);
+    REQUIRE(merged.has_value());
+    const auto code = CppEnttCodegen::generate(*merged);
+    for (const auto* key : {"KEY_INSERT", "KEY_DELETE", "KEY_HOME", "KEY_END"}) {
+        INFO(key);
+        CHECK(code.contains(key));
+    }
+}
+
 TEST_CASE("integration: std.color helpers lower to the same float formula in a fragment stage",
           "[integration][stdlib][stdlib-color]") {
     ProgramNode ast;

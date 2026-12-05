@@ -1,9 +1,9 @@
 module knights
 
 use std.core
-use session
 use std.voxel.volume as voxel
 use std.transform.volume as tv
+use std.time as time
 use world
 use territory
 use tasks
@@ -22,7 +22,6 @@ pub trait Recruitment:
 
 pub trait FarmStock:
     persist var food: int = 0
-    persist var growth: duration = 0s
 
 pub trait FreeBeds:
     let count: int = 0
@@ -114,27 +113,26 @@ rule PrepareFarm:
 
     on added rooms.RoomTile:
         add FarmStock
+        add time.Span:
+            length = 1s
+        add time.Ending.Repeats
 
 rule RemoveStock:
     each: world.Tile
 
     on removed rooms.RoomTile:
         remove FarmStock
+        remove time.Span
+        remove time.Ending
 
 rule GrowFood:
     each:
         FarmStock as stock
         territory.Connected
 
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
-    on fixed_tick:
-        if stock.food >= 4:
-            return
-        stock.growth += fixed_tick.delta
-        if stock.growth >= 1s:
+    on time.SpanEnded:
+        if stock.food < 4:
             stock.food += 1
-            stock.growth -= 1s
 
 rule CountFreeBeds:
     pairs:
@@ -173,8 +171,6 @@ rule PayRecruit:
         world.OwnedBy(farm, player)
     limit: 1 per player, 1 per farm
 
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
     on fixed_tick:
         request.requested = false
         request.credit = true
@@ -196,8 +192,6 @@ rule ReserveRecruit:
         not Reserved(_, bed)
         not Sleeps(_, bed)
     limit: 1 per player, 1 per bed
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
 
     on fixed_tick:
         request.credit = false
@@ -238,8 +232,6 @@ rule AssignBed:
         not Sleeps(_, bed)
     limit: 1 per knight, 1 per bed
 
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
     on fixed_tick:
         add Sleeps(knight, bed)
         remove Birth from knight
@@ -258,15 +250,11 @@ rule ReleaseReservations:
         ReserveRecruit
     where: Sleeps(_, reservation.to)
 
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
     on fixed_tick:
         remove Reserved(reservation.from, reservation.to)
 
 rule Needs:
     each: Knight as knight
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
 
     on fixed_tick:
         if knight.fatigue <= 0s:
@@ -340,14 +328,12 @@ rule FollowNeeds:
         goal: Goal
         route: territory.Route
     order by: route.distance asc
-    after: tasks.MoveOrders
+    after: tasks.FollowRoute
     before: tasks.Stride
     where:
         route.to == goal.to
         tasks.Located(goal.from, route.from)
     limit: 1 per goal.from
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
 
     on fixed_tick:
         emit tasks.Step to goal.from:
@@ -372,8 +358,6 @@ rule Eat:
         stock.food > 0
     limit: 1 per knight, 1 per farm
 
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
     on fixed_tick:
         stock.food -= 1
         needs.hunger -= 5s
@@ -395,8 +379,6 @@ rule Rest:
         needs.fatigue > 0s
         unit.health > 0.0
     limit: 1 per knight, 1 per bed
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
 
     on fixed_tick:
         needs.fatigue -= fixed_tick.delta * 4
@@ -422,8 +404,6 @@ rule Practice:
         needs.hunger < 5s
         not needs.resting
     limit: 1 per knight, 1 per tile
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
 
     on fixed_tick:
         needs.training += fixed_tick.delta
@@ -500,13 +480,11 @@ rule Defend:
             units.Order.Auto
             units.OrderRequest.None
         intruder: Intruder
-    after: tasks.FinishMove
+    after: tasks.FollowRoute
     where:
         tasks.Commands(knight, intruder.from)
         knight != intruder.to
     limit: 1 per knight
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
 
     on fixed_tick:
         emit units.AttackRequested to knight:

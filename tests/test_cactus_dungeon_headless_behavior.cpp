@@ -149,6 +149,14 @@ struct World {
     }
 };
 
+using Span = cactus_gen::stdlib::time::Span;
+
+float pace(World& world) {
+    const auto clocks = world.registry.view<cactus_gen::stdlib::core::Pace>();
+    REQUIRE(clocks.size() == 1);
+    return world.registry.get<cactus_gen::stdlib::core::Pace>(clocks.front()).scale;
+}
+
 // Timing runs measure skipped keep runs, not check mode's full evaluation of each.
 struct KeepCheckOff {
     KeepCheckOff() { backend::keep_check_enabled() = false; }
@@ -255,6 +263,70 @@ TEST_CASE("Dungeon digging opens the whole wall column", "[cactus-dungeon][headl
     REQUIRE(world.registry.get<game::Tile>(target).kind == game::Kind::Floor);
     REQUIRE(solid_at(1) == 0);
     REQUIRE(solid_at(0) == border);
+}
+
+using Flipbook = cactus_gen::stdlib::voxel::volume::TextureFlipbook;
+
+std::vector<decltype(Cell::texture)> column_textures(World& world, int x, int z) {
+    std::vector<decltype(Cell::texture)> textures;
+    for (auto [entity, cell] : world.registry.view<Cell, Solid>().each()) {
+        if (cell.y > 0 && cell.x == x && cell.z == z) {
+            textures.push_back(cell.texture);
+        }
+    }
+    return textures;
+}
+
+bool animated(World& world, decltype(Cell::texture) texture) {
+    for (auto [entity, flipbook] : world.registry.view<Flipbook>().each()) {
+        if (flipbook.texture == texture) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool glows(World& world, int x, int z) {
+    const auto textures = column_textures(world, x, z);
+    return textures.size() > 1 && std::ranges::all_of(textures, [&](auto texture) {
+               return texture == textures.front() && animated(world, texture);
+           });
+}
+
+TEST_CASE("Dungeon walls marked by the human glow over their whole column", "[cactus-dungeon][headless][marks]") {
+    World world(7, 0);
+    world.frame(8);
+    world.mark(7, 4);
+    world.frame(3);
+    const auto plain = column_textures(world, 7, 3);
+    REQUIRE(plain.size() > 1);
+    REQUIRE_FALSE(glows(world, 7, 3));
+    world.mark(7, 3);
+    world.frame(3);
+    REQUIRE(glows(world, 7, 3));
+    REQUIRE(glows(world, 7, 4));
+    REQUIRE(column_textures(world, 7, 3) != plain);
+    backend::relation_store<tasks::DigMark>(world.registry).erase(world.human(), world.tile(7, 3));
+    world.frame(3);
+    REQUIRE_FALSE(glows(world, 7, 3));
+    REQUIRE(glows(world, 7, 4));
+    const auto enemy = cactus_gen::detail::generated_named_slots().world.Enemy;
+    backend::relation_store<tasks::DigMark>(world.registry).add(enemy, world.tile(7, 3), tasks::DigMark{});
+    world.frame(3);
+    REQUIRE_FALSE(glows(world, 7, 3));
+}
+
+TEST_CASE("Dungeon a dug wall stops glowing", "[cactus-dungeon][headless][marks]") {
+    World world(7, 0);
+    world.frame(8);
+    world.worker(6, 4);
+    world.mark(7, 4);
+    world.frame(3);
+    REQUIRE(glows(world, 7, 4));
+    world.frames_until(600, [&] { return world.registry.get<game::Tile>(world.tile(7, 4)).kind == game::Kind::Floor; });
+    world.frame(3);
+    REQUIRE(world.registry.get<game::Tile>(world.tile(7, 4)).kind == game::Kind::Floor);
+    REQUIRE_FALSE(animated(world, world.registry.get<Cell>(world.tile(7, 4)).texture));
 }
 
 TEST_CASE("Dungeon lava never touches water", "[cactus-dungeon][headless]") {
@@ -657,48 +729,27 @@ TEST_CASE("Dungeon working grants XP and higher levels work faster", "[cactus-du
     REQUIRE(world.registry.get<units::Unit>(robot).xp > 0);
 }
 
-TEST_CASE("Dungeon manual movement interrupts work and then resumes", "[cactus-dungeon][headless][orders]") {
-    World world;
-    world.remove_workers();
-    const auto robot  = world.worker(6, 4);
-    const auto target = world.tile(7, 4);
-    world.mark(7, 4, game::Kind::InfiniteGold);
-    world.frame(12);
-    REQUIRE(backend::relation_store<tasks::Claim>(world.registry).contains(robot, target));
-    backend::generated_process_root_event(world.registry, units::MoveRequestedEvent{world.tile(2, 2)}, robot);
-    const auto progress = world.registry.get<tasks::Work>(target).progress;
-    world.frame();
-    REQUIRE(world.registry.all_of<units::Order::Move>(robot));
-    REQUIRE_FALSE(backend::relation_store<tasks::Claim>(world.registry).has_from(robot));
-    REQUIRE(world.registry.get<tasks::Work>(target).progress == progress);
-    bool arrived = false;
-    world.frames_until(300, [&] {
-        arrived = arrived || backend::relation_store<tasks::Located>(world.registry).contains(robot, world.tile(2, 2));
-        return arrived && world.registry.all_of<units::Order::Auto>(robot);
-    });
-    REQUIRE(arrived);
-    REQUIRE(world.registry.all_of<units::Order::Auto>(robot));
-    world.frames_until(360, [&] {
-        return backend::relation_store<tasks::Claim>(world.registry).contains(robot, target) &&
-               world.registry.get<tasks::Work>(target).progress > progress;
-    });
-    REQUIRE(backend::relation_store<tasks::Claim>(world.registry).contains(robot, target));
-    REQUIRE(world.registry.get<tasks::Work>(target).progress > progress);
-}
-
 TEST_CASE("Dungeon units walk between tile centers and face their next tile", "[cactus-dungeon][headless][walking]") {
     World world;
     world.remove_workers();
-    const auto robot = world.worker(2, 4);
-    backend::generated_process_root_event(world.registry, units::MoveRequestedEvent{world.tile(5, 4)}, robot);
+    const auto walker =
+        cactus_gen::detail::small_map::create_recruit(world.registry, Vector3{2.5F, 1.25F, 4.5F}, world.tile(2, 2));
+    world.frame(2);
+    auto& located  = backend::relation_store<tasks::Located>(world.registry);
+    auto& headings = backend::relation_store<tasks::Heading>(world.registry);
     bool between      = false;
-    float previous_x  = world.registry.get<Transform>(robot).position.x;
+    float previous_x  = world.registry.get<Transform>(walker).position.x;
     float longest     = 0.0F;
     bool faced_east   = false;
     bool arrived      = false;
     for (int i = 0; i < 240 && !arrived; ++i) {
+        for (int x = 2; x < 5 && !headings.has_from(walker); ++x) {
+            if (located.contains(walker, world.tile(x, 4))) {
+                headings.add(walker, world.tile(x + 1, 4), {});
+            }
+        }
         world.frame();
-        const auto& pose = world.registry.get<Transform>(robot);
+        const auto& pose = world.registry.get<Transform>(walker);
         const float x    = pose.position.x;
         longest          = std::max(longest, std::abs(x - previous_x));
         REQUIRE(x >= previous_x - 0.0001F);
@@ -707,13 +758,13 @@ TEST_CASE("Dungeon units walk between tile centers and face their next tile", "[
         if (x > 2.6F && x < 5.4F) {
             faced_east = faced_east || (std::abs(pose.rotation.y - 0.7071F) < 0.01F && std::abs(pose.rotation.w - 0.7071F) < 0.01F);
         }
-        arrived = backend::relation_store<tasks::Located>(world.registry).contains(robot, world.tile(5, 4));
+        arrived = backend::relation_store<tasks::Located>(world.registry).contains(walker, world.tile(5, 4));
     }
     REQUIRE(arrived);
     REQUIRE(between);
     REQUIRE(faced_east);
     REQUIRE(longest < 0.25F);
-    REQUIRE(world.registry.get<Transform>(robot).position.x == 5.5F);
+    REQUIRE(world.registry.get<Transform>(walker).position.x == 5.5F);
 }
 
 TEST_CASE("Dungeon units walk faster with level and kind", "[cactus-dungeon][headless][walking]") {
@@ -794,36 +845,6 @@ TEST_CASE("Dungeon idle robots wander inside their territory", "[cactus-dungeon]
     REQUIRE(moves >= 2);
 }
 
-TEST_CASE("Dungeon already reached and unreachable orders return to auto", "[cactus-dungeon][headless][orders]") {
-    World world;
-    world.remove_workers();
-    const auto robot         = world.worker(4, 4);
-    entt::entity destination = entt::null;
-    SECTION("already at the destination") {
-        destination = world.tile(4, 4);
-    }
-    SECTION("unreachable destination") {
-        destination = world.tile(0, 0);
-    }
-    backend::generated_process_root_event(world.registry, units::MoveRequestedEvent{destination}, robot);
-    world.frame(3);
-    REQUIRE(world.registry.all_of<units::Order::Auto>(robot));
-    REQUIRE(world.registry.all_of<units::OrderRequest::None>(robot));
-    REQUIRE(backend::relation_store<tasks::Located>(world.registry).contains(robot, world.tile(4, 4)));
-}
-
-TEST_CASE("Dungeon canceling a manual order restores automatic work", "[cactus-dungeon][headless][orders]") {
-    World world;
-    world.remove_workers();
-    const auto robot = world.worker(6, 4);
-    backend::generated_process_root_event(world.registry, units::DefendRequestedEvent{world.tile(6, 4)}, robot);
-    world.frame(2);
-    REQUIRE(world.registry.all_of<units::Order::Defend>(robot));
-    backend::generated_process_root_event(world.registry, units::CancelRequestedEvent{}, robot);
-    world.frame(2);
-    REQUIRE(world.registry.all_of<units::Order::Auto>(robot));
-}
-
 TEST_CASE("Dungeon attack requests keep their target and release work", "[cactus-dungeon][headless][orders]") {
     World world;
     world.remove_workers();
@@ -839,9 +860,6 @@ TEST_CASE("Dungeon attack requests keep their target and release work", "[cactus
     REQUIRE(world.registry.all_of<units::Order::AttackUnit>(robot));
     REQUIRE(world.registry.get<units::Order::AttackUnit>(robot).target == destination);
     REQUIRE_FALSE(backend::relation_store<tasks::Claim>(world.registry).has_from(robot));
-    backend::generated_process_root_event(world.registry, units::CancelRequestedEvent{}, robot);
-    world.frame(3);
-    REQUIRE(world.registry.all_of<units::Order::Auto>(robot));
 }
 
 TEST_CASE("Dungeon attack orders end when their target is gone", "[cactus-dungeon][headless][orders]") {
@@ -1085,8 +1103,7 @@ TEST_CASE("Dungeon knights travel to food and their beds", "[cactus-dungeon][kni
     auto& food  = world.registry.get<knights::FarmStock>(world.tile(6, 6));
     food.food   = 3;
     world.registry.patch<knights::FarmStock>(world.tile(6, 6));
-    food.growth = cactus::duration_from_seconds(-1000.0F);
-    world.registry.patch<knights::FarmStock>(world.tile(6, 6));
+    world.registry.emplace<cactus_gen::stdlib::time::Paused>(world.tile(6, 6));
     backend::generated_process_root_event(world.registry, knights::RecruitRequestedEvent{}, world.human());
     world.frame(12);
     REQUIRE(world.registry.view<knights::Knight>().size() == 1);
@@ -1106,11 +1123,14 @@ TEST_CASE("Dungeon knights travel to food and their beds", "[cactus-dungeon][kni
     needs.fatigue                                  = cactus::duration_from_seconds(11.0F);
     world.registry.patch<knights::Knight>(knight);
     world.registry.patch<units::Unit>(knight, [&](units::Unit& cactus_value) { cactus_value.health = 200.0F; });
-    backend::generated_process_root_event(world.registry, units::DefendRequestedEvent{world.tile(6, 6)}, knight);
+    backend::generated_process_root_event(world.registry, units::PickedUpEvent{1}, knight);
     world.frame(12);
-    REQUIRE(backend::relation_store<tasks::Located>(world.registry).contains(knight, world.tile(6, 6)));
+    REQUIRE(world.registry.all_of<units::Order::Held>(knight));
     REQUIRE(world.registry.get<units::Unit>(knight).health == 200.0F);
-    backend::generated_process_root_event(world.registry, units::CancelRequestedEvent{}, knight);
+    backend::generated_process_root_event(
+        world.registry, units::DroppedEvent{world.tile(6, 6), Vector3{6.5F, 1.25F, 6.5F}}, knight);
+    world.frame();
+    REQUIRE(backend::relation_store<tasks::Located>(world.registry).contains(knight, world.tile(6, 6)));
     for (int i = 0; i < 900 && needs.fatigue >= cactus::duration_from_seconds(10.0F); ++i) {
         needs.hunger = cactus::Duration{};
         world.registry.patch<knights::Knight>(knight);
@@ -1154,9 +1174,11 @@ TEST_CASE("Dungeon training pays gold for XP and disconnected farms stop growing
     world.frame(90);
     REQUIRE(world.registry.get<units::Unit>(knight).xp == xp);
     REQUIRE(world.registry.get<game::Player>(world.human()).gold == 0);
+    backend::relation_store<game::OwnedBy>(world.registry).erase_from(world.tile(5, 3));
+    world.frame(3);
+    REQUIRE_FALSE(world.registry.all_of<cactus_gen::territory::Connected>(world.tile(5, 3)));
     stock.food = 0;
     world.registry.patch<knights::FarmStock>(world.tile(5, 3));
-    backend::relation_store<game::OwnedBy>(world.registry).erase_from(world.tile(5, 3));
     world.frame(90);
     REQUIRE(stock.food == 0);
 }
@@ -1281,6 +1303,8 @@ TEST_CASE("Dungeon a fallen heart records victory and defeat", "[cactus-dungeon]
         world.frame(2);
         REQUIRE(world.registry.get<combat::Outcome>(world.human()).status == combat::BattleResult::Won);
         REQUIRE(world.registry.get<combat::Outcome>(enemy).status == combat::BattleResult::Lost);
+        world.frame(2);
+        REQUIRE(pace(world) == 0.0F);
     }
 }
 
@@ -1299,165 +1323,6 @@ Vector2 screen_at(World& world, entt::entity entity) {
     return camera::to_screen(world.registry.get<camera::CameraView>(overview()), position).position;
 }
 
-void select_at(World& world, Vector2 start, Vector2 end, bool additive = false, bool box = false) {
-    auto& selector = world.registry.get<controls::Selector>(overview());
-    selector.start = start;
-    world.registry.patch<controls::Selector>(overview());
-    selector.point = end;
-    world.registry.patch<controls::Selector>(overview());
-    selector.shift = additive;
-    world.registry.patch<controls::Selector>(overview());
-    selector.box   = box;
-    world.registry.patch<controls::Selector>(overview());
-    backend::generated_process_root_event(world.registry, controls::SelectionCommitEvent{}, overview());
-    world.frame(2);
-}
-
-bool selected(World& world, entt::entity unit) {
-    return world.registry.get<controls::SelectionStatus>(unit).active;
-}
-
-// A right click at `point`, with Shift held to defend: the pointer rule commits the context
-// order in the same input pass that casts the pointer's ray.
-void context_at(World& world, Vector2 point, bool defend = false) {
-    cactus_raylib_fake::set_mouse_position(point);
-    world.frame(2);
-    cactus_raylib_fake::set_key_down(KEY_LEFT_SHIFT, defend);
-    cactus_raylib_fake::set_mouse_button_pressed_this_frame(MOUSE_BUTTON_RIGHT, true);
-    world.frame();
-    cactus_raylib_fake::set_mouse_button_pressed_this_frame(MOUSE_BUTTON_RIGHT, false);
-    cactus_raylib_fake::set_key_down(KEY_LEFT_SHIFT, false);
-}
-
-TEST_CASE("Dungeon click and shift click select only friendly units", "[cactus-dungeon][controls][headless]") {
-    World world(7, 0);
-    world.frame(8);
-    const auto robot = world.worker(3, 3);
-    const auto knight =
-        cactus_gen::detail::small_map::create_recruit(world.registry, Vector3{6.5F, 1.25F, 3.5F}, world.tile(2, 2));
-    const auto enemy = world.worker(kEnemy + 1, kEnemy + 1);
-    auto& commands   = backend::relation_store<tasks::Commands>(world.registry);
-    commands.erase_from(enemy);
-    commands.add(enemy, cactus_gen::detail::generated_named_slots().world.Enemy, {});
-    auto& rig = world.registry.get<controls::Rig>(overview());
-    rig.focus = Vector3{kMiddle - 0.5F, 0.0F, kMiddle - 0.5F};
-    world.registry.patch<controls::Rig>(overview());
-    rig.zoom  = 40.0F;
-    world.registry.patch<controls::Rig>(overview());
-    world.frame(8);
-    const auto robot_pixel  = screen_at(world, robot);
-    const auto knight_pixel = screen_at(world, knight);
-    cactus_raylib_fake::set_mouse_position(robot_pixel);
-    cactus_raylib_fake::set_mouse_button_down(MOUSE_BUTTON_LEFT, true);
-    cactus_raylib_fake::set_mouse_button_pressed_this_frame(MOUSE_BUTTON_LEFT, true);
-    world.frame();
-    cactus_raylib_fake::set_mouse_button_down(MOUSE_BUTTON_LEFT, false);
-    cactus_raylib_fake::set_mouse_button_pressed_this_frame(MOUSE_BUTTON_LEFT, false);
-    cactus_raylib_fake::set_mouse_button_released_this_frame(MOUSE_BUTTON_LEFT, true);
-    world.frame(2);
-    cactus_raylib_fake::set_mouse_button_released_this_frame(MOUSE_BUTTON_LEFT, false);
-    REQUIRE(selected(world, robot));
-    REQUIRE_FALSE(selected(world, knight));
-    select_at(world, knight_pixel, knight_pixel, true);
-    REQUIRE(selected(world, robot));
-    REQUIRE(selected(world, knight));
-    select_at(world, robot_pixel, robot_pixel, true);
-    REQUIRE_FALSE(selected(world, robot));
-    REQUIRE(selected(world, knight));
-    const auto enemy_pixel = screen_at(world, enemy);
-    select_at(world, enemy_pixel, enemy_pixel, true);
-    REQUIRE_FALSE(selected(world, enemy));
-    REQUIRE(selected(world, knight));
-    REQUIRE(world.registry.all_of<controls::Highlight>(knight));
-    REQUIRE_FALSE(world.registry.all_of<controls::Highlight>(robot));
-    using ModelRenderer      = cactus_gen::stdlib::render::models::ModelRenderer;
-    const auto& robot_model  = world.registry.get<ModelRenderer>(robot);
-    const auto& knight_model = world.registry.get<ModelRenderer>(knight);
-    REQUIRE(robot_model.model != knight_model.model);
-    REQUIRE(to_raylib_color(robot_model.color).r == 112);
-    REQUIRE(to_raylib_color(knight_model.color).r == 255);
-    REQUIRE(to_raylib_color(knight_model.color).g == 223);
-}
-
-TEST_CASE("Dungeon drag box selects and highlights three of five mixed units", "[cactus-dungeon][controls][headless]") {
-    World world(7, 0);
-    world.frame(8);
-    const std::array<entt::entity, 3> inside{
-        world.worker(3, 3),
-        cactus_gen::detail::small_map::create_recruit(world.registry, Vector3{4.5F, 1.25F, 3.5F}, world.tile(2, 2)),
-        world.worker(5, 3)};
-    const std::array<entt::entity, 2> outside{
-        world.worker(2, 6),
-        cactus_gen::detail::small_map::create_recruit(world.registry, Vector3{6.5F, 1.25F, 6.5F}, world.tile(2, 3))};
-    world.frame(8);
-    Vector2 lo = screen_at(world, inside.front());
-    Vector2 hi = lo;
-    for (const auto unit : inside) {
-        const auto p = screen_at(world, unit);
-        lo.x         = std::min(lo.x, p.x);
-        lo.y         = std::min(lo.y, p.y);
-        hi.x         = std::max(hi.x, p.x);
-        hi.y         = std::max(hi.y, p.y);
-    }
-    select_at(world, Vector2{lo.x - 3.0F, lo.y - 3.0F}, Vector2{hi.x + 3.0F, hi.y + 3.0F}, false, true);
-    for (const auto unit : inside) {
-        REQUIRE(selected(world, unit));
-        REQUIRE(world.registry.all_of<controls::Highlight>(unit));
-    }
-    for (const auto unit : outside) {
-        REQUIRE_FALSE(selected(world, unit));
-        REQUIRE_FALSE(world.registry.all_of<controls::Highlight>(unit));
-    }
-}
-
-TEST_CASE("Dungeon context orders move, defend and attack for mixed selections",
-          "[cactus-dungeon][controls][headless]") {
-    World world(7, 0);
-    world.frame(8);
-    const auto robot = world.worker(4, 4);
-    const auto knight =
-        cactus_gen::detail::small_map::create_recruit(world.registry, Vector3{5.5F, 1.25F, 4.5F}, world.tile(2, 2));
-    world.frame(8);
-    for (const auto unit : {robot, knight}) {
-        world.registry.patch<controls::SelectionStatus>(unit, [&](controls::SelectionStatus& cactus_value) { cactus_value.active = true; });
-    }
-    const auto destination = world.tile(2, 2);
-    context_at(world, screen_at(world, destination));
-    for (const auto unit : {robot, knight}) {
-        REQUIRE(world.registry.all_of<units::OrderRequest::Move>(unit));
-        REQUIRE(world.registry.get<units::OrderRequest::Move>(unit).target == destination);
-    }
-    world.frame(2);
-    context_at(world, screen_at(world, world.tile(3, 3)), true);
-    for (const auto unit : {robot, knight}) {
-        REQUIRE(world.registry.all_of<units::OrderRequest::Defend>(unit));
-        REQUIRE(world.registry.get<units::OrderRequest::Defend>(unit).target == world.tile(3, 3));
-    }
-    world.frame(2);
-    const auto enemy = world.worker(6, 6);
-    auto& commands   = backend::relation_store<tasks::Commands>(world.registry);
-    commands.erase_from(enemy);
-    commands.add(enemy, cactus_gen::detail::generated_named_slots().world.Enemy, {});
-    world.frame(3);
-    context_at(world, screen_at(world, enemy));
-    for (const auto unit : {robot, knight}) {
-        REQUIRE(world.registry.all_of<units::OrderRequest::Attack>(unit));
-        REQUIRE(world.registry.get<units::OrderRequest::Attack>(unit).target == enemy);
-    }
-    auto& rig = world.registry.get<controls::Rig>(overview());
-    rig.focus = Vector3{kMiddle - 0.5F, 0.0F, kMiddle - 0.5F};
-    world.registry.patch<controls::Rig>(overview());
-    rig.zoom  = 40.0F;
-    world.registry.patch<controls::Rig>(overview());
-    world.frame(3);
-    const auto heart = world.tile(kSize - 5, kSize - 5);
-    context_at(world, screen_at(world, heart));
-    for (const auto unit : {robot, knight}) {
-        REQUIRE(world.registry.all_of<units::OrderRequest::Attack>(unit));
-        REQUIRE(world.registry.get<units::OrderRequest::Attack>(unit).target == heart);
-    }
-}
-
 void press_key(World& world, int key) {
     cactus_raylib_fake::set_key_down(key, true);
     cactus_raylib_fake::set_key_pressed_this_frame(key, true);
@@ -1466,21 +1331,36 @@ void press_key(World& world, int key) {
     cactus_raylib_fake::set_key_down(key, false);
 }
 
-TEST_CASE("Dungeon camera pans with WASD, arrows and screen edges", "[cactus-dungeon][controls][headless]") {
+TEST_CASE("Dungeon camera pans with arrows, Shift and screen edges, not WASD", "[cactus-dungeon][controls][headless]") {
     World world(7, 0);
     world.frame(8);
     auto& rig = world.registry.get<controls::Rig>(overview());
     cactus_raylib_fake::set_mouse_position(Vector2{640.0F, 360.0F});
     const auto initial = rig.focus;
-    cactus_raylib_fake::set_key_down(KEY_W, true);
+    for (const int key : {KEY_W, KEY_A, KEY_S, KEY_D}) {
+        cactus_raylib_fake::set_key_down(key, true);
+        world.frame(5);
+        cactus_raylib_fake::set_key_down(key, false);
+    }
+    REQUIRE(rig.focus.x == initial.x);
+    REQUIRE(rig.focus.z == initial.z);
+    cactus_raylib_fake::set_key_down(KEY_UP, true);
     world.frame(5);
-    cactus_raylib_fake::set_key_down(KEY_W, false);
+    cactus_raylib_fake::set_key_down(KEY_UP, false);
     REQUIRE(rig.focus.z < initial.z);
     const auto before_arrow = rig.focus;
     cactus_raylib_fake::set_key_down(KEY_RIGHT, true);
     world.frame(5);
     cactus_raylib_fake::set_key_down(KEY_RIGHT, false);
-    REQUIRE(rig.focus.x > before_arrow.x);
+    const auto plain = rig.focus.x - before_arrow.x;
+    REQUIRE(plain > 0.0F);
+    const auto before_fast = rig.focus;
+    cactus_raylib_fake::set_key_down(KEY_LEFT_SHIFT, true);
+    cactus_raylib_fake::set_key_down(KEY_RIGHT, true);
+    world.frame(5);
+    cactus_raylib_fake::set_key_down(KEY_RIGHT, false);
+    cactus_raylib_fake::set_key_down(KEY_LEFT_SHIFT, false);
+    REQUIRE(rig.focus.x - before_fast.x > plain * 1.5F);
     const auto before_edge = rig.focus;
     cactus_raylib_fake::set_mouse_position(Vector2{1279.0F, 360.0F});
     world.frame(5);
@@ -1497,21 +1377,59 @@ TEST_CASE("Dungeon camera pans with WASD, arrows and screen edges", "[cactus-dun
     REQUIRE(rig.focus.x == static_cast<float>(kSize - 2));
 }
 
-TEST_CASE("Dungeon camera turns in eased quarter steps and zooms within bounds", "[cactus-dungeon][controls][headless]") {
+TEST_CASE("Dungeon Delete, Page Down and Ctrl arrows turn the camera in eased quarter steps",
+          "[cactus-dungeon][controls][headless]") {
     World world(7, 0);
     world.frame(8);
     cactus_raylib_fake::set_mouse_position(Vector2{640.0F, 360.0F});
     auto& rig = world.registry.get<controls::Rig>(overview());
-    press_key(world, KEY_E);
+    press_key(world, KEY_PAGE_DOWN);
     REQUIRE(rig.yaw > 0.0F);
     REQUIRE(rig.yaw < 1.5F);
     world.frame(90);
     REQUIRE(rig.yaw == controls::QUARTER);
-    cactus_raylib_fake::set_key_down(KEY_Q, true);
-    world.frame(30);
-    cactus_raylib_fake::set_key_down(KEY_Q, false);
+    press_key(world, KEY_DELETE);
+    world.frame(90);
+    REQUIRE(rig.yaw == 0.0F);
+    for (const int key : {KEY_Q, KEY_E}) {
+        press_key(world, key);
+    }
+    world.frame(90);
+    REQUIRE(rig.yaw == 0.0F);
+    const auto focus = rig.focus;
+    cactus_raylib_fake::set_key_down(KEY_LEFT_CONTROL, true);
+    press_key(world, KEY_RIGHT);
+    cactus_raylib_fake::set_key_down(KEY_LEFT_CONTROL, false);
     world.frame(90);
     REQUIRE(rig.yaw == controls::QUARTER);
+    REQUIRE(rig.focus.x == focus.x);
+    REQUIRE(rig.focus.z == focus.z);
+}
+
+TEST_CASE("Dungeon Home, End, Ctrl arrows and the wheel zoom within bounds", "[cactus-dungeon][controls][headless]") {
+    World world(7, 0);
+    world.frame(8);
+    cactus_raylib_fake::set_mouse_position(Vector2{640.0F, 360.0F});
+    auto& rig = world.registry.get<controls::Rig>(overview());
+    const auto start = rig.zoom;
+    cactus_raylib_fake::set_key_down(KEY_HOME, true);
+    world.frame(5);
+    REQUIRE(rig.zoom < start);
+    world.frame(600);
+    cactus_raylib_fake::set_key_down(KEY_HOME, false);
+    REQUIRE(rig.zoom == controls::ZOOM_MIN);
+    cactus_raylib_fake::set_key_down(KEY_END, true);
+    world.frame(600);
+    cactus_raylib_fake::set_key_down(KEY_END, false);
+    REQUIRE(rig.zoom == controls::ZOOM_MAX);
+    const auto focus = rig.focus;
+    cactus_raylib_fake::set_key_down(KEY_LEFT_CONTROL, true);
+    cactus_raylib_fake::set_key_down(KEY_UP, true);
+    world.frame(5);
+    cactus_raylib_fake::set_key_down(KEY_UP, false);
+    cactus_raylib_fake::set_key_down(KEY_LEFT_CONTROL, false);
+    REQUIRE(rig.zoom < controls::ZOOM_MAX);
+    REQUIRE(rig.focus.z == focus.z);
     cactus_raylib_fake::set_mouse_wheel_move(100.0F);
     world.frame();
     REQUIRE(rig.zoom == controls::ZOOM_MIN);
@@ -1525,25 +1443,20 @@ TEST_CASE("Dungeon camera turns in eased quarter steps and zooms within bounds",
     REQUIRE(pose.position.y - rig.focus.y > 1.5F * std::sqrt(dx * dx + dz * dz));
 }
 
-TEST_CASE("Dungeon mouse orders stop automatic work in their input frame", "[cactus-dungeon][controls][headless]") {
+TEST_CASE("Dungeon P pauses and resumes the game", "[cactus-dungeon][controls][headless]") {
+    namespace session = cactus_gen::session;
     World world(7, 0);
     world.frame(8);
-    const auto robot = world.worker(6, 4);
-    world.mark(7, 4, game::Kind::InfiniteGold);
-    world.frame(12);
-    world.registry.patch<controls::SelectionStatus>(robot, [&](controls::SelectionStatus& cactus_value) { cactus_value.active = true; });
-    const auto target                                           = world.tile(7, 4);
-    REQUIRE(backend::relation_store<tasks::Claim>(world.registry).contains(robot, target));
-    const auto progress = world.registry.get<tasks::Work>(target).progress;
-    cactus_raylib_fake::set_mouse_position(screen_at(world, world.tile(2, 2)));
-    cactus_raylib_fake::set_mouse_button_down(MOUSE_BUTTON_RIGHT, true);
-    cactus_raylib_fake::set_mouse_button_pressed_this_frame(MOUSE_BUTTON_RIGHT, true);
+    const auto mode = [&] {
+        return world.registry.get<session::Session>(cactus_gen::detail::generated_named_slots().session.Game).mode;
+    };
+    REQUIRE(mode() == session::SessionMode::Playing);
+    press_key(world, KEY_P);
     world.frame();
-    cactus_raylib_fake::set_mouse_button_down(MOUSE_BUTTON_RIGHT, false);
-    cactus_raylib_fake::set_mouse_button_pressed_this_frame(MOUSE_BUTTON_RIGHT, false);
-    REQUIRE(world.registry.get<tasks::Work>(target).progress == progress);
+    REQUIRE(mode() == session::SessionMode::Paused);
+    press_key(world, KEY_P);
     world.frame();
-    REQUIRE(world.registry.all_of<units::Order::Move>(robot));
+    REQUIRE(mode() == session::SessionMode::Playing);
 }
 
 TEST_CASE("Dungeon visible floor surfaces follow room and bridge appearance", "[cactus-dungeon][controls][headless]") {
@@ -1627,6 +1540,7 @@ TEST_CASE("Dungeon top bar reports the human economy and unit counts", "[cactus-
     REQUIRE(label.find("Gold: 1000") != std::string::npos);
     REQUIRE(label.find("Robots: 4") != std::string::npos);
     REQUIRE(label.find("Knights: 0") != std::string::npos);
+    REQUIRE(label.find("Hand: 0/8") != std::string::npos);
     world.registry.patch<game::Player>(world.human(), [&](game::Player& cactus_value) { cactus_value.gold = 777; });
     cactus_gen::detail::small_map::create_recruit(world.registry, Vector3{4.5F, 1.25F, 4.5F}, world.tile(3, 3));
     world.frame(8);
@@ -1636,7 +1550,7 @@ TEST_CASE("Dungeon top bar reports the human economy and unit counts", "[cactus-
     REQUIRE(world.registry.get<statistics::UnitCounts>(world.human()).robots == 4);
 }
 
-TEST_CASE("Dungeon toolbar sends dig, construction, sale and recruitment designations",
+TEST_CASE("Dungeon toolbar sends Hand, construction, sale and recruitment designations",
           "[cactus-dungeon][hud][headless]") {
     namespace rooms = cactus_gen::rooms;
     World world(7, 0);
@@ -1654,8 +1568,6 @@ TEST_CASE("Dungeon toolbar sends dig, construction, sale and recruitment designa
         world.registry.patch<controls::Selector>(overview());
         selector.grounded   = true;
         world.registry.patch<controls::Selector>(overview());
-        selector.digging    = world.registry.all_of<controls::Tool::Dig>(overview());
-        world.registry.patch<controls::Selector>(overview());
         backend::generated_process_root_event(world.registry, controls::DesignationCommitEvent{}, overview());
     };
     press(world, hud_button(world, hud::Action::Lair));
@@ -1664,8 +1576,9 @@ TEST_CASE("Dungeon toolbar sends dig, construction, sale and recruitment designa
     designate(world.tile(3, 3));
     world.frame(8);
     REQUIRE(world.registry.get<rooms::RoomTile>(world.tile(3, 3)).kind == rooms::RoomKind::Lair);
-    press(world, hud_button(world, hud::Action::Dig));
-    REQUIRE(world.registry.all_of<controls::Tool::Dig>(overview()));
+    press(world, hud_button(world, hud::Action::Hand));
+    REQUIRE(world.registry.all_of<controls::Tool::Hand>(overview()));
+    REQUIRE((hud_button(world, hud::Action::Hand) != entt::null));
     world.registry.patch<game::Tile>(world.tile(7, 4), [&](game::Tile& cactus_value) { cactus_value.kind = game::Kind::Earth; });
     designate(world.tile(7, 4));
     world.frame();
@@ -1945,20 +1858,24 @@ TEST_CASE("Dungeon pause freezes game time, workers and AI", "[cactus-dungeon][f
     const auto position   = world.registry.get<Transform>(worker).position;
     const auto progress   = world.registry.get<tasks::Work>(world.tile(7, 4)).progress;
     const auto experience = world.registry.get<units::Unit>(worker).xp;
-    const auto thought    = world.registry.get<ai::Brain>(enemy).elapsed;
+    REQUIRE(world.registry.all_of<Span>(enemy));
+    const auto thought    = world.registry.get<Span>(enemy).elapsed;
     auto& state        = world.registry.get<session::Session>(cactus_gen::detail::generated_named_slots().session.Game);
     const auto played  = state.played;
     world.frame(120);
     REQUIRE(state.mode == session::SessionMode::Paused);
+    REQUIRE(pace(world) == 0.0F);
     REQUIRE(state.played == played);
     REQUIRE(world.registry.get<Transform>(worker).position.x == position.x);
     REQUIRE(world.registry.get<Transform>(worker).position.z == position.z);
     REQUIRE(world.registry.get<tasks::Work>(world.tile(7, 4)).progress == progress);
+    REQUIRE(glows(world, 7, 4));
     REQUIRE(world.registry.get<units::Unit>(worker).xp == experience);
-    REQUIRE(world.registry.get<ai::Brain>(enemy).elapsed == thought);
+    REQUIRE(world.registry.get<Span>(enemy).elapsed == thought);
     backend::generated_process_root_event(world.registry, hud::PauseRequestedEvent{});
     world.frame(8);
     REQUIRE(state.mode == session::SessionMode::Playing);
+    REQUIRE(pace(world) == 1.0F);
     REQUIRE(state.played > played);
 }
 
@@ -1978,6 +1895,7 @@ TEST_CASE("Dungeon save restores gameplay facts and rebuilds its views",
     World world(7, 0);
     world.frame(12);
     const auto worker = world.worker(6, 4);
+    const auto lifted = world.worker(5, 4);
     world.mark(7, 4, game::Kind::InfiniteGold);
     backend::relation_store<rooms::RoomPlan>(world.registry)
         .add(world.human(), world.tile(3, 3), rooms::RoomPlan{.kind = rooms::RoomKind::Lair});
@@ -1987,13 +1905,16 @@ TEST_CASE("Dungeon save restores gameplay facts and rebuilds its views",
     const auto knight =
         cactus_gen::detail::small_map::create_recruit(world.registry, Vector3{4.5F, 1.25F, 4.5F}, world.tile(3, 3));
     world.frame(8);
+    backend::generated_process_root_event(world.registry, units::PickedUpEvent{7}, lifted);
+    world.frame(2);
+    world.registry.patch<units::Unit>(lifted, [&](units::Unit& cactus_value) { cactus_value.xp = 222; });
     backend::generated_process_root_event(world.registry, hud::PauseRequestedEvent{});
     world.registry.patch<units::Unit>(worker, [&](units::Unit& cactus_value) { cactus_value.xp = 321; });
     world.registry.patch<units::Unit>(worker, [&](units::Unit& cactus_value) { cactus_value.health = 77.0F; });
     world.registry.patch<game::Player>(world.human(), [&](game::Player& cactus_value) { cactus_value.gold = 4321; });
     world.registry.patch<game::Heart>(world.tile(4, 4), [&](game::Heart& cactus_value) { cactus_value.health = 1777.0F; });
     const auto enemy                                         = cactus_gen::detail::generated_named_slots().world.Enemy;
-    world.registry.emplace<ai::Brain>(enemy).elapsed         = cactus::duration_from_seconds(0.3F);
+    world.registry.emplace<ai::Brain>(enemy);
     auto& explored                                           = backend::relation_store<hud::Explored>(world.registry);
     explored.add(world.human(), world.tile(kEnemy + 1, kEnemy + 1), {});
     auto& needs                                    = world.registry.get<cactus_gen::knights::Knight>(knight);
@@ -2009,8 +1930,6 @@ TEST_CASE("Dungeon save restores gameplay facts and rebuilds its views",
     world.registry.patch<units::Unit>(knight, [&](units::Unit& cactus_value) { cactus_value.health = 171.0F; });
     auto& farm  = world.registry.get<cactus_gen::knights::FarmStock>(world.tile(3, 4));
     farm.food   = 3;
-    world.registry.patch<cactus_gen::knights::FarmStock>(world.tile(3, 4));
-    farm.growth = cactus::duration_from_seconds(0.2F);
     world.registry.patch<cactus_gen::knights::FarmStock>(world.tile(3, 4));
     const auto played =
         world.registry.get<session::Session>(cactus_gen::detail::generated_named_slots().session.Game).played;
@@ -2056,6 +1975,14 @@ TEST_CASE("Dungeon save restores gameplay facts and rebuilds its views",
         }
     }
     REQUIRE(restored_worker);
+    bool restored_lifted = false;
+    for (const auto [entity, unit, hold] : world.registry.view<units::Unit, units::Order::Held>().each()) {
+        REQUIRE(unit.xp == 222);
+        REQUIRE(hold.rank == 7);
+        REQUIRE_FALSE(backend::relation_store<tasks::Located>(world.registry).has_from(entity));
+        restored_lifted = true;
+    }
+    REQUIRE(restored_lifted);
     bool restored_knight = false;
     for (const auto [entity, needs, unit] : world.registry.view<cactus_gen::knights::Knight, units::Unit>().each()) {
         REQUIRE(needs.hunger == cactus::duration_from_seconds(2.0F));
@@ -2069,10 +1996,10 @@ TEST_CASE("Dungeon save restores gameplay facts and rebuilds its views",
         restored_knight = true;
     }
     REQUIRE(restored_knight);
-    REQUIRE(world.registry.get<cactus_gen::knights::FarmStock>(world.tile(3, 4)).growth == food.growth);
-    REQUIRE(world.registry.get<ai::Brain>(cactus_gen::detail::generated_named_slots().world.Enemy).elapsed == cactus::duration_from_seconds(0.3F));
+    REQUIRE(world.registry.all_of<Span>(world.tile(3, 4)));
+    REQUIRE(world.registry.all_of<Span>(cactus_gen::detail::generated_named_slots().world.Enemy));
     REQUIRE(world.registry.all_of<ai::Brain>(cactus_gen::detail::generated_named_slots().world.Enemy));
-    REQUIRE(world.registry.view<ui::Button>().size() >= 19);
+    REQUIRE(world.registry.view<ui::Button>().size() >= 16);
     REQUIRE(world.registry.view<camera::CameraView>().size() == 2);
     REQUIRE(world.registry.view<game::WorldConfig>().size() == 1);
 }
@@ -2201,6 +2128,257 @@ void click_world(World& world, Vector2 pixel, int button = MOUSE_BUTTON_LEFT) {
     cactus_raylib_fake::set_mouse_button_released_this_frame(button, false);
 }
 
+bool held(World& world, entt::entity unit) {
+    return world.registry.all_of<units::Order::Held>(unit);
+}
+
+void look_at_map(World& world) {
+    auto& rig = world.registry.get<controls::Rig>(overview());
+    rig.focus = Vector3{kMiddle - 0.5F, 0.0F, kMiddle - 0.5F};
+    world.registry.patch<controls::Rig>(overview());
+    rig.zoom = 40.0F;
+    world.registry.patch<controls::Rig>(overview());
+    world.frame(8);
+}
+
+void make_enemy(World& world, entt::entity unit) {
+    auto& commands = backend::relation_store<tasks::Commands>(world.registry);
+    commands.erase_from(unit);
+    commands.add(unit, cactus_gen::detail::generated_named_slots().world.Enemy, {});
+}
+
+void drag_world(World& world, Vector2 from, Vector2 to) {
+    cactus_raylib_fake::set_mouse_position(from);
+    cactus_raylib_fake::set_mouse_button_down(MOUSE_BUTTON_LEFT, true);
+    cactus_raylib_fake::set_mouse_button_pressed_this_frame(MOUSE_BUTTON_LEFT, true);
+    world.frame();
+    cactus_raylib_fake::set_mouse_button_pressed_this_frame(MOUSE_BUTTON_LEFT, false);
+    cactus_raylib_fake::set_mouse_position(to);
+    world.frame();
+    cactus_raylib_fake::set_mouse_button_down(MOUSE_BUTTON_LEFT, false);
+    cactus_raylib_fake::set_mouse_button_released_this_frame(MOUSE_BUTTON_LEFT, true);
+    world.frame();
+    cactus_raylib_fake::set_mouse_button_released_this_frame(MOUSE_BUTTON_LEFT, false);
+}
+
+TEST_CASE("Dungeon the Hand picks up own units and drops the last one on own floor",
+          "[cactus-dungeon][controls][headless][hand]") {
+    World world(7, 0);
+    world.frame(8);
+    const auto robot = world.worker(3, 3);
+    const auto knight =
+        cactus_gen::detail::small_map::create_recruit(world.registry, Vector3{5.5F, 1.25F, 3.5F}, world.tile(2, 2));
+    const auto enemy = world.worker(kEnemy + 1, kEnemy + 1);
+    make_enemy(world, enemy);
+    world.floor(kMiddle, kMiddle);
+    look_at_map(world);
+    REQUIRE(world.registry.all_of<controls::Tool::Hand>(overview()));
+    click_world(world, screen_at(world, robot));
+    click_world(world, screen_at(world, knight));
+    click_world(world, screen_at(world, enemy));
+    REQUIRE(held(world, robot));
+    REQUIRE(held(world, knight));
+    REQUIRE_FALSE(held(world, enemy));
+    REQUIRE(world.registry.get<units::Order::Held>(knight).rank > world.registry.get<units::Order::Held>(robot).rank);
+    auto& located = backend::relation_store<tasks::Located>(world.registry);
+    REQUIRE_FALSE(located.has_from(robot));
+    REQUIRE_FALSE(located.has_from(knight));
+    world.frame(2);
+    REQUIRE(static_cast<int>(world.registry.view<units::Order::Held>().size()) == 2);
+    const auto drop = world.tile(3, 4);
+    click_world(world, screen_at(world, drop), MOUSE_BUTTON_RIGHT);
+    REQUIRE_FALSE(held(world, knight));
+    REQUIRE(held(world, robot));
+    REQUIRE(world.registry.all_of<units::Order::Auto>(knight));
+    REQUIRE(located.contains(knight, drop));
+    const auto& pose = world.registry.get<Transform>(knight).position;
+    REQUIRE(std::abs(pose.x - 3.5F) < 0.01F);
+    REQUIRE(std::abs(pose.z - 4.5F) < 0.01F);
+    for (const auto refused : {world.tile(kEnemy + 1, kEnemy), world.tile(kMiddle, kMiddle)}) {
+        click_world(world, screen_at(world, refused), MOUSE_BUTTON_RIGHT);
+        REQUIRE(held(world, robot));
+    }
+    click_world(world, camera::to_screen(world.registry.get<camera::CameraView>(overview()), roof(world, 7, 4)).position,
+                MOUSE_BUTTON_RIGHT);
+    REQUIRE(held(world, robot));
+    world.mark(7, 4, game::Kind::InfiniteGold);
+    click_world(world, screen_at(world, world.tile(3, 3)), MOUSE_BUTTON_RIGHT);
+    REQUIRE_FALSE(held(world, robot));
+    REQUIRE(located.contains(robot, world.tile(3, 3)));
+    world.frames_until(600, [&] {
+        return backend::relation_store<tasks::Claim>(world.registry).contains(robot, world.tile(7, 4));
+    });
+    REQUIRE(backend::relation_store<tasks::Claim>(world.registry).contains(robot, world.tile(7, 4)));
+}
+
+TEST_CASE("Dungeon the Hand holds at most eight units", "[cactus-dungeon][controls][headless][hand]") {
+    World world(7, 0);
+    world.frame(8);
+    for (int i = 0; i < 8; ++i) {
+        backend::generated_process_root_event(world.registry, units::PickedUpEvent{i + 1}, world.worker(2, 2));
+    }
+    const auto robot = world.worker(5, 3);
+    look_at_map(world);
+    REQUIRE(static_cast<int>(world.registry.view<units::Order::Held>().size()) == 8);
+    click_world(world, screen_at(world, robot));
+    world.frame(2);
+    REQUIRE_FALSE(held(world, robot));
+    REQUIRE(static_cast<int>(world.registry.view<units::Order::Held>().size()) == 8);
+}
+
+TEST_CASE("Dungeon a held unit leaves the map", "[cactus-dungeon][controls][headless][hand]") {
+    using ModelRenderer = cactus_gen::stdlib::render::models::ModelRenderer;
+    World world(7, 0);
+    world.frame(8);
+    const auto robot = world.worker(6, 4);
+    world.mark(7, 4, game::Kind::InfiniteGold);
+    world.frame(12);
+    const auto target = world.tile(7, 4);
+    REQUIRE(backend::relation_store<tasks::Claim>(world.registry).contains(robot, target));
+    look_at_map(world);
+    const auto progress = world.registry.get<tasks::Work>(target).progress;
+    const auto pixel    = screen_at(world, robot);
+    cactus_raylib_fake::set_mouse_position(pixel);
+    cactus_raylib_fake::set_mouse_button_down(MOUSE_BUTTON_LEFT, true);
+    cactus_raylib_fake::set_mouse_button_pressed_this_frame(MOUSE_BUTTON_LEFT, true);
+    world.frame();
+    cactus_raylib_fake::set_mouse_button_pressed_this_frame(MOUSE_BUTTON_LEFT, false);
+    cactus_raylib_fake::set_mouse_button_down(MOUSE_BUTTON_LEFT, false);
+    cactus_raylib_fake::set_mouse_button_released_this_frame(MOUSE_BUTTON_LEFT, true);
+    const auto before_release = world.registry.get<tasks::Work>(target).progress;
+    world.frame();
+    cactus_raylib_fake::set_mouse_button_released_this_frame(MOUSE_BUTTON_LEFT, false);
+    REQUIRE(held(world, robot));
+    REQUIRE(world.registry.get<tasks::Work>(target).progress == before_release);
+    REQUIRE(before_release >= progress);
+    const auto enemy = world.worker(6, 4);
+    make_enemy(world, enemy);
+    const auto health = world.registry.get<units::Unit>(robot).health;
+    world.frame(60);
+    REQUIRE(world.registry.get<tasks::Work>(target).progress == before_release);
+    REQUIRE_FALSE(backend::relation_store<tasks::Claim>(world.registry).has_from(robot));
+    REQUIRE_FALSE(backend::relation_store<tasks::Located>(world.registry).has_from(robot));
+    REQUIRE(world.registry.get<units::Unit>(robot).health == health);
+    REQUIRE(world.registry.get<units::Unit>(enemy).health == units::ROBOT_STATS.health);
+    REQUIRE_FALSE(backend::relation_store<hud::Seen>(world.registry).has_from(robot));
+    REQUIRE_FALSE(world.registry.get<ModelRenderer>(robot).visible);
+    int bars = 0;
+    for (const auto [entity, bar, link, draw] : world.registry.view<hud::Bar, Parent, ModelRenderer>().each()) {
+        if (link.parent == robot) {
+            REQUIRE_FALSE(draw.visible);
+            ++bars;
+        }
+    }
+    REQUIRE(bars == 4);
+    REQUIRE_FALSE(world.registry.get<cactus_gen::stdlib::render::text::ScreenLabel>(robot).visible);
+}
+
+TEST_CASE("Dungeon a slap hurts a little and speeds an own unit up for a while",
+          "[cactus-dungeon][controls][headless][slap]") {
+    namespace animation = cactus_gen::animation;
+    World world(7, 0);
+    world.frame(8);
+    const auto robot = world.worker(6, 4);
+    world.mark(7, 4, game::Kind::InfiniteGold);
+    const auto enemy = world.worker(3, 3);
+    make_enemy(world, enemy);
+    world.frame(12);
+    look_at_map(world);
+    const auto target  = world.tile(7, 4);
+    const auto advance = [&] {
+        const auto before = world.registry.get<tasks::Work>(target).progress;
+        world.frame(6);
+        return std::fmod(world.registry.get<tasks::Work>(target).progress - before + 2.0F, 2.0F);
+    };
+    const auto normal = advance();
+    REQUIRE(normal > 0.0F);
+    click_world(world, screen_at(world, robot), MOUSE_BUTTON_RIGHT);
+    REQUIRE(world.registry.all_of<units::Slapped>(robot));
+    REQUIRE(world.registry.get<units::Unit>(robot).health == units::ROBOT_STATS.health - units::SLAP_DAMAGE);
+    world.frame();
+    REQUIRE(world.registry.get<animation::Motion>(robot).pose == animation::Pose::Hit);
+    const auto slapped = advance();
+    REQUIRE(slapped > normal * 1.25F);
+    click_world(world, screen_at(world, enemy), MOUSE_BUTTON_RIGHT);
+    REQUIRE_FALSE(world.registry.all_of<units::Slapped>(enemy));
+    REQUIRE(world.registry.get<units::Unit>(enemy).health == units::ROBOT_STATS.health);
+    world.frames_until(1200, [&] { return !world.registry.all_of<units::Slapped>(robot); });
+    REQUIRE_FALSE(world.registry.all_of<units::Slapped>(robot));
+}
+
+TEST_CASE("Dungeon a slapped unit walks faster", "[cactus-dungeon][controls][headless][slap]") {
+    World world(7, 0);
+    world.frame(8);
+    const auto plain = world.worker(3, 3);
+    const auto quick = world.worker(5, 3);
+    world.frame(2);
+    backend::generated_process_root_event(world.registry, units::SlapEvent{}, quick);
+    world.frame();
+    auto& headings = backend::relation_store<tasks::Heading>(world.registry);
+    headings.add(plain, world.tile(3, 4), {});
+    headings.add(quick, world.tile(5, 4), {});
+    const auto plain_from = world.registry.get<Transform>(plain).position.z;
+    const auto quick_from = world.registry.get<Transform>(quick).position.z;
+    world.frame();
+    const auto plain_step = world.registry.get<Transform>(plain).position.z - plain_from;
+    const auto quick_step = world.registry.get<Transform>(quick).position.z - quick_from;
+    REQUIRE(plain_step > 0.0F);
+    REQUIRE(quick_step > plain_step * 1.25F);
+}
+
+TEST_CASE("Dungeon the Hand tags and untags walls by click", "[cactus-dungeon][controls][headless][tagging]") {
+    World world(7, 0);
+    world.frame(12);
+    auto& marks        = backend::relation_store<tasks::DigMark>(world.registry);
+    const auto& camera = world.registry.get<camera::CameraView>(overview());
+    world.registry.patch<game::Tile>(world.tile(7, 4), [&](game::Tile& cactus_value) { cactus_value.kind = game::Kind::Earth; });
+    click_world(world, camera::to_screen(camera, roof(world, 7, 4)).position);
+    REQUIRE(marks.contains(world.human(), world.tile(7, 4)));
+    world.frame(2);
+    click_world(world, camera::to_screen(camera, roof(world, 7, 4)).position);
+    REQUIRE_FALSE(marks.contains(world.human(), world.tile(7, 4)));
+}
+
+TEST_CASE("Dungeon a drag tags diggable walls or untags marked ones", "[cactus-dungeon][controls][headless][tagging]") {
+    World world(7, 0);
+    world.frame(12);
+    auto& marks = backend::relation_store<tasks::DigMark>(world.registry);
+    const auto set_kind = [&](int x, int z, game::Kind kind) {
+        const auto tile = world.tile(x, z);
+        world.registry.patch<game::Tile>(tile, [&](game::Tile& cactus_value) { cactus_value.kind = kind; });
+        if (kind == game::Kind::Floor) {
+            for (auto [entity, cell] : world.registry.view<Cell>().each()) {
+                if (cell.y > 0 && cell.x == x && cell.z == z) {
+                    world.registry.remove<Solid>(entity);
+                }
+            }
+        } else {
+            world.registry.emplace_or_replace<Solid>(tile);
+        }
+    };
+    for (const auto [x, z] : {std::pair{7, 3}, std::pair{8, 3}, std::pair{9, 3}, std::pair{7, 4}}) {
+        set_kind(x, z, game::Kind::Earth);
+    }
+    set_kind(8, 4, game::Kind::Rock);
+    set_kind(9, 4, game::Kind::Floor);
+    world.frame(2);
+    const auto& camera = world.registry.get<camera::CameraView>(overview());
+    const auto pixel   = [&](int x, int z) { return camera::to_screen(camera, roof(world, x, z)).position; };
+    drag_world(world, pixel(9, 3), pixel(7, 4));
+    for (const auto [x, z] : {std::pair{7, 3}, std::pair{8, 3}, std::pair{9, 3}, std::pair{7, 4}}) {
+        INFO(x << "," << z);
+        REQUIRE(marks.contains(world.human(), world.tile(x, z)));
+    }
+    REQUIRE_FALSE(marks.contains(world.human(), world.tile(8, 4)));
+    REQUIRE_FALSE(marks.contains(world.human(), world.tile(9, 4)));
+    world.frame(2);
+    drag_world(world, pixel(9, 3), pixel(7, 4));
+    for (const auto [x, z] : {std::pair{7, 3}, std::pair{8, 3}, std::pair{9, 3}, std::pair{7, 4}}) {
+        INFO(x << "," << z);
+        REQUIRE_FALSE(marks.contains(world.human(), world.tile(x, z)));
+    }
+}
+
 TEST_CASE("Dungeon native construction picks the visible floor surface", "[cactus-dungeon][controls][headless]") {
     World world(7, 0);
     world.frame(12);
@@ -2214,13 +2392,12 @@ TEST_CASE("Dungeon native construction picks the visible floor surface", "[cactu
 TEST_CASE("Dungeon native digging picks the visible wall roof", "[cactus-dungeon][controls][headless]") {
     World world(7, 0);
     world.frame(12);
-    press(world, hud_button(world, hud::Action::Dig));
     const auto& camera = world.registry.get<camera::CameraView>(overview());
     click_world(world, camera::to_screen(camera, roof(world, 7, 4)).position);
     REQUIRE(backend::relation_store<tasks::DigMark>(world.registry).contains(world.human(), world.tile(7, 4)));
 }
 
-TEST_CASE("Dungeon dragging over walls marks digging and right click drops the tool",
+TEST_CASE("Dungeon clicking a wall marks digging and right click returns to the Hand",
           "[cactus-dungeon][controls][headless]") {
     World world(7, 0);
     world.frame(12);
@@ -2231,26 +2408,24 @@ TEST_CASE("Dungeon dragging over walls marks digging and right click drops the t
     press(world, hud_button(world, hud::Action::Lair));
     REQUIRE(world.registry.all_of<controls::Tool::Build>(overview()));
     click_world(world, Vector2{640.0F, 360.0F}, MOUSE_BUTTON_RIGHT);
-    REQUIRE(world.registry.all_of<controls::Tool::Select>(overview()));
+    REQUIRE(world.registry.all_of<controls::Tool::Hand>(overview()));
 }
 
-TEST_CASE("Dungeon HUD blocks world context orders under the minimap", "[cactus-dungeon][controls][headless]") {
+TEST_CASE("Dungeon HUD blocks Hand drops under the minimap", "[cactus-dungeon][controls][headless]") {
     World world(7, 0);
     world.frame(12);
     const auto worker = world.worker(kMiddle - 1, kMiddle - 1);
-    auto& rig         = world.registry.get<controls::Rig>(overview());
-    rig.focus         = Vector3{kMiddle - 0.5F, 0.0F, kMiddle - 0.5F};
+    backend::generated_process_root_event(world.registry, units::PickedUpEvent{1}, worker);
+    auto& rig = world.registry.get<controls::Rig>(overview());
+    rig.focus = Vector3{kMiddle - 0.5F, 0.0F, kMiddle - 0.5F};
     world.registry.patch<controls::Rig>(overview());
-    rig.zoom          = 8.0F;
+    rig.zoom  = 8.0F;
     world.registry.patch<controls::Rig>(overview());
     world.frame(4);
-    world.registry.patch<controls::SelectionStatus>(worker, [&](controls::SelectionStatus& cactus_value) { cactus_value.active = true; });
-    cactus_raylib_fake::set_mouse_position(Vector2{1000.0F, 200.0F});
-    cactus_raylib_fake::set_mouse_button_down(MOUSE_BUTTON_RIGHT, true);
-    cactus_raylib_fake::set_mouse_button_pressed_this_frame(MOUSE_BUTTON_RIGHT, true);
+    REQUIRE(held(world, worker));
+    click_world(world, Vector2{1000.0F, 200.0F}, MOUSE_BUTTON_RIGHT);
     world.frame();
-    REQUIRE(world.registry.all_of<units::OrderRequest::None>(worker));
-    REQUIRE(world.registry.all_of<units::Order::Auto>(worker));
+    REQUIRE(held(world, worker));
 }
 
 TEST_CASE("Dungeon rendering uses cameras declared by imported modules", "[cactus-dungeon][controls][headless]") {

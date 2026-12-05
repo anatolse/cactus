@@ -36,7 +36,7 @@ static ModuleImports std_input_imports() {
         enm.variants     = std::move(variants);
         syms.enums[name] = std::move(enm);
     };
-    add_enum("Key", {"A", "D", "S", "W", "Space", "Shift", "Ctrl", "Alt", "PageUp", "PageDown"});
+    add_enum("Key", {"A", "D", "S", "W", "Space", "Shift", "Ctrl", "Alt", "PageUp", "PageDown", "Insert", "Delete", "Home", "End"});
     add_enum("MouseButton", {"Left", "Right", "Middle"});
     add_enum("GamepadButton", {"South", "North"});
     add_enum("GamepadAxis", {"LeftX", "LeftY"});

@@ -1,8 +1,8 @@
 module ai
 
 use std.core
-use session
 use std.voxel.volume as voxel
+use std.time as time
 use world
 use territory
 use tasks
@@ -13,8 +13,10 @@ use statistics
 use hud
 
 pub trait Brain:
-    persist var elapsed: duration = 0s
     let attack_threshold: int = 4
+
+const:
+    THINK_TIME = 500ms
 
 pub trait Configuration:
     var enabled: bool = false
@@ -42,16 +44,19 @@ rule PrepareOpponent:
     on load:
         add Brain to world.Enemy
 
+rule PrepareThinking:
+    each: Brain
+    without: time.Span
+
+    on input:
+        add time.Span:
+            length = THINK_TIME
+        add time.Ending.Repeats
+
 rule Think:
-    each: Brain as brain
+    each: Brain
 
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
-    on tick:
-        brain.elapsed += tick.delta
-        if brain.elapsed < 500ms:
-            return
-        brain.elapsed = 0s
+    on time.SpanEnded:
         emit Decision:
             player = self
 
@@ -79,8 +84,6 @@ rule DigFrontier:
         not tasks.DigMark(player, tile)
     limit: 1 per player
 
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
     on Decision as request:
         if request.player != player:
             return
@@ -102,8 +105,6 @@ rule BuildRooms:
         hud.Explored(player, tile)
         not rooms.RoomPlan(player, tile)
     limit: 1 per player
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
 
     on Decision as request:
         if request.player != player:
@@ -133,8 +134,6 @@ rule RecruitArmy:
         army.knights < 5
         army.knights < capacity.beds
 
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
     on Decision as request:
         if request.player != self:
             return
@@ -155,8 +154,6 @@ rule ChooseHeart:
         not world.OwnedBy(heart, player)
     limit: 1 per player
 
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
     on Decision as request:
         if request.player != player:
             return
@@ -172,8 +169,6 @@ rule SendArmy:
             units.OrderRequest.None
         command: tasks.Commands
     where: command.from == knight
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
 
     on Assault as request:
         if command.to != request.player:

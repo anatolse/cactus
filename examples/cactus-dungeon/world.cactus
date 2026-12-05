@@ -83,6 +83,12 @@ pub event Excavated:
     x: int
     z: int
 
+pub event PaintColumn:
+    volume: entity_id
+    x: int
+    z: int
+    texture: texture_id
+
 # Marks the volume of the current world.
 pub single trait WorldVolume
 
@@ -225,3 +231,13 @@ rule ClearColumn:
     on Excavated as dug:
         if cell.volume == dug.volume and cell.x == dug.x and cell.z == dug.z:
             remove physics.Solid
+
+rule RepaintColumn:
+    each:
+        Upper
+        physics.Solid
+        voxel.Cell as cell
+
+    on PaintColumn as paint:
+        if cell.volume == paint.volume and cell.x == paint.x and cell.z == paint.z:
+            cell.texture = paint.texture

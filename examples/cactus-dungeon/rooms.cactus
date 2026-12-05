@@ -1,7 +1,6 @@
 module rooms
 
 use std.core
-use session
 use world
 use territory
 use tasks
@@ -131,8 +130,6 @@ rule PaintRooms:
         plan.kind != RoomKind.Bridge
         world.OwnedBy(tile, plan.from)
 
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
     on fixed_tick:
         emit Purchase to plan.from:
             tile = tile
@@ -148,8 +145,6 @@ rule PaintBridges:
         not plan.sell
         plan.kind == RoomKind.Bridge
         BridgeSite(plan.from, tile)
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
 
     on fixed_tick:
         emit Purchase to plan.from:
@@ -189,8 +184,6 @@ rule SellRooms:
         plan.sell
         world.OwnedBy(tile, plan.from)
 
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
     on fixed_tick:
         emit Refund to plan.from:
             amount = price(room.kind) / 2
@@ -205,8 +198,6 @@ rule SellBridges:
         plan.to == tile
         plan.sell
         world.OwnedBy(tile, plan.from)
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
 
     on fixed_tick:
         emit Refund to plan.from:
@@ -236,8 +227,6 @@ rule ConsumePlans:
     each: RoomPlan as plan
     after:
         SellBridges
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
 
     on fixed_tick:
         remove RoomPlan(plan.from, plan.to)

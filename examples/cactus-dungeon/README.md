@@ -55,6 +55,10 @@ hit and die clips. The knight has no death clip, so it plays its
 | G17: Billboard rendering is a stub | Draw minimap cells and camera-facing health/XP bars. | The public trait has no standard renderer rule, and its runtime submission function only increments a counter. The example uses one shared two-triangle GLB plane, per-view model visibility and derived camera-facing transforms instead. | A complete native billboard renderer and batching remain a backend/stdlib change; no language extension is required. |
 | G18: Frame time still grows with territory | Hold 60 FPS on the full map through a ten-minute game. | No workaround. Per-rule timing finds no single hotspot: `ConnectedTiles` (`tile == heart or Reach(heart, tile)`, a disjunction the planner cannot index) grows from 2.4 to 7.7 ms by minute 4, and `BridgeSites`, `AssignTasks`, `AttackTargets` and `BorderCells` each add about 1 ms. `NeighborLinks` re-keeps static adjacency every frame (about 7 ms) and `SenseCells` pairs every unit with every tile (about 7 ms). | Partly fixed in the backend: keep passes queue one command per run, folds use the pass plan, and `Reach(heart, tile)` searches once per heart. Full-map AI frames are 11.6 ms in minute 1 and 26.4 ms in minute 10 (see below). Frame time still grows with territory: `AssignTasks` and the commit grew most. Keep passes whose inputs did not change are now skipped, which halves the frame (12.5 ms mean, 18.5 ms in minute 10); `AssignTasks` still grows. No language extension. |
 | G19: Standard UI painted only inside active viewports | Show the main menu while both game viewports are inactive. | None possible in game code. The game's own `main()` drew nothing but the white window clear at startup; the rooms and map captures came from a test harness that started play directly, and the earlier menu capture was blank. | Fixed in the backend: a frame with no active viewport still runs the standard UI render rule once in window space. A headless case checks that the menu submits UI primitives. |
+| G20: A kept count is unreachable when its only producer needs it | Know how many units the Hand holds, to cap it at 8, choose slap or drop, and show `Hand: n/8`. | A kept `HandLoad` on the Overview was the first try. A kept trait can't also be declared on the entity, and a named read of a trait the entity does not declare is an error. So the pick rule that needed it was unreachable, nothing entered `Order.Held`, and the keeper never ran. `PickUnit`, `SlapUnit` and `TopValues` count with `query.count[units.Order.Held]()` and `query.exists` in their handlers. | None; the query is exact and the Hand holds at most 8 rows. |
+| G21: The map can't be a `dim` trait | Hold tile kinds, ownership and links as one value per map cell, as `dim x`/`dim z` cells. | None; the map stays one `std.voxel.volume` cell entity per tile. `dim` cells are not saved, so the map would be lost on save. Relation ends must be entities, so cells can't be ends of `Walk`, `Route`, `OwnedBy` or the room relations. The volume itself keeps its cells as entities. Animation holds, which are unsaved and per kind, use `dim` (`animation.Cues`). | None yet; it needs saved cells and cell-ended relations. |
+| G22: An unaliased `std.core` named access reaches code generation unresolved | Stop game time by writing `Clock[Pace].scale` from `flow`. | `Clock[Pace]` and `std.core.Clock[std.core.Pace]` both compile to "unresolved trait access ... reached code generation" with no earlier diagnostic. `flow` adds `use std.core as core` and writes `core.Clock[core.Pace].scale`. | Fix in the compiler: resolve the access, or report it in analysis. Related to the open unresolved-qualified-calls gap. |
+| G23: Writes to different constant cells of one `dim` trait conflict | Set `Cues[Pose.Walk]` from `Advance` and `Cues[Pose.Attack]` from `Swing` without an order between them. | The scheduler treats both as writes of `Cues.left` and asks for an order between `Stride` and `FightHearts`. `FightHearts` now runs `before: tasks.Stride`, like `FightUnits`. | Let the conflict check compare constant cell keys. |
 
 The minimal routing join is:
 
@@ -71,7 +75,7 @@ The compiler accepts this join and reuses one reverse route search for robots
 sharing a goal. The [row-join tests](../../tests/test_relation_row_joins_headless_behavior.cpp)
 cover next steps, both binding orders, queued changes and save/restore.
 Dungeon digging claims now use endpoint limits and the static `one` proof.
-Manual movement, attack and defend requests use the shared order states and route rows.
+The AI and knight defense send attack requests through the shared order states and route rows; the player commands units only with the Hand.
 
 ## Evidence
 
@@ -202,16 +206,21 @@ and 70.34/72.36 ms at the 95th percentile. All 26 behavior cases still pass
 after the rewrites. Local raw logs: `build/dungeon-projected-performance.log`,
 `build/dungeon-projected-memory.log` and `build/dungeon-projected-behavior.log`.
 
-Controls: left-click selects, drag selects a group, shift-click toggles a unit,
-right-click moves or attacks, and shift-right-click defends. X cancels selected
-orders. W/A/S/D, the arrow keys and the screen edges pan, Q/E turn the view in
-90° steps, and the wheel zooms within bounds. A drag or a click that starts on a
-wall marks it for digging. With any tool other than Select, right-click returns
-to Select. UI receives pointer input before world controls. Pending requests stop unit movement and automatic work
-before the next order-consumption pass.
+Controls follow Dungeon Keeper 1. The Hand is the default tool. Left-click a
+wall to mark it for digging, and left-click a marked wall to unmark it; a drag
+marks every diggable wall in the rectangle, or unmarks every marked wall in it
+when it starts on a marked wall. Marked walls pulse over their whole column.
+Left-click an own unit to pick it up (the Hand holds 8). Right-click own floor
+to drop the last unit picked up; it goes back to work from there. Right-click an
+own unit with an empty Hand to slap it: it loses a little health and works and
+walks faster for 10 seconds. With a build or sell tool, right-click returns to
+the Hand. The arrow keys and the screen edges scroll, Shift scrolls faster,
+Delete and Page Down turn the view 90°, Home and End zoom, Ctrl with the arrows
+turns and zooms, the wheel zooms, and P pauses. UI receives pointer input before
+world controls.
 
-Appearance is derived from tile/room kind, bridges, faction ownership and unit
-selection. The lower solid voxel copies its logical upper tile's appearance in
+Appearance is derived from tile/room kind, dig marks, bridges and faction
+ownership. The lower solid voxel copies its logical upper tile's appearance in
 late_tick; simulation never reads this display projection. Room rules retain
 only room data, costs and ownership. The native captures below validate the world and minimap rendering.
 
@@ -228,7 +237,7 @@ The full-map AI game is measured below.
 
 Save and Load use one slot, `cactus-dungeon`, stored as
 `saves/cactus-dungeon.cactussave` relative to the game's working directory.
-Save works during play or pause. Load restores gameplay and rebuilds the HUD,
+Pause, the menus and game over stop game time by setting `Clock[Pace].scale` to 0 (`flow.GamePace`), so rules on `fixed_tick` need no pause check; only the pointer rule keeps one. Timers are `std.time.Span`s on game time, and restart after a load. Save works during play or pause. Load restores gameplay and rebuilds the HUD,
 minimap and lighting. The menu offers New Game, Load Game, Options and Exit;
 game over offers a return to the menu.
 
@@ -342,7 +351,7 @@ products. The 8 left:
 ### Native rendering (2026-10-31)
 
 Real-GL captures at 1280x720 from the optimized game's own window show the
-[menu](screenshots/menu.png) and [a new game 20 seconds in](screenshots/play.png):
+[menu](screenshots/menu.png) and [a new game 10 seconds in](screenshots/play.png):
 the CC0 robots, bars and level labels over the home base, tall rough walls,
 lava and gold, and the minimap with only explored cells. These captures use
 the native runtime, with no fake drawing.
@@ -352,6 +361,18 @@ menu (G19). The current menu capture comes from the built game after the fix,
 and clicking New Game there starts play. The menu now covers the window with
 a dark panel, the main view fills the window under the HUD bars, and the menu
 has no Main Menu button: Options turns into Back on the options screen.
+
+The Dungeon Keeper 1 controls were played in the optimized game's own window
+(2026-12-05). A drag over the earth wall east of the heart marks it, and the
+marked column pulses: [bright](screenshots/tagged-bright.png) and
+[dim](screenshots/tagged-dim.png) frames 0.45 s apart. The robots dug it out
+within 12 s. Two left clicks on robots put them in the Hand, and the top bar
+shows `Hand: 2/8` ([hand](screenshots/hand.png)). A right click on a wall
+leaves the Hand as it is. A right click on own floor drops the last robot there,
+and the top bar shows `Hand: 1/8` ([drop](screenshots/drop.png)). Home zooms,
+Delete turns the view, and P pauses and resumes. Repeated right clicks with an
+empty Hand shortened the slapped robot's health bar. The play capture above is
+from the same run.
 
 Flipbooks were checked with real GL (2026-10-31): two captures of a new game
 about 2 s apart differ on the lava and gold faces and match exactly on stone

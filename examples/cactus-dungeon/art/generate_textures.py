@@ -27,6 +27,11 @@ PALETTE = {
 }
 # Textures drawn as vertical strips of square frames that play as flipbooks.
 FRAMES = {"water": 8, "lava": 8, "gold": 8}
+# Walls tagged for digging: the plain wall under a pulsing highlight.
+MARKED = {"earth_marked": "earth", "gold_marked": "gold", "infinite_gold_marked": "infinite_gold"}
+MARK_FRAMES = 8
+MARK_COLOR = (255, 226, 110)
+MARK_BORDER = 6
 
 
 def chunk(kind, data):
@@ -59,16 +64,36 @@ def frame_rows(name, color, seed, phase):
     return rows
 
 
+def marked_rows(base, seed, phase):
+    """The plain wall frame with a highlight that brightens and fades once per strip."""
+    rows = frame_rows(base, PALETTE[base], seed, phase)
+    pulse = 0.5 + 0.5 * math.sin(phase * 2.0 * math.pi)
+    stride = 1 + 3 * SIZE
+    for y in range(SIZE):
+        for x in range(SIZE):
+            edge = min(x, y, SIZE - 1 - x, SIZE - 1 - y)
+            weight = (0.45 + 0.55 * pulse) if edge < MARK_BORDER else 0.12 + 0.18 * pulse
+            at = y * stride + 1 + 3 * x
+            for channel in range(3):
+                rows[at + channel] = round(rows[at + channel] + (MARK_COLOR[channel] - rows[at + channel]) * weight)
+    return rows
+
+
 def texture(name, color, seed):
-    frames = FRAMES.get(name, 1)
+    base = MARKED.get(name)
+    frames = MARK_FRAMES if base else FRAMES.get(name, 1)
     rows = bytearray()
     for frame in range(frames):
-        rows.extend(frame_rows(name, color, seed, frame / frames))
+        phase = frame / frames
+        rows.extend(marked_rows(base, seed, phase) if base else frame_rows(name, color, seed, phase))
     header = struct.pack(">IIBBBBB", SIZE, SIZE * frames, 8, 2, 0, 0, 0)
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
             + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
 
 
 if __name__ == "__main__":
-    for index, (name, color) in enumerate(PALETTE.items()):
-        (HERE / f"{name}.png").write_bytes(texture(name, color, 100 + index))
+    seeds = {name: 100 + index for index, name in enumerate(PALETTE)}
+    for name, color in PALETTE.items():
+        (HERE / f"{name}.png").write_bytes(texture(name, color, seeds[name]))
+    for name, base in MARKED.items():
+        (HERE / f"{name}.png").write_bytes(texture(name, PALETTE[base], seeds[base]))

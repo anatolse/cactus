@@ -21,6 +21,14 @@ const:
     ROBOT_SCALE = 0.3
     KNIGHT_SCALE = 0.5
 pub asset HeartModel: model = "art/heart.glb"
+pub asset MarkedEarthTexture: texture = "art/earth_marked.png"
+pub asset MarkedGoldTexture: texture = "art/gold_marked.png"
+pub asset MarkedInfiniteGoldTexture: texture = "art/infinite_gold_marked.png"
+
+pub trait Tagged
+
+group marks:
+    phase: tick
 
 event FloorTint:
     texture: texture_id
@@ -47,6 +55,15 @@ pub template Flipbooks:
             voxel.TextureFlipbook:
                 texture = world.GoldTexture
                 fps = 3.0
+        entity MarkedEarth:
+            voxel.TextureFlipbook:
+                texture = MarkedEarthTexture
+        entity MarkedGold:
+            voxel.TextureFlipbook:
+                texture = MarkedGoldTexture
+        entity MarkedInfiniteGold:
+            voxel.TextureFlipbook:
+                texture = MarkedInfiniteGoldTexture
 
 entity Liquids:
     use Flipbooks
@@ -67,6 +84,7 @@ rule UnitModels:
             clip = animation.clip_for(unit.kind, animation.Pose.Idle)
         add models.ModelPlayback
         add animation.Motion
+        add animation.Cues
         add layers.Layer
 
 rule HeartModels:
@@ -97,14 +115,23 @@ rule UnitColors:
     pairs:
         unit:
             units.Unit
-            controls.SelectionStatus as status
             models.ModelRenderer as draw
         owner: world.Player as player
     where: tasks.Commands(unit, owner)
     limit: 1 per unit
 
     on tick:
-        draw.color = if status.active: #FFDF60FF else: player.color
+        draw.color = player.color
+        draw.visible = true
+
+rule HideHeldUnits:
+    each:
+        units.Order.Held
+        models.ModelRenderer as draw
+    after: UnitColors
+
+    on tick:
+        draw.visible = false
 
 rule HeartColors:
     pairs:
@@ -153,11 +180,52 @@ rule TileAppearance:
     on tick:
         cell.texture = world.texture_for(tile.kind)
 
+func marked_texture(kind: world.Kind) texture_id:
+    return match kind:
+        world.Kind.Gold => MarkedGoldTexture
+        world.Kind.InfiniteGold => MarkedInfiniteGoldTexture
+        _ => MarkedEarthTexture
+
+rule TagHumanMarks:
+    each: world.Tile
+    group: marks
+    where: tasks.DigMark(world.Human, self)
+    keep Tagged
+
+rule TaggedAppearance:
+    each:
+        world.Tile as tile
+        Tagged
+        voxel.Cell as cell
+    after: TileAppearance
+
+    on tick:
+        cell.texture = marked_texture(tile.kind)
+
+    on added Tagged:
+        emit world.PaintColumn:
+            volume = cell.volume
+            x = cell.x
+            z = cell.z
+            texture = marked_texture(tile.kind)
+
+rule UntaggedAppearance:
+    each:
+        world.Tile as tile
+        voxel.Cell as cell
+
+    on removed Tagged:
+        emit world.PaintColumn:
+            volume = cell.volume
+            x = cell.x
+            z = cell.z
+            texture = world.texture_for(tile.kind)
+
 rule RoomAppearance:
     each:
         rooms.RoomTile as room
         voxel.Cell as cell
-    after: TileAppearance
+    after: TaggedAppearance
 
     on tick:
         cell.texture = match room.kind:

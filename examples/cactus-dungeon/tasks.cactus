@@ -1,7 +1,6 @@
 module tasks
 
 use std.core
-use session
 use world
 use territory
 use units
@@ -115,6 +114,7 @@ rule PlaceWorkers:
         robot:
             units.Unit
             tv.WorldTransform as pose
+            without: units.Order.Held
         tile:
             world.Tile
             voxel.Cell as cell
@@ -192,8 +192,6 @@ rule ReleaseClaims:
     each: Claim as claim
     where:
         not CanWork(claim.from, claim.to)
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
     on fixed_tick:
         remove Claim(claim.from, claim.to)
 
@@ -222,8 +220,6 @@ rule AssignTasks:
         not Claim(_, route.to)
     limit: 1 per place.from, 1 per route.to
 
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
     on fixed_tick:
         add Claim(place.from, route.to)
 
@@ -236,8 +232,6 @@ rule FollowRoute:
         route.to == claim.to
         Located(claim.from, route.from)
         CanWork(claim.from, claim.to)
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
 
     on fixed_tick:
         if route.next == claim.to:
@@ -253,8 +247,6 @@ rule MoveWorker:
         units.Unit
         units.OrderRequest.None
 
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
     on Step as step:
         remove Heading(self, _)
         add Heading(self, step.tile)
@@ -268,13 +260,9 @@ rule Stride:
         tile:
             world.Tile
             voxel.Cell as cell
-    after:
-        FinishMove
-        WanderTargets
+    after: WanderTargets
     where:
         tile == heading.to
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
 
     on fixed_tick:
         emit Advance to heading.from:
@@ -291,7 +279,11 @@ rule WalkToHeading:
     on Advance as step:
         let offset = step.at - pose.position
         let distance = vectors.length(offset)
-        let reach = units.stats_for(unit).move_speed * step.dt
+        var pace = 1.0
+        match self:
+            units.Slapped =>
+                pace = units.SLAP_PACE
+        let reach = units.stats_for(unit).move_speed * step.dt * pace
         if distance > 0.001:
             pose.rotation = quat.from_euler(0.0, math.atan2(offset.x, offset.z), 0.0)
         if distance > reach:
@@ -314,8 +306,6 @@ rule GrowRestless:
         world.Robot
         Restless as idle
 
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
     on fixed_tick:
         idle.time += fixed_tick.delta
 
@@ -335,14 +325,12 @@ rule WanderTargets:
     pairs:
         place: Located
         step: territory.Walk
-    after: FinishMove
+    after: FollowRoute
     where:
         step.from == place.to
         Friendly(place.from, step.to)
         not Claim(place.from, _)
         not Heading(place.from, _)
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
 
     on fixed_tick:
         emit Wander to place.from:
@@ -366,46 +354,33 @@ rule ChooseWander:
         emit Step to self:
             tile = request.tile
 
+rule PickUp:
+    each: units.Unit
+    without: units.Order.Held
+
+    on units.PickedUp as lift:
+        add units.Order.Held:
+            rank = lift.rank
+        add units.OrderRequest.None
+        remove Located(self, _)
+        remove Heading(self, _)
+        emit units.OrderChanged to self
+
+rule PutDown:
+    each:
+        units.Order.Held
+        tv.WorldTransform as pose
+
+    on units.Dropped as drop:
+        pose.position = drop.at
+        add Located(self, drop.tile)
+        add units.Order.Auto
+
 rule SuspendWork:
     each: world.Robot
 
     on units.OrderChanged:
         remove Claim(self, _)
-
-rule MoveOrders:
-    pairs:
-        actor:
-            units.Unit
-            units.Order.Move as order
-        route: territory.Route
-    after: FollowRoute
-    where:
-        route.to == order.target
-        Located(actor, route.from)
-    limit: 1 per actor
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
-    on fixed_tick:
-        emit Step to actor:
-            tile = route.next
-
-rule FinishMove:
-    pairs:
-        place: Located
-        actor:
-            units.Unit
-            units.Order.Move as order
-    after: MoveOrders
-    where:
-        place.from == actor
-        not territory.Route(place.to, order.target)
-    limit: 1 per actor
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
-    on fixed_tick:
-        add units.Order.Auto to actor
 
 rule PlaceRestoredUnits:
     pairs:
@@ -471,8 +446,6 @@ rule PayWorkers:
     where:
         Commands(robot, player)
 
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
     on Earned as earned:
         emit Credit to player:
             amount = earned.amount
@@ -484,15 +457,11 @@ rule ClaimWorkedFloor:
     where:
         Commands(robot, player)
 
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
-
     on ClaimFloor as request:
         add world.OwnershipRequest(request.tile, player)
 
 rule PayPlayer:
     each: world.Player as player
-
-    when: session.Game[session.Session].mode == session.SessionMode.Playing
 
     on Credit as credit:
         player.gold += credit.amount

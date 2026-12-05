@@ -6,7 +6,12 @@ Define the DSL surface, semantics, and validation rules for binary pair-relation
 ## Requirements
 
 ### Requirement: Regular rules support a binary pair domain
-A regular `rule` SHALL accept a `pairs:` block containing exactly two ordered, uniquely named bindings. Each binding SHALL be an entity binding or a row binding. An entity binding SHALL contain one or more positive trait entries using the same dotted trait-name and optional `as` alias form as unary filters. A row binding SHALL contain exactly one entry, a relation name with no alias (`dsl-relations`). At most one binding SHALL be a row binding. `pairs:` SHALL be mutually exclusive with `each:` and `without:`, MAY be combined with `order by:` (`dsl-rule-order-by`), and SHALL NOT be accepted on `extern rule` declarations.
+A regular rule SHALL accept exactly two ordered, uniquely named bindings in `pairs:`. Entity bindings select one or more traits by qualified name with optional aliases. A relation-row binding selects one unaliased relation. An explicit cell binding uses `name in T`. Two cell bindings SHALL follow the bounded, same-trait and same-carrier rules of `dsl-trait-dimensions`.
+
+#### Scenario: Available pair domains
+- **WHEN** a pair domain is validated
+- **THEN** each entity binding has at least one positive trait entry and the pair contains at most one relation-row binding
+- **AND** `order by:` is allowed, while a rule-level `each:`, rule-level `without:`, or use on an extern rule is rejected
 
 #### Scenario: Two-binding pair rule is accepted
 - **WHEN** `DetectContacts` declares `pairs:` bindings `body` and `wall`, each with at least one declared trait
@@ -31,6 +36,11 @@ A regular `rule` SHALL accept a `pairs:` block containing exactly two ordered, u
 #### Scenario: Relation mixed with traits in one binding
 - **WHEN** a binding lists `Route` and `Tile`, where `Route` is a relation
 - **THEN** the compiler reports that a row binding has exactly one relation entry
+
+#### Scenario: Two carrier bindings of a dimensioned trait
+- **WHEN** a rule declares `a: Stock` and `b: Stock`
+- **THEN** a and b range over carrier entities and use ordinary entity-pair rules
+- **AND** replacing them with `a in Stock` and `b in Stock` requires a bounded cell-pair predicate
 
 ### Requirement: Pair bindings are entity identifiers and trait namespaces
 Each entity binding SHALL have type `entity_id` and SHALL select the traits listed under it. A row binding SHALL follow `dsl-relations` instead. `binding[Trait].field` SHALL access an unaliased selected trait, and `binding[module_alias.Trait].field` SHALL keep the imported qualification. The brackets SHALL contain exactly one trait reference, and it SHALL be a trait selected under that binding. A trait selected with `as alias` SHALL be accessed by the bare alias, `alias.field`, with no binding prefix. Aliases SHALL share one scope per rule: an alias name SHALL be unique across all bindings of the rule and SHALL NOT equal a binding name. An alias SHALL be visible wherever its binding is visible, so an alias of a binding that `reduce per` eliminates is not visible in the reduced handler.

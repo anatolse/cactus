@@ -125,9 +125,8 @@ template_use_entry = "use" dotted_name NEWLINE ;
 The parser SHALL accept top-level `entity` declarations that instantiate a named entity from a template reference with nested trait override entries.
 
 ```ebnf
-entity_decl = [ "pub" ] "entity" IDENTIFIER [ "from" dotted_name ] ":" NEWLINE INDENT
-              { archetype_entry }
-              DEDENT ;
+entity_decl = [ "pub" ] "entity" IDENTIFIER
+              ( archetype_body | "from" template_ref ( override_body | NEWLINE ) ) ;
 ```
 
 When the optional `from dotted_name` clause is present, body entries SHALL be interpreted as overrides applied to the referenced template's flattened archetype.
@@ -249,12 +248,10 @@ var_decl = "var" IDENTIFIER [ ":" type_ref ] "=" expression NEWLINE ;
 - **THEN** the parser produces a `LetDecl` node with a method call expression as the initializer
 
 ### Requirement: `spawn` as primary expression returning `entity_id`
-The parser SHALL accept `spawn` as a primary expression and statement using block syntax instead of parenthesized flat arguments.
+The parser SHALL accept `spawn` as a primary expression and statement with an optionally applied template reference and optional override block. Omitting the argument list supplies zero arguments. A colon introduces the existing override block. The enclosing statement or expression consumes its own terminator.
 
 ```ebnf
-spawn_expr   = "spawn" IDENTIFIER ":" NEWLINE INDENT
-               { archetype_trait_entry }
-               DEDENT ;
+spawn_expr   = "spawn" template_ref [ override_body ] ;
 primary_expr = ... | spawn_expr ;
 ```
 
@@ -265,6 +262,10 @@ primary_expr = ... | spawn_expr ;
 #### Scenario: Spawn statement discard result valid
 - **WHEN** `spawn Enemy:` appears as a standalone statement with an indented override block
 - **THEN** the parser produces a statement wrapping a `SpawnExpr`
+
+#### Scenario: End of a bodyless spawn
+- **WHEN** a handler contains `let root = spawn fx.Spark` and then `emit Ready to root` on the next line
+- **THEN** the parser produces two statements and the first expression has no arguments or overrides
 
 ### Requirement: `destroy` statement grammar
 The parser SHALL accept `destroy` as a statement inside event handler bodies. Without an expression, it destroys the current entity. With an expression, it destroys the specified entity. The `self` keyword SHALL be accepted as a valid target expression.
@@ -668,11 +669,12 @@ sort_key        = IDENTIFIER "." IDENTIFIER ["asc" | "desc"] NEWLINE ;
 - **THEN** `RuleNode.order_by` is an empty vector
 
 ### Requirement: Pair relation grammar in regular rules
-The parser SHALL recognize contextual `pairs:` syntax in the rule-clause position and SHALL construct two ordered pair-binding nodes, each containing a binding identifier and one or more filter-style trait entries.
+The parser SHALL recognize contextual `pairs:` syntax in the rule-clause position and SHALL construct two ordered pair-binding nodes, each containing a binding name and its domain. A colon introduces ordinary trait or row entries. `in` introduces one qualified dimensioned trait and preserves the binding location.
 
 ```ebnf
 pair_clause  = "pairs" ":" NEWLINE INDENT pair_binding pair_binding DEDENT ;
-pair_binding = IDENTIFIER ":" NEWLINE INDENT { filter_entry } DEDENT ;
+pair_binding = IDENTIFIER ":" ordinary_pair_entries
+             | IDENTIFIER "in" dotted_name ( NEWLINE | ":" NEWLINE INDENT binding_without DEDENT ) ;
 ```
 
 The spelling `pairs` SHALL remain an ordinary identifier outside this rule-clause context.
@@ -1142,3 +1144,14 @@ The parser SHALL accept a bracketed trait access postfix, `expr[TraitRef]`, afte
 #### Scenario: More than one trait in brackets is rejected
 - **WHEN** source contains `Game[Match, Score].over` or `Game[not Match].over` outside a query call
 - **THEN** the parser reports that a trait access takes exactly one trait name
+
+### Requirement: Explicit cell entries in unary selection
+A regular rule SHALL accept `name in dotted_name` as one positive `each:` entry in either supported list layout. The source location and binding name SHALL be preserved for semantic diagnostics. Exclusions SHALL accept only their existing trait references.
+
+#### Scenario: Both layouts
+- **WHEN** `each: Shop, slot in store.Stock` is written inline or with the two entries on separate indented lines
+- **THEN** the same Shop filter and explicit Stock cell binding are produced in the same order
+
+#### Scenario: Malformed binding
+- **WHEN** the trait name is missing after `slot in`
+- **THEN** a diagnostic identifies the missing source and the parser can recover at the following clause

@@ -67,7 +67,7 @@ Both stage handlers of a drawing rule SHALL be able to read: the fields of the r
 - **THEN** each beam's quad uses the position of its own sink entity
 
 ### Requirement: Value types a stage reads
-Except for a `texture_id` read (see "Texture reads in a stage") and a whole `std.camera.viewport.Surface` trait (see "Surface reads in a stage"), a stage read whose type is not `int`, `float`, `bool`, `vec2`, `vec3`, `color` or an enum SHALL be an error naming the type; for `duration` it SHALL suggest `seconds(...)` (`dsl-duration`). An aliased dimensioned trait in `each:` and a cell access SHALL be errors (`dsl-trait-dimensions`).
+Except for a `texture_id` read (see "Texture reads in a stage") and a whole `std.camera.viewport.Surface` trait (see "Surface reads in a stage"), a stage read whose type is not `int`, `float`, `bool`, `vec2`, `vec3`, `color` or an enum SHALL be an error naming the type; for `duration` it SHALL suggest `seconds(...)` (`dsl-duration`). A cell binding (`c in T`) in `each:` and a cell access in a stage SHALL be errors (`dsl-trait-dimensions`).
 
 #### Scenario: Unsupported type
 - **WHEN** a stage handler reads a `string` field
@@ -76,6 +76,10 @@ Except for a `texture_id` read (see "Texture reads in a stage") and a whole `std
 #### Scenario: Integer and vector reads
 - **WHEN** a vertex handler reads an `int` field, a `vec3` field and an enum field of its row
 - **THEN** compilation succeeds and each quad sees its own row's values
+
+#### Scenario: Carrier alias in a drawing rule
+- **WHEN** a drawing rule with otherwise valid stages selects `Room as r` and uses no cell access
+- **THEN** it draws the same carrier domain as `each: Room` and the alias alone produces no cell-domain diagnostic
 
 ### Requirement: Stage handlers write only stage outputs
 A stage handler SHALL NOT assign a trait field, issue `spawn`, `destroy`, `add`, `remove`, `set`, `project` or `emit`, run a world query, or call an extern function that acts. Its only writable names SHALL be its locals and the stage's output fields.

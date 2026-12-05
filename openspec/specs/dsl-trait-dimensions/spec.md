@@ -55,15 +55,29 @@ A save SHALL NOT record cell fields. After a restore every cell of a restored ca
 - **THEN** the compiler reports an error saying cells are written by handlers
 
 ### Requirement: Cell access
-`e[T][k1, ..., kn].field` SHALL name the cell field of carrier `e` at the given dimension values, in declaration order, where `e` is `self`, a pair or filter binding that requires `T`, or a named entity that declares `T`. For a `single` trait `T`, `T[k1, ..., kn].field` SHALL name the same cell of the one carrier, with the requirement and contract rules of named access. Each `ki` SHALL have the type of its dimension, and the number of values SHALL equal the number of dimensions. `e[T].name` with no second bracket SHALL read a `let` field of the carrier.
+A cell field SHALL accept `e[T][keys].field` on a supported carrier, and `T[keys].field` or `alias[keys].field` for a visible selected carrier trait in a unary scope. Without a visible carrier binding of that name, the existing single-trait lookup SHALL apply. Selected-trait indexing SHALL obey the binding's normal visibility and write permissions.
 
-Cell access SHALL be readable in handler bodies and in every rule clause where a field of `e` may be read, and assignable in handler bodies wherever a `var` field of `e` is writable. It SHALL be an error in a `func` body, a constant, and an entity or template body. An `int` value outside its range SHALL make a read give the field's default and a write do nothing. A write SHALL be visible to later reads at once.
+#### Scenario: Carrier and key validation
+- **WHEN** a cell access names its carrier explicitly
+- **THEN** the carrier must be `self`, a pair or filter binding that requires T, or a named entity declaring T
+- **AND** the keys must match all dimensions in order and type, while `e[T].name` can read a carrier let field
 
-A read or write SHALL enter the handler's contract as a read or write of that field of `T`, with the write kind the same statement has on an ordinary field. Compound `+=` and `-=` on a `float` or vector cell field SHALL be merged exactly, as for other fields.
+#### Scenario: Cell access contexts
+- **WHEN** a handler or clause reads a cell
+- **THEN** it may do so wherever it may read the carrier field, and a handler may write wherever the field is writable
+- **AND** a cell access in a function, constant, template body or entity body is an error
 
-A cell access through `self` or a cell alias SHALL be an own-row access (`handler-execution-graph`); the short form and a cell binding SHALL NOT be. In contract audit mode every cell read and write SHALL be checked as an access of that field of `T`, with its write kind.
+#### Scenario: Cell values and writes
+- **WHEN** a handler uses an out-of-range integer coordinate
+- **THEN** a read returns the field default and a write does nothing
+- **AND** an in-range write is immediately visible to later reads
 
-A write to a cell field SHALL be a write of that field for keep inputs: a keep that reads the field SHALL NOT be skipped after it, and the carrier SHALL be the changed entity. A keep that reads cells only through `self` or its own binding SHALL keep the level it would have with an ordinary field read; a keep that reads cells by the short form SHALL be full, with that `single` trait read as its reason.
+#### Scenario: Contracts and incremental evaluation
+- **WHEN** a handler accesses a cell field
+- **THEN** its contract records the trait field and ordinary read or write kind, including exact merging for float and vector addition and subtraction, and contract audit checks every access
+- **AND** self, selected carrier and unary cell alias access are own-row, while global singleton and pair cell access are not
+- **AND** a field write invalidates that carrier for dependent keeps. A keep reading through its own binding keeps its level, and a keep reading global singleton cells uses full evaluation with that trait as its reason
+- **AND** global singleton indexing retains its existing requirement and contract semantics
 
 #### Scenario: Taking one item
 - **WHEN** a unary rule over `Stock` carriers runs `self[Stock][Item.Grenade].count -= 1`
@@ -90,7 +104,7 @@ A write to a cell field SHALL be a write of that field for keep inputs: a keep t
 - **THEN** the compiler reports an error naming both dimensions
 
 #### Scenario: Disjoint carriers write one cell field
-- **WHEN** two cell rules over `Heat as h` each run `h.value += 1.0`, one with `each: Heat as h, Hot` and one with `each: Heat as h, Cold`, and no reachable archetype carries both `Hot` and `Cold`
+- **WHEN** two cell rules over `h in Heat` each run `h.value += 1.0`, one with `each: h in Heat, Hot` and one with `each: h in Heat, Cold`, and no reachable archetype carries both `Hot` and `Cold`
 - **THEN** compilation needs no order between the two handlers
 
 #### Scenario: A keep reads its carrier's cells
@@ -105,21 +119,42 @@ A write to a cell field SHALL be a write of that field for keep inputs: a keep t
 - **WHEN** an audited fixture runs a handler that writes a cell field its contract does not list
 - **THEN** the audited test fails and names the handler and the field
 
+#### Scenario: Selected carrier and alias
+- **WHEN** two entities with Stock start with zero keys and a rule uses `each: Stock` and `Stock[Item.Key].count += 1`
+- **THEN** each entity gains one key and its other counts stay zero
+- **AND** using `each: Stock as stock` and `stock[Item.Key].count` gives the same result and field contract as explicit access through `self`
+
+#### Scenario: Selected singleton and global singleton
+- **WHEN** a rule selects Room and indexes its selected name, while a rule over guards indexes the unselected single trait Room
+- **THEN** only the first access is own-row and the second keeps the existing global singleton dependency
+
+#### Scenario: Unselected ordinary trait
+- **WHEN** a rule with no Stock binding indexes `Stock[Item.Key].count` and Stock is not single
+- **THEN** the compiler reports a source-located error
+
 ### Requirement: Unary rules over cells
-A dimensioned trait in `each:` without an alias SHALL only require the trait, with one row per carrier. With an alias (`each: Room as c`) the rule SHALL be a *cell rule* with one row per carrier and cell. The alias SHALL expose each cell field for reading and writing and each dimension for reading (`c.gas`, `c.x`). `self` SHALL be the carrier, with every entity operation it has in a unary rule. Other `each:` entries and `without:` SHALL filter carriers. `each:` SHALL hold at most one aliased dimensioned trait.
+A dimensioned trait in `each:` SHALL select carriers with or without an alias. Only `c in T` SHALL enumerate cells. The alias in `T as t` names the carrier trait. A unary domain SHALL accept at most one cell entry, whose source must be a dimensioned trait. Its cell binding exposes writable cell fields, read-only dimensions, and the carrier ID. Other positive and negative filters SHALL select carriers.
 
-Rows SHALL run carriers in creation order, and the cells of one carrier in dimension order, first dimension major, enum values in declaration order. A targeted event SHALL select the rows of its recipient.
+#### Scenario: Row order and current entity
+- **WHEN** a unary cell rule visits its rows
+- **THEN** carriers run in creation order and cells run in dimension order, first dimension major and enums in declaration order
+- **AND** a targeted event selects only its recipient's rows and self denotes the carrier in scopes that retain it
 
-`reduce:` on a cell rule SHALL fold all rows into one group. `reduce per self:` SHALL make one group per carrier, including a carrier with no surviving row, and its handler SHALL run once per carrier with the aggregates.
+#### Scenario: Group and pass boundaries
+- **WHEN** a cell rule uses a reduction or repeats
+- **THEN** global reduction folds all rows into one group, and reduction per self includes a group for every carrier even if all its rows were filtered out, with one handler invocation per group
+- **AND** each permitted repeat pass derives its rows and rest classification from the world left by the previous pass
 
-`order by:`, `limit:`, `keep`, and a lifecycle trigger on a cell rule SHALL each be a source-located error. A cell rule MAY declare `repeat: N` under the limits of `dsl-rule-repeat`; each pass SHALL take its rows, and decide which are at rest, from the world the previous pass left. An aliased dimensioned trait in the `each:` of a drawing rule (`dsl-drawing-rules`), and a cell access in a stage handler, SHALL each be a source-located error.
+#### Scenario: Unsupported cell-rule operations
+- **WHEN** a cell rule declares order by, limit, keep, a lifecycle trigger or a drawing stage
+- **THEN** the compiler reports a source-located error. Reading a cell in a stage handler is also an error
 
 #### Scenario: Decay in every cell
-- **WHEN** a cell rule over `Room as c` declares `where: c.gas > 0.0` and its handler lowers `c.gas`
+- **WHEN** a cell rule over `c in Room` declares `where: c.gas > 0.0` and its handler lowers `c.gas`
 - **THEN** each cell with gas is lowered once per activation
 
 #### Scenario: Total per carrier
-- **WHEN** a cell rule over `Stock as s` declares `reduce per self: total = sum(s.count)` and its handler stores `total` in another trait of `self`
+- **WHEN** a cell rule over `s in Stock` declares `reduce per self: total = sum(s.count)` and its handler stores `total` in another trait of `self`
 - **THEN** each carrier gets the sum of its own counts, and a carrier with nothing gets 0
 
 #### Scenario: Requirement without alias
@@ -128,29 +163,57 @@ Rows SHALL run carriers in creation order, and the cells of one carrier in dimen
 
 #### Scenario: Two aliased dimensioned traits
 - **WHEN** `each:` lists `Matter as m` and `Heat as h`, both dimensioned
-- **THEN** the compiler reports an error and suggests cell access or `pairs:` for the second trait
+- **THEN** the rule selects their common carriers once each and both aliases name traits
 
 #### Scenario: Repeated spread
 - **WHEN** the spreading cell pair rule of the next requirement declares `repeat: 2`, and it is the only rule that writes `Room.gas`
 - **THEN** after one activation every cell holds the value it holds after two activations of the same rule without `repeat:`
 
 #### Scenario: Cells in a render pass
-- **WHEN** a drawing rule declares `each: Room as c`
+- **WHEN** a drawing rule declares `each: c in Room`
 - **THEN** the compiler reports an error saying a drawing rule draws entities
 
 #### Scenario: Cell access in a stage
 - **WHEN** a fragment handler reads `Room[2, 3].gas`
 - **THEN** the compiler reports an error saying a stage handler does not read cells
 
+#### Scenario: Too many cell sources
+- **WHEN** a rule declares `each: m in Matter, h in Heat`
+- **THEN** the compiler reports the second cell source at its location
+
+#### Scenario: Alias with no cell member reads
+- **WHEN** a carrier has three cells and a handler emits one event without using its declared alias
+- **THEN** `each: Stock as s` emits once and `each: s in Stock` emits three times
+
+#### Scenario: Carrier alias used as a cell
+- **WHEN** `each: Stock as s` is followed by `s.count` and count is a cell field
+- **THEN** the diagnostic identifies the missing cell selection and suggests indexing the trait or writing `s in Stock`
+
 ### Requirement: Pair rules over cells
-A `pairs:` binding whose only entry is a dimensioned trait, with no alias, SHALL be a *cell binding*: it ranges over carriers and cells of that trait. It SHALL expose `c.field`, `c.<dimension>` and `c.carrier`, an `entity_id`. The first cell binding of the rule MAY, in block form, hold one `without:` line after its trait; it SHALL exclude carriers that carry a listed trait, with the meaning `without:` has in an entity binding (`dsl-pair-relations`). A `without:` line in the second cell binding SHALL be a source-located error that points to the first. A cell binding SHALL be read-only except as the retained binding of `reduce per`, whose cell fields the handler may write. Both bindings of a cell pair rule SHALL be cell bindings of the same trait.
+A `c in T` pair entry SHALL bind cells of dimensioned trait T. A colon binding listing T SHALL select carrier entities. A cell pair SHALL contain two explicit cell bindings of the same trait on the same carrier. Each cell binding exposes its cell fields, dimension values and `.carrier` entity ID. Rows SHALL follow left-binding-major order.
 
-A cell pair rule SHALL be *bounded* by top-level `where:` conjuncts in one of two ways: the built-in `adjacent(a, b)`, or the equality `b.carrier == a.carrier` together with equalities that fix every dimension of `b` from values that read nothing of `b`, where an `or` of `and` chains counts when every branch fixes all of them. So the two cells of every row SHALL have one carrier. An equality that fixes `b.carrier` to anything other than `a.carrier` SHALL be a source-located error. `adjacent(a, b)` SHALL be true when the two cells have the same carrier, differ by exactly one in exactly one `int` dimension, and are equal in every other dimension. An unbounded cell pair rule, a cell binding next to an entity or row binding, bindings of two different traits, and `adjacent` anywhere but a top-level `where:` conjunct of a cell pair rule SHALL each be a source-located error.
+#### Scenario: Bounded cell-pair predicate
+- **WHEN** the compiler checks the top-level conjuncts of the pair's where clause
+- **THEN** it requires either `adjacent(a, b)` or `b.carrier == a.carrier` together with equalities fixing every dimension of b from values independent of b
+- **AND** an or of and-chains qualifies only when every branch fixes all dimensions
+- **AND** fixing the second carrier to another entity, mixing cell and entity or relation-row bindings, or using different dimensioned traits is a source-located error
 
-Aggregates SHALL be computed from one snapshot before any handler of the pass runs, as for every reduced rule. Rows SHALL run left binding major.
+#### Scenario: Meaning of adjacent
+- **WHEN** a top-level cell-pair conjunct calls `adjacent(a, b)`
+- **THEN** it holds exactly when both cells have the same carrier and differ by one in exactly one integer dimension while matching in every other dimension
+- **AND** use elsewhere is a source-located error
+
+#### Scenario: Scoped carrier exclusions
+- **WHEN** the first binding opens a block with `here in T:` and declares one indented `without:` clause
+- **THEN** that clause excludes carriers with any listed trait, with the same exclusion semantics as an entity binding
+
+#### Scenario: Retained cell writes
+- **WHEN** a pair rule reduces per its first cell binding
+- **THEN** it computes aggregates from a single snapshot before running any handlers and permits writing the retained cell's fields
+- **AND** all other cell bindings are read-only
 
 #### Scenario: Spreading to neighbours
-- **WHEN** a cell pair rule over `here: Room` and `there: Room` declares `where: adjacent(here, there)`, `reduce per here: net = sum((there.gas - here.gas) * 0.1)` and its handler runs `here.gas += net`
+- **WHEN** a cell pair rule over `here in Room` and `there in Room` declares `where: adjacent(here, there)`, `reduce per here: net = sum((there.gas - here.gas) * 0.1)` and its handler runs `here.gas += net`
 - **THEN** after one activation a single cell of gas 1.0 holds 0.6 and each of its four neighbours holds 0.1
 
 #### Scenario: Edge of a range
@@ -209,7 +272,7 @@ The observable result of a cell rule SHALL be the same as running it for every r
 - **THEN** compilation reports no warning
 
 #### Scenario: Decay by an unknown amount
-- **WHEN** a cell rule over `Room as c` runs `c.gas -= t.dt * 0.1` with no `where:`
+- **WHEN** a cell rule over `c in Room` runs `c.gas -= t.dt * 0.1` with no `where:`
 - **THEN** the compiler warns, naming that statement and suggesting `where: c.gas > 0.0`
 
 #### Scenario: Guarded decay
@@ -221,7 +284,7 @@ The observable result of a cell rule SHALL be the same as running it for every r
 - **THEN** compilation reports no warning, and a cell of stone without water is a row at rest for that rule
 
 #### Scenario: Enum dimensions only
-- **WHEN** a cell rule over `Stock as s` emits an event for every cell with `s.count < 5`
+- **WHEN** a cell rule over `s in Stock` emits an event for every cell with `s.count < 5`
 - **THEN** compilation reports no warning and the handler runs for every item kind of every carrier
 
 #### Scenario: A cell that returns to rest

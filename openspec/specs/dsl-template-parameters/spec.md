@@ -38,7 +38,12 @@ Every application's explicit arguments SHALL be evaluated exactly once in source
 
 ### Requirement: Application context and compatibility
 
-Argument expressions SHALL be pure and valid at their creation site. Spawn arguments SHALL accept handler locals, trait values and event/phase data; load-time entity arguments SHALL NOT capture handler state. Public interfaces SHALL work across source and module-artifact imports. Parameterized applications MAY omit a colon/body; explicit child syntax SHALL remain sufficient without the child-shorthand draft.
+At every spawn or explicit `entity Name from T` site, including explicit children, omitting parentheses SHALL supply zero arguments. The override block SHALL be independently optional. Lookup, validation of parameters and required fields, defaults, results and creation timing SHALL match the corresponding explicit application.
+
+#### Scenario: Argument scope
+- **WHEN** a template argument is evaluated
+- **THEN** it must be pure and valid at that creation site
+- **AND** handler locals, selected traits and event or phase data are available to spawn arguments, while load-time arguments cannot capture handler state
 
 #### Scenario: Cross-module template
 - **WHEN** an imported public template is instantiated from a compiled module artifact
@@ -55,3 +60,16 @@ Argument expressions SHALL be pure and valid at their creation site. Spawn argum
 #### Scenario: Template is not a value
 - **WHEN** a template application appears as an ordinary value expression outside a creation reference
 - **THEN** compilation rejects it
+
+#### Scenario: Creation without overrides
+- **WHEN** a template can be instantiated with zero arguments and the source declares `entity TorchSpark from Spark` or executes `spawn Spark`
+- **THEN** each site creates the same entity at the same time as its existing `Spark()` form
+
+#### Scenario: Required parameter or non-template name
+- **WHEN** a bare creation names a template with a missing required parameter, or names an entity instead of a template
+- **THEN** the compiler rejects it at the reference with the corresponding empty application's diagnostic
+
+#### Scenario: Independent arguments and overrides
+- **WHEN** a template with defaulted parameters is created with a bare name, empty parentheses or named arguments followed by an override block
+- **THEN** argument defaults and field overrides follow their existing precedence and the block belongs to that creation
+

@@ -86,26 +86,26 @@ pub trait Button:
     var text_color: color = #FFFFFFFF
     var padding: vec2 = vec2(8.0, 4.0)
 
-pub trait Stack:
-    var axis: Axis
-    var gap: float = 0.0
-    var align: Align
-    var padding: vec2 = vec2(0.0, 0.0)
-
-pub trait Grid:
-    var columns: int = 1
-    var cell_size: vec2 = vec2(0.0, 0.0)
-    var gap: vec2 = vec2(0.0, 0.0)
-    var padding: vec2 = vec2(0.0, 0.0)
+# How a node places its children. A node without one overlays them with no padding.
+pub state Container:
+    Stack:
+        var axis: Axis
+        var gap: float = 0.0
+        var align: Align
+        var padding: vec2 = vec2(0.0, 0.0)
+    Grid:
+        var columns: int = 1
+        var cell_size: vec2 = vec2(0.0, 0.0)
+        var gap: vec2 = vec2(0.0, 0.0)
+        var padding: vec2 = vec2(0.0, 0.0)
+    Overlay:
+        var padding: vec2 = vec2(0.0, 0.0)
 
 pub trait GridItem:
     var column: int = -1
     var row: int = -1
     var column_span: int = 1
     var row_span: int = 1
-
-pub trait Overlay:
-    var padding: vec2 = vec2(0.0, 0.0)
 
 pub trait FrameAnimation:
     var frame_count: int = 1
@@ -184,6 +184,82 @@ func stretched_axis_position(slot_position: float, slot_size: float, anchor_min:
 func stretched_axis_size(slot_size: float, anchor_min: float, anchor_max: float, margin_min: float, margin_max: float) float:
     return nonnegative(slot_size * (clamp_unit(anchor_max) - clamp_unit(anchor_min)) - nonnegative(margin_min) - nonnegative(margin_max))
 
+func content_position(position: vec2, padding: vec2) vec2:
+    let safe_padding = normalized_size(padding)
+    return vec2(position.x + safe_padding.x, position.y + safe_padding.y)
+
+func content_size(size: vec2, padding: vec2) vec2:
+    let safe_padding = normalized_size(padding)
+    return vec2(nonnegative(size.x - safe_padding.x - safe_padding.x), nonnegative(size.y - safe_padding.y - safe_padding.y))
+
+func gaps(gap: float, count: int) float:
+    if count > 1:
+        return gap * (count - 1)
+    return 0.0
+
+func main_extent(stack: Container.Stack, size: vec2) float:
+    if stack.axis == Axis.Horizontal:
+        return size.x
+    return size.y
+
+func cross_extent(stack: Container.Stack, size: vec2) float:
+    if stack.axis == Axis.Horizontal:
+        return size.y
+    return size.x
+
+func stack_measure(stack: Container.Stack, main: float, cross: float, count: int) vec2:
+    let total = main + gaps(nonnegative(stack.gap), count)
+    if stack.axis == Axis.Horizontal:
+        return padded_size(vec2(total, cross), stack.padding)
+    return padded_size(vec2(cross, total), stack.padding)
+
+func cross_size(align: Align, room: float, size: float) float:
+    if align == Align.Stretch:
+        return room
+    return size
+
+func aligned_start(align: Align, start: float, room: float, size: float) float:
+    if align == Align.Center:
+        return start + (room - size) / 2.0
+    if align == Align.End:
+        return start + (room - size)
+    return start
+
+func stack_slot_size(stack: Container.Stack, parent_size: vec2, size: vec2) vec2:
+    let room = content_size(parent_size, stack.padding)
+    if stack.axis == Axis.Horizontal:
+        return vec2(size.x, cross_size(stack.align, room.y, size.y))
+    return vec2(cross_size(stack.align, room.x, size.x), size.y)
+
+func stack_slot_position(stack: Container.Stack, parent_position: vec2, parent_size: vec2, cursor: float, extent: vec2) vec2:
+    let origin = content_position(parent_position, stack.padding)
+    let room = content_size(parent_size, stack.padding)
+    if stack.axis == Axis.Horizontal:
+        return vec2(origin.x + cursor, aligned_start(stack.align, origin.y, room.y, extent.y))
+    return vec2(aligned_start(stack.align, origin.x, room.x, extent.x), origin.y + cursor)
+
+func placed_index(placed: int, automatic: int) int:
+    if placed >= 0:
+        return placed
+    return automatic
+
+func grid_cell_need(grid: Container.Grid, size: vec2, column_span: int, row_span: int) vec2:
+    let safe_gap = normalized_size(grid.gap)
+    return vec2((nonnegative(size.x) - safe_gap.x * (column_span - 1)) / column_span, (nonnegative(size.y) - safe_gap.y * (row_span - 1)) / row_span)
+
+func grid_measure(grid: Container.Grid, cell: vec2, columns: int, rows: int) vec2:
+    let safe_gap = normalized_size(grid.gap)
+    return padded_size(vec2(cell.x * columns + gaps(safe_gap.x, columns), cell.y * rows + gaps(safe_gap.y, rows)), grid.padding)
+
+func grid_slot_position(grid: Container.Grid, parent_position: vec2, cell: vec2, column: int, row: int) vec2:
+    let origin = content_position(parent_position, grid.padding)
+    let safe_gap = normalized_size(grid.gap)
+    return vec2(origin.x + column * (cell.x + safe_gap.x), origin.y + row * (cell.y + safe_gap.y))
+
+func grid_slot_size(grid: Container.Grid, cell: vec2, column_span: int, row_span: int) vec2:
+    let safe_gap = normalized_size(grid.gap)
+    return vec2(cell.x * column_span + safe_gap.x * (column_span - 1), cell.y * row_span + safe_gap.y * (row_span - 1))
+
 rule MeasureUi:
     on core.late_tick:
         for item in query.hierarchy_postorder[Node]():
@@ -202,82 +278,53 @@ rule MeasureUi:
                 Button as button =>
                     intrinsic = max_size(intrinsic, button_intrinsic(text_size(button.label, 16), button.padding))
             var measured = intrinsic
-            var used_container = false
             match item:
-                Stack as stack =>
-                    used_container = true
-                    var cursor = 0.0
+                Container.Stack as stack =>
+                    var main = 0.0
                     var cross = 0.0
                     var child_count = 0
                     for child in query.children[Node](of = item):
                         match child:
                             DesiredSize as desired =>
-                                if stack.axis == Axis.Horizontal:
-                                    cursor += desired.size.x
-                                    cross = max_scalar(cross, desired.size.y)
-                                else:
-                                    cursor += desired.size.y
-                                    cross = max_scalar(cross, desired.size.x)
+                                main += main_extent(stack, desired.size)
+                                cross = max_scalar(cross, cross_extent(stack, desired.size))
                                 child_count += 1
-                    if child_count > 1:
-                        cursor += nonnegative(stack.gap) * (child_count - 1)
-                    if stack.axis == Axis.Horizontal:
-                        measured = padded_size(vec2(cursor, cross), stack.padding)
-                    else:
-                        measured = padded_size(vec2(cross, cursor), stack.padding)
-            if not used_container:
-                match item:
-                    Grid as grid =>
-                        used_container = true
-                        let column_count = at_least_one(grid.columns)
-                        let safe_gap = normalized_size(grid.gap)
-                        var cell = normalized_size(grid.cell_size)
-                        var occupied_columns = column_count
-                        var occupied_rows = 0
-                        var automatic_index = 0
-                        for child in query.children[Node](of = item):
-                            var column = automatic_index % column_count
-                            var row = automatic_index / column_count
-                            var column_span = 1
-                            var row_span = 1
-                            match child:
-                                GridItem as placement =>
-                                    column_span = at_least_one(placement.column_span)
-                                    row_span = at_least_one(placement.row_span)
-                                    if placement.column >= 0:
-                                        column = placement.column
-                                    if placement.row >= 0:
-                                        row = placement.row
-                            column = max_int(column, 0)
-                            row = max_int(row, 0)
-                            let column_end = column + column_span
-                            let row_end = row + row_span
-                            occupied_columns = max_int(occupied_columns, column_end)
-                            occupied_rows = max_int(occupied_rows, row_end)
-                            match child:
-                                DesiredSize as desired =>
-                                    let needed_cell_width = (nonnegative(desired.size.x) - safe_gap.x * (column_span - 1)) / column_span
-                                    let needed_cell_height = (nonnegative(desired.size.y) - safe_gap.y * (row_span - 1)) / row_span
-                                    cell.x = max_scalar(cell.x, needed_cell_width)
-                                    cell.y = max_scalar(cell.y, needed_cell_height)
-                            automatic_index += 1
-                        var content = vec2(cell.x * occupied_columns, cell.y * occupied_rows)
-                        if occupied_columns > 1:
-                            content.x += safe_gap.x * (occupied_columns - 1)
-                        if occupied_rows > 1:
-                            content.y += safe_gap.y * (occupied_rows - 1)
-                        measured = padded_size(content, grid.padding)
-            if not used_container:
-                var child_maximum = vec2(0.0, 0.0)
-                for child in query.children[Node](of = item):
-                    match child:
-                        DesiredSize as desired =>
-                            child_maximum = max_size(child_maximum, desired.size)
-                var overlay_padding = vec2(0.0, 0.0)
-                match item:
-                    Overlay as overlay =>
-                        overlay_padding = overlay.padding
-                measured = max_size(measured, padded_size(child_maximum, overlay_padding))
+                    measured = stack_measure(stack, main, cross, child_count)
+                Container.Grid as grid =>
+                    let column_count = at_least_one(grid.columns)
+                    var cell = normalized_size(grid.cell_size)
+                    var occupied_columns = column_count
+                    var occupied_rows = 0
+                    var automatic_index = 0
+                    for child in query.children[Node](of = item):
+                        var column = automatic_index % column_count
+                        var row = automatic_index / column_count
+                        var column_span = 1
+                        var row_span = 1
+                        match child:
+                            GridItem as placement =>
+                                column = placed_index(placement.column, column)
+                                row = placed_index(placement.row, row)
+                                column_span = at_least_one(placement.column_span)
+                                row_span = at_least_one(placement.row_span)
+                        occupied_columns = max_int(occupied_columns, column + column_span)
+                        occupied_rows = max_int(occupied_rows, row + row_span)
+                        match child:
+                            DesiredSize as desired =>
+                                cell = max_size(cell, grid_cell_need(grid, desired.size, column_span, row_span))
+                        automatic_index += 1
+                    measured = grid_measure(grid, cell, occupied_columns, occupied_rows)
+                _ =>
+                    var child_maximum = vec2(0.0, 0.0)
+                    for child in query.children[Node](of = item):
+                        match child:
+                            DesiredSize as desired =>
+                                child_maximum = max_size(child_maximum, desired.size)
+                    var padding = vec2(0.0, 0.0)
+                    match item:
+                        Container.Overlay as overlay =>
+                            padding = overlay.padding
+                    measured = max_size(measured, padded_size(child_maximum, padding))
             measured = normalize_leaf(measured, preferred_minimum)
             project DesiredSize to item:
                 size = measured
@@ -303,88 +350,60 @@ rule ArrangeUi:
                     inherited_opacity = parent_layout.effective_opacity
                     clip_min = parent_layout.clip_min
                     clip_max = parent_layout.clip_max
-                    var used_parent_container = false
                     match parent:
-                        Stack as stack =>
-                            used_parent_container = true
-                            let padding = normalized_size(stack.padding)
-                            let content_position = vec2(parent_layout.position.x + padding.x, parent_layout.position.y + padding.y)
-                            let content_size = vec2(nonnegative(parent_layout.size.x - padding.x - padding.x), nonnegative(parent_layout.size.y - padding.y - padding.y))
+                        Container.Stack as stack =>
                             var cursor = 0.0
+                            var item_cursor = 0.0
+                            var item_size = vec2(0.0, 0.0)
                             for sibling in query.children[Node](of = parent):
                                 var sibling_size = vec2(0.0, 0.0)
                                 match sibling:
                                     DesiredSize as desired =>
                                         sibling_size = normalized_size(desired.size)
                                 if sibling == item:
-                                    if stack.axis == Axis.Horizontal:
-                                        slot_position = vec2(content_position.x + cursor, content_position.y)
-                                        slot_size = vec2(sibling_size.x, content_size.y)
-                                        if stack.align != Align.Stretch:
-                                            slot_size.y = sibling_size.y
-                                            if stack.align == Align.Center:
-                                                slot_position.y += (content_size.y - slot_size.y) / 2.0
-                                            if stack.align == Align.End:
-                                                slot_position.y += content_size.y - slot_size.y
-                                    else:
-                                        slot_position = vec2(content_position.x, content_position.y + cursor)
-                                        slot_size = vec2(content_size.x, sibling_size.y)
-                                        if stack.align != Align.Stretch:
-                                            slot_size.x = sibling_size.x
-                                            if stack.align == Align.Center:
-                                                slot_position.x += (content_size.x - slot_size.x) / 2.0
-                                            if stack.align == Align.End:
-                                                slot_position.x += content_size.x - slot_size.x
-                                if stack.axis == Axis.Horizontal:
-                                    cursor += sibling_size.x + nonnegative(stack.gap)
-                                else:
-                                    cursor += sibling_size.y + nonnegative(stack.gap)
-                    if not used_parent_container:
-                        match parent:
-                            Grid as grid =>
-                                used_parent_container = true
-                                let padding = normalized_size(grid.padding)
-                                let content_position = vec2(parent_layout.position.x + padding.x, parent_layout.position.y + padding.y)
-                                let column_count = at_least_one(grid.columns)
-                                let safe_gap = normalized_size(grid.gap)
-                                var cell = normalized_size(grid.cell_size)
-                                for sibling in query.children[Node](of = parent):
-                                    var column_span = 1
-                                    var row_span = 1
-                                    match sibling:
-                                        GridItem as placement =>
-                                            column_span = at_least_one(placement.column_span)
-                                            row_span = at_least_one(placement.row_span)
-                                    match sibling:
-                                        DesiredSize as desired =>
-                                            let needed_width = (nonnegative(desired.size.x) - safe_gap.x * (column_span - 1)) / column_span
-                                            let needed_height = (nonnegative(desired.size.y) - safe_gap.y * (row_span - 1)) / row_span
-                                            cell = max_size(cell, vec2(needed_width, needed_height))
-                                var automatic_index = 0
-                                for sibling in query.children[Node](of = parent):
-                                    var column = automatic_index % column_count
-                                    var row = automatic_index / column_count
-                                    var column_span = 1
-                                    var row_span = 1
-                                    match sibling:
-                                        GridItem as placement =>
-                                            column_span = at_least_one(placement.column_span)
-                                            row_span = at_least_one(placement.row_span)
-                                            if placement.column >= 0:
-                                                column = placement.column
-                                            if placement.row >= 0:
-                                                row = placement.row
-                                    if sibling == item:
-                                        slot_position = vec2(content_position.x + column * (cell.x + safe_gap.x), content_position.y + row * (cell.y + safe_gap.y))
-                                        slot_size = vec2(cell.x * column_span + safe_gap.x * (column_span - 1), cell.y * row_span + safe_gap.y * (row_span - 1))
-                                    automatic_index += 1
-                    if not used_parent_container:
-                        var padding = vec2(0.0, 0.0)
-                        match parent:
-                            Overlay as overlay =>
-                                padding = normalized_size(overlay.padding)
-                        slot_position = vec2(parent_layout.position.x + padding.x, parent_layout.position.y + padding.y)
-                        slot_size = vec2(nonnegative(parent_layout.size.x - padding.x - padding.x), nonnegative(parent_layout.size.y - padding.y - padding.y))
+                                    item_cursor = cursor
+                                    item_size = sibling_size
+                                cursor += main_extent(stack, sibling_size) + nonnegative(stack.gap)
+                            let item_slot = stack_slot_size(stack, slot_size, item_size)
+                            slot_position = stack_slot_position(stack, slot_position, slot_size, item_cursor, item_slot)
+                            slot_size = item_slot
+                        Container.Grid as grid =>
+                            let column_count = at_least_one(grid.columns)
+                            var cell = normalized_size(grid.cell_size)
+                            var column = 0
+                            var row = 0
+                            var automatic_index = 0
+                            for sibling in query.children[Node](of = parent):
+                                var column_span = 1
+                                var row_span = 1
+                                match sibling:
+                                    GridItem as placement =>
+                                        column_span = at_least_one(placement.column_span)
+                                        row_span = at_least_one(placement.row_span)
+                                match sibling:
+                                    DesiredSize as desired =>
+                                        cell = max_size(cell, grid_cell_need(grid, desired.size, column_span, row_span))
+                                if sibling == item:
+                                    column = automatic_index % column_count
+                                    row = automatic_index / column_count
+                                automatic_index += 1
+                            var column_span = 1
+                            var row_span = 1
+                            match item:
+                                GridItem as placement =>
+                                    column = placed_index(placement.column, column)
+                                    row = placed_index(placement.row, row)
+                                    column_span = at_least_one(placement.column_span)
+                                    row_span = at_least_one(placement.row_span)
+                            slot_position = grid_slot_position(grid, slot_position, cell, column, row)
+                            slot_size = grid_slot_size(grid, cell, column_span, row_span)
+                        _ =>
+                            var padding = vec2(0.0, 0.0)
+                            match parent:
+                                Container.Overlay as overlay =>
+                                    padding = overlay.padding
+                            slot_position = content_position(slot_position, padding)
+                            slot_size = content_size(slot_size, padding)
             var position = slot_position
             var size = normalized_size(slot_size)
             match item:

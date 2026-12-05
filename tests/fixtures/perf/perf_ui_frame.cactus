@@ -17,7 +17,7 @@ pub entity Root:
         enabled = true
         z_index = 0
         clip_children = false
-    ui.Stack:
+    ui.Container.Stack:
         axis = ui.Axis.Vertical
         gap = 1.0
         align = ui.Align.Start

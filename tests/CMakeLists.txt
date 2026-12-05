@@ -548,6 +548,10 @@ add_test(NAME CodegenConstTests COMMAND test_codegen_const)
 # Module resolver tests
 add_executable(test_module_resolver test_module_resolver.cpp)
 target_link_libraries(test_module_resolver PRIVATE cactus_frontend Catch2::Catch2WithMain)
+target_compile_definitions(test_module_resolver PRIVATE
+    CACTUS_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    CACTUS_TEST_BINARY_DIR="${CMAKE_BINARY_DIR}"
+)
 add_test(NAME ModuleResolverTests COMMAND test_module_resolver)
 
 # Decorated persistence metadata tests (add-world-save-restore change)

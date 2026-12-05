@@ -66,7 +66,7 @@ pub template MenuShell:
                 min_size = vec2(320.0, 280.0)
             ui.Panel:
                 background = #182032FF
-            ui.Stack:
+            ui.Container.Stack:
                 axis = ui.Axis.Vertical
                 align = ui.Align.Center
                 gap = 10.0

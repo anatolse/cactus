@@ -34,27 +34,28 @@ struct Hud {
         cactus::runtime::entt_backend::generated_load_project(registry);
 
         const auto root = node(entt::null, 0);
-        registry.emplace<ui::Stack>(
-            root, ui::Stack{.axis = ui::Axis::Vertical, .gap = 2.0F, .align = ui::Align::Center, .padding = {3, 4}});
+        cactus::runtime::entt_backend::enter_state<ui::Container, 0, ui::Container::Stack>(
+            registry, root, ui::Container::Stack{.axis = ui::Axis::Vertical, .gap = 2.0F, .align = ui::Align::Center, .padding = {3, 4}});
         for (int i = 0; i < 6; ++i) {
             sized(node(root, (i * 7) % 3), 10.0F + static_cast<float>(i), 5.0F);
         }
         const auto row = node(root, 1);
-        registry.emplace<ui::Stack>(
-            row, ui::Stack{.axis = ui::Axis::Horizontal, .gap = 1.0F, .align = ui::Align::End, .padding = {1, 1}});
+        cactus::runtime::entt_backend::enter_state<ui::Container, 0, ui::Container::Stack>(
+            registry, row, ui::Container::Stack{.axis = ui::Axis::Horizontal, .gap = 1.0F, .align = ui::Align::End, .padding = {1, 1}});
         for (int i = 0; i < 4; ++i) {
             const auto cell = node(row, 2 - i);
             registry.emplace<ui::Text>(
                 cell, ui::Text{.value = "ab", .font_size = 8 + i, .color = color_from_raylib(WHITE), .align = ui::TextAlign::Start});
         }
         const auto grid = node(entt::null, 2);
-        registry.emplace<ui::Grid>(grid,
-                                   ui::Grid{.columns = 3, .cell_size = {4, 4}, .gap = {1, 2}, .padding = {2, 2}});
+        cactus::runtime::entt_backend::enter_state<ui::Container, 1, ui::Container::Grid>(
+            registry, grid, ui::Container::Grid{.columns = 3, .cell_size = {4, 4}, .gap = {1, 2}, .padding = {2, 2}});
         for (int i = 0; i < 7; ++i) {
             sized(node(grid, i % 2), 6.0F, 3.0F + static_cast<float>(i));
         }
         const auto overlay = node(entt::null, -1);
-        registry.emplace<ui::Overlay>(overlay, ui::Overlay{.padding = {2, 3}});
+        cactus::runtime::entt_backend::enter_state<ui::Container, 2, ui::Container::Overlay>(
+            registry, overlay, ui::Container::Overlay{.padding = {2, 3}});
         const auto anchored = node(overlay, 0);
         registry.emplace<ui::Anchors>(anchored,
                                       ui::Anchors{.min        = {0.5F, 0.5F},

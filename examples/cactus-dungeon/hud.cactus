@@ -147,7 +147,7 @@ template Panel(min: vec2, max: vec2, pivot: vec2, offset: vec2, size: vec2, axis
         min_size = size
     ui.Panel:
         background = #182032EE
-    ui.Stack:
+    ui.Container.Stack:
         axis = axis
         align = ui.Align.Center
         gap = 4.0
@@ -234,7 +234,7 @@ pub template HudViews:
                         kind = CaptionKind.Room
                 entity RoomButtons:
                     ui.Node
-                    ui.Stack:
+                    ui.Container.Stack:
                         axis = ui.Axis.Horizontal
                         align = ui.Align.Center
                         gap = 4.0

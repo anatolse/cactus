@@ -74,7 +74,7 @@ pub entity Root:
                         enabled = true
                         z_index = 0
                         clip_children = false
-                    ui.Stack:
+                    ui.Container.Stack:
                         axis = ui.Axis.Vertical
                         gap = 10.0
                         align = ui.Align.Center
@@ -97,7 +97,7 @@ pub entity Root:
                                 enabled = true
                                 z_index = 0
                                 clip_children = false
-                            ui.Grid:
+                            ui.Container.Grid:
                                 columns = 3
                                 cell_size = vec2(28.0, 28.0)
                                 gap = vec2(6.0, 6.0)
@@ -145,7 +145,7 @@ pub entity Root:
                                 enabled = true
                                 z_index = 0
                                 clip_children = false
-                            ui.Overlay:
+                            ui.Container.Overlay:
                                 padding = vec2(0.0, 0.0)
                             children:
                                 entity BadgeBack:

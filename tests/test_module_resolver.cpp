@@ -6,6 +6,7 @@
 #include "frontend/module_resolver.hpp"
 #include "frontend/parser.hpp"
 #include "frontend/semantic_analyzer.hpp"
+#include "linked_program.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -262,11 +263,36 @@ TEST_CASE("ModuleResolver: std.ui exposes the canonical Standard UI data model",
         "Button",
         {"label", "normal_color", "hover_color", "pressed_color", "disabled_color", "text_color", "padding"},
         {"label", "normal_color", "hover_color", "pressed_color", "disabled_color", "text_color", "padding"});
-    require_fields("Stack", {"axis", "gap", "align", "padding"}, {"gap", "padding"});
-    require_fields("Grid", {"columns", "cell_size", "gap", "padding"}, {"columns", "cell_size", "gap", "padding"});
     require_fields(
         "GridItem", {"column", "row", "column_span", "row_span"}, {"column", "row", "column_span", "row_span"});
-    require_fields("Overlay", {"padding"}, {"padding"});
+    for (const auto* removed : {"Stack", "Grid", "Overlay"}) {
+        CHECK(std::ranges::none_of(program.declarations, [removed](const Declaration& declaration) {
+            const auto* value = std::get_if<TraitNode>(&declaration);
+            return value != nullptr && value->name == removed;
+        }));
+    }
+
+    const auto container = std::ranges::find_if(program.declarations, [](const Declaration& declaration) {
+        const auto* value = std::get_if<StateNode>(&declaration);
+        return value != nullptr && value->name == "Container";
+    });
+    REQUIRE(container != program.declarations.end());
+    const auto& state = std::get<StateNode>(*container);
+    REQUIRE(state.is_pub);
+    const auto require_variant = [&state](const char* name, std::initializer_list<const char*> fields) {
+        const auto found = std::ranges::find(state.variants, std::string(name), &StateVariantNode::name);
+        REQUIRE(found != state.variants.end());
+        REQUIRE(found->fields.size() == fields.size());
+        std::size_t index = 0;
+        for (const auto* field : fields) {
+            CHECK(found->fields[index].name == field);
+            ++index;
+        }
+    };
+    REQUIRE(state.variants.size() == 3);
+    require_variant("Stack", {"axis", "gap", "align", "padding"});
+    require_variant("Grid", {"columns", "cell_size", "gap", "padding"});
+    require_variant("Overlay", {"padding"});
     require_fields("FrameAnimation",
                    {"frame_count", "fps", "frame", "elapsed", "playing"},
                    {"frame_count", "fps", "frame", "elapsed", "playing"});
@@ -324,6 +350,40 @@ TEST_CASE("ModuleResolver: std.ui exposes the canonical Standard UI data model",
     };
     require_rule_query("MeasureUi", "hierarchy_postorder");
     require_rule_query("ArrangeUi", "hierarchy_preorder");
+}
+
+namespace {
+
+cactus_test::LinkedProgram link_ui_program(const std::string& name, const std::string& body) {
+    return cactus_test::link_sources(fs::path(CACTUS_TEST_BINARY_DIR) / "standard_ui_containers" / name,
+                                     {{"game", "module game\nuse std.ui as ui\n" + body}},
+                                     "game");
+}
+
+}  // namespace
+
+TEST_CASE("ModuleResolver: a std.ui node with one container compiles", "[resolver][stdlib][ui]") {
+    const auto linked = link_ui_program("one_container",
+                                        "entity Column:\n"
+                                        "    ui.Node\n"
+                                        "    ui.Container.Stack:\n"
+                                        "        gap = 4.0\n");
+    INFO(linked.describe());
+    CHECK_FALSE(linked.has_errors());
+}
+
+TEST_CASE("ModuleResolver: a std.ui node with two containers does not compile", "[resolver][stdlib][ui]") {
+    const auto linked = link_ui_program("two_containers",
+                                        "entity Both:\n"
+                                        "    ui.Node\n"
+                                        "    ui.Container.Stack\n"
+                                        "    ui.Container.Grid\n");
+    INFO(linked.describe());
+    REQUIRE(linked.has_errors());
+    CHECK(std::ranges::any_of(linked.diagnostics, [](const auto& diagnostic) {
+        return diagnostic.message.contains("'Both'") &&
+               diagnostic.message.contains("two variants of state 'Container'");
+    }));
 }
 
 // ── Full Resolution ─────────────────────────────────────────────────────────

@@ -110,7 +110,7 @@ template Panel(screen: Screen, axis: ui.Axis, min: vec2, max: vec2, pivot: vec2,
     use Anchored(min = min, max = max, pivot = pivot, offset = offset)
     ui.Panel:
         background = MENU_BACKGROUND
-    ui.Stack:
+    ui.Container.Stack:
         axis = axis
         gap = 8.0
         align = ui.Align.Center
@@ -120,7 +120,7 @@ template Panel(screen: Screen, axis: ui.Axis, min: vec2, max: vec2, pivot: vec2,
 
 template Menu(screen: Screen):
     use Panel(screen = screen, axis = ui.Axis.Vertical, min = vec2(0.5, 0.5), max = vec2(0.5, 0.5), pivot = vec2(0.5, 0.5))
-    ui.Stack:
+    ui.Container.Stack:
         align = ui.Align.Stretch
     ui.PreferredSize:
         min_size = vec2(MENU_WIDTH, 0.0)
@@ -170,7 +170,7 @@ template SmallButton(label: string, action: Action):
 
 template Swatch(texture: texture_id, label: string, action: Action):
     ui.Node
-    ui.Stack:
+    ui.Container.Stack:
         axis = ui.Axis.Vertical
         gap = 2.0
         align = ui.Align.Center
@@ -186,7 +186,7 @@ template Swatch(texture: texture_id, label: string, action: Action):
 
 template Row:
     ui.Node
-    ui.Stack:
+    ui.Container.Stack:
         axis = ui.Axis.Horizontal
         gap = 6.0
         align = ui.Align.Center
@@ -248,7 +248,7 @@ template ClockBar:
 
 template Toolbar:
     use Panel(screen = Screen.Toolbar, axis = ui.Axis.Horizontal, min = vec2(0.5, 1.0), max = vec2(0.5, 1.0), pivot = vec2(0.5, 1.0), offset = vec2(0.0, -10.0))
-    ui.Stack:
+    ui.Container.Stack:
         align = ui.Align.End
     children:
         entity Wood from Swatch(texture = world.WoodTexture, label = "Wood", action = Action.Wood)

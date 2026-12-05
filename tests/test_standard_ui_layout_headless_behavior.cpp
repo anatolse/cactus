@@ -11,6 +11,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <utility>
+#include <vector>
+
 namespace {
 
 using CreationOrdinal = cactus::runtime::entt_backend::CreationOrdinal;
@@ -50,9 +53,9 @@ TEST_CASE("Standard UI measures bottom-up and arranges top-down across edge-case
     cactus::runtime::entt_backend::generated_load_project(registry);
 
     const auto root = create_node(registry);
-    registry.emplace<cactus_gen::stdlib::ui::Stack>(
-        root,
-        cactus_gen::stdlib::ui::Stack{.axis    = cactus_gen::stdlib::ui::Axis::Vertical,
+    cactus::runtime::entt_backend::enter_state<cactus_gen::stdlib::ui::Container, 0, cactus_gen::stdlib::ui::Container::Stack>(
+        registry, root,
+        cactus_gen::stdlib::ui::Container::Stack{.axis    = cactus_gen::stdlib::ui::Axis::Vertical,
                                       .gap     = 3.0F,
                                       .align   = cactus_gen::stdlib::ui::Align::Stretch,
                                       .padding = {2, 4}});
@@ -84,17 +87,17 @@ TEST_CASE("Standard UI measures bottom-up and arranges top-down across edge-case
                                                             cactus_gen::stdlib::ui::PreferredSize{.min_size = {7, 9}});
 
     const auto empty = create_node(registry);
-    registry.emplace<cactus_gen::stdlib::ui::Stack>(
-        empty,
-        cactus_gen::stdlib::ui::Stack{.axis    = cactus_gen::stdlib::ui::Axis::Horizontal,
+    cactus::runtime::entt_backend::enter_state<cactus_gen::stdlib::ui::Container, 0, cactus_gen::stdlib::ui::Container::Stack>(
+        registry, empty,
+        cactus_gen::stdlib::ui::Container::Stack{.axis    = cactus_gen::stdlib::ui::Axis::Horizontal,
                                       .gap     = 5.0F,
                                       .align   = cactus_gen::stdlib::ui::Align::Center,
                                       .padding = {1, 2}});
 
     const auto horizontal = create_node(registry);
-    registry.emplace<cactus_gen::stdlib::ui::Stack>(
-        horizontal,
-        cactus_gen::stdlib::ui::Stack{.axis    = cactus_gen::stdlib::ui::Axis::Horizontal,
+    cactus::runtime::entt_backend::enter_state<cactus_gen::stdlib::ui::Container, 0, cactus_gen::stdlib::ui::Container::Stack>(
+        registry, horizontal,
+        cactus_gen::stdlib::ui::Container::Stack{.axis    = cactus_gen::stdlib::ui::Axis::Horizontal,
                                       .gap     = -8.0F,
                                       .align   = cactus_gen::stdlib::ui::Align::Center,
                                       .padding = {-2, 1}});
@@ -120,7 +123,8 @@ TEST_CASE("Standard UI measures bottom-up and arranges top-down across edge-case
         button, cactus_gen::stdlib::ui::PreferredSize{.min_size = {40, -5}});
 
     const auto overlay = create_node(registry);
-    registry.emplace<cactus_gen::stdlib::ui::Overlay>(overlay, cactus_gen::stdlib::ui::Overlay{.padding = {-4, 2}});
+    cactus::runtime::entt_backend::enter_state<cactus_gen::stdlib::ui::Container, 2, cactus_gen::stdlib::ui::Container::Overlay>(
+        registry, overlay, cactus_gen::stdlib::ui::Container::Overlay{.padding = {-4, 2}});
     const auto overlay_small = create_node(registry);
     set_parent(registry, overlay_small, overlay);
     registry.emplace<cactus_gen::stdlib::ui::PreferredSize>(overlay_small,
@@ -137,8 +141,8 @@ TEST_CASE("Standard UI measures bottom-up and arranges top-down across edge-case
                                                             cactus_gen::stdlib::ui::PreferredSize{.min_size = {13, 6}});
 
     const auto grid = create_node(registry);
-    registry.emplace<cactus_gen::stdlib::ui::Grid>(
-        grid, cactus_gen::stdlib::ui::Grid{.columns = 0, .cell_size = {-10, -20}, .gap = {-3, 2}, .padding = {1, -5}});
+    cactus::runtime::entt_backend::enter_state<cactus_gen::stdlib::ui::Container, 1, cactus_gen::stdlib::ui::Container::Grid>(
+        registry, grid, cactus_gen::stdlib::ui::Container::Grid{.columns = 0, .cell_size = {-10, -20}, .gap = {-3, 2}, .padding = {1, -5}});
     const auto grid_automatic = create_node(registry);
     set_parent(registry, grid_automatic, grid);
     registry.emplace<cactus_gen::stdlib::ui::PreferredSize>(grid_automatic,
@@ -149,21 +153,6 @@ TEST_CASE("Standard UI measures bottom-up and arranges top-down across edge-case
         grid_explicit, cactus_gen::stdlib::ui::PreferredSize{.min_size = {30, 20}});
     registry.emplace<cactus_gen::stdlib::ui::GridItem>(
         grid_explicit, cactus_gen::stdlib::ui::GridItem{.column = 1, .row = 2, .column_span = 0, .row_span = 2});
-
-    const auto precedence = create_node(registry);
-    registry.emplace<cactus_gen::stdlib::ui::Stack>(
-        precedence,
-        cactus_gen::stdlib::ui::Stack{.axis    = cactus_gen::stdlib::ui::Axis::Horizontal,
-                                      .gap     = 1.0F,
-                                      .align   = cactus_gen::stdlib::ui::Align::Start,
-                                      .padding = {0, 0}});
-    registry.emplace<cactus_gen::stdlib::ui::Grid>(
-        precedence,
-        cactus_gen::stdlib::ui::Grid{.columns = 9, .cell_size = {99, 99}, .gap = {99, 99}, .padding = {99, 99}});
-    const auto precedence_child = create_node(registry);
-    set_parent(registry, precedence_child, precedence);
-    registry.emplace<cactus_gen::stdlib::ui::PreferredSize>(precedence_child,
-                                                            cactus_gen::stdlib::ui::PreferredSize{.min_size = {3, 4}});
 
     const auto anchor_root                                = create_node(registry);
     registry.get<cactus_gen::stdlib::ui::Node>(anchor_root).clip_children = true;
@@ -278,8 +267,6 @@ TEST_CASE("Standard UI measures bottom-up and arranges top-down across edge-case
     CHECK(registry.get<cactus_gen::stdlib::ui::DesiredSize>(implicit_overlay).size.y == 6.0F);
     CHECK(registry.get<cactus_gen::stdlib::ui::DesiredSize>(grid).size.x == 62.0F);
     CHECK(registry.get<cactus_gen::stdlib::ui::DesiredSize>(grid).size.y == 42.0F);
-    CHECK(registry.get<cactus_gen::stdlib::ui::DesiredSize>(precedence).size.x == 3.0F);
-    CHECK(registry.get<cactus_gen::stdlib::ui::DesiredSize>(precedence).size.y == 4.0F);
 
     const auto& root_layout   = registry.get<cactus_gen::stdlib::ui::ComputedLayout>(root);
     const auto& text_layout   = registry.get<cactus_gen::stdlib::ui::ComputedLayout>(text);
@@ -329,6 +316,102 @@ TEST_CASE("Standard UI measures bottom-up and arranges top-down across edge-case
     // Equal z_index siblings fall back to stable creation ordinal.
     CHECK(registry.get<cactus_gen::stdlib::ui::ComputedLayout>(reorder_tie_a).draw_order <
           registry.get<cactus_gen::stdlib::ui::ComputedLayout>(reorder_tie_b).draw_order);
+}
+
+TEST_CASE("Standard UI lays out a node without a container like an overlay with no padding",
+          "[runtime][stdlib][ui][layout]") {
+    namespace ui = cactus_gen::stdlib::ui;
+    cactus_raylib_fake::reset();
+    cactus_raylib_fake::set_window_ready(true);
+    cactus_raylib_fake::set_screen_size(640, 360);
+
+    entt::registry registry;
+    cactus::runtime::entt_backend::generated_init_project(registry);
+    cactus::runtime::entt_backend::generated_load_project(registry);
+
+    const auto plain   = create_node(registry);
+    const auto overlay = create_node(registry);
+    cactus::runtime::entt_backend::enter_state<ui::Container, 2, ui::Container::Overlay>(
+        registry, overlay, ui::Container::Overlay{.padding = {0, 0}});
+    std::vector<entt::entity> plain_children;
+    std::vector<entt::entity> overlay_children;
+    for (const auto& [parent, children] :
+         {std::pair{plain, &plain_children}, std::pair{overlay, &overlay_children}}) {
+        for (const Vector2 min_size : {Vector2{12, 5}, Vector2{7, 9}}) {
+            const auto child = create_node(registry);
+            set_parent(registry, child, parent);
+            registry.emplace<ui::PreferredSize>(child, ui::PreferredSize{.min_size = min_size});
+            children->push_back(child);
+        }
+    }
+
+    const cactus_gen::stdlib::core::LateTickPhase phase{};
+    cactus_gen::detail::standard_ui_layout_runtime::measure_ui_on(registry, phase);
+    cactus_gen::detail::standard_ui_layout_runtime::arrange_ui_on(registry, phase);
+
+    CHECK(registry.get<ui::DesiredSize>(plain).size.x == 12.0F);
+    CHECK(registry.get<ui::DesiredSize>(plain).size.y == 9.0F);
+    CHECK(registry.get<ui::DesiredSize>(overlay).size.x == registry.get<ui::DesiredSize>(plain).size.x);
+    CHECK(registry.get<ui::DesiredSize>(overlay).size.y == registry.get<ui::DesiredSize>(plain).size.y);
+    for (const auto child : plain_children) {
+        const auto& layout = registry.get<ui::ComputedLayout>(child);
+        CHECK(layout.position.x == 0.0F);
+        CHECK(layout.position.y == 0.0F);
+        CHECK(layout.size.x == 640.0F);
+        CHECK(layout.size.y == 360.0F);
+    }
+    for (std::size_t index = 0; index < plain_children.size(); ++index) {
+        const auto& plain_layout   = registry.get<ui::ComputedLayout>(plain_children[index]);
+        const auto& overlay_layout = registry.get<ui::ComputedLayout>(overlay_children[index]);
+        CHECK(overlay_layout.position.x == plain_layout.position.x);
+        CHECK(overlay_layout.position.y == plain_layout.position.y);
+        CHECK(overlay_layout.size.x == plain_layout.size.x);
+        CHECK(overlay_layout.size.y == plain_layout.size.y);
+    }
+}
+
+TEST_CASE("Standard UI ignores a container on a parent without Node", "[runtime][stdlib][ui][layout]") {
+    namespace ui = cactus_gen::stdlib::ui;
+    cactus_raylib_fake::reset();
+    cactus_raylib_fake::set_window_ready(true);
+    cactus_raylib_fake::set_screen_size(640, 360);
+
+    entt::registry registry;
+    cactus::runtime::entt_backend::generated_init_project(registry);
+    cactus::runtime::entt_backend::generated_load_project(registry);
+
+    const auto create_structural = [&registry] {
+        const auto entity = registry.create();
+        registry.emplace<CreationOrdinal>(
+            entity, CreationOrdinal{.value = cactus::runtime::entt_backend::generated_next_creation_ordinal()});
+        return entity;
+    };
+    const auto stack = create_structural();
+    cactus::runtime::entt_backend::enter_state<ui::Container, 0, ui::Container::Stack>(
+        registry, stack,
+        ui::Container::Stack{.axis = ui::Axis::Horizontal, .gap = 5.0F, .align = ui::Align::Start, .padding = {10, 20}});
+    const auto overlay = create_structural();
+    cactus::runtime::entt_backend::enter_state<ui::Container, 2, ui::Container::Overlay>(
+        registry, overlay, ui::Container::Overlay{.padding = {10, 20}});
+    std::vector<entt::entity> children;
+    for (const auto parent : {stack, stack, overlay}) {
+        const auto child = create_node(registry);
+        set_parent(registry, child, parent);
+        registry.emplace<ui::PreferredSize>(child, ui::PreferredSize{.min_size = {30, 15}});
+        children.push_back(child);
+    }
+
+    const cactus_gen::stdlib::core::LateTickPhase phase{};
+    cactus_gen::detail::standard_ui_layout_runtime::measure_ui_on(registry, phase);
+    cactus_gen::detail::standard_ui_layout_runtime::arrange_ui_on(registry, phase);
+
+    for (const auto child : children) {
+        const auto& layout = registry.get<ui::ComputedLayout>(child);
+        CHECK(layout.position.x == 0.0F);
+        CHECK(layout.position.y == 0.0F);
+        CHECK(layout.size.x == 640.0F);
+        CHECK(layout.size.y == 360.0F);
+    }
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison)

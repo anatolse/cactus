@@ -1,0 +1,150 @@
+module incremental_phase_handlers
+
+use std.core
+
+# Appearance rules that set fields from other state on every tick. The
+# backend runs them only for the tiles whose inputs changed, and the world
+# stays the same as when every rule runs for all its tiles.
+
+trait Tile:
+    let x: int = 0
+    let y: int = 0
+    persist var kind: int = 0
+    var texture: int = 0
+
+# The overwrite chain: Highlight writes over Paint on these tiles.
+trait Marked
+
+# One per grid column; it shows the first tile of its column.
+trait Column:
+    let x: int = 0
+    var texture: int = 0
+    # Saved only so that a restored game keeps its columns.
+    persist var label: int = 0
+
+trait Gate:
+    persist var open: bool = true
+
+# A second field set only while the gate is open.
+trait Glow:
+    var level: int = 0
+
+entity Switch:
+    Gate
+
+# A host action: a new tile at a place.
+pub extern event Plant:
+    x: int
+    y: int
+
+# A host action: an event handler writes a tile's kind.
+pub extern event Bump:
+    tile: entity_id
+    kind: int
+
+# A host action: a handler writes a tile's kind through a trait match.
+pub extern event Kick:
+    tile: entity_id
+    kind: int
+
+# A host action: a tile leaves every selection.
+pub extern event Clear:
+    tile: entity_id
+
+# A host action: a tile leaves the overwrite chain.
+pub extern event Unmark:
+    tile: entity_id
+
+# A host action: a tile joins the overwrite chain.
+pub extern event Mark:
+    tile: entity_id
+
+template Square(x: int, y: int):
+    Tile:
+        x = x
+        y = y
+    Glow
+
+template Lit(x: int, y: int):
+    use Square(x = x, y = y)
+    Marked
+
+template Pillar(x: int):
+    Column:
+        x = x
+
+rule Fill:
+    on load:
+        for x in range(0, 8):
+            spawn Pillar(x = x)
+            for y in range(0, 4):
+                if x == 1 and y == 1:
+                    spawn Lit(x = x, y = y)
+                else:
+                    spawn Square(x = x, y = y)
+
+rule Planter:
+    on Plant as plant:
+        spawn Square(x = plant.x, y = plant.y)
+
+rule Bumped:
+    each: Tile as t
+    on Bump as bump:
+        if self == bump.tile:
+            t.kind = bump.kind
+
+rule Kicked:
+    on Kick as kick:
+        match kick.tile:
+            Tile as t =>
+                t.kind = kick.kind
+
+rule Cleared:
+    each: Tile
+    on Clear as clear:
+        if self == clear.tile:
+            destroy
+
+rule Unmarked:
+    each: Marked
+    on Unmark as unmark:
+        if self == unmark.tile:
+            remove Marked
+
+rule Marking:
+    each: Tile
+    on Mark as mark:
+        if self == mark.tile:
+            add Marked
+
+func shade(kind: int) int:
+    return kind * 10 + 1
+
+rule Paint:
+    each: Tile as t
+    on tick:
+        t.texture = shade(t.kind)
+
+rule Highlight:
+    each: Tile as t, Marked
+    after: Paint
+    on tick:
+        t.texture = 99
+
+rule Brighten:
+    each: Tile as t, Glow as g
+    when:
+        Switch[Gate].open
+    on tick:
+        g.level = t.kind * 2
+
+# Every tile of a column matches it; the limit keeps the first one.
+rule ShowColumn:
+    pairs:
+        column: Column
+        tile: Tile
+    where:
+        tile[Tile].x == column[Column].x
+    limit: 1 per column
+    on late_tick:
+        column[Column].texture = tile[Tile].texture

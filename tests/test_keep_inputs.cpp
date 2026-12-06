@@ -9,6 +9,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -87,6 +88,38 @@ struct Analysis {
             return it == program.relations.end() ? nullptr : &it->second;
         };
         return classify_keep(*node, *contract, relation);
+    }
+
+    [[nodiscard]] std::optional<HandlerEvaluation> phase_level(const std::string& rule) const {
+        const auto contract = std::ranges::find_if(
+            program.handler_contracts, [&](const auto& candidate) { return candidate.rule.local_name == rule; });
+        REQUIRE(contract != program.handler_contracts.end());
+        const RuleNode* node = nullptr;
+        for (const auto& decl : ast->declarations) {
+            if (const auto* candidate = std::get_if<RuleNode>(&decl); candidate != nullptr && candidate->name == rule) {
+                node = candidate;
+            }
+        }
+        REQUIRE(node != nullptr);
+        const auto* handler = rule_handler(*node, contract->trigger);
+        REQUIRE(handler != nullptr);
+        const auto relation = [&](const SymbolId& symbol) -> const ResolvedRelation* {
+            const auto it = program.relations.find(symbol.local_name);
+            return it == program.relations.end() ? nullptr : &it->second;
+        };
+        const auto func = [&](const SymbolId& symbol) -> const ResolvedFunc* {
+            for (const auto& [_, candidate] : program.funcs) {
+                if (candidate.name == symbol.local_name) {
+                    return &candidate;
+                }
+            }
+            return nullptr;
+        };
+        return classify_phase_handler(
+            *node,
+            *handler,
+            *contract,
+            {.find_relation = relation, .find_func = func, .external_writers = external_writers(program.execution_graph)});
     }
 };
 
@@ -365,6 +398,185 @@ TEST_CASE("keep levels: derived row domains, row bindings and products are full"
     CHECK(full_reason(analysis, "Rows") == "the row domain over the derived relation `Reach`");
     CHECK(full_reason(analysis, "Mixed") == "the row binding `l`");
     CHECK(full_reason(analysis, "Behind") == "the pair plan, which can't look up rows from both bindings");
+}
+
+// ── Phase handler levels ────────────────────────────────────────────────────
+
+namespace {
+
+const std::string kHandlerTraits =
+    "trait Look:\n"
+    "    var shade: int = 0\n"
+    "    var glow: float = 0.0\n"
+    "trait Shadow:\n"
+    "    let id: int = 0\n"
+    "    var shade: int = 0\n"
+    "event Ping\n"
+    "extern func roll() int\n"
+    "template Blank:\n"
+    "    Seen\n";
+
+// The evaluation of rule `R` in a program with `rule` as its only rule.
+std::optional<HandlerEvaluation> phase_level_of(const std::string& rule) {
+    return analyze(kHandlerTraits + rule).phase_level("R");
+}
+
+std::string handler_reason(const std::string& rule, HandlerLevel level) {
+    const auto evaluation = phase_level_of(rule);
+    REQUIRE(evaluation.has_value());
+    CHECK(evaluation->level == level);
+    return evaluation->reason;
+}
+
+// A unary fixed_tick rule over units whose body is `body`.
+std::string unary_rule(const std::string& body) {
+    return "rule R:\n"
+           "    each: Unit as u, Look as l\n"
+           "    on fixed_tick:\n" +
+           body;
+}
+
+}  // namespace
+
+TEST_CASE("phase handler levels: own-row field writes are delta", "[phase-handler-levels]") {
+    const auto paint = phase_level_of(unary_rule("        l.shade = u.x * 2\n"));
+    REQUIRE(paint.has_value());
+    CHECK(paint->level == HandlerLevel::Delta);
+    CHECK_FALSE(paint->written_binding.has_value());
+    const auto copy = phase_level_of(
+        "rule R:\n"
+        "    pairs:\n"
+        "        a: Unit\n"
+        "        b: Shadow\n"
+        "    where:\n"
+        "        b[Shadow].id == a[Unit].id\n"
+        "    limit: 1 per b\n"
+        "    on fixed_tick:\n"
+        "        b[Shadow].shade = a[Unit].x\n");
+    REQUIRE(copy.has_value());
+    CHECK(copy->level == HandlerLevel::Delta);
+    CHECK(copy->written_binding == std::optional<std::size_t>{1});
+}
+
+TEST_CASE("phase handler levels: only field-assigning phase handlers are classified", "[phase-handler-levels]") {
+    CHECK_FALSE(phase_level_of(unary_rule("        let x = u.x\n")).has_value());
+    CHECK_FALSE(phase_level_of("rule R:\n"
+                               "    each: Unit as u\n"
+                               "    on Ping:\n"
+                               "        u.y = u.x\n"
+                               "rule Pinger:\n"
+                               "    on fixed_tick:\n"
+                               "        emit Ping\n")
+                    .has_value());
+}
+
+TEST_CASE("phase handler levels: each construct that runs a handler every activation is named",
+          "[phase-handler-levels]") {
+    const std::vector<std::pair<std::string, std::string>> cases{
+        {"        u.y = u.x\n        emit Ping to u\n", "the emit of `Ping`"},
+        {"        u.y = u.x\n        spawn Blank\n", "the spawn of `Blank`"},
+        {"        u.y = u.x\n        if u.x > 3:\n            destroy\n", "the destroy"},
+        {"        u.y = u.x\n        add Marked to u\n", "the add of `Marked`"},
+        {"        u.y = u.x\n        remove Marked from u\n", "the remove of `Marked`"},
+        {"        u.y = u.x\n        set Stats on Board:\n            limit = 1\n", "the set of `Stats`"},
+        {"        l.glow = fixed_tick.dt\n", "the phase payload read `fixed_tick.dt`"},
+        {"        u.y = query.count[Marked]()\n", "the world scan `query.count`"},
+        {"        u.y = roll()\n", "the call to `roll`, which is not pure"},
+        {"        l.glow = l.glow * 0.9\n", "the read of written field `Look.glow`"},
+        {"        u.y += 1\n", "the compound assignment to `Unit.y`"},
+        {"        Board[Stats].limit = u.x\n", "the write to `Board[Stats].limit`, outside its own rows"},
+    };
+    for (const auto& [body, expected] : cases) {
+        CAPTURE(body);
+        CHECK(handler_reason(unary_rule(body), HandlerLevel::EveryActivation) == expected);
+    }
+}
+
+TEST_CASE("phase handler levels: a write through a trait-match arm runs every activation", "[phase-handler-levels]") {
+    CHECK(handler_reason("trait Aim:\n"
+                         "    var target: entity_id\n"
+                         "rule R:\n"
+                         "    each: Unit as u, Aim as a\n"
+                         "    on fixed_tick:\n"
+                         "        match a.target:\n"
+                         "            Shadow as s =>\n"
+                         "                s.shade = u.x\n",
+                         HandlerLevel::EveryActivation) == "the write to `s.shade`, outside its own rows");
+}
+
+TEST_CASE("phase handler levels: a read of a trait an extern rule writes runs every activation",
+          "[phase-handler-levels]") {
+    CHECK(handler_reason("extern rule Mover:\n"
+                         "    each:\n"
+                         "        Unit\n"
+                         "    on fixed_tick:\n"
+                         "        reads:\n"
+                         "            Unit\n"
+                         "        writes:\n"
+                         "            Unit\n" +
+                             unary_rule("        l.shade = u.x\n"),
+                         HandlerLevel::EveryActivation) == "the read of `Unit`, which extern rule `Mover` writes");
+}
+
+TEST_CASE("phase handler levels: pass shapes that can't find a changed entity's rows are full",
+          "[phase-handler-levels]") {
+    constexpr auto full = HandlerLevel::Full;
+    CHECK(handler_reason("rule R:\n"
+                         "    each: Unit as u\n"
+                         "    order by: u.id\n"
+                         "    on fixed_tick:\n"
+                         "        u.y = u.x\n",
+                         full) == "`order by:`");
+    CHECK(handler_reason("rule R:\n"
+                         "    each: Unit as u\n"
+                         "    limit: 3\n"
+                         "    on fixed_tick:\n"
+                         "        u.y = u.x\n",
+                         full) == "`limit:`");
+    CHECK(handler_reason(unary_rule("        u.y = Board[Stats].limit\n"), full) ==
+          "the named entity read `Board[Stats]`");
+    CHECK(handler_reason("rule R:\n"
+                         "    pairs:\n"
+                         "        a: Unit\n"
+                         "        b: Shadow\n"
+                         "    where:\n"
+                         "        b[Shadow].id < a[Unit].id\n"
+                         "    limit: 1 per b\n"
+                         "    on fixed_tick:\n"
+                         "        b[Shadow].shade = a[Unit].x\n",
+                         full) == "the pair plan, which can't look up rows from both bindings");
+    CHECK(handler_reason("rule R:\n"
+                         "    pairs:\n"
+                         "        a: Look\n"
+                         "        b: Shadow\n"
+                         "    where:\n"
+                         "        b[Shadow].id == a[Look].shade\n"
+                         "    limit: 1 per a, 1 per b\n"
+                         "    on fixed_tick:\n"
+                         "        b[Shadow].shade = 1\n"
+                         "        a[Look].glow = 2.0\n",
+                         full) == "the writes to both bindings");
+    CHECK(handler_reason("rule R:\n"
+                         "    pairs:\n"
+                         "        a: Unit\n"
+                         "        b: Shadow\n"
+                         "    where:\n"
+                         "        b[Shadow].id == a[Unit].id\n"
+                         "    limit: 1 per a, 1 per b\n"
+                         "    on fixed_tick:\n"
+                         "        b[Shadow].shade = a[Unit].x\n",
+                         full) == "`limit:`");
+}
+
+TEST_CASE("phase handler levels: a when: clause leaves the level", "[phase-handler-levels]") {
+    const auto level = phase_level_of("rule R:\n"
+                                      "    each: Unit as u\n"
+                                      "    when:\n"
+                                      "        Board[Stats].limit > 0\n"
+                                      "    on fixed_tick:\n"
+                                      "        u.y = u.x\n");
+    REQUIRE(level.has_value());
+    CHECK(level->level == HandlerLevel::Delta);
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison,bugprone-unchecked-optional-access)

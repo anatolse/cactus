@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <any>
 #include <atomic>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -70,17 +71,18 @@ private:
     bool all_ = false;
 };
 
-// Versions of what keep rules read, one set per registry. A version is a
-// value of the clock relation stores take their revisions from, so a keep
-// compares every input with one stamp: the clock at the start of its last run.
+// Versions of what keep rules and incremental handlers read, one set per
+// registry. A version is a value of the clock relation stores take their
+// revisions from, so a unit compares every input with one stamp: the clock at
+// the start of its last run. Keeps and handlers share one index space of units.
 class KeepVersions {
 public:
-    KeepVersions(std::size_t slots, std::size_t keeps)
+    KeepVersions(std::size_t slots, std::size_t units)
         : versions_(slots),
           subscribers_(slots),
-          stamps_(keeps, 0),
-          outputs_(keeps, 0),
-          dirty_(keeps),
+          stamps_(units, 0),
+          outputs_(units, 0),
+          dirty_(units),
           lock_(std::make_unique<std::mutex>()) {}
     // Registry context storage copies a copyable value; the atomics can't be copied.
     KeepVersions(const KeepVersions&)            = delete;
@@ -89,30 +91,37 @@ public:
     KeepVersions& operator=(KeepVersions&&)      = default;
     ~KeepVersions()                              = default;
 
-    // A delta keep that reads `slot` learns which entities changed it.
-    void subscribe(std::size_t slot, std::uint32_t keep) {
-        subscribers_[slot].push_back(keep);
+    // A unit that reads or writes `slot` learns which entities changed it; a whole
+    // subscriber learns only that something changed.
+    void subscribe(std::size_t slot, std::uint32_t unit, bool whole = false) {
+        subscribers_[slot].push_back({.unit = unit, .whole = whole});
     }
 
     // Parallel handlers may touch the same slot, so a version is atomic and dirty sets are locked.
-    // Without an entity, every entity may have changed.
-    void touch(std::size_t slot, std::optional<entt::entity> entity = std::nullopt) {
+    // Without an entity, every entity may have changed. The writing unit's own set is left alone.
+    void touch(std::size_t slot,
+               std::optional<entt::entity> entity = std::nullopt,
+               std::optional<std::uint32_t> writer = std::nullopt) {
         versions_[slot].store(next_relation_revision(), std::memory_order_relaxed);
         if (subscribers_[slot].empty()) {
             return;
         }
         const std::scoped_lock guard(*lock_);
-        for (const auto keep : subscribers_[slot]) {
-            if (entity.has_value()) {
-                dirty_[keep].mark(*entity);
+        for (const auto& subscriber : subscribers_[slot]) {
+            if (writer == subscriber.unit) {
+                continue;
+            }
+            if (entity.has_value() && !subscriber.whole) {
+                dirty_[subscriber.unit].mark(*entity);
             } else {
-                dirty_[keep].mark_all();
+                dirty_[subscriber.unit].mark_all();
             }
         }
     }
 
     // The entities whose inputs changed for `keep`, destroyed ones too; nullopt when any may have.
     [[nodiscard]] std::optional<std::vector<entt::entity>> take_dirty(std::size_t keep) {
+        const std::scoped_lock guard(*lock_);
         return dirty_[keep].take();
     }
 
@@ -147,8 +156,13 @@ public:
     }
 
 private:
+    struct Subscriber {
+        std::uint32_t unit = 0;
+        bool whole         = false;
+    };
+
     std::vector<std::atomic<std::uint64_t>> versions_;
-    std::vector<std::vector<std::uint32_t>> subscribers_;
+    std::vector<std::vector<Subscriber>> subscribers_;
     std::vector<std::uint64_t> stamps_;
     std::vector<std::uint64_t> outputs_;
     std::vector<KeepDirtySet> dirty_;
@@ -582,7 +596,52 @@ template <typename... Relations, typename Output>
     return enabled;
 }
 
-class KeepCheckFailure : public std::logic_error {
+// ── Incremental phase handlers ─────────────────────────────────────────────
+
+// Off, every delta and full handler runs whole: a test's reference world.
+[[nodiscard]] inline bool& incremental_handlers_enabled() noexcept {
+    static bool enabled = true;
+    return enabled;
+}
+
+// While a handler runs whole to check a skipped or narrowed run: its rule's name.
+[[nodiscard]] inline std::string_view& handler_check_rule() noexcept {
+    thread_local std::string_view rule;
+    return rule;
+}
+
+[[nodiscard]] inline bool handler_check_active() noexcept {
+    return !handler_check_rule().empty();
+}
+
+// A check run's writes compare; its work is not the program's, so it is not counted.
+class HandlerCheckRun {
+public:
+    explicit HandlerCheckRun(std::string_view rule) noexcept : previous_(std::exchange(handler_check_rule(), rule)) {
+#ifdef CACTUS_RAYLIB_FAKE
+        previous_counters_ = std::exchange(task_perf_counters(), &scratch_);
+#endif
+    }
+    HandlerCheckRun(const HandlerCheckRun&)            = delete;
+    HandlerCheckRun& operator=(const HandlerCheckRun&) = delete;
+    HandlerCheckRun(HandlerCheckRun&&)                 = delete;
+    HandlerCheckRun& operator=(HandlerCheckRun&&)      = delete;
+    ~HandlerCheckRun() {
+        handler_check_rule() = previous_;
+#ifdef CACTUS_RAYLIB_FAKE
+        task_perf_counters() = previous_counters_;
+#endif
+    }
+
+private:
+    std::string_view previous_;
+#ifdef CACTUS_RAYLIB_FAKE
+    PerfCounters scratch_;
+    PerfCounters* previous_counters_ = nullptr;
+#endif
+};
+
+class HandlerCheckFailure : public std::logic_error {
 public:
     using std::logic_error::logic_error;
 };
@@ -597,6 +656,76 @@ template <typename Value>
         return true;
     }
 }
+
+// Stores `value` in `target` and reports whether that changed it. A type without `==` compares
+// its bytes (raylib's Color and vectors have none); any other type always changes.
+template <typename Target, typename Value>
+[[nodiscard]] bool assign_changed(Target& target, Value&& value) {
+    if constexpr (!std::equality_comparable<Target> && !std::is_trivially_copyable_v<Target>) {
+        target = std::forward<Value>(value);
+        return true;
+    } else {
+        Target next = std::forward<Value>(value);
+        if (same_kept_value(next, target)) {
+            return false;
+        }
+        target = std::move(next);
+        return true;
+    }
+}
+
+// A changed write of `field` (spelled `Trait.field`) on `entity`. In a check run it fails:
+// the run it checks should already have written that value.
+inline void touch_changed_field(KeepVersions& versions,
+                                std::uint32_t slot,
+                                entt::entity entity,
+                                std::optional<std::uint32_t> writer,
+                                [[maybe_unused]] std::string_view field) {
+#ifdef CACTUS_KEEP_CHECK
+    if (handler_check_active()) {
+        throw HandlerCheckFailure("handler check: rule " + std::string(handler_check_rule()) + ": field " +
+                                  std::string(field) + " of entity " + std::to_string(entt::to_integral(entity)) +
+                                  " differs from a run over every row");
+    }
+#endif
+    versions.touch(slot, entity, writer);
+}
+
+struct HandlerRunStart {
+    bool unchanged = false;  // nothing it reads or writes changed since its last run
+    // A delta handler's changed entities, unordered and maybe destroyed; nullopt for a whole run.
+    std::optional<std::vector<entt::entity>> dirty;
+};
+
+// Takes the changes since a delta or full handler's last run and starts the next one.
+// A check run, and every run with incremental handlers off, runs whole and keeps no books.
+template <typename... Relations>
+[[nodiscard]] HandlerRunStart start_handler_run(entt::registry& registry,
+                                                KeepVersions& versions,
+                                                std::size_t unit,
+                                                bool delta,
+                                                bool full_check) {
+    if (full_check || !incremental_handlers_enabled()) {
+        return {};
+    }
+    const auto stamp = versions.last_run(unit);
+    bool moved       = false;
+    ((moved = relation_changed_since<Relations>(registry, stamp) || moved), ...);
+    auto dirty = versions.take_dirty(unit);
+    versions.start_run(unit);
+    if (stamp == 0 || moved || !dirty.has_value()) {
+        return {};
+    }
+    if (dirty->empty()) {
+        return {.unchanged = true};
+    }
+    return {.dirty = delta ? std::move(dirty) : std::nullopt};
+}
+
+class KeepCheckFailure : public std::logic_error {
+public:
+    using std::logic_error::logic_error;
+};
 
 [[noreturn]] inline void fail_keep_check(std::string_view rule, std::string_view row, std::string_view problem) {
     throw KeepCheckFailure("keep check: rule " + std::string(rule) + ": row " + std::string(row) + " " +

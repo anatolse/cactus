@@ -63,8 +63,9 @@ struct World {
         }
     }
 
+    // Patched, so handlers that skip unchanged inputs see the test's writes.
     Session& session() {
-        return registry.get<Session>(cactus_gen::detail::generated_named_slots().game.Game);
+        return registry.patch<Session>(cactus_gen::detail::generated_named_slots().game.Game);
     }
     Script& script() {
         return registry.get<Script>(cactus_gen::detail::generated_named_slots().small_world.Tester);

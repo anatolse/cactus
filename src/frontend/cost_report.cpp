@@ -34,7 +34,8 @@ constexpr std::string_view kLegend =
     "  cells(T)    cells of each carrier of T\n"
     "  live(T: f)  cells of T whose fields f are not at their defaults\n"
     "  ×N          the passes of a rule with `repeat: N`\n"
-    "A keep rule is skipped when none of its inputs changed.\n";
+    "A keep rule is skipped when none of its inputs changed.\n"
+    "A delta or full handler is skipped when none of its inputs changed.\n";
 
 // A product of factors; a factor of 1 drops out.
 std::string product(std::initializer_list<std::string> factors) {
@@ -124,7 +125,11 @@ public:
         : graph_(&program.execution_graph),
           facts_(&program.reachability),
           fusion_(&program.fusion),
-          rules_(rules_by_id(program.ast)) {
+          rules_(rules_by_id(program.ast)),
+          lookups_(handler_lookups(program, [this](const SymbolId& relation) -> const ResolvedRelation* {
+              const auto found = relations_.find(make_canonical_id(relation));
+              return found == relations_.end() ? nullptr : found->second;
+          })) {
         for (const auto& [_, trait] : program.traits) {
             names_[trait.name].insert(trait.canonical_id);
         }
@@ -223,10 +228,19 @@ private:
         if (!handler.kept.has_value() || handler.implementation != HandlerImplementationKind::Cactus || rule == nullptr) {
             return std::nullopt;
         }
-        return classify_keep(*rule, handler.contract, [this](const SymbolId& relation) -> const ResolvedRelation* {
-            const auto found = relations_.find(make_canonical_id(relation));
-            return found == relations_.end() ? nullptr : found->second;
-        });
+        return classify_keep(*rule, handler.contract, lookups_.find_relation);
+    }
+
+    [[nodiscard]] static std::string level_text(const HandlerEvaluation& evaluation) {
+        switch (evaluation.level) {
+            case HandlerLevel::Delta:
+                return "  delta";
+            case HandlerLevel::Full:
+                return "  full: " + evaluation.reason;
+            case HandlerLevel::EveryActivation:
+                return "  every activation: " + evaluation.reason;
+        }
+        std::unreachable();
     }
 
     [[nodiscard]] std::string cell_rows(const HandlerContract& contract, const CellDomainNode& cells) const {
@@ -328,7 +342,9 @@ private:
         }
         const auto* rule  = rule_of(handler.identity.rule);
         const auto keep   = keep_of(handler, rule);
-        const bool delta  = keep.has_value() && keep->level == KeepLevel::Delta;
+        const auto level  = classify_phase_handler(handler, rule, lookups_);
+        const bool delta  = (keep.has_value() && keep->level == KeepLevel::Delta) ||
+                           (level.has_value() && level->level == HandlerLevel::Delta);
         const auto& trigger = handler.identity.trigger;
         auto text = product({rows(handler, rule, delta), grouped(scan_work(handler.contract, std::nullopt))});
         if (rule != nullptr && rule->repeat.has_value()) {
@@ -341,6 +357,9 @@ private:
         }
         if (keep.has_value()) {
             text += keep->level == KeepLevel::Delta ? "  keep delta" : "  keep full: " + keep->reason;
+        }
+        if (level.has_value()) {
+            text += level_text(*level);
         }
         return text;
     }
@@ -712,6 +731,7 @@ private:
     const std::vector<FusionPlan>* fusion_;
     std::unordered_map<SymbolId, const RuleNode*> rules_;
     std::unordered_map<std::string, const ResolvedRelation*> relations_;
+    HandlerLookups lookups_;
     std::unordered_map<std::string, std::set<std::string>> names_;
     std::unordered_map<HandlerIdentity, const HandlerNode*, HandlerIdentityHash> nodes_;
     std::unordered_map<HandlerIdentity, std::vector<HandlerIdentity>, HandlerIdentityHash> consumers_;

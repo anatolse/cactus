@@ -438,6 +438,13 @@ private:
     T* previous_;
 };
 
+// A trait-match arm alias and the matched entity it names, inside the arm's body.
+struct MatchArmEntity {
+    std::string alias;
+    std::string entity;
+    const MatchArmEntity* outer = nullptr;
+};
+
 using HandlerTriggerScope = ActiveScope<const HandlerTriggerSpelling>;
 
 // The handler whose body is being emitted.
@@ -456,6 +463,7 @@ struct HandlerBodyCodegen {
     bool keep_restricted     = false;  // pair snapshots read `cactus_restrict_<binding>` when it is set
     bool keep_units_from_end = true;   // a delta relation keep's units are its rows' `from` ends
     bool keep_row_witnessed  = false;  // a delta row-domain keep: `cactus_row_changes` holds its changes
+    const KeepSlotPlan::Handler* handler_plan = nullptr;  // a delta or full phase handler's unit
 };
 
 // The payload parameter when `expr` spells the active handler's trigger name.
@@ -3425,6 +3433,11 @@ static std::string accumulation_entity(const VarAssign& assign,
         const auto* member = std::get_if<MemberExpr>(&cursor->expr);
         cursor             = member == nullptr ? nullptr : member->object.get();
     }
+    for (const auto* arm = active_scope<MatchArmEntity>(); assign.target == nullptr && arm != nullptr; arm = arm->outer) {
+        if (arm->alias == assign.name) {
+            return arm->entity;
+        }
+    }
     return "entity";
 }
 
@@ -3538,6 +3551,10 @@ static std::string emit_trait_match_stmt(const MatchStmt& match_stmt,
             out << "auto* " << *arm.alias << " = registry.try_get<" << cpp_arm << ">(" << match_entity << ")) {\n";
         }
 
+        MatchArmEntity arm_entity{.alias  = arm.alias.value_or(""),
+                                  .entity = match_entity,
+                                  .outer  = active_scope<MatchArmEntity>()};
+        const ActiveScope<MatchArmEntity> arm_scope(arm_entity);
         out << rewrite_stmt_block(arm.body,
                                   indent + 3,
                                   trait_names,
@@ -4202,6 +4219,12 @@ static std::vector<std::uint32_t> set_keep_slots(const KeepSlotPlan& plan, const
     return slots;
 }
 
+// The unit of the delta or full handler being emitted: its own writes leave it clean.
+static std::optional<std::uint32_t> writing_unit() {
+    const auto* body = active_scope<HandlerBodyCodegen>();
+    return body == nullptr || body->handler_plan == nullptr ? std::nullopt : std::optional{body->handler_plan->index};
+}
+
 // Right after a field assignment: the keep inputs it changed.
 static std::string keep_write_touches(const StmtNode& stmt,
                                       const std::string& ind,
@@ -4217,7 +4240,36 @@ static std::string keep_write_touches(const StmtNode& stmt,
     if (slots.empty()) {
         return {};
     }
-    return KeepSlotPlan::touches(slots, ind, accumulation_entity(*assign, trait_names, program, pair_scope));
+    return KeepSlotPlan::touches(
+        slots, ind, accumulation_entity(*assign, trait_names, program, pair_scope), writing_unit());
+}
+
+// A plain write of a field a handler watches stores and touches only a changed value; empty for any other write.
+static std::string compared_write(const VarAssign& assign,
+                                  const std::string& lhs,
+                                  const std::string& value,
+                                  const std::string& entity,
+                                  const std::string& ind) {
+    const auto* plan = KeepSlotScope::active();
+    if (plan == nullptr || active_scope<HandlerBodyCodegen>() == nullptr || assign.op != "=" ||
+        !assign.field_write.has_value() ||
+        !assign.field_write->field.has_value()) {
+        return {};
+    }
+    const auto slots = assignment_keep_slots(*plan, assign);
+    if (slots.empty() || !std::ranges::any_of(slots, [&](std::uint32_t slot) { return plan->watched_by_handlers(slot); })) {
+        return {};
+    }
+    const auto writer = writing_unit();
+    const auto field  = assign.field_write->trait.local_name + "." + *assign.field_write->field;
+    std::string out   = ind + "if (cactus::runtime::entt_backend::assign_changed(" + lhs + ", " + value + ")) {\n";
+    for (const auto slot : slots) {
+        out += ind + "    cactus::runtime::entt_backend::touch_changed_field(cactus::runtime::entt_backend::"
+                     "generated_keep_versions(registry), " +
+               std::to_string(slot) + "U, " + entity + ", " +
+               (writer.has_value() ? std::to_string(*writer) + "U" : "std::nullopt") + ", \"" + field + "\");\n";
+    }
+    return out + ind + "}\n";
 }
 
 // A pure patch: no attach, no projection cancel, no construction baseline.
@@ -4444,7 +4496,9 @@ static std::string rewrite_stmt(const StmtNode& stmt,
     auto known_fields = collect_trait_fields(trait_names, program);
     std::string ind(static_cast<size_t>(indent) * 4, ' ');
 
-    return contract_audit::statement_checks(stmt, ind, program) + std::visit(
+    auto checks       = contract_audit::statement_checks(stmt, ind, program);
+    bool write_touched = false;
+    auto emitted      = std::visit(
         // Still 57 after task 6.7's extraction; remaining branches (LetStmt/VarAssign/
         // DestroyStmt/ReturnStmt/ExprStmt/IfStmt/MatchStmt/ForeachStmt) are the
         // exhaustive AST-dispatch arms, an inherent shape.
@@ -4526,11 +4580,15 @@ static std::string rewrite_stmt(const StmtNode& stmt,
                                         local_kinds) +
                            accumulation_component(s, *s.accumulation) + ");\n";
                 }
-                lhs = settled_access(s.field_write, std::move(lhs), program);
+                lhs              = settled_access(s.field_write, std::move(lhs), program);
+                const auto rhs   = rewrite_part(*s.value);
+                const auto owner = accumulation_entity(s, trait_names, program, pair_scope);
                 if (const auto link = written_link(s, program); link.has_value()) {
-                    return emit_link_write(
-                        s, *link, lhs, rewrite_expr(*s.value, trait_names, program, pointer_aliases, cpp_overrides, pair_scope, local_kinds),
-                        accumulation_entity(s, trait_names, program, pair_scope), ind, program);
+                    return emit_link_write(s, *link, lhs, rhs, owner, ind, program);
+                }
+                if (auto compared = compared_write(s, lhs, rhs, owner, ind); !compared.empty()) {
+                    write_touched = true;
+                    return compared;
                 }
                 if (const auto* call = std::get_if<CallExpr>(&s.value->expr)) {
                     if (const auto* ident = std::get_if<IdentExpr>(&call->callee->expr);
@@ -4556,13 +4614,7 @@ static std::string rewrite_stmt(const StmtNode& stmt,
                                ");\n";
                     }
                 }
-                return ind +
-                       EnttCodegenUtils::emit_compound_assignment(
-                           s,
-                           lhs,
-                           rewrite_expr(
-                               *s.value, trait_names, program, pointer_aliases, cpp_overrides, pair_scope, local_kinds)) +
-                       ";\n";
+                return ind + EnttCodegenUtils::emit_compound_assignment(s, lhs, rhs) + ";\n";
             } else if constexpr (std::is_same_v<S, EmitStmt>) {
                 return emit_emit_stmt(
                     s, indent, trait_names, program, pointer_aliases, dispatcher_available, cpp_overrides, pair_scope);
@@ -4794,7 +4846,8 @@ static std::string rewrite_stmt(const StmtNode& stmt,
                 return ind + "/* unsupported stmt */\n";
             }
         },
-        stmt.stmt) + keep_write_touches(stmt, ind, trait_names, program, pair_scope);
+        stmt.stmt);
+    return checks + emitted + (write_touched ? std::string{} : keep_write_touches(stmt, ind, trait_names, program, pair_scope));
 }
 
 static std::string rewrite_stmt_block(const std::vector<std::unique_ptr<StmtNode>>& stmts,
@@ -5571,6 +5624,12 @@ static std::string hoist_pair_reads(PairCodegenScope& scope,
     return hoist_reads(scope, 0, exprs, program, indent) + hoist_reads(scope, 1, exprs, program, indent);
 }
 
+// Counted in headless builds: the rows a phase handler's pass runs its body for.
+static std::string handler_row_count(const EventHandlerNode& handler, const std::string& indent) {
+    const bool phase = handler.resolved_trigger.has_value() && handler.resolved_trigger->kind == HandlerTriggerKind::Phase;
+    return phase ? indent + "cactus::runtime::entt_backend::count_handler_row();\n" : std::string{};
+}
+
 // A pair handler snapshots both bindings' live memberships up
 // front (deterministic, creation-ordinal order), then iterates
 // their directed Cartesian product left-binding-major without
@@ -5658,6 +5717,7 @@ static void emit_pair_handler_body(std::ostringstream& out,
     } else if (!limited) {
         emit_guard(row_predicates);
     }
+    out << handler_row_count(handler, "        ");
     out << pair_body;
     out << "    };\n";
     if (planned) {
@@ -6516,6 +6576,46 @@ static bool emit_walked_pass(std::ostringstream& out,
     return true;
 }
 
+// The handler body being emitted, when it is a delta phase handler's.
+static HandlerBodyCodegen* delta_handler_body() {
+    auto* body = active_scope<HandlerBodyCodegen>();
+    const bool delta =
+        body != nullptr && body->handler_plan != nullptr && body->handler_plan->evaluation.level == HandlerLevel::Delta;
+    return delta ? body : nullptr;
+}
+
+// A delta handler's run over its changed entities still selected, oldest first; few enough, or it runs whole.
+static void emit_unary_delta_pass(std::ostringstream& out,
+                                  const HandlerDomainCodegen& domain,
+                                  const std::vector<FusedRead>& fused,
+                                  const DecoratedProgram& program,
+                                  const std::string& call) {
+    if (delta_handler_body() == nullptr) {
+        return;
+    }
+    // A fused trait has no storage, so only stored traits bound the domain.
+    std::vector<std::string> stored;
+    std::ranges::copy_if(domain.filter_cpp_types, std::back_inserter(stored), [&](const std::string& cpp) {
+        return !std::ranges::contains(fused, cpp, &FusedRead::cpp);
+    });
+    if (!stored.empty()) {
+        out << "        if (cactus_dirty.has_value() && cactus::runtime::entt_backend::keep_delta_too_large(\n";
+        out << "                cactus_dirty->size(), cactus::runtime::entt_backend::view_size_hint(registry.view<"
+            << join_strings(stored, ", ") << ">()))) {\n";
+        out << "            cactus_dirty.reset();\n";
+        out << "        }\n";
+    }
+    out << "        if (cactus_dirty.has_value()) {\n";
+    out << "            for (const auto cactus_changed : cactus::runtime::entt_backend::live_oldest_first(registry, std::move(*cactus_dirty))) {\n";
+    out << "        entt::entity entity = cactus_changed;\n";
+    emit_recipient_match(out, domain, fused, program);
+    out << "            " << call;
+    out << "        }\n";
+    out << "            }\n";
+    out << "            return;\n";
+    out << "        }\n";
+}
+
 static void emit_filtered_handler_body(std::ostringstream& out,
                                        const RuleNode& sys,
                                        const EventHandlerNode& handler,
@@ -6562,6 +6662,7 @@ static void emit_filtered_handler_body(std::ostringstream& out,
         emit_where_guard(out, row_predicates, rewrite_unary);
         out << row_hooks.after_where;
     }
+    out << handler_row_count(handler, "        ");
     out << filtered_body;
     out << "    };\n";
     // A limited rule checks its row predicates in a second lambda of exactly
@@ -6619,6 +6720,7 @@ static void emit_filtered_handler_body(std::ostringstream& out,
     call << handler_body_name << "(entity";
     call_args(call);
     call << ");\n";
+    emit_unary_delta_pass(out, domain, fused, program, call.str());
     // A pass whose projections change its own domain fixes its rows before the first one runs.
     const bool fixed_rows = contract != nullptr && contract->observes_own_projection();
     if (iterate_in_creation_order && sys.order_by.empty() && !limited && !fixed_rows &&
@@ -7280,6 +7382,16 @@ static void emit_keep_slot_array(std::ostringstream& out, std::string_view name,
     out << "};\n";
 }
 
+// `start_keep_run` / `start_handler_run` template arguments: the stored relations a unit reads.
+static std::string relation_type_list(const std::vector<SymbolId>& relations) {
+    std::vector<std::string> names;
+    names.reserve(relations.size());
+    for (const auto& relation : relations) {
+        names.push_back(EnttCodegenUtils::relation_cpp_name(relation));
+    }
+    return join_strings(names, ", ");
+}
+
 // A keep run whose inputs did not change since its last run is skipped. In
 // check mode it runs anyway and its result is compared with the world.
 // Records in `body` the name check mode reports and what the keep's commands run once applied.
@@ -7314,13 +7426,8 @@ static void emit_keep_skip_check(std::ostringstream& out,
     out << "    constexpr bool cactus_full_check = false;\n";
     out << "#endif\n";
     emit_keep_slot_array(out, "cactus_keep_inputs", keep->slots);
-    std::vector<std::string> relations;
-    relations.reserve(keep->relations.size());
-    for (const auto& relation : keep->relations) {
-        relations.push_back(EnttCodegenUtils::relation_cpp_name(relation));
-    }
-    out << (delta ? "    auto" : "    const auto") << " cactus_keep_start = cactus::runtime::entt_backend::start_keep_run<" << join_strings(relations, ", ")
-        << ">(\n";
+    out << (delta ? "    auto" : "    const auto") << " cactus_keep_start = cactus::runtime::entt_backend::start_keep_run<"
+        << relation_type_list(keep->relations) << ">(\n";
     out << "        registry, cactus::runtime::entt_backend::generated_keep_versions(registry), " << index
         << ", cactus_keep_inputs, [&] { return " << output << "; }, " << (delta ? "true" : "false")
         << ", cactus_full_check);\n";
@@ -7337,6 +7444,52 @@ static void emit_keep_skip_check(std::ostringstream& out,
     if (delta) {
         out << "    [[maybe_unused]] auto& cactus_dirty = cactus_keep_start.dirty;\n";
     }
+}
+
+// Check mode runs a skipped or narrowed handler whole, with its writes compared, when `condition` holds.
+static void emit_handler_check(std::ostringstream& out,
+                               const RuleNode& sys,
+                               const std::string& self_call,
+                               const std::string& condition,
+                               const std::string& indent) {
+    out << "#ifdef CACTUS_KEEP_CHECK\n";
+    out << indent << "if (" << condition << "cactus::runtime::entt_backend::keep_check_enabled()) {\n";
+    out << indent << "    const cactus::runtime::entt_backend::HandlerCheckRun cactus_check(\""
+        << make_canonical_id(*sys.resolved_rule_id) << "\");\n";
+    out << indent << "    " << self_call << ";\n";
+    out << indent << "}\n";
+    out << "#endif\n";
+}
+
+// A delta or full phase handler whose inputs and written fields did not change since its last run is
+// skipped; a delta one hands its pass the changed entities in `cactus_dirty`. Records the plan in `body`.
+static void emit_handler_skip_check(std::ostringstream& out,
+                                    const RuleNode& sys,
+                                    const std::optional<HandlerIdentity>& identity,
+                                    HandlerBodyCodegen& body,
+                                    const std::string& self_call) {
+    const auto* plan    = KeepSlotScope::active();
+    const auto* handler = plan == nullptr || !identity.has_value() ? nullptr : plan->handler(*identity);
+    if (handler == nullptr) {
+        return;
+    }
+    const bool delta  = handler->evaluation.level == HandlerLevel::Delta;
+    body.handler_plan = handler;
+    out << "    // handler level: " << (delta ? std::string("delta") : "full, " + handler->evaluation.reason) << "\n";
+    out << "#ifdef CACTUS_KEEP_CHECK\n";
+    out << "    [[maybe_unused]] const bool cactus_full_check = cactus::runtime::entt_backend::handler_check_active();\n";
+    out << "#else\n";
+    out << "    [[maybe_unused]] constexpr bool cactus_full_check = false;\n";
+    out << "#endif\n";
+    out << "    auto cactus_handler_start = cactus::runtime::entt_backend::start_handler_run<"
+        << relation_type_list(handler->relations) << ">(\n";
+    out << "        registry, cactus::runtime::entt_backend::generated_keep_versions(registry), " << handler->index
+        << ", " << (delta ? "true" : "false") << ", cactus_full_check);\n";
+    out << "    if (cactus_handler_start.unchanged) {\n";
+    emit_handler_check(out, sys, self_call, "", "        ");
+    out << "        return;\n";
+    out << "    }\n";
+    out << "    [[maybe_unused]] auto& cactus_dirty = cactus_handler_start.dirty;\n";
 }
 
 // Writes the handler makes outside any assignment or `set` (natives, whole
@@ -9058,27 +9211,34 @@ static std::optional<std::size_t> keep_unit_binding(const RuleNode& sys, bool& f
     return index_of(keep.arguments[0].spelling);
 }
 
-// A delta pair keep finds the units it recomputes through the keys of its
+// What a delta pair pass recomputes: the entities of binding `unit` whose rows may change,
+// with its key indexes kept as state `state` of the registry.
+struct PairDeltaShape {
+    std::size_t unit = 0;
+    std::uint32_t state = 0;
+    std::string whole;         // true when the run evaluates every row
+    std::string idle;          // true when the run evaluates no row; empty when no run is idle
+    std::string units_target;  // receives the units of a narrowed run; empty for none
+};
+
+// A delta pair pass finds the units it recomputes through the keys of its
 // equality join, kept per binding between runs, and restricts both snapshots:
 // the units, and the other binding's entities that match them.
-static void emit_keep_pair_delta_setup(std::ostringstream& out,
-                                       const RuleNode& sys,
-                                       const HandlerContract* contract,
-                                       const std::vector<PairBindingCodegen>& bindings,
-                                       const PairCodegenScope& scope,
-                                       const DecoratedProgram& program) {
-    auto* body = delta_keep_body();
-    if (body == nullptr) {
-        return;
-    }
-    // classify_keep promised delta, so the plan below must exist; falling back to full would hide its cost.
-    bool from_end   = true;
-    const auto unit = keep_unit_binding(sys, from_end);
+static void emit_pair_delta_setup(std::ostringstream& out,
+                                  const RuleNode& sys,
+                                  const HandlerContract* contract,
+                                  const std::vector<PairBindingCodegen>& bindings,
+                                  const PairCodegenScope& scope,
+                                  const DecoratedProgram& program,
+                                  HandlerBodyCodegen& body,
+                                  const PairDeltaShape& shape) {
+    // Classification promised delta, so the plan below must exist; falling back to full would hide its cost.
     if (contract == nullptr || !contract->equality_join.has_value() || !sys.where_clause.has_value() ||
-        bindings.size() != 2 || !unit.has_value()) {
-        throw CodegenError(sys.location, "delta keep rule '" + sys.name + "' has no equality join on its units");
+        bindings.size() != 2) {
+        throw CodegenError(sys.location, "delta rule '" + sys.name + "' has no equality join on its units");
     }
-    const auto other = 1 - *unit;
+    const auto unit  = shape.unit;
+    const auto other = 1 - unit;
     const auto& join = *contract->equality_join;
     auto clean_scope = scope;
     for (auto& binding : clean_scope.bindings) {
@@ -9091,19 +9251,18 @@ static void emit_keep_pair_delta_setup(std::ostringstream& out,
         const auto* member    = resolve_expr_path(predicate, key.member);
         const auto* query     = resolve_expr_path(predicate, key.query);
         if (member == nullptr || query == nullptr) {
-            throw CodegenError(predicate.location, "delta keep rule '" + sys.name + "' has an unresolved join key");
+            throw CodegenError(predicate.location, "delta rule '" + sys.name + "' has an unresolved join key");
         }
-        const bool unit_indexed = *unit == join.indexed_binding;
+        const bool unit_indexed = unit == join.indexed_binding;
         unit_keys.push_back(rewrite_expr(unit_indexed ? *member : *query, {}, program, {}, {}, &clean_scope));
         other_keys.push_back(rewrite_expr(unit_indexed ? *query : *member, {}, program, {}, {}, &clean_scope));
     }
-    body->keep_restricted     = true;
-    body->keep_units_from_end = from_end;
-    const auto& unit_name     = bindings[*unit].scope.binding_name;
-    const auto& other_name    = bindings[other].scope.binding_name;
-    const auto unit_members   = membership_cpp(bindings[*unit]);
-    const auto other_members  = membership_cpp(bindings[other]);
-    const auto keep_index     = std::to_string(body->keep_plan->index);
+    body.keep_restricted     = true;
+    const auto& unit_name    = bindings[unit].scope.binding_name;
+    const auto& other_name   = bindings[other].scope.binding_name;
+    const auto unit_members  = membership_cpp(bindings[unit]);
+    const auto other_members = membership_cpp(bindings[other]);
+    const auto keep_index    = std::to_string(shape.state);
     out << "    auto cactus_unit_key = [&]([[maybe_unused]] entt::entity " << unit_name << ") {\n";
     out << "        return std::make_tuple(" << join_strings(unit_keys, ", ") << ");\n";
     out << "    };\n";
@@ -9117,7 +9276,7 @@ static void emit_keep_pair_delta_setup(std::ostringstream& out,
     out << "};\n";
     out << "    };\n";
     out << "    const auto cactus_in_unit = [&](entt::entity cactus_entity) {\n";
-    out << "        return registry.valid(cactus_entity) && " << member_test_cpp(bindings[*unit], "cactus_entity") << ";\n";
+    out << "        return registry.valid(cactus_entity) && " << member_test_cpp(bindings[unit], "cactus_entity") << ";\n";
     out << "    };\n";
     out << "    const auto cactus_in_other = [&](entt::entity cactus_entity) {\n";
     out << "        return registry.valid(cactus_entity) && " << member_test_cpp(bindings[other], "cactus_entity") << ";\n";
@@ -9141,15 +9300,76 @@ static void emit_keep_pair_delta_setup(std::ostringstream& out,
         << " = cactus::runtime::entt_backend::keep_units_where(cactus_found, cactus_in_unit);\n";
     out << "            cactus_restrict_" << other_name << " = cactus::runtime::entt_backend::keep_pair_partners(\n";
     out << "                registry, cactus_keep_keys, *cactus_restrict_" << unit_name << ", cactus_unit_key);\n";
-    out << "            cactus_units = std::move(cactus_found);\n";
+    if (!shape.units_target.empty()) {
+        out << "            " << shape.units_target << " = std::move(cactus_found);\n";
+    }
     out << "        }\n";
-    out << "    } else if (cactus_few_changes || (cactus_keep_whole && !cactus_full_check)) {\n";
+    out << "    } else if (cactus_few_changes || ((" << shape.whole << ") && !cactus_full_check)) {\n";
     out << "        cactus::runtime::entt_backend::rebuild_keep_pair_indexes(cactus_keep_keys,\n";
     out << "            " << unit_members << ",\n";
     out << "            " << other_members << ",\n";
     out << "            cactus_unit_key, cactus_other_key);\n";
-    out << "    } else if (!cactus_full_check && !cactus_keep_unchanged) {\n";
+    out << "    } else if (!cactus_full_check" << (shape.idle.empty() ? "" : " && !(" + shape.idle + ")") << ") {\n";
     out << "        cactus_keep_keys.built = false;\n";
+    out << "    }\n";
+}
+
+static void emit_keep_pair_delta_setup(std::ostringstream& out,
+                                       const RuleNode& sys,
+                                       const HandlerContract* contract,
+                                       const std::vector<PairBindingCodegen>& bindings,
+                                       const PairCodegenScope& scope,
+                                       const DecoratedProgram& program) {
+    auto* body = delta_keep_body();
+    if (body == nullptr) {
+        return;
+    }
+    bool from_end   = true;
+    const auto unit = keep_unit_binding(sys, from_end);
+    if (!unit.has_value()) {
+        throw CodegenError(sys.location, "delta keep rule '" + sys.name + "' has no equality join on its units");
+    }
+    body->keep_units_from_end = from_end;
+    emit_pair_delta_setup(out,
+                          sys,
+                          contract,
+                          bindings,
+                          scope,
+                          program,
+                          *body,
+                          {.unit         = *unit,
+                           .state        = body->keep_plan->index,
+                           .whole        = "cactus_keep_whole",
+                           .idle         = "cactus_keep_unchanged",
+                           .units_target = "cactus_units"});
+}
+
+// A delta pair handler's units are the entities of the binding it writes; a run that restricts
+// no snapshot is whole.
+static void emit_handler_pair_delta_setup(std::ostringstream& out,
+                                          const RuleNode& sys,
+                                          const HandlerContract* contract,
+                                          const std::vector<PairBindingCodegen>& bindings,
+                                          const PairCodegenScope& scope,
+                                          const DecoratedProgram& program) {
+    auto* body = delta_handler_body();
+    if (body == nullptr) {
+        return;
+    }
+    const auto& evaluation = body->handler_plan->evaluation;
+    if (!evaluation.written_binding.has_value()) {
+        throw CodegenError(sys.location, "delta rule '" + sys.name + "' writes no binding");
+    }
+    emit_pair_delta_setup(out,
+                          sys,
+                          contract,
+                          bindings,
+                          scope,
+                          program,
+                          *body,
+                          {.unit = *evaluation.written_binding, .state = body->handler_plan->index, .whole = "!cactus_dirty.has_value()"});
+    out << "    if (!cactus_restrict_" << bindings[*evaluation.written_binding].scope.binding_name << ".has_value()) {\n";
+    out << "        cactus_dirty.reset();\n";
     out << "    }\n";
 }
 
@@ -10154,6 +10374,7 @@ static void emit_entity_handler_body(std::ostringstream& out,
     if (handler.has_lifecycle_trigger()) {
         emit_lifecycle_handler_body(out, sys, handler, *in.trigger_binding, program, contract);
     } else if (in.is_pair) {
+        emit_handler_pair_delta_setup(out, sys, contract, pairs, scope, program);
         emit_pair_handler_body(out, sys, handler, pairs, scope, program, contract);
     } else if (in.selectionless) {
         emit_selectionless_handler_body(out, handler, domain.filter_traits, program, domain.filter_cpp_overrides);
@@ -10261,9 +10482,10 @@ std::string EnttSystemEmitter::emit_system(const RuleNode& sys, const DecoratedP
                                         .structure_deferred = !program.execution_graph.phases.empty(),
                                         .prepare            = prepared ? &prepare : nullptr,
                                         .walk_start         = &walk_start};
-        emit_keep_skip_check(gates, sys, identity, body_codegen,
-                             rule_function_name(sys, program, "on").name + "(registry, " +
-                                 trigger_binding + ", cactus_recipient)");
+        const auto self_call =
+            rule_function_name(sys, program, "on").name + "(registry, " + trigger_binding + ", cactus_recipient)";
+        emit_keep_skip_check(gates, sys, identity, body_codegen, self_call);
+        emit_handler_skip_check(gates, sys, identity, body_codegen, self_call);
         std::ostringstream body;
         {
             const ActiveScope<HandlerBodyCodegen> body_scope(body_codegen);
@@ -10284,7 +10506,13 @@ std::string EnttSystemEmitter::emit_system(const RuleNode& sys, const DecoratedP
             out << "    static thread_local cactus::runtime::entt_backend::HierarchyPaintOrder cactus_paint_order;\n";
             out << "    const auto cactus_paint_pass = cactus_paint_order.pass();\n";
         }
-        out << body.str();
+        if (body_codegen.handler_plan != nullptr) {
+            // The pass runs in a lambda, so an early return still reaches the check below.
+            out << "    [&] {\n" << body.str() << "    }();\n";
+            emit_handler_check(out, sys, self_call, "cactus_dirty.has_value() && ", "    ");
+        } else {
+            out << body.str();
+        }
         if (repeats) {
             out << "    }();\n";
             out << "    }\n";

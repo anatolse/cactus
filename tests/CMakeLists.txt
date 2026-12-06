@@ -638,6 +638,10 @@ add_executable(test_runtime_binding_index test_runtime_binding_index.cpp)
 target_link_libraries(test_runtime_binding_index PRIVATE cactus_runtime_common cactus_runtime_cpp_entt Catch2::Catch2WithMain)
 add_test(NAME RuntimeBindingIndexTests COMMAND test_runtime_binding_index)
 
+add_executable(test_keep_versions test_keep_versions.cpp)
+target_link_libraries(test_keep_versions PRIVATE cactus_runtime_common cactus_runtime_cpp_entt Catch2::Catch2WithMain)
+add_test(NAME KeepVersionsTests COMMAND test_keep_versions)
+
 add_executable(test_row_order test_row_order.cpp)
 target_link_libraries(test_row_order PRIVATE cactus_runtime_common cactus_runtime_cpp_entt Catch2::Catch2WithMain)
 add_test(NAME RowOrderTests COMMAND test_row_order)
@@ -1118,6 +1122,14 @@ cactus_add_headless_behavior_test(test_incremental_keep_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_incremental_keep_headless_behavior.cpp
 )
 target_compile_definitions(test_incremental_keep_headless_behavior PRIVATE CACTUS_KEEP_CHECK)
+
+# Every skipped or narrowed phase handler also runs whole and is compared (CACTUS_KEEP_CHECK).
+cactus_add_headless_behavior_test(test_incremental_phase_handlers_headless_behavior
+    CACTUS_SOURCE examples/incremental_phase_handlers.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_incremental_phase_handlers_headless_behavior.cpp
+)
+target_compile_definitions(test_incremental_phase_handlers_headless_behavior PRIVATE CACTUS_KEEP_CHECK)
 
 cactus_add_headless_behavior_test(test_reduced_relation_keep_headless_behavior
     CACTUS_SOURCE tests/fixtures/reduced_relation_keep.cactus
@@ -2126,7 +2138,8 @@ foreach(shape IN ITEMS static_keep union_fold equality_reduce grid_region row_jo
         single_commit plain_commit sweep wide_level reduced_keep required_links keep_chain
         incremental_keep drawing_rule dimension_spread timers clamped sum_encodings color_fade
         unused_transform_kind effect_folds effect_channels sprite_rows viewport_selection viewport_plain
-        projected_read earlier_reader ui_frame)
+        projected_read earlier_reader ui_frame
+        incremental_tick)
     set(perf_target test_perf_${shape}_benchmark)
     set(perf_codegen_flags)
     if(shape STREQUAL "wide_level")

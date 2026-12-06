@@ -628,6 +628,16 @@ incremental_keep_runtime.cactus fixtures incremental_keep_runtime.KeepOver/on st
     named_writes:
     named_requirements:
     iteration_order: free
+incremental_phase_handlers.cactus examples incremental_phase_handlers.ShowColumn/on std.core.late_tick
+    reads: incremental_phase_handlers.Column incremental_phase_handlers.Tile
+    read_fields: incremental_phase_handlers.Column{texture,x} incremental_phase_handlers.Tile{texture,x}
+    write_fields: incremental_phase_handlers.Column{texture}
+    write_kinds: incremental_phase_handlers.Column.texture=0/0
+    bound_reads: 0:incremental_phase_handlers.Column 1:incremental_phase_handlers.Tile
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
 keep_chains.cactus examples keep_chains.AnchoredFact/on std.core.fixed_tick
     reads: keep_chains.Cell keep_chains.Control
     read_fields: keep_chains.Cell{grounded} keep_chains.Control{frozen}

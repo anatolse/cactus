@@ -4,6 +4,8 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -32,6 +34,9 @@ using RelationLookup = std::function<const ResolvedRelation*(const SymbolId&)>;
                                      const TraitLookup& find_trait,
                                      const RelationLookup& find_relation);
 
+// The `var` fields `contract` writes.
+[[nodiscard]] std::vector<TraitFieldRef> written_fields(const HandlerContract& contract, const TraitLookup& find_trait);
+
 // Orders and identifies a field input: canonical trait id, field name.
 [[nodiscard]] std::pair<std::string, std::string> keep_field_key(const TraitFieldRef& ref);
 
@@ -52,5 +57,50 @@ struct KeepEvaluation {
 [[nodiscard]] KeepEvaluation classify_keep(const RuleNode& rule,
                                            const HandlerContract& contract,
                                            const RelationLookup& find_relation);
+
+// How a backend may evaluate a handler that a frame phase activates.
+// Delta: it runs only for the entities whose inputs changed since its last run.
+// Full: it runs whole when any input changed, and not at all otherwise.
+// EveryActivation: it runs whole on every activation.
+enum class HandlerLevel : std::uint8_t { Delta, Full, EveryActivation };
+
+struct HandlerEvaluation {
+    HandlerLevel level = HandlerLevel::Delta;
+    std::string reason;  // full and every activation: the first construct that forces it
+    SourceLocation location;
+    std::optional<std::size_t> written_binding;  // a pair pass: the one binding whose fields it writes
+};
+
+using FuncLookup = std::function<const ResolvedFunc*(const SymbolId&)>;
+
+// What classifying a phase handler looks up in its program.
+struct HandlerLookups {
+    RelationLookup find_relation;
+    FuncLookup find_func;
+    // Traits extern rules write without reporting the change, by canonical id: the first such rule.
+    std::map<std::string, std::string> external_writers;
+};
+
+[[nodiscard]] std::map<std::string, std::string> external_writers(const ExecutionGraph& graph);
+
+// The lookups over `program`, which must outlive them.
+[[nodiscard]] HandlerLookups handler_lookups(const DecoratedProgram& program, RelationLookup find_relation);
+
+// Nullopt unless a frame phase activates `handler` of `rule`, `rule` keeps nothing, and the handler assigns a field.
+[[nodiscard]] std::optional<HandlerEvaluation> classify_phase_handler(const RuleNode& rule,
+                                                                      const EventHandlerNode& handler,
+                                                                      const HandlerContract& contract,
+                                                                      const HandlerLookups& lookups);
+
+// The same for a graph handler and its rule; nullopt for an extern handler or a missing rule.
+[[nodiscard]] std::optional<HandlerEvaluation> classify_phase_handler(const HandlerNode& handler,
+                                                                      const RuleNode* rule,
+                                                                      const HandlerLookups& lookups);
+
+// A function of `program` by its identity.
+[[nodiscard]] const ResolvedFunc* find_program_func(const DecoratedProgram& program, const SymbolId& symbol);
+
+// The handler of `rule` that `trigger` activates, if any.
+[[nodiscard]] const EventHandlerNode* rule_handler(const RuleNode& rule, const ResolvedHandlerTrigger& trigger);
 
 }  // namespace cactus

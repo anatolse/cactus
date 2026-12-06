@@ -351,17 +351,22 @@ TEST_CASE("an identity join folds only a live cell its handle names", "[runtime]
     const auto terrain = slots().voxel_volume.Terrain;
     auto& lookup       = world.registry.get<cactus_gen::voxel_volume::CellLookup>(slots().voxel_volume.Lookup);
     const auto air     = world.cell_at(terrain, 3, 0, 2);
-    lookup.target      = air;
+    // Through `patch`, so the rule that reads the target learns of the change.
+    const auto aim = [&](entt::entity target) {
+        world.registry.patch<cactus_gen::voxel_volume::CellLookup>(
+            slots().voxel_volume.Lookup, [&](cactus_gen::voxel_volume::CellLookup& value) { value.target = target; });
+    };
+    aim(air);
     world.frame();
     CHECK(lookup.x == 3);
     CHECK(lookup.z == 2);
 
-    lookup.target = terrain;
+    aim(terrain);
     world.frame();
     CHECK(lookup.x == -1);
     CHECK(lookup.z == -1);
 
-    lookup.target = air;
+    aim(air);
     world.frame();
     REQUIRE(lookup.x == 3);
     world.registry.destroy(air);

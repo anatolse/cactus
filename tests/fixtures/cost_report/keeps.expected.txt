@@ -7,6 +7,7 @@ Cost of each activation as terms in entity populations: a shape, not a bound.
   live(T: f)  cells of T whose fields f are not at their defaults
   ×N          the passes of a rule with `repeat: N`
 A keep rule is skipped when none of its inputs changed.
+A delta or full handler is skipped when none of its inputs changed.
 
 phase std.core.tick  depth 1
   keeps.HasFact/on std.core.tick  k  keep delta

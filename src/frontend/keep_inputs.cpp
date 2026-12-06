@@ -33,16 +33,25 @@ void add_relation(InputSets& sets, const SymbolId& relation, const RelationLooku
     add_relation(sets, declaration->derivation->source, find_relation);
 }
 
-void add_fields(InputSets& sets, const SymbolId& trait, const FieldAccess& access, const TraitLookup& find_trait) {
+void add_var_fields(std::vector<TraitFieldRef>& out,
+                    const SymbolId& trait,
+                    const FieldAccess& access,
+                    const TraitLookup& find_trait) {
     const auto* declaration = find_trait(trait);
     if (declaration == nullptr) {
         return;
     }
     for (const auto& field : declaration->fields) {
-        if (field.is_let || !access.covers(field.name)) {
-            continue;
+        if (!field.is_let && access.covers(field.name)) {
+            out.push_back({.trait = trait, .field = field.name});
         }
-        TraitFieldRef ref{.trait = trait, .field = field.name};
+    }
+}
+
+void add_fields(InputSets& sets, const SymbolId& trait, const FieldAccess& access, const TraitLookup& find_trait) {
+    std::vector<TraitFieldRef> fields;
+    add_var_fields(fields, trait, access, find_trait);
+    for (auto& ref : fields) {
         sets.fields.try_emplace(keep_field_key(ref), std::move(ref));
     }
 }
@@ -78,6 +87,14 @@ KeepInputs keep_inputs(const HandlerContract& contract,
         inputs.fields.push_back(std::move(ref));
     }
     return inputs;
+}
+
+std::vector<TraitFieldRef> written_fields(const HandlerContract& contract, const TraitLookup& find_trait) {
+    std::vector<TraitFieldRef> fields;
+    for (const auto& trait : contract.writes) {
+        add_var_fields(fields, trait, field_access(contract.write_fields, trait), find_trait);
+    }
+    return fields;
 }
 
 std::pair<std::string, std::string> keep_field_key(const TraitFieldRef& ref) {
@@ -195,6 +212,389 @@ KeepEvaluation classify_keep(const RuleNode& rule,
         }
     }
     return pair_plan_limit(rule, contract).value_or(KeepEvaluation{});
+}
+
+namespace {
+
+HandlerEvaluation handler_level(HandlerLevel level, std::string reason, SourceLocation location) {
+    return {.level = level, .reason = std::move(reason), .location = std::move(location)};
+}
+
+HandlerEvaluation every_activation(std::string reason, SourceLocation location) {
+    return handler_level(HandlerLevel::EveryActivation, std::move(reason), std::move(location));
+}
+
+std::string field_spelling(const SymbolId& trait, const std::optional<std::string>& field) {
+    return trait.local_name + (field.has_value() ? "." + *field : std::string{});
+}
+
+// What one field assignment of a phase handler changes, and whether it keeps the handler incremental.
+struct FieldWrite {
+    std::optional<std::size_t> binding;  // a pair binding; unset for the unary row
+    std::optional<HandlerEvaluation> blocker;
+};
+
+// The aliases of trait-match arms: each names whatever entity the match subject holds.
+std::unordered_set<std::string> trait_arm_aliases(const std::vector<std::unique_ptr<StmtNode>>& body) {
+    std::vector<const MatchStmt*> matches;
+    collect_statements(body, matches);
+    std::unordered_set<std::string> aliases;
+    for (const auto* match : matches) {
+        for (const auto& arm : match->arms) {
+            if (match->kind == MatchKind::Trait && arm.alias.has_value()) {
+                aliases.insert(*arm.alias);
+            }
+        }
+    }
+    return aliases;
+}
+
+FieldWrite classify_field_write(const VarAssign& assign,
+                                const HandlerContract& contract,
+                                const std::unordered_set<std::string>& arm_aliases) {
+    const auto spelling = assign.accumulation.has_value()
+                              ? field_spelling(assign.accumulation->trait, assign.accumulation->field)
+                              : field_spelling(assign.field_write->trait, assign.field_write->field);
+    if (assign.accumulation.has_value() || assign.op != "=") {
+        return {.blocker = every_activation("the compound assignment to `" + spelling + "`", assign.location)};
+    }
+    const auto& written = *assign.field_write;
+    if (assign.target == nullptr && arm_aliases.contains(assign.name)) {
+        return {.blocker = every_activation(
+                    "the write to `" + assign.name + "." + written.field.value_or("") + "`, outside its own rows",
+                    assign.location)};
+    }
+    if (!written.field.has_value() || write_kind(contract, written.trait, *written.field).kind != WriteKind::Assign) {
+        return {.blocker = every_activation("the read of written field `" + spelling + "`", assign.location)};
+    }
+    const auto target = assign.target == nullptr ? std::nullopt : trait_field_path(std::as_const(*assign.target));
+    if (!target.has_value()) {
+        return {};
+    }
+    const auto& access = *target->first;
+    if (access.short_form || access.resolved_entity_id.has_value() || access.link_target.has_value()) {
+        return {.blocker = every_activation(
+                    "the write to `" + expression_spelling(*assign.target, assign.name) + "`, outside its own rows",
+                    assign.location)};
+    }
+    return {.binding = access.pair_binding_index};
+}
+
+// The first statement other than a field assignment that changes the world.
+std::optional<HandlerEvaluation> statement_blocker(const StmtNode& stmt) {
+    return std::visit(
+        [&](const auto& node) -> std::optional<HandlerEvaluation> {
+            using Node = std::decay_t<decltype(node)>;
+            if constexpr (std::is_same_v<Node, EmitStmt>) {
+                return every_activation("the emit of `" + node.event_name + "`", node.location);
+            } else if constexpr (std::is_same_v<Node, SpawnStmt>) {
+                return every_activation("the spawn of `" + node.template_name + "`", node.location);
+            } else if constexpr (std::is_same_v<Node, DestroyStmt>) {
+                return every_activation("the destroy", node.location);
+            } else if constexpr (std::is_same_v<Node, LoadStmt>) {
+                return every_activation("the load of `" + node.module_name + "`", node.location);
+            } else if constexpr (std::is_same_v<Node, AddTraitStmt>) {
+                return every_activation("the add of `" + node.trait_name + "`", node.location);
+            } else if constexpr (std::is_same_v<Node, RemoveTraitStmt>) {
+                return every_activation("the remove of `" + node.trait_name + "`", node.location);
+            } else if constexpr (std::is_same_v<Node, ProjectTraitStmt>) {
+                return every_activation("the projection of `" + node.trait_name + "`", node.location);
+            } else if constexpr (std::is_same_v<Node, SetTraitStmt>) {
+                return every_activation("the set of `" + node.trait_name + "`", node.location);
+            } else if constexpr (std::is_same_v<Node, AddRelationStmt>) {
+                return every_activation("the add of a `" + node.relation_name + "` row", node.location);
+            } else if constexpr (std::is_same_v<Node, RemoveRelationStmt>) {
+                return every_activation("the remove of a `" + node.relation_name + "` row", node.location);
+            } else {
+                return std::nullopt;
+            }
+        },
+        stmt.stmt);
+}
+
+// The first read that differs between activations with the same world: the phase payload, a world scan,
+// or a function that is not pure.
+std::optional<HandlerEvaluation> varying_read(const ExprNode& expression,
+                                              const std::string& payload,
+                                              const FuncLookup& find_func) {
+    std::optional<HandlerEvaluation> found;
+    visit_expression(expression, [&](const ExprNode& node) {
+        if (found.has_value()) {
+            return;
+        }
+        if (const auto* member = std::get_if<MemberExpr>(&node.expr)) {
+            const auto* object = std::get_if<IdentExpr>(&member->object->expr);
+            if (member->resolved_phase_dt.has_value() || (object != nullptr && object->name == payload)) {
+                found = every_activation("the phase payload read `" + expression_spelling(node, payload) + "`",
+                                         member->location);
+            }
+        } else if (const auto* ident = std::get_if<IdentExpr>(&node.expr); ident != nullptr && ident->name == payload) {
+            found = every_activation("the phase payload read `" + payload + "`", ident->location);
+        } else if (const auto* query = std::get_if<QueryCallExpr>(&node.expr)) {
+            found = every_activation("the world scan `" + expression_spelling(*query->callee, "query") + "`",
+                                     query->location);
+        } else if (const auto* spawn = std::get_if<SpawnExpr>(&node.expr)) {
+            found = every_activation("the spawn of `" + spawn->template_name + "`", spawn->location);
+        } else if (const auto* call = std::get_if<CallExpr>(&node.expr); call != nullptr && call->resolved_callee_id.has_value()) {
+            const auto* func = find_func(*call->resolved_callee_id);
+            if (func == nullptr || !func->effect_summary.has_value() || !func->effect_summary->empty()) {
+                found = every_activation("the call to `" + expression_spelling(*call->callee, func != nullptr ? func->name : "") +
+                                             "`, which is not pure",
+                                         call->location);
+            }
+        }
+    });
+    return found;
+}
+
+// `exists(x)` sees whether another entity is alive.
+std::optional<HandlerEvaluation> liveness_test(const ExprNode& expression) {
+    std::optional<HandlerEvaluation> found;
+    visit_expression(expression, [&](const ExprNode& node) {
+        const auto* call  = std::get_if<CallExpr>(&node.expr);
+        const auto* ident = call == nullptr ? nullptr : std::get_if<IdentExpr>(&call->callee->expr);
+        if (!found.has_value() && ident != nullptr && ident->name == "exists") {
+            found = handler_level(HandlerLevel::Full, "the `exists` test", call->location);
+        }
+    });
+    return found;
+}
+
+HandlerEvaluation as_full(const KeepEvaluation& keep) {
+    return handler_level(HandlerLevel::Full, keep.reason, keep.location);
+}
+
+// A pass shape that can't run for changed entities only.
+std::optional<HandlerEvaluation> shape_limit(const RuleNode& rule) {
+    if (rule.rows.has_value()) {
+        return handler_level(HandlerLevel::Full, "the row domain over `" + rule.rows->relation_name + "`", rule.rows->location);
+    }
+    if (rule.cells.has_value()) {
+        return handler_level(HandlerLevel::Full, "the pass over cells of `" + rule.cells->trait_name + "`",
+                             rule.cells->location);
+    }
+    if (rule.reduce.has_value()) {
+        return handler_level(HandlerLevel::Full, "the reduction", rule.reduce->per_location);
+    }
+    if (rule.repeat.has_value()) {
+        return handler_level(HandlerLevel::Full, "`repeat:`", rule.repeat->location);
+    }
+    if (!rule.order_by.empty()) {
+        return handler_level(HandlerLevel::Full, "`order by:`", rule.order_by.front().location);
+    }
+    return std::nullopt;
+}
+
+// A delta pass runs every row of a written entity, so only a limit of one row per written entity keeps its choice.
+bool limits_each_written_entity(const RuleNode& rule, std::optional<std::size_t> written) {
+    if (!rule.limit.has_value()) {
+        return true;
+    }
+    if (!rule.pairs.has_value() || !written.has_value() || rule.limit->parts.size() != 1) {
+        return false;
+    }
+    const auto& part = rule.limit->parts.front();
+    return part.provably_one && !part.from_endpoint.has_value() &&
+           part.binding == rule.pairs->bindings.at(*written).name;
+}
+
+}  // namespace
+
+const ResolvedFunc* find_program_func(const DecoratedProgram& program, const SymbolId& symbol) {
+    const auto canonical = make_canonical_id(symbol);
+    if (const auto found = program.funcs.find(canonical); found != program.funcs.end()) {
+        return &found->second;
+    }
+    for (const auto& [_, func] : program.funcs) {
+        if ((func.symbol_id.has_value() && *func.symbol_id == symbol) || func.canonical_id == canonical) {
+            return &func;
+        }
+    }
+    return nullptr;
+}
+
+const EventHandlerNode* rule_handler(const RuleNode& rule, const ResolvedHandlerTrigger& trigger) {
+    const auto found = std::ranges::find_if(rule.handlers, [&](const EventHandlerNode& handler) {
+        return handler.resolved_trigger.has_value() && *handler.resolved_trigger == trigger;
+    });
+    return found == rule.handlers.end() ? nullptr : &*found;
+}
+
+namespace {
+
+// The expressions a phase handler evaluates per row: its body and its `where:`.
+std::vector<const ExprNode*> row_expressions(const RuleNode& rule, const EventHandlerNode& handler) {
+    std::vector<const ExprNode*> rows;
+    for_each_statement_expression(handler.body, [&](const ExprNode& expression) { rows.push_back(&expression); });
+    if (rule.where_clause.has_value()) {
+        for (const auto& predicate : rule.where_clause->predicates) {
+            rows.push_back(predicate.get());
+        }
+    }
+    return rows;
+}
+
+// Row expressions and the clauses that choose rows once per activation. `when:` is not one:
+// a closed gate runs nothing, and an open one runs the rows changed since the last run.
+std::vector<const ExprNode*> activation_expressions(const RuleNode& rule, std::vector<const ExprNode*> rows) {
+    for (const auto& key : rule.order_by) {
+        rows.push_back(key.expression.get());
+    }
+    if (rule.limit.has_value() && rule.limit->count != nullptr) {
+        rows.push_back(rule.limit->count.get());
+    }
+    return rows;
+}
+
+// A read of a trait an extern rule writes: nothing reports those writes.
+std::optional<HandlerEvaluation> external_read(const HandlerContract& contract,
+                                               const std::map<std::string, std::string>& writers,
+                                               const SourceLocation& location) {
+    for (const auto& trait : sorted(contract.reads)) {
+        if (const auto writer = writers.find(make_canonical_id(trait)); writer != writers.end()) {
+            return every_activation(
+                "the read of `" + trait.local_name + "`, which extern rule `" + writer->second + "` writes", location);
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<HandlerEvaluation> every_activation_blocker(const RuleNode& rule,
+                                                          const EventHandlerNode& handler,
+                                                          const HandlerContract& contract,
+                                                          const std::vector<FieldWrite>& writes,
+                                                          const std::vector<const ExprNode*>& rows,
+                                                          const HandlerLookups& lookups) {
+    // An effect names the reason before an assignment does: it is what the author would remove.
+    std::optional<HandlerEvaluation> blocker;
+    for_each_nested_statement(handler.body, [&](const StmtNode& stmt) {
+        if (!blocker.has_value()) {
+            blocker = statement_blocker(stmt);
+        }
+    });
+    if (blocker.has_value()) {
+        return blocker;
+    }
+    if (const auto write = std::ranges::find_if(writes, [](const FieldWrite& w) { return w.blocker.has_value(); });
+        write != writes.end()) {
+        return write->blocker;
+    }
+    const auto payload = handler.alias.value_or(handler.event_name);
+    for (const auto* expression : activation_expressions(rule, rows)) {
+        if (auto found = varying_read(*expression, payload, lookups.find_func)) {
+            return found;
+        }
+    }
+    if (!contract.world_scans.empty()) {
+        const auto& scan = contract.world_scans.front();
+        return every_activation("the world scan `" + scan.callee.local_name + "`", scan.location);
+    }
+    return external_read(contract, lookups.external_writers, handler.location);
+}
+
+std::optional<HandlerEvaluation> full_blocker(const RuleNode& rule,
+                                              const HandlerContract& contract,
+                                              const std::vector<const ExprNode*>& rows,
+                                              const RelationLookup& find_relation) {
+    if (auto shape = shape_limit(rule)) {
+        return shape;
+    }
+    for (const auto* expression : rows) {
+        if (auto found = foreign_read(*expression, find_relation)) {
+            return as_full(*found);
+        }
+        if (auto found = liveness_test(*expression)) {
+            return found;
+        }
+    }
+    if (auto limit = pair_plan_limit(rule, contract)) {
+        return as_full(*limit);
+    }
+    return std::nullopt;
+}
+
+// A pair pass runs the rows of changed entities only when it writes one binding.
+HandlerEvaluation pair_written_binding(const std::vector<const VarAssign*>& assignments,
+                                       const std::vector<FieldWrite>& writes) {
+    HandlerEvaluation evaluation;
+    for (std::size_t index = 0; index < writes.size(); ++index) {
+        const auto binding = writes[index].binding;
+        if (evaluation.written_binding.has_value() && binding != evaluation.written_binding) {
+            return handler_level(HandlerLevel::Full, "the writes to both bindings", assignments[index]->location);
+        }
+        evaluation.written_binding = binding;
+    }
+    return evaluation;
+}
+
+}  // namespace
+
+std::map<std::string, std::string> external_writers(const ExecutionGraph& graph) {
+    std::map<std::string, std::string> writers;
+    for (const auto& handler : graph.handlers) {
+        if (handler.implementation != HandlerImplementationKind::External) {
+            continue;
+        }
+        for (const auto& trait : handler.contract.writes) {
+            const auto [found, added] = writers.try_emplace(make_canonical_id(trait), handler.identity.rule.local_name);
+            if (!added) {
+                found->second = std::min(found->second, handler.identity.rule.local_name);
+            }
+        }
+    }
+    return writers;
+}
+
+HandlerLookups handler_lookups(const DecoratedProgram& program, RelationLookup find_relation) {
+    return {.find_relation    = std::move(find_relation),
+            .find_func        = [program = &program](const SymbolId& func) { return find_program_func(*program, func); },
+            .external_writers = external_writers(program.execution_graph)};
+}
+
+std::optional<HandlerEvaluation> classify_phase_handler(const HandlerNode& handler,
+                                                        const RuleNode* rule,
+                                                        const HandlerLookups& lookups) {
+    if (rule == nullptr || handler.implementation != HandlerImplementationKind::Cactus) {
+        return std::nullopt;
+    }
+    const auto* node = rule_handler(*rule, handler.identity.trigger);
+    return node == nullptr ? std::nullopt : classify_phase_handler(*rule, *node, handler.contract, lookups);
+}
+
+std::optional<HandlerEvaluation> classify_phase_handler(const RuleNode& rule,
+                                                        const EventHandlerNode& handler,
+                                                        const HandlerContract& contract,
+                                                        const HandlerLookups& lookups) {
+    if (rule.keep.has_value() || !handler.resolved_trigger.has_value() ||
+        handler.resolved_trigger->kind != HandlerTriggerKind::Phase) {
+        return std::nullopt;
+    }
+    std::vector<const VarAssign*> assignments;
+    collect_statements(handler.body, assignments);
+    std::erase_if(assignments, [](const VarAssign* assign) {
+        return !assign->field_write.has_value() && !assign->accumulation.has_value();
+    });
+    if (assignments.empty()) {
+        return std::nullopt;
+    }
+    const auto arm_aliases = trait_arm_aliases(handler.body);
+    std::vector<FieldWrite> writes;
+    writes.reserve(assignments.size());
+    for (const auto* assign : assignments) {
+        writes.push_back(classify_field_write(*assign, contract, arm_aliases));
+    }
+    const auto rows = row_expressions(rule, handler);
+    if (auto blocker = every_activation_blocker(rule, handler, contract, writes, rows, lookups)) {
+        return blocker;
+    }
+    if (auto blocker = full_blocker(rule, contract, rows, lookups.find_relation)) {
+        return blocker;
+    }
+    auto evaluation = rule.pairs.has_value() ? pair_written_binding(assignments, writes) : HandlerEvaluation{};
+    if (evaluation.level == HandlerLevel::Delta && !limits_each_written_entity(rule, evaluation.written_binding)) {
+        return handler_level(HandlerLevel::Full, "`limit:`", rule.limit->location);
+    }
+    return evaluation;
 }
 
 }  // namespace cactus

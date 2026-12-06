@@ -5049,6 +5049,17 @@ TEST_CASE("Contract fields: a trait-match arm reads all fields of its trait", "[
     CHECK(contract.read_fields.at(test_trait("Health")) == all_fields());
 }
 
+TEST_CASE("Contract fields: a trait-match arm alias records its writes", "[semantic][handler-contracts]") {
+    const auto contract = only_contract(
+        "rule Strike:\n"
+        "    on Hit as h:\n"
+        "        match h.other:\n"
+        "            Health as victim =>\n"
+        "                victim.hp = victim.hp - 1\n");
+    CHECK(contract.writes.contains(test_trait("Health")));
+    CHECK(contract.write_fields.at(test_trait("Health")) == fields_of({"hp"}));
+}
+
 TEST_CASE("Contract fields: set stays a command with no field access", "[semantic][handler-contracts][deferred-set]") {
     const auto contract = only_contract(
         "rule Heal:\n"

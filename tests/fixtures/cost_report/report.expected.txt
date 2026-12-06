@@ -7,20 +7,21 @@ Cost of each activation as terms in entity populations: a shape, not a bound.
   live(T: f)  cells of T whose fields f are not at their defaults
   ×N          the passes of a rule with `repeat: N`
 A keep rule is skipped when none of its inputs changed.
+A delta or full handler is skipped when none of its inputs changed.
 
 phase std.core.fixed_tick  depth 2
   report.Stand/on std.core.fixed_tick  N(Unit)·k
   report.Bruise/on report.Landed  per event: N(Unit)
 
 phase std.core.tick  depth 2
-  report.Award/on std.core.tick  1
+  report.Award/on std.core.tick  1  every activation: the compound assignment to `Score.points`
   report.Cull/on std.core.tick  N(Unit)
-  report.Flicker/on std.core.tick  N(Spark, never destroyed)
-  report.Move/on std.core.tick  N(Unit)
-  report.Crowd/on std.core.tick  N(Unit)·N(Unit)
+  report.Flicker/on std.core.tick  N(Spark, never destroyed)  every activation: the compound assignment to `Spark.life`
+  report.Move/on std.core.tick  N(Unit)  every activation: the compound assignment to `Unit.x`
+  report.Crowd/on std.core.tick  N(Unit)·N(Unit)  every activation: the world scan `query.count`
   report.Clash/on std.core.tick  N(Unit)·N(Unit)
   report.PongSide/on report.Pong  per event: 1
-  report.Rally/on std.core.tick  N(Unit)
+  report.Rally/on std.core.tick  N(Unit)  every activation: the compound assignment to `Unit.x`
   report.Recruit/on std.core.tick  1
   report.Burn/on std.core.tick  1
   report.Serve/on std.core.tick  1

@@ -306,7 +306,7 @@ TEST_CASE("CLI: a multiplying handler in a dependency is warned", "[cli][diagnos
 }
 
 TEST_CASE("CLI: --report-cost prints the expected report", "[cli][cost-report]") {
-    for (const std::string name : {"report", "keeps", "shapes"}) {
+    for (const std::string name : {"report", "keeps", "shapes", "handlers"}) {
         INFO(name);
         const auto result = run_cactus(cost_fixture(name + ".cactus"), " --report-cost");
         CHECK(result.exit_code == 0);
@@ -319,13 +319,13 @@ TEST_CASE("CLI: --report-cost prints the expected report", "[cli][cost-report]")
 
 TEST_CASE("CLI: --report-cost names population shapes", "[cli][cost-report]") {
     const auto report = run_cactus(cost_fixture("report.cactus"), " --report-cost").stdout_text;
-    CHECK(handler_line(report, "report.Move/on std.core.tick").ends_with("  N(Unit)"));
+    CHECK(handler_line(report, "report.Move/on std.core.tick").contains("  N(Unit)  every activation:"));
     CHECK(handler_line(report, "report.Stand/on std.core.fixed_tick").ends_with("  N(Unit)·k"));
-    CHECK(handler_line(report, "report.Crowd/on std.core.tick").ends_with("  N(Unit)·N(Unit)"));
+    CHECK(handler_line(report, "report.Crowd/on std.core.tick").contains("  N(Unit)·N(Unit)  every activation:"));
     CHECK(handler_line(report, "report.Clash/on std.core.tick").ends_with("  N(Unit)·N(Unit)"));
     CHECK(handler_line(report, "report.Taunt/on std.core.tick").ends_with("  N(Unit)·2"));
-    CHECK(handler_line(report, "report.Award/on std.core.tick").ends_with("  1"));
-    CHECK(handler_line(report, "report.Flicker/on std.core.tick").ends_with("  N(Spark, never destroyed)"));
+    CHECK(handler_line(report, "report.Award/on std.core.tick").contains("  1  every activation:"));
+    CHECK(handler_line(report, "report.Flicker/on std.core.tick").contains("  N(Spark, never destroyed)  every activation:"));
     CHECK(handler_line(report, "std.core.SceneCleanup/on std.core.unload").ends_with("  per event: N(*)"));
     CHECK(report.contains("\n  N(*)        all entities, for a rule that requires no trait\n"));
     CHECK_FALSE(report.contains("unbounded"));
@@ -369,12 +369,35 @@ TEST_CASE("CLI: one added where: term changes a keep's level", "[cli][cost-repor
               .ends_with("  N(Health)  keep full: the derived relation `Reach`"));
 }
 
+TEST_CASE("CLI: --report-cost shows phase handler levels and their reasons", "[cli][cost-report][phase-handlers]") {
+    const auto report = run_cactus(cost_fixture("handlers.cactus"), " --report-cost").stdout_text;
+    CHECK(report.contains("A delta or full handler is skipped when none of its inputs changed."));
+    CHECK(handler_line(report, "handlers.Paint/on std.core.tick").ends_with("  Δ(Tile)  delta"));
+    CHECK(handler_line(report, "handlers.Copy/on std.core.late_tick").ends_with("  (Δ(Upper) + Δ(Base))·k  delta"));
+    CHECK(handler_line(report, "handlers.Announce/on std.core.tick")
+              .ends_with("  N(Tile)  every activation: the emit of `Ping`"));
+    CHECK(handler_line(report, "handlers.Fade/on std.core.tick")
+              .ends_with("  every activation: the read of written field `Glow.level`"));
+    CHECK(handler_line(report, "handlers.Timed/on std.core.tick")
+              .ends_with("  every activation: the phase payload read `tick.dt`"));
+    CHECK(handler_line(report, "handlers.Limited/on std.core.tick").ends_with("  N(Tile)  full: `limit:`"));
+    CHECK(handler_line(report, "handlers.Populate/on std.core.load").ends_with("  per event: 1"));
+}
+
+TEST_CASE("CLI: one added read changes a phase handler's level", "[cli][cost-report][phase-handlers]") {
+    const auto before = run_cactus(cost_fixture("level_before/levels.cactus"), " --report-cost").stdout_text;
+    const auto after  = run_cactus(cost_fixture("level_after/levels.cactus"), " --report-cost").stdout_text;
+    CHECK(handler_line(before, "levels.Paint/on std.core.tick").ends_with("  Δ(Health)  delta"));
+    CHECK(handler_line(after, "levels.Paint/on std.core.tick")
+              .ends_with("  N(Health)  every activation: the phase payload read `tick.dt`"));
+}
+
 TEST_CASE("CLI: --report-cost shows repeats and cells", "[cli][cost-report]") {
     const auto report = run_cactus(cost_fixture("shapes.cactus"), " --report-cost").stdout_text;
-    CHECK(handler_line(report, "shapes.Advance/on std.core.tick").ends_with("  N(Runner)·k ×3"));
-    CHECK(handler_line(report, "shapes.Fill/on std.core.tick").ends_with("  cells(Room)"));
-    CHECK(handler_line(report, "shapes.Snap/on std.core.tick").ends_with("  live(Room: gas)"));
-    CHECK(handler_line(report, "shapes.Spread/on std.core.tick").ends_with("  live(Room: gas)·k"));
+    CHECK(handler_line(report, "shapes.Advance/on std.core.tick").contains("  N(Runner)·k ×3  every activation:"));
+    CHECK(handler_line(report, "shapes.Fill/on std.core.tick").contains("  cells(Room)  every activation:"));
+    CHECK(handler_line(report, "shapes.Snap/on std.core.tick").contains("  live(Room: gas)  every activation:"));
+    CHECK(handler_line(report, "shapes.Spread/on std.core.tick").contains("  live(Room: gas)·k  every activation:"));
 }
 
 TEST_CASE("CLI: --explain-rule explains an inferred edge and a run-time filter", "[cli][cost-report][explain]") {

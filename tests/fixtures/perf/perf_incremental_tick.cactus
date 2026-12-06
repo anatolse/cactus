@@ -1,0 +1,119 @@
+module perf_incremental_tick
+
+use std.core
+
+# A size x size grid of tiles, each with a base cell below it. Appearance
+# rules set fields from other state on every tick; after the first frame
+# their work should follow what changed, not the size of the grid.
+
+trait Board:
+    let size: int = 85
+    let markers: int = 4
+    let timers: int = 100
+
+trait Tile:
+    let x: int = 0
+    let y: int = 0
+    var kind: int = 0
+    var texture: int = 0
+
+trait Base:
+    let x: int = 0
+    let y: int = 0
+    var texture: int = 0
+
+trait Marked
+
+trait Marker:
+    let x: int = 0
+    var seen: int = 0
+
+trait Timer:
+    var left: float = 1000.0
+
+entity Field:
+    Board
+
+template Square(x: int, y: int):
+    Tile:
+        x = x
+        y = y
+
+template MarkedSquare(x: int, y: int):
+    Tile:
+        x = x
+        y = y
+    Marked
+
+template Ground(x: int, y: int):
+    Base:
+        x = x
+        y = y
+
+template Pin(x: int):
+    Marker:
+        x = x
+
+template Clock:
+    Timer
+
+func shade(kind: int) int:
+    return kind * 10 + 1
+
+rule Fill:
+    on load:
+        let size = Field[Board].size
+        for x in range(0, size):
+            for y in range(0, size):
+                if (x * size + y) % 900 == 0:
+                    spawn MarkedSquare(x = x, y = y)
+                else:
+                    spawn Square(x = x, y = y)
+                spawn Ground(x = x, y = y)
+        for m in range(0, Field[Board].markers):
+            spawn Pin(x = m * 20)
+        for t in range(0, Field[Board].timers):
+            spawn Clock()
+
+# Delta: a texture from the tile's own kind.
+rule Paint:
+    each: Tile as t
+    on tick:
+        t.texture = shade(t.kind)
+
+# Delta: the overwrite chain. It writes the field Paint writes, after it, so
+# both run for the marked tiles on every frame.
+rule Highlight:
+    each: Tile as t, Marked
+    after: Paint
+    on tick:
+        t.texture = 99
+
+# Delta: copies each tile's texture to the base cell at its place.
+rule CopyDown:
+    pairs:
+        upper: Tile
+        base: Base
+    where:
+        base[Base].x == upper[Tile].x
+        base[Base].y == upper[Tile].y
+    limit: 1 per base
+    on late_tick:
+        base[Base].texture = upper[Tile].texture
+
+# Full: no two-way lookup finds a changed tile's marker.
+rule Watch:
+    pairs:
+        marker: Marker
+        tile: Tile
+    where:
+        tile[Tile].x >= marker[Marker].x
+    limit: 1 per marker
+    on tick:
+        marker[Marker].seen = tile[Tile].kind
+
+# Every activation: it reads the phase payload and the field it writes.
+rule Countdown:
+    each: Timer as timer
+    on tick:
+        timer.left = timer.left - tick.dt

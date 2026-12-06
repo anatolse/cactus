@@ -37,20 +37,51 @@ std::vector<Keeper> keep_handlers(const DecoratedProgram& program) {
     return keepers;
 }
 
+struct IncrementalHandler {
+    const HandlerNode* handler = nullptr;
+    HandlerEvaluation evaluation;
+    KeepInputs inputs;  // with the `var` fields it writes among `fields`
+};
+
+// Phase handlers that run only for what changed, in canonical order, with what they read and write.
+std::vector<IncrementalHandler> incremental_handlers(const DecoratedProgram& program,
+                                                     const std::unordered_map<SymbolId, const RuleNode*>& rules,
+                                                     const TraitLookup& find_trait,
+                                                     const HandlerLookups& lookups) {
+    std::vector<IncrementalHandler> found;
+    for (const auto& handler : program.execution_graph.handlers) {
+        const auto rule  = rules.find(handler.identity.rule);
+        const auto level = classify_phase_handler(handler, rule == rules.end() ? nullptr : rule->second, lookups);
+        if (!level.has_value() || level->level == HandlerLevel::EveryActivation) {
+            continue;
+        }
+        auto inputs = keep_inputs(handler.contract, find_trait, lookups.find_relation);
+        std::ranges::copy(written_fields(handler.contract, find_trait), std::back_inserter(inputs.fields));
+        found.push_back({.handler = &handler, .evaluation = *level, .inputs = std::move(inputs)});
+    }
+    std::ranges::sort(found, {}, [](const IncrementalHandler& entry) { return entry.handler->identity.canonical_id(); });
+    return found;
+}
+
 }  // namespace
 
 KeepSlotPlan::KeepSlotPlan(const DecoratedProgram& program) {
     const auto find_trait = [&](const SymbolId& trait) {
         return EnttCodegenUtils::find_trait(program, make_canonical_id(trait));
     };
-    const auto find_relation = [&](const SymbolId& relation) {
-        return EnttCodegenUtils::find_relation(program, relation);
-    };
+    const auto lookups = handler_lookups(
+        program, [&](const SymbolId& relation) { return EnttCodegenUtils::find_relation(program, relation); });
+    const auto& find_relation = lookups.find_relation;
     std::vector<std::pair<Keeper, KeepInputs>> inputs;
     for (const auto& keeper : keep_handlers(program)) {
         auto read = keep_inputs(keeper.handler->contract, find_trait, find_relation);
         add_slots(read, keeper.kept);
         inputs.emplace_back(keeper, std::move(read));
+    }
+    const auto rules = rules_by_id(program.ast);
+    auto handlers    = incremental_handlers(program, rules, find_trait, lookups);
+    for (const auto& entry : handlers) {
+        add_input_slots(entry.inputs);
     }
     for (auto& [canonical, entry] : traits_) {
         entry.second = static_cast<std::uint32_t>(slot_count_++);
@@ -58,7 +89,6 @@ KeepSlotPlan::KeepSlotPlan(const DecoratedProgram& program) {
     for (auto& [key, slot] : fields_) {
         slot = static_cast<std::uint32_t>(slot_count_++);
     }
-    const auto rules = rules_by_id(program.ast);
     for (auto& [keeper, read] : inputs) {
         auto keep = make_keep(read, keeper.kept);
         if (const auto rule = rules.find(keeper.handler->identity.rule); rule != rules.end()) {
@@ -66,41 +96,70 @@ KeepSlotPlan::KeepSlotPlan(const DecoratedProgram& program) {
         }
         keeps_.emplace(keeper.handler->identity, std::move(keep));
     }
+    for (auto& entry : handlers) {
+        Handler handler{.index      = static_cast<std::uint32_t>(keeps_.size() + handlers_.size()),
+                        .slots      = input_slots(entry.inputs),
+                        .relations  = std::move(entry.inputs.relations),
+                        .evaluation = std::move(entry.evaluation)};
+        std::ranges::copy(handler.slots, std::back_inserter(watched_));
+        handlers_.emplace(entry.handler->identity, std::move(handler));
+    }
+    sort_unique(watched_);
 }
 
-void KeepSlotPlan::add_slots(const KeepInputs& read, const SymbolId& kept) {
+void KeepSlotPlan::add_input_slots(const KeepInputs& read) {
     for (const auto& trait : read.traits) {
         traits_.try_emplace(make_canonical_id(trait), trait, 0);
     }
     for (const auto& field : read.fields) {
         fields_.try_emplace(keep_field_key(field), 0);
     }
+}
+
+void KeepSlotPlan::add_slots(const KeepInputs& read, const SymbolId& kept) {
+    add_input_slots(read);
     if (kept.kind != SymbolKind::Relation) {
         traits_.try_emplace(make_canonical_id(kept), kept, 0);
     }
 }
 
+std::vector<std::uint32_t> KeepSlotPlan::input_slots(const KeepInputs& read) const {
+    std::vector<std::uint32_t> slots;
+    slots.reserve(read.traits.size() + read.fields.size());
+    for (const auto& trait : read.traits) {
+        slots.push_back(traits_.at(make_canonical_id(trait)).second);
+    }
+    for (const auto& field : read.fields) {
+        slots.push_back(fields_.at(keep_field_key(field)));
+    }
+    sort_unique(slots);
+    return slots;
+}
+
 KeepSlotPlan::Keep KeepSlotPlan::make_keep(KeepInputs& read, const SymbolId& kept) const {
-    Keep keep{.index = static_cast<std::uint32_t>(keeps_.size()), .relations = std::move(read.relations)};
+    Keep keep{.index     = static_cast<std::uint32_t>(keeps_.size()),
+              .slots     = input_slots(read),
+              .relations = std::move(read.relations)};
     if (kept.kind == SymbolKind::Relation) {
         keep.output_relation = kept;
     } else {
         keep.output_slot = traits_.at(make_canonical_id(kept)).second;
     }
-    keep.slots.reserve(read.traits.size() + read.fields.size());
-    for (const auto& trait : read.traits) {
-        keep.slots.push_back(traits_.at(make_canonical_id(trait)).second);
-    }
-    for (const auto& field : read.fields) {
-        keep.slots.push_back(fields_.at(keep_field_key(field)));
-    }
-    sort_unique(keep.slots);
     return keep;
 }
 
 const KeepSlotPlan::Keep* KeepSlotPlan::keep(const HandlerIdentity& handler) const {
     const auto found = keeps_.find(handler);
     return found == keeps_.end() ? nullptr : &found->second;
+}
+
+const KeepSlotPlan::Handler* KeepSlotPlan::handler(const HandlerIdentity& handler) const {
+    const auto found = handlers_.find(handler);
+    return found == handlers_.end() ? nullptr : &found->second;
+}
+
+bool KeepSlotPlan::watched_by_handlers(std::uint32_t slot) const {
+    return std::ranges::binary_search(watched_, slot);
 }
 
 std::optional<std::uint32_t> KeepSlotPlan::trait_slot(const SymbolId& trait) const {
@@ -154,7 +213,7 @@ std::string KeepSlotPlan::emit_setup(const DecoratedProgram& program) const {
     out += "        return *versions;\n";
     out += "    }\n";
     out += "    auto& versions = registry.ctx().emplace<KeepVersions>(std::size_t{" + std::to_string(slot_count_) +
-           "}, std::size_t{" + std::to_string(keeps_.size()) + "});\n";
+           "}, std::size_t{" + std::to_string(keeps_.size() + handlers_.size()) + "});\n";
     std::vector<const Keep*> ordered;
     ordered.reserve(keeps_.size());
     for (const auto& [identity, keep] : keeps_) {
@@ -167,6 +226,20 @@ std::string KeepSlotPlan::emit_setup(const DecoratedProgram& program) const {
         }
         for (const auto slot : keep->slots) {
             out += "    versions.subscribe(" + std::to_string(slot) + ", " + std::to_string(keep->index) + ");\n";
+        }
+    }
+    std::vector<const Handler*> handlers;
+    handlers.reserve(handlers_.size());
+    for (const auto& [identity, handler] : handlers_) {
+        handlers.push_back(&handler);
+    }
+    std::ranges::sort(handlers, {}, &Handler::index);
+    for (const auto* handler : handlers) {
+        // A full handler only needs to learn that something changed.
+        const auto* whole = handler->evaluation.level == HandlerLevel::Full ? ", true" : "";
+        for (const auto slot : handler->slots) {
+            out += "    versions.subscribe(" + std::to_string(slot) + ", " + std::to_string(handler->index) + whole +
+                   ");\n";
         }
     }
     out += "    return versions;\n";
@@ -196,11 +269,16 @@ std::string KeepSlotPlan::emit_setup(const DecoratedProgram& program) const {
 
 std::string KeepSlotPlan::touches(const std::vector<std::uint32_t>& slots,
                                   const std::string& indent,
-                                  const std::string& entity) {
+                                  const std::string& entity,
+                                  std::optional<std::uint32_t> writer) {
+    std::string arguments = entity.empty() ? std::string{} : ", " + entity;
+    if (writer.has_value()) {
+        arguments += (entity.empty() ? ", std::nullopt, " : ", ") + std::to_string(*writer) + "U";
+    }
     std::string out;
     for (const auto slot : slots) {
         out += indent + "cactus::runtime::entt_backend::generated_keep_versions(registry).touch(" +
-               std::to_string(slot) + (entity.empty() ? "" : ", " + entity) + ");\n";
+               std::to_string(slot) + arguments + ");\n";
     }
     return out;
 }

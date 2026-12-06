@@ -13,10 +13,10 @@
 
 namespace cactus {
 
-// The versions a program keeps so that a keep rule whose inputs did not
-// change since its last run is skipped: one slot per trait a keep reads,
-// changed by every membership change, and one per `var` field a keep reads,
-// changed at every write site.
+// The versions a program keeps so that a keep rule or a phase handler whose
+// inputs did not change since its last run is skipped: one slot per trait
+// they read, changed by every membership change, and one per `var` field they
+// read or a handler writes, changed at every write site.
 class KeepSlotPlan {
 public:
     struct Keep {
@@ -29,12 +29,23 @@ public:
         KeepEvaluation evaluation;
     };
 
+    // A delta or full phase handler; its index follows the keeps'.
+    struct Handler {
+        std::uint32_t index = 0;
+        std::vector<std::uint32_t> slots;  // what it reads and writes, sorted
+        std::vector<SymbolId> relations;
+        HandlerEvaluation evaluation;
+    };
+
     explicit KeepSlotPlan(const DecoratedProgram& program);
 
     [[nodiscard]] bool empty() const {
-        return keeps_.empty();
+        return keeps_.empty() && handlers_.empty();
     }
     [[nodiscard]] const Keep* keep(const HandlerIdentity& handler) const;
+    [[nodiscard]] const Handler* handler(const HandlerIdentity& handler) const;
+    // Whether a handler reads or writes `slot`: a write there compares before it touches.
+    [[nodiscard]] bool watched_by_handlers(std::uint32_t slot) const;
     [[nodiscard]] std::optional<std::uint32_t> trait_slot(const SymbolId& trait) const;
     // The slots a write of `field` (every field when unset) of `trait` changes.
     [[nodiscard]] std::vector<std::uint32_t> write_slots(const SymbolId& trait,
@@ -46,16 +57,22 @@ public:
     [[nodiscard]] std::string emit_setup(const DecoratedProgram& program) const;
 
     // `generated_keep_versions(registry).touch(...)` for each slot, one statement per line.
-    // With `entity`, a delta keep that reads a slot re-evaluates only that entity's rows.
+    // With `entity`, a delta unit that reads a slot re-evaluates only that entity's rows;
+    // with `writer`, the writing handler's own unit is left alone.
     [[nodiscard]] static std::string touches(const std::vector<std::uint32_t>& slots,
                                              const std::string& indent,
-                                             const std::string& entity = {});
+                                             const std::string& entity = {},
+                                             std::optional<std::uint32_t> writer = std::nullopt);
 
 private:
+    void add_input_slots(const KeepInputs& read);
     void add_slots(const KeepInputs& read, const SymbolId& kept);
+    [[nodiscard]] std::vector<std::uint32_t> input_slots(const KeepInputs& read) const;
     [[nodiscard]] Keep make_keep(KeepInputs& read, const SymbolId& kept) const;
 
     std::unordered_map<HandlerIdentity, Keep, HandlerIdentityHash> keeps_;
+    std::unordered_map<HandlerIdentity, Handler, HandlerIdentityHash> handlers_;
+    std::vector<std::uint32_t> watched_;  // sorted
     std::map<std::string, std::pair<SymbolId, std::uint32_t>> traits_;  // by canonical id
     std::map<std::pair<std::string, std::string>, std::uint32_t> fields_;
     std::size_t slot_count_ = 0;

@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <utility>
 
 namespace {
 
@@ -42,6 +43,12 @@ struct World {
     [[nodiscard]] Trait& probe() {
         return registry.get<Trait>(slots().Probe);
     }
+
+    // Host writes go through `patch`, so the rules that read them see the change.
+    template <typename Trait, typename Change>
+    void change(Change&& change) {
+        registry.patch<Trait>(slots().Probe, std::forward<Change>(change));
+    }
 };
 
 // Gauge.value after one frame, with GaugeUp and GaugeDown run in the given order.
@@ -66,27 +73,27 @@ int gauge_after_one_frame(bool swapped) {
 
 TEST_CASE("an assignment above the bound is moved to it", "[runtime][clamped-fields]") {
     World world;
-    world.probe<game::Feed>().source = 1.5F;
+    world.change<game::Feed>([](game::Feed& value) { value.source = 1.5F; });
     world.frames(1);
     CHECK(world.probe<game::Feed>().level == 1.0F);
-    world.probe<game::Feed>().source = -2.0F;
+    world.change<game::Feed>([](game::Feed& value) { value.source = -2.0F; });
     world.frames(1);
     CHECK(world.probe<game::Feed>().level == 0.0F);
 }
 
 TEST_CASE("a set above the bound is moved to it", "[runtime][clamped-fields]") {
     World world;
-    world.probe<game::Dial>().request = 50;
+    world.change<game::Dial>([](game::Dial& value) { value.request = 50; });
     world.frames(1);
     CHECK(world.probe<game::Dial>().level == 10);
-    world.probe<game::Dial>().request = -3;
+    world.change<game::Dial>([](game::Dial& value) { value.request = -3; });
     world.frames(1);
     CHECK(world.probe<game::Dial>().level == 0);
 }
 
 TEST_CASE("a NaN assignment becomes the minimum", "[runtime][clamped-fields]") {
     World world;
-    world.probe<game::Feed>().source = std::numeric_limits<float>::quiet_NaN();
+    world.change<game::Feed>([](game::Feed& value) { value.source = std::numeric_limits<float>::quiet_NaN(); });
     world.frames(1);
     CHECK(world.probe<game::Feed>().level == 0.0F);
 }

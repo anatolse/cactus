@@ -10,6 +10,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <utility>
+
 namespace {
 
 using Match   = cactus_gen::named_entity_access::Match;
@@ -57,6 +59,17 @@ struct World {
     Control& control() { return registry.get<Control>(switch_entity); }
     Probe& probe() { return registry.get<Probe>(switch_entity); }
 
+    // Host writes go through `patch`, so the rules that read them see the change.
+    template <typename Change>
+    void change_match(Change&& change) {
+        registry.patch<Match>(game, std::forward<Change>(change));
+    }
+
+    template <typename Change>
+    void change_control(Change&& change) {
+        registry.patch<Control>(switch_entity, std::forward<Change>(change));
+    }
+
     [[nodiscard]] int total_steps() {
         int total = 0;
         for (const auto entity : registry.view<Enemy>()) {
@@ -75,7 +88,7 @@ TEST_CASE("a name is a set target", "[runtime][named-entity]") {
     const auto hud = only_entity<Label>(world.registry);
     REQUIRE(world.registry.get<Label>(hud).visible);
 
-    world.control().hide_hud = true;
+    world.change_control([](Control& value) { value.hide_hud = true; });
     drive_frame(world.registry);
     CHECK_FALSE(world.registry.get<Label>(hud).visible);
 }
@@ -85,7 +98,7 @@ TEST_CASE("a name is an emit target and compares equal to its binding", "[runtim
     const auto boss    = tagged(world.registry, 1);
     const auto nemesis = tagged(world.registry, 2);
 
-    world.control().hit_boss = true;
+    world.change_control([](Control& value) { value.hit_boss = true; });
     drive_frame(world.registry);
 
     const auto& boss_health = world.registry.get<Health>(boss);
@@ -100,11 +113,11 @@ TEST_CASE("a stale name as a value is a no-op target", "[runtime][named-entity]"
     World world;
     const auto nemesis = tagged(world.registry, 2);
 
-    world.control().destroy_boss = true;
+    world.change_control([](Control& value) { value.destroy_boss = true; });
     drive_frame(world.registry);
     REQUIRE(world.registry.view<Health>().size() == 1);
 
-    world.control().hit_boss = true;
+    world.change_control([](Control& value) { value.hit_boss = true; });
     drive_frame(world.registry);
     CHECK(world.control().hit_attempts == 1);
     CHECK(world.registry.get<Health>(nemesis).value == 10);
@@ -132,14 +145,14 @@ TEST_CASE("a named read yields the field's current value", "[runtime][named-enti
     drive_frame(world.registry);
     CHECK_FALSE(world.probe().over_seen);
 
-    world.match().over = true;
+    world.change_match([](Match& value) { value.over = true; });
     drive_frame(world.registry);
     CHECK(world.probe().over_seen);
 }
 
 TEST_CASE("an immediate named write is visible to a later handler", "[runtime][named-entity]") {
     World world;
-    world.control().add_score = true;
+    world.change_control([](Control& value) { value.add_score = true; });
     drive_frame(world.registry);
     CHECK(world.match().score == 1);
     CHECK(world.probe().score_seen == 1);
@@ -173,7 +186,7 @@ TEST_CASE("handlers stop when the named entity is destroyed", "[runtime][named-e
     const auto wave_ticks     = world.probe().wave_ticks;
     REQUIRE(steps == 3);
 
-    world.control().destroy_game = true;
+    world.change_control([](Control& value) { value.destroy_game = true; });
     drive_frame(world.registry);
     REQUIRE_FALSE(world.registry.valid(world.game));
 
@@ -191,7 +204,7 @@ TEST_CASE("handlers stop when the named entity is destroyed", "[runtime][named-e
 
 TEST_CASE("handlers stop when the named trait is removed, others keep running", "[runtime][named-entity]") {
     World world;
-    world.control().strip_match = true;
+    world.change_control([](Control& value) { value.strip_match = true; });
     drive_frame(world.registry);
     REQUIRE(world.registry.valid(world.game));
     REQUIRE_FALSE(world.registry.all_of<Match>(world.game));
@@ -209,7 +222,7 @@ TEST_CASE("handlers stop when the named trait is removed, others keep running", 
 TEST_CASE("destroy inside a pass does not break later reads of the name", "[runtime][named-entity]") {
     World world;
     world.match().score              = 42;
-    world.control().destroy_then_read = true;
+    world.change_control([](Control& value) { value.destroy_then_read = true; });
     drive_frame(world.registry);
     CHECK(world.control().read_after_destroy == 42);
     CHECK_FALSE(world.registry.valid(world.game));
@@ -222,7 +235,7 @@ TEST_CASE("when: false skips the whole filter pass", "[runtime][when]") {
     drive_frame(world.registry);
     REQUIRE(world.total_steps() == 3);
 
-    world.match().over = true;
+    world.change_match([](Match& value) { value.over = true; });
     drive_frame(world.registry);
     CHECK(world.total_steps() == 3);
 }
@@ -233,7 +246,7 @@ TEST_CASE("when: gates event handlers", "[runtime][when]") {
     const auto pings = world.probe().gated_pings;
     REQUIRE(pings >= 1);
 
-    world.match().over = true;
+    world.change_match([](Match& value) { value.over = true; });
     drive_frame(world.registry);
     CHECK(world.probe().gated_pings == pings);
 }
@@ -243,15 +256,15 @@ TEST_CASE("multiple when: lines form a conjunction", "[runtime][when]") {
     drive_frame(world.registry);
     REQUIRE(world.probe().wave_ticks == 1);
 
-    world.match().wave = 0;
+    world.change_match([](Match& value) { value.wave = 0; });
     drive_frame(world.registry);
     CHECK(world.probe().wave_ticks == 1);
 
-    world.match().wave = 2;
+    world.change_match([](Match& value) { value.wave = 2; });
     drive_frame(world.registry);
     CHECK(world.probe().wave_ticks == 2);
 
-    world.match().over = true;
+    world.change_match([](Match& value) { value.over = true; });
     drive_frame(world.registry);
     CHECK(world.probe().wave_ticks == 2);
 }
@@ -261,7 +274,7 @@ TEST_CASE("when: observes an earlier writer in the same activation", "[runtime][
     drive_frame(world.registry);
     const auto steps = world.total_steps();
 
-    world.control().end_game = true;
+    world.change_control([](Control& value) { value.end_game = true; });
     drive_frame(world.registry);
     CHECK(world.match().over);
     CHECK(world.total_steps() == steps);
@@ -269,7 +282,7 @@ TEST_CASE("when: observes an earlier writer in the same activation", "[runtime][
 
 TEST_CASE("a write during the pass does not close the gate for that pass", "[runtime][when]") {
     World world;
-    world.control().close_mid_pass = true;
+    world.change_control([](Control& value) { value.close_mid_pass = true; });
     drive_frame(world.registry);
     CHECK(world.match().over);
     for (const auto entity : world.registry.view<Enemy>()) {
@@ -287,7 +300,7 @@ TEST_CASE("a stale name in when: stops the rule", "[runtime][when]") {
     drive_frame(world.registry);
     const auto pings = world.probe().gated_pings;
 
-    world.control().destroy_game = true;
+    world.change_control([](Control& value) { value.destroy_game = true; });
     drive_frame(world.registry);
     const auto after_commit = world.probe().gated_pings;
     drive_frame(world.registry);

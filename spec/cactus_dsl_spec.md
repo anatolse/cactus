@@ -1345,6 +1345,8 @@ rule Burn:
 
 **Cost.** A kept fact costs what changes, not the world's size: a run whose inputs did not change since the last run evaluates no rows, and a keep whose `where:`, reducers and fields read only its own bindings (and, for `pairs:`, joins them by equality) evaluates only the rows of entities whose inputs changed. Any other keep evaluates every row, but only in a run where an input changed; the compiler records which case a keep is in and, for a full one, the construct that makes it so.
 
+The same holds for a handler that a frame phase activates and that only assigns fields of its own rows from unchanged state: after its first run it runs only for the entities whose inputs or written fields changed, or not at all. An emit, a structural command, a phase payload read, a world scan, a call that is not pure or a read of a field it writes makes it run on every activation; `--report-cost` names the construct.
+
 **One writer.** At most one `keep` clause names a trait. Every other change to a kept trait is a compile error in any module: field assignment, `set`, `add`, `remove`, `project`, and declaring an entity or template with it. Reading it, filtering on it and reacting to it with `on added` / `on removed` are allowed. `best` names a winning entity; keep it as a relation, so the link can't outlive either end. For example, the checkpoint of highest order a player stands in:
 
 ```cactus
@@ -2931,6 +2933,7 @@ Two CLI options print what the compiler knows about a linked program's cost and 
 - A world scan run per row multiplies the rows: `N(Unit)·N(Unit)` for `query.count[Unit]()` in a handler over `each: Unit`. Scans in sequence add; a scan inside a loop over another multiplies.
 - A rule over cells is `cells(T)` per carrier, or `live(T: f)` when the rest law holds (§3.8.8); `repeat: N` adds `×N`; an event handler is `per event:` and a lifecycle handler `per delivery:`.
 - A keep rule shows `keep delta` with its term in changed entities, `Δ(T)`, or `keep full: <reason>` with the construct that forces full evaluation. Any keep rule is skipped when none of its inputs changed.
+- A phase handler that assigns a field shows `delta` with its term in changed entities, `full: <reason>`, or `every activation: <reason>`, naming the construct that prevents delta evaluation. A delta or full handler is skipped when none of its inputs changed.
 
 Each root also prints its static cascade depth and every delayed cycle it reaches.
 

@@ -6,6 +6,7 @@
 #include "common/joined.hpp"
 
 #include "frontend/archetype_reachability.hpp"
+#include "frontend/keep_inputs.hpp"
 #include "frontend/projection_fusion.hpp"
 #include "frontend/single_traits.hpp"
 #include "frontend/symbol_identity.hpp"
@@ -1202,16 +1203,7 @@ std::optional<SymbolId> EnttCodegenUtils::walked_storage(const DecoratedProgram&
 }
 
 const ResolvedFunc* EnttCodegenUtils::find_func(const DecoratedProgram& program, const SymbolId& symbol) {
-    const auto canonical = make_canonical_id(symbol);
-    if (const auto found = program.funcs.find(canonical); found != program.funcs.end()) {
-        return &found->second;
-    }
-    for (const auto& [_, func] : program.funcs) {
-        if ((func.symbol_id.has_value() && *func.symbol_id == symbol) || func.canonical_id == canonical) {
-            return &func;
-        }
-    }
-    return nullptr;
+    return find_program_func(program, symbol);
 }
 
 const ResolvedConst* EnttCodegenUtils::find_const(const DecoratedProgram& program, const SymbolId& symbol) {

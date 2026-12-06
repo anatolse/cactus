@@ -7,6 +7,9 @@ trait Health:
 
 trait Low
 
+trait Shade:
+    var value: int = 0
+
 relation Link:
     from: Health
     to: Health
@@ -15,6 +18,7 @@ relation Reach = closure(Link)
 
 template Body:
     Health
+    Shade
 
 entity Hero from Body()
 entity Foe from Body()
@@ -33,3 +37,8 @@ rule LowFact:
     where:
         h.hp < 5
     keep Low
+
+rule Paint:
+    each: Health as h, Shade as s
+    on tick:
+        s.value = h.hp * 2

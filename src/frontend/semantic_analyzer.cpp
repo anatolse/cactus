@@ -10640,7 +10640,7 @@ struct SemanticAnalyzer::HandlerBodyVisitor {
         if (node.kind == MatchKind::Value) {
             visit_expr(*arm.pattern, *locals);
         }
-        if (analyzer->walk_state_arm(node, arm, *locals, *contract, resolve_read, handle_var_assign, on_project_trait)) {
+        if (analyzer->walk_aliased_arm(node, arm, *locals, *contract, resolve_read, handle_var_assign, on_project_trait)) {
             return;
         }
         auto arm_locals = *locals;
@@ -10699,23 +10699,25 @@ void SemanticAnalyzer::walk_handler_body(  // NOLINT(readability-function-cognit
     visit_stmts(body, std::move(handler_locals));
 }
 
-// A state arm's alias names the entity's own variant, so reads and writes through it touch that
+// A state or trait arm's alias names the matched trait, so reads and writes through it touch that
 // trait. Returns false for any other arm, which the caller walks itself.
-bool SemanticAnalyzer::walk_state_arm(const MatchStmt& match,
-                                      const MatchStmtArm& arm,
-                                      const LocalNames& locals,
-                                      InferredHandlerContract& contract,
-                                      const std::function<bool(const ExprNode&, const LocalNames&)>& resolve_read,
-                                      const std::function<void(const VarAssign&, const LocalNames&)>& handle_var_assign,
-                                      const std::function<void(const SymbolId&, const EntityTarget&)>& on_project_trait) const {
-    if (match.kind != MatchKind::State || !arm.alias.has_value() || !arm.resolved_trait_id.has_value()) {
+bool SemanticAnalyzer::walk_aliased_arm(const MatchStmt& match,
+                                        const MatchStmtArm& arm,
+                                        const LocalNames& locals,
+                                        InferredHandlerContract& contract,
+                                        const std::function<bool(const ExprNode&, const LocalNames&)>& resolve_read,
+                                        const std::function<void(const VarAssign&, const LocalNames&)>& handle_var_assign,
+                                        const std::function<void(const SymbolId&, const EntityTarget&)>& on_project_trait) const {
+    const bool state = match.kind == MatchKind::State;
+    if ((!state && match.kind != MatchKind::Trait) || !arm.alias.has_value() || !arm.resolved_trait_id.has_value()) {
         return false;
     }
     const auto& alias       = *arm.alias;
     const auto& variant     = *arm.resolved_trait_id;
     const auto* declaration = find_resolved_trait(variant);
-    // The subject is a filter alias: the row's own state in a unary handler, a pair binding's otherwise.
-    const bool own_row      = contract.domain_kind == HandlerDomainKind::Unary;
+    // A state subject is a filter alias: the row's own state in a unary handler, a pair binding's otherwise.
+    // A trait subject is any entity.
+    const bool own_row      = state && contract.domain_kind == HandlerDomainKind::Unary;
     const auto arm_read     = [&](const ExprNode& expr, const LocalNames& names) {
         if (names.contains(alias)) {
             return resolve_read(expr, names);
@@ -10737,7 +10739,7 @@ bool SemanticAnalyzer::walk_state_arm(const MatchStmt& match,
             const auto kind  = classify_assignment(assign).kind;
             const auto field = segment_at(assign.path, 0);
             record_write(contract, variant, field, declaration, kind, own_row);
-            record_assignment(contract, assign, variant, field, true);
+            record_assignment(contract, assign, variant, field, state);
             return;
         }
         handle_var_assign(assign, names);

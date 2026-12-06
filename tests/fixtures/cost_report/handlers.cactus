@@ -1,0 +1,81 @@
+module handlers
+
+use std.core
+
+trait Tile:
+    var kind: int = 0
+
+trait Cell:
+    var shade: int = 0
+    var tint: int = 0
+    var mark: int = 0
+
+trait Glow:
+    var level: float = 1.0
+    var rate: float = 0.0
+
+trait Base:
+    let id: int = 0
+    var shade: int = 0
+
+trait Upper:
+    let id: int = 0
+
+event Ping
+
+template Square:
+    Tile
+    Cell
+    Glow
+    Upper
+
+template Floor:
+    Base
+
+rule Populate:
+    on load:
+        spawn Square()
+        spawn Floor()
+
+# Sets a field only from its own row: it runs for changed tiles.
+rule Paint:
+    each: Tile as t, Cell as c
+    on tick:
+        c.shade = t.kind * 2
+
+# Copies through a two-way join: it runs for the pairs of changed entities.
+rule Copy:
+    pairs:
+        upper: Upper
+        base: Base
+    where:
+        base[Base].id == upper[Upper].id
+    limit: 1 per base
+    on late_tick:
+        base[Base].shade = upper[Upper].id
+
+# An emit runs the handler on every activation.
+rule Announce:
+    each: Tile as t, Cell as c
+    on tick:
+        c.tint = t.kind
+        emit Ping to t
+
+# Reads the field it writes.
+rule Fade:
+    each: Glow as g
+    on tick:
+        g.level = g.level * 0.9
+
+# Reads the phase payload.
+rule Timed:
+    each: Glow as g
+    on tick:
+        g.rate = tick.dt
+
+# A global limit can't find a changed tile's row.
+rule Limited:
+    each: Tile as t, Cell as c
+    limit: 3
+    on tick:
+        c.mark = t.kind

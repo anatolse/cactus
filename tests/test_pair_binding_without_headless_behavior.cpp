@@ -46,11 +46,13 @@ struct World {
     // Clears the trace and every per-pass output, then runs one tick.
     void fresh_tick() {
         trace().clear();
+        // Through `patch`, so the rules that write these fields learn that the host changed them.
         for (auto& [id, entity] : units) {
-            auto& u   = unit(id);
-            u.allies  = -1;
-            u.targets = -1;
-            u.picked  = -1;
+            registry.patch<game::Unit>(entity, [](game::Unit& u) {
+                u.allies  = -1;
+                u.targets = -1;
+                u.picked  = -1;
+            });
         }
         tick();
     }

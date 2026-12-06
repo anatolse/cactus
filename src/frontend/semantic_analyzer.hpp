@@ -2488,13 +2488,13 @@ private:
                            const std::function<void(const VarAssign&, const LocalNames&)>& handle_var_assign,
                            const std::function<void(const SymbolId&, const EntityTarget&)>& on_project_trait) const;
 
-    bool walk_state_arm(const MatchStmt& match,
-                        const MatchStmtArm& arm,
-                        const LocalNames& locals,
-                        InferredHandlerContract& contract,
-                        const std::function<bool(const ExprNode&, const LocalNames&)>& resolve_read,
-                        const std::function<void(const VarAssign&, const LocalNames&)>& handle_var_assign,
-                        const std::function<void(const SymbolId&, const EntityTarget&)>& on_project_trait) const;
+    bool walk_aliased_arm(const MatchStmt& match,
+                          const MatchStmtArm& arm,
+                          const LocalNames& locals,
+                          InferredHandlerContract& contract,
+                          const std::function<bool(const ExprNode&, const LocalNames&)>& resolve_read,
+                          const std::function<void(const VarAssign&, const LocalNames&)>& handle_var_assign,
+                          const std::function<void(const SymbolId&, const EntityTarget&)>& on_project_trait) const;
     // `add S.V` and `remove S` may replace any variant, so they write the slot and every variant.
     void record_state_writes(HandlerContract& contract, const std::optional<SymbolId>& trait, bool own_row) const;
     // The variants an `add` of `variant` can move its entity out of; empty unless `variant` is a state variant.

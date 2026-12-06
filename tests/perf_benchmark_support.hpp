@@ -84,7 +84,8 @@ template <typename Step>
             .view_selections   = after.view_selections - before.view_selections,
             .projection_resets  = after.projection_resets - before.projection_resets,
             .projections        = after.projections - before.projections,
-            .key_sorts          = after.key_sorts - before.key_sorts};
+            .key_sorts          = after.key_sorts - before.key_sorts,
+            .handler_rows       = after.handler_rows - before.handler_rows};
 }
 
 // Median milliseconds per call of `step`, after a warm-up.

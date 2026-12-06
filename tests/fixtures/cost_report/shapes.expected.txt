@@ -7,12 +7,13 @@ Cost of each activation as terms in entity populations: a shape, not a bound.
   live(T: f)  cells of T whose fields f are not at their defaults
   ×N          the passes of a rule with `repeat: N`
 A keep rule is skipped when none of its inputs changed.
+A delta or full handler is skipped when none of its inputs changed.
 
 phase std.core.tick  depth 1
-  shapes.Advance/on std.core.tick  N(Runner)·k ×3
-  shapes.Snap/on std.core.tick  live(Room: gas)
-  shapes.Fill/on std.core.tick  cells(Room)
-  shapes.Spread/on std.core.tick  live(Room: gas)·k
+  shapes.Advance/on std.core.tick  N(Runner)·k ×3  every activation: the compound assignment to `Runner.seen`
+  shapes.Snap/on std.core.tick  live(Room: gas)  every activation: the read of written field `Room.gas`
+  shapes.Fill/on std.core.tick  cells(Room)  every activation: the compound assignment to `Room.gas`
+  shapes.Spread/on std.core.tick  live(Room: gas)·k  every activation: the compound assignment to `Room.gas`
 
 event std.core.load  depth 1
   shapes.Start/on std.core.load  per event: 1

@@ -546,3 +546,14 @@ A keep rule's evaluation work SHALL follow changes to its inputs, not the size o
 #### Scenario: A keep that reads the world
 - **WHEN** a keep's `where:` tests a derived relation and nothing it reads changed
 - **THEN** the run evaluates no rows
+
+### Requirement: A field set from unchanged state costs what changes
+A handler that a frame phase activates and that only sets fields from other state SHALL cost, per activation, work that grows with the entities whose inputs changed, not with the size of its selection, as a kept fact does. Authors SHALL write nothing to obtain this. The compiler SHALL record which handlers get this cost and, for the others that assign fields, the construct that prevents it, and the cost report SHALL show both.
+
+#### Scenario: Appearance follows state
+- **WHEN** a rule sets each unit's renderer color from its owner's color on every tick and no owner changes
+- **THEN** after its first run the rule runs for no unit
+
+#### Scenario: One construct makes a rule pay every frame
+- **WHEN** such a rule also emits an event on every tick
+- **THEN** it runs on every activation, and the cost report names the emit as the reason

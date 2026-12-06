@@ -63,3 +63,21 @@ For each root the report SHALL print its static cascade depth and each delayed c
 #### Scenario: A delayed cycle
 - **WHEN** a `fixed_tick` root reaches two handlers that emit events to each other
 - **THEN** the report lists one delayed cycle group with both handlers under `fixed_tick`
+
+### Requirement: Phase handlers show their evaluation level
+The line of a handler that a frame phase activates and that is not a keep rule SHALL show its evaluation level. A handler evaluated by changes SHALL show `delta` and a term in changed entities, written `Δ(T)`. A handler skipped only when nothing changed SHALL show `full`, its term in `N`, and the construct that prevents delta evaluation. The report SHALL say once that delta and full handlers are skipped when none of their inputs changed.
+
+#### Scenario: A delta appearance rule
+- **WHEN** a `tick` rule over `each: Tile` sets `cell.texture` from `tile.kind`
+- **THEN** its line shows `delta` and the term `Δ(Tile)`
+
+### Requirement: Phase handlers that run every activation show why
+The line of a phase handler that runs on every activation and assigns a field SHALL show `every activation` and the first construct that forces it: an emit, a spawn, a destroy, a trait or relation change, a write outside its own rows, a phase payload read, a clock, randomness, a world scan, a call that is not pure, a read of a field it writes, or a read of a trait an extern rule writes.
+
+#### Scenario: A handler that emits
+- **WHEN** a `tick` rule assigns a field and emits an event to each of its rows
+- **THEN** its line shows `every activation` and names the emit
+
+#### Scenario: One added read changes the level
+- **WHEN** a delta handler's body gains a read of `tick.dt`
+- **THEN** the next report shows it as `every activation` and names the `dt` read

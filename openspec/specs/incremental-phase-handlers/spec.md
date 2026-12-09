@@ -86,8 +86,12 @@ After a load, a restore or any reset of the world, every delta and full handler 
 - **THEN** the first activation after the restore runs every delta handler for its whole selection
 
 ### Requirement: A check mode proves skipping
-The backend SHALL offer a check mode for tests in which each skipped or narrowed handler also runs for its whole selection with its writes compared, and fails when a write would change a value.
+The backend SHALL offer a check mode for tests in which each skipped or narrowed handler also runs for its whole selection with its writes compared, and fails when a write would change a value. It is the one check build of `change-feeds`. In that build, an input changed by host code in an unsupported way SHALL fail at the next frame, naming the trait, the field and the entity, before any handler runs.
 
 #### Scenario: A missed change is caught
 - **WHEN** a test program in check mode changes an input through a path that does not report the change
 - **THEN** the check fails and names the handler and the field
+
+#### Scenario: A direct host write is named
+- **WHEN** host code writes a tile's `kind` directly through the trait's storage in check mode
+- **THEN** the next frame fails before any handler runs and names `kind`, its trait and the tile

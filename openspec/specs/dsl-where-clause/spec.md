@@ -375,7 +375,7 @@ A `where:` predicate SHALL be recognized as a disjunctive equality join when it 
 - **THEN** every observable result, tuple order and handler effect is identical
 
 ### Requirement: Pair-binding indexes persist across passes without changing results
-A conforming backend MAY keep one binding of a pair pass in an index that survives between passes, when that pass has a recognized spatial bound or an equality join: the non-group binding of a reduced pass, or the right binding of a plain pass, whose left snapshot is then walked in order so tuples keep the full product's order. Such an index SHALL be brought up to date with every committed membership change of the binding before a pass reads it, SHALL be rebuilt after a world is initialized or replaced by a restore, and SHALL recompute each pass the bounds of every member a handler may write after construction. A member counts as possibly written when it carries every trait a writing handler selects, or is a named entity a handler writes, judged from the whole program's handler contracts; native writers with unknown targets count as writing every carrier of the trait. Indexes SHALL NOT change which rows run, the aggregate values, or the order of handler effects, and the compiler SHALL offer a test-only switch that disables them so both paths can be compared. Indexes observe only the program's own writes and committed structural changes; a host that writes trait fields from native code SHALL advance the runtime's index epoch afterwards, which rebuilds every index before its next use.
+A conforming backend MAY keep one binding of a pair pass in an index that survives between passes, when that pass has a recognized spatial bound or an equality join: the non-group binding of a reduced pass, or the right binding of a plain pass, whose left snapshot is then walked in order so tuples keep the full product's order. Such an index SHALL be brought up to date with every committed membership change of the binding before a pass reads it, SHALL be rebuilt after a world is initialized or replaced by a restore, and SHALL recompute each pass the bounds of every member a handler may write after construction. A member counts as possibly written when it carries every trait a writing handler selects, or is a named entity a handler writes, judged from the whole program's handler contracts; native writers with unknown targets count as writing every carrier of the trait. Indexes SHALL NOT change which rows run, the aggregate values, or the order of handler effects, and the compiler SHALL offer a test-only switch that disables them so both paths can be compared. Indexes SHALL also see every host write made through the supported host-write forms (`change-feeds`): a patched member's key or bounds SHALL be read again before the next pass, and an announced world change SHALL rebuild every index before its next use.
 
 #### Scenario: Static cells are indexed once
 - **WHEN** a character body's solver passes run against many solid cells whose transforms and colliders no handler writes
@@ -393,9 +393,13 @@ A conforming backend MAY keep one binding of a pair pass in an index that surviv
 - **WHEN** an edit removes `Solid` from a cell and the next pass runs
 - **THEN** that pass no longer offers the cell as a candidate
 
+#### Scenario: A host patch moves a static member
+- **WHEN** a custom host patches the transform of a static solid cell through the registry
+- **THEN** the next pass sees the cell at its new place, and no other member is read again
+
 #### Scenario: A host write is announced
-- **WHEN** a custom host moves an entity by writing its transform directly and then advances the index epoch
-- **THEN** the next pass sees the entity at its new place
+- **WHEN** a custom host rewrites many transforms and then announces a world change
+- **THEN** every index is rebuilt before its next use, and the next pass sees every entity at its new place
 
 #### Scenario: Indexed and unindexed builds agree
 - **WHEN** the same program and inputs run once with indexes and once with the test-only switch disabling them

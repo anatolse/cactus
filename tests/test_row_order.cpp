@@ -140,7 +140,7 @@ TEST_CASE("storage order: a new world breaks the order", "[row-order]") {
     (void)make_walked(registry);
     (void)walked(registry);
     CHECK(storage_order<Walked>(registry).holds());
-    advance_binding_index_epoch();
+    announce_world_changed(registry);
     CHECK_FALSE(storage_order<Walked>(registry).holds());
     (void)walked(registry);
     CHECK(storage_order<Walked>(registry).holds());

@@ -5,7 +5,8 @@ use std.core
 # One wide tick level with every case a parallel build must keep: disjoint
 # writers, two commuting writers of one field, emissions and adds from parallel
 # handlers, a join through a shared index, and a spawning handler that stays on
-# the main thread.
+# the main thread. In late_tick, delta handlers write in parallel what a later
+# delta handler reads.
 
 trait Board:
     let size: int = 24
@@ -17,10 +18,13 @@ trait Mover:
     var x: float = 0.0
     var vx: float = 0.5
     var lit: int = 0
+    var shade: int = 0
+    var shown: int = 0
 
 trait Spinner:
     var angle: float = 0.0
     var tagged: int = 0
+    var twist: int = 0
 
 trait Counter:
     var total: int = 0
@@ -146,3 +150,19 @@ rule CountFound:
     each: Seeker as s
     on Found:
         s.found += 1
+
+rule Shade:
+    each: Mover as m
+    on late_tick:
+        m.shade = m.lit * 2
+
+rule Twist:
+    each: Spinner as s
+    on late_tick:
+        s.twist = s.tagged * 3
+
+rule Show:
+    each: Mover as m
+    after: Shade
+    on late_tick:
+        m.shown = m.shade + 1

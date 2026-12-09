@@ -118,7 +118,7 @@ TEST_CASE("viewport surfaces: a surface viewport draws off screen at its scaled 
 TEST_CASE("viewport surfaces: viewports draw in depth order", "[runtime][codegen-entt][stdlib-render][surfaces]") {
     World world;
     REQUIRE(draws_of_frame().order == std::vector<Target>{world.mask(), kLeft, kRight});
-    world.registry.get<vp::Viewport>(World::slots().Mask).depth = 5;
+    world.registry.patch<vp::Viewport>(World::slots().Mask, [&](auto& written) { written.depth = 5; });
     world.frame();
     CHECK(draws_of_frame().order == std::vector<Target>{kLeft, kRight, world.mask()});
 }
@@ -126,7 +126,7 @@ TEST_CASE("viewport surfaces: viewports draw in depth order", "[runtime][codegen
 TEST_CASE("viewport surfaces: a surface that does not clear starts from its last picture",
           "[runtime][codegen-entt][stdlib-render][surfaces]") {
     World world;
-    world.registry.get<vp::Viewport>(World::slots().Mask).clear = false;
+    world.registry.patch<vp::Viewport>(World::slots().Mask, [&](auto& written) { written.clear = false; });
     const auto last = backend::viewport_surface_picture(World::slots().Mask);
     world.frame();
     bool in_mask       = false;
@@ -157,7 +157,7 @@ TEST_CASE("viewport surfaces: a surface follows the screen size and its scale",
     world.frame();
     CHECK(world.mask() == Target{.surface = true, .width = 500, .height = 300});
     CHECK(draws_of_frame().order.front() == world.mask());
-    world.registry.get<vp::Surface>(World::slots().Mask).scale = 0.001F;
+    world.registry.patch<vp::Surface>(World::slots().Mask, [&](auto& written) { written.scale = 0.001F; });
     world.frame();
     CHECK(world.mask() == Target{.surface = true, .width = 1, .height = 1});
 }

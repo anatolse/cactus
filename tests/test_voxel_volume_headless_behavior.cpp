@@ -84,7 +84,7 @@ struct World {
         auto& ray     = registry.get<Aim>(probe);
         ray.origin    = origin;
         ray.direction = direction;
-        registry.get<RayProbe>(probe).max_distance = max_distance;
+        registry.patch<RayProbe>(probe, [&](auto& written) { written.max_distance = max_distance; });
     }
 
     void ask(entt::entity probe, int x, int y, int z) {
@@ -275,7 +275,7 @@ TEST_CASE("a cell one past its volume's bounds is not created", "[runtime][codeg
     const auto terrain = slots().voxel_volume.Terrain;
     const auto spiller = slots().voxel_volume.Spiller;
     backend::clear_runtime_faults();
-    world.registry.get<cactus_gen::voxel_volume::Overflow>(spiller).armed = true;
+    world.registry.patch<cactus_gen::voxel_volume::Overflow>(spiller, [&](auto& written) { written.armed = true; });
     world.frame();
     CHECK_FALSE(world.registry.valid(world.registry.get<cactus_gen::voxel_volume::Overflow>(spiller).cell));
     CHECK(world.cell_at(terrain, 4, 0, 0) == entt::entity{entt::null});
@@ -471,7 +471,7 @@ TEST_CASE("a consumer after the probes sees this pass's result, and the dig show
     const auto terrain = slots().voxel_volume.Terrain;
     const auto shovel  = slots().voxel_volume.Shovel;
     world.aim(shovel, Vector3{.x = 11.5F, .y = 3.0F, .z = 1.5F}, Vector3{.x = 0.0F, .y = -1.0F, .z = 0.0F});
-    world.registry.get<cactus_gen::voxel_volume::Digger>(shovel).armed = true;
+    world.registry.patch<cactus_gen::voxel_volume::Digger>(shovel, [&](auto& written) { written.armed = true; });
     world.frame();
     const auto& digger = world.registry.get<cactus_gen::voxel_volume::Digger>(shovel);
     CHECK(digger.saw_x == 1);
@@ -507,16 +507,16 @@ TEST_CASE("a restore brings back saved occupancy and textures without refilling"
     auto& registry     = world.registry;
     const auto terrain = slots().voxel_volume.Terrain;
     registry.remove<Solid>(world.cell_at(terrain, 1, 0, 1));
-    registry.get<Cell>(world.cell_at(terrain, 0, 0, 0)).texture = Stone;
-    registry.get<cactus_gen::voxel_volume::StorageControl>(slots().voxel_volume.Storage).save = true;
+    registry.patch<Cell>(world.cell_at(terrain, 0, 0, 0), [&](auto& written) { written.texture = Stone; });
+    registry.patch<cactus_gen::voxel_volume::StorageControl>(slots().voxel_volume.Storage, [&](auto& written) { written.save = true; });
     world.frame(2);
     REQUIRE(registry.get<cactus_gen::voxel_volume::StorageControl>(slots().voxel_volume.Storage).failure.empty());
     REQUIRE(registry.get<cactus_gen::voxel_volume::StorageControl>(slots().voxel_volume.Storage).saved);
 
     registry.emplace<Solid>(world.cell_at(terrain, 1, 0, 1));
     registry.emplace<Solid>(world.cell_at(terrain, 3, 1, 3));
-    registry.get<Cell>(world.cell_at(terrain, 0, 0, 0)).texture = Wood;
-    registry.get<cactus_gen::voxel_volume::StorageControl>(slots().voxel_volume.Storage).restore = true;
+    registry.patch<Cell>(world.cell_at(terrain, 0, 0, 0), [&](auto& written) { written.texture = Wood; });
+    registry.patch<cactus_gen::voxel_volume::StorageControl>(slots().voxel_volume.Storage, [&](auto& written) { written.restore = true; });
     const auto storage = slots().voxel_volume.Storage;
     world.frame(3);
     if (registry.valid(storage) && registry.all_of<cactus_gen::voxel_volume::StorageControl>(storage)) {

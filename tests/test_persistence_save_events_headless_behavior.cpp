@@ -238,7 +238,7 @@ TEST_CASE("a restore after a completed save replaces the world and reports one c
     auto& registry = world.registry;
 
     const auto clock = cactus_gen::detail::generated_named_slots().stdlib.core.Clock;
-    registry.get<cactus_gen::stdlib::core::Pace>(clock).scale = 0.5F;
+    registry.patch<cactus_gen::stdlib::core::Pace>(clock, [&](auto& written) { written.scale = 0.5F; });
     auto& status              = registry.get<SaveStatus>(entity_with<SaveStatus>(registry));
     status.restore_after_save = true;
     status.pending_requests   = 1;
@@ -248,7 +248,7 @@ TEST_CASE("a restore after a completed save replaces the world and reports one c
 
     drive_frame(registry, kStep);
     REQUIRE(status.completed_count == 1);
-    registry.get<cactus_gen::stdlib::core::Pace>(clock).scale = 1.0F;
+    registry.patch<cactus_gen::stdlib::core::Pace>(clock, [&](auto& written) { written.scale = 1.0F; });
     drive_frame(registry, kStep);
 
     // std.core.Clock is always saved, so the restore replaces the world, tracker included.

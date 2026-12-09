@@ -75,7 +75,7 @@ Seen capture(entt::registry& registry, const std::string& path) {
 }
 
 void show(entt::registry& registry, const entt::entity entity, const bool shown) {
-    registry.get<game::Picture>(entity).shown = shown;
+    registry.patch<game::Picture>(entity, [&](auto& written) { written.shown = shown; });
 }
 
 }  // namespace
@@ -92,17 +92,17 @@ TEST_CASE("drawn picture volume visual: a model is drawn at its drawn pose and c
     for (const auto entity : {slots().Eye, slots().Torch, slots().Sun}) {
         show(registry, entity, false);
     }
-    registry.get<text::TextLabel>(slots().Label).visible = false;
+    registry.patch<text::TextLabel>(slots().Label, [&](auto& written) { written.visible = false; });
 
     const std::string output_dir = CACTUS_VISUAL_TEST_OUTPUT_DIR;
-    registry.get<meshes::Renderer>(slots().Block).visible = false;
-    registry.get<game::Picture>(slots().Model).shift      = Vector3{.x = 1.5F, .y = 0.0F, .z = 0.0F};
+    registry.patch<meshes::Renderer>(slots().Block, [&](auto& written) { written.visible = false; });
+    registry.patch<game::Picture>(slots().Model, [&](auto& written) { written.shift = Vector3{.x = 1.5F, .y = 0.0F, .z = 0.0F}; });
     const Seen drawn_model = capture(registry, output_dir + "/drawn_model_on.png");
     show(registry, slots().Model, false);
     const Seen true_model = capture(registry, output_dir + "/drawn_model_off.png");
 
-    registry.get<meshes::Renderer>(slots().Block).visible   = true;
-    registry.get<models::ModelRenderer>(slots().Model).visible = false;
+    registry.patch<meshes::Renderer>(slots().Block, [&](auto& written) { written.visible = true; });
+    registry.patch<models::ModelRenderer>(slots().Model, [&](auto& written) { written.visible = false; });
     auto& block_picture                                     = registry.get<game::Picture>(slots().Block);
     block_picture.shift                                     = Vector3{};
     block_picture.glow                                      = color_from_bytes(0, 0, 0, 0);

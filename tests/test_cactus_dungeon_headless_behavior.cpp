@@ -159,12 +159,12 @@ float pace(World& world) {
 
 // Timing runs measure skipped keep runs, not check mode's full evaluation of each.
 struct KeepCheckOff {
-    KeepCheckOff() { backend::keep_check_enabled() = false; }
+    KeepCheckOff() { backend::incremental_check_enabled() = false; }
     KeepCheckOff(const KeepCheckOff&)            = delete;
     KeepCheckOff& operator=(const KeepCheckOff&) = delete;
     KeepCheckOff(KeepCheckOff&&)                 = delete;
     KeepCheckOff& operator=(KeepCheckOff&&)      = delete;
-    ~KeepCheckOff() { backend::keep_check_enabled() = true; }
+    ~KeepCheckOff() { backend::incremental_check_enabled() = true; }
 };
 
 TEST_CASE("Dungeon seed repeats tiles, bases and robots", "[cactus-dungeon][headless]") {
@@ -670,14 +670,12 @@ TEST_CASE("Dungeon level ups grow health and keep XP bounded", "[cactus-dungeon]
     world.remove_workers();
     const auto robot  = world.worker(4, 4);
     auto& unit        = world.registry.get<units::Unit>(robot);
-    unit.xp           = 99;
-    world.registry.patch<units::Unit>(robot);
+    world.registry.patch<units::Unit>(robot, [&](auto& written) { written.xp = 99; });
     const auto before = unit.health;
     cactus_headless_test::dispatch_boundary_event(world.registry, units::GainXPEvent{.activity = units::Activity::Dig});
     REQUIRE(units::stats_for(unit).level == 2);
     REQUIRE(unit.health > before);
-    unit.xp = 4499;
-    world.registry.patch<units::Unit>(robot);
+    world.registry.patch<units::Unit>(robot, [&](auto& written) { written.xp = 4499; });
     for (int i = 0; i < 3; ++i) {
         cactus_headless_test::dispatch_boundary_event(world.registry,
                                                       units::GainXPEvent{.activity = units::Activity::Combat});
@@ -691,10 +689,8 @@ TEST_CASE("Dungeon knights gain XP from combat and training", "[cactus-dungeon][
     world.remove_workers();
     const auto robot = world.worker(4, 4);
     auto& unit       = world.registry.get<units::Unit>(robot);
-    unit.kind        = units::UnitKind::Knight;
-    world.registry.patch<units::Unit>(robot);
-    unit.health      = 300.0F;
-    world.registry.patch<units::Unit>(robot);
+    world.registry.patch<units::Unit>(robot, [&](auto& written) { written.kind = units::UnitKind::Knight; });
+    world.registry.patch<units::Unit>(robot, [&](auto& written) { written.health = 300.0F; });
     cactus_headless_test::dispatch_boundary_event(world.registry,
                                                   units::GainXPEvent{.activity = units::Activity::Combat});
     const auto combat = unit.xp;
@@ -1101,16 +1097,14 @@ TEST_CASE("Dungeon knights travel to food and their beds", "[cactus-dungeon][kni
     plans.add(world.human(), world.tile(6, 6), rooms::RoomPlan{.kind = rooms::RoomKind::Farm});
     world.frame(8);
     auto& food  = world.registry.get<knights::FarmStock>(world.tile(6, 6));
-    food.food   = 3;
-    world.registry.patch<knights::FarmStock>(world.tile(6, 6));
+    world.registry.patch<knights::FarmStock>(world.tile(6, 6), [&](auto& written) { written.food = 3; });
     world.registry.emplace<cactus_gen::stdlib::time::Paused>(world.tile(6, 6));
     backend::generated_process_root_event(world.registry, knights::RecruitRequestedEvent{}, world.human());
     world.frame(12);
     REQUIRE(world.registry.view<knights::Knight>().size() == 1);
     const auto knight = *world.registry.view<knights::Knight>().begin();
     auto& needs       = world.registry.get<knights::Knight>(knight);
-    needs.hunger      = cactus::duration_from_seconds(6.0F);
-    world.registry.patch<knights::Knight>(knight);
+    world.registry.patch<knights::Knight>(knight, [&](auto& written) { written.hunger = cactus::duration_from_seconds(6.0F); });
     REQUIRE(food.food == 2);
     auto hungry = needs.hunger;
     for (int i = 0; i < 360 && food.food == 2; ++i) {
@@ -1120,8 +1114,7 @@ TEST_CASE("Dungeon knights travel to food and their beds", "[cactus-dungeon][kni
     REQUIRE(food.food == 1);
     REQUIRE(needs.hunger < hungry - cactus::duration_from_seconds(4.9F));
     REQUIRE(backend::relation_store<tasks::Located>(world.registry).contains(knight, world.tile(6, 6)));
-    needs.fatigue                                  = cactus::duration_from_seconds(11.0F);
-    world.registry.patch<knights::Knight>(knight);
+    world.registry.patch<knights::Knight>(knight, [&](auto& written) { written.fatigue = cactus::duration_from_seconds(11.0F); });
     world.registry.patch<units::Unit>(knight, [&](units::Unit& cactus_value) { cactus_value.health = 200.0F; });
     backend::generated_process_root_event(world.registry, units::PickedUpEvent{1}, knight);
     world.frame(12);
@@ -1132,8 +1125,7 @@ TEST_CASE("Dungeon knights travel to food and their beds", "[cactus-dungeon][kni
     world.frame();
     REQUIRE(backend::relation_store<tasks::Located>(world.registry).contains(knight, world.tile(6, 6)));
     for (int i = 0; i < 900 && needs.fatigue >= cactus::duration_from_seconds(10.0F); ++i) {
-        needs.hunger = cactus::Duration{};
-        world.registry.patch<knights::Knight>(knight);
+        world.registry.patch<knights::Knight>(knight, [&](auto& written) { written.hunger = cactus::Duration{}; });
         world.frame();
     }
     REQUIRE(needs.fatigue < cactus::duration_from_seconds(10.0F));
@@ -1156,8 +1148,7 @@ TEST_CASE("Dungeon training pays gold for XP and disconnected farms stop growing
     plans.add(world.human(), world.tile(5, 5), rooms::RoomPlan{.kind = rooms::RoomKind::Training});
     world.frame(8);
     auto& stock = world.registry.get<knights::FarmStock>(world.tile(5, 3));
-    stock.food  = 2;
-    world.registry.patch<knights::FarmStock>(world.tile(5, 3));
+    world.registry.patch<knights::FarmStock>(world.tile(5, 3), [&](auto& written) { written.food = 2; });
     backend::generated_process_root_event(world.registry, knights::RecruitRequestedEvent{}, world.human());
     world.frame(12);
     const auto knight = *world.registry.view<knights::Knight>().begin();
@@ -1177,8 +1168,7 @@ TEST_CASE("Dungeon training pays gold for XP and disconnected farms stop growing
     backend::relation_store<game::OwnedBy>(world.registry).erase_from(world.tile(5, 3));
     world.frame(3);
     REQUIRE_FALSE(world.registry.all_of<cactus_gen::territory::Connected>(world.tile(5, 3)));
-    stock.food = 0;
-    world.registry.patch<knights::FarmStock>(world.tile(5, 3));
+    world.registry.patch<knights::FarmStock>(world.tile(5, 3), [&](auto& written) { written.food = 0; });
     world.frame(90);
     REQUIRE(stock.food == 0);
 }
@@ -1273,11 +1263,8 @@ TEST_CASE("Dungeon simultaneous kills cannot restore dead units through a level 
     commands.erase_from(second);
     commands.add(second, cactus_gen::detail::generated_named_slots().world.Enemy, {});
     for (const auto unit : {first, second}) {
-        auto& stats  = world.registry.get<units::Unit>(unit);
-        stats.xp     = 80;
-        world.registry.patch<units::Unit>(unit);
-        stats.health = 0.01F;
-        world.registry.patch<units::Unit>(unit);
+        world.registry.patch<units::Unit>(unit, [&](auto& written) { written.xp = 80; });
+        world.registry.patch<units::Unit>(unit, [&](auto& written) { written.health = 0.01F; });
     }
     world.frames_until(100, [&] { return !world.registry.valid(first) && !world.registry.valid(second); });
     REQUIRE_FALSE(world.registry.valid(first));
@@ -1557,17 +1544,12 @@ TEST_CASE("Dungeon toolbar sends Hand, construction, sale and recruitment design
     world.frame(8);
     const auto designate = [&](entt::entity tile) {
         auto& selector      = world.registry.get<controls::Selector>(overview());
-        selector.start      = screen_at(world, tile);
-        world.registry.patch<controls::Selector>(overview());
-        selector.point      = selector.start;
-        world.registry.patch<controls::Selector>(overview());
+        world.registry.patch<controls::Selector>(overview(), [&](auto& written) { written.start = screen_at(world, tile); });
+        world.registry.patch<controls::Selector>(overview(), [&](auto& written) { written.point = selector.start; });
         const auto& cell    = world.registry.get<Cell>(tile);
-        selector.cell_start = Vector2{static_cast<float>(cell.x), static_cast<float>(cell.z)};
-        world.registry.patch<controls::Selector>(overview());
-        selector.cell_end   = selector.cell_start;
-        world.registry.patch<controls::Selector>(overview());
-        selector.grounded   = true;
-        world.registry.patch<controls::Selector>(overview());
+        world.registry.patch<controls::Selector>(overview(), [&](auto& written) { written.cell_start = Vector2{static_cast<float>(cell.x), static_cast<float>(cell.z)}; });
+        world.registry.patch<controls::Selector>(overview(), [&](auto& written) { written.cell_end = selector.cell_start; });
+        world.registry.patch<controls::Selector>(overview(), [&](auto& written) { written.grounded = true; });
         backend::generated_process_root_event(world.registry, controls::DesignationCommitEvent{}, overview());
     };
     press(world, hud_button(world, hud::Action::Lair));
@@ -1629,11 +1611,8 @@ TEST_CASE("Dungeon unit health, XP and level displays follow current stats", "[c
     World world(7, 0);
     world.frame(8);
     const auto robot = world.worker(4, 4);
-    auto& unit       = world.registry.get<units::Unit>(robot);
-    unit.xp          = 150;
-    world.registry.patch<units::Unit>(robot);
-    unit.health      = 60.0F;
-    world.registry.patch<units::Unit>(robot);
+    world.registry.patch<units::Unit>(robot, [&](auto& written) { written.xp = 150; });
+    world.registry.patch<units::Unit>(robot, [&](auto& written) { written.health = 60.0F; });
     world.frame(8);
     using Draw        = cactus_gen::stdlib::render::models::ModelRenderer;
     using Local       = cactus_gen::stdlib::transform::volume::LocalTransform;
@@ -1656,8 +1635,7 @@ TEST_CASE("Dungeon unit health, XP and level displays follow current stats", "[c
     }
     REQUIRE(health);
     REQUIRE(xp);
-    unit.xp = 4500;
-    world.registry.patch<units::Unit>(robot);
+    world.registry.patch<units::Unit>(robot, [&](auto& written) { written.xp = 4500; });
     world.frame(2);
     REQUIRE(world.registry.get<ScreenLabel>(robot).text.find("L10") != std::string::npos);
 }
@@ -1917,20 +1895,13 @@ TEST_CASE("Dungeon save restores gameplay facts and rebuilds its views",
     world.registry.emplace<ai::Brain>(enemy);
     auto& explored                                           = backend::relation_store<hud::Explored>(world.registry);
     explored.add(world.human(), world.tile(kEnemy + 1, kEnemy + 1), {});
-    auto& needs                                    = world.registry.get<cactus_gen::knights::Knight>(knight);
-    needs.hunger                                   = cactus::duration_from_seconds(2.0F);
-    world.registry.patch<cactus_gen::knights::Knight>(knight);
-    needs.fatigue                                  = cactus::duration_from_seconds(3.0F);
-    world.registry.patch<cactus_gen::knights::Knight>(knight);
-    needs.training                                 = cactus::duration_from_seconds(0.4F);
-    world.registry.patch<cactus_gen::knights::Knight>(knight);
-    needs.resting                                  = true;
-    world.registry.patch<cactus_gen::knights::Knight>(knight);
+    world.registry.patch<cactus_gen::knights::Knight>(knight, [&](auto& written) { written.hunger = cactus::duration_from_seconds(2.0F); });
+    world.registry.patch<cactus_gen::knights::Knight>(knight, [&](auto& written) { written.fatigue = cactus::duration_from_seconds(3.0F); });
+    world.registry.patch<cactus_gen::knights::Knight>(knight, [&](auto& written) { written.training = cactus::duration_from_seconds(0.4F); });
+    world.registry.patch<cactus_gen::knights::Knight>(knight, [&](auto& written) { written.resting = true; });
     world.registry.patch<units::Unit>(knight, [&](units::Unit& cactus_value) { cactus_value.xp = 654; });
     world.registry.patch<units::Unit>(knight, [&](units::Unit& cactus_value) { cactus_value.health = 171.0F; });
-    auto& farm  = world.registry.get<cactus_gen::knights::FarmStock>(world.tile(3, 4));
-    farm.food   = 3;
-    world.registry.patch<cactus_gen::knights::FarmStock>(world.tile(3, 4));
+    world.registry.patch<cactus_gen::knights::FarmStock>(world.tile(3, 4), [&](auto& written) { written.food = 3; });
     const auto played =
         world.registry.get<session::Session>(cactus_gen::detail::generated_named_slots().session.Game).played;
     const auto explored_count = explored.size();
@@ -2133,11 +2104,8 @@ bool held(World& world, entt::entity unit) {
 }
 
 void look_at_map(World& world) {
-    auto& rig = world.registry.get<controls::Rig>(overview());
-    rig.focus = Vector3{kMiddle - 0.5F, 0.0F, kMiddle - 0.5F};
-    world.registry.patch<controls::Rig>(overview());
-    rig.zoom = 40.0F;
-    world.registry.patch<controls::Rig>(overview());
+    world.registry.patch<controls::Rig>(overview(), [&](auto& written) { written.focus = Vector3{kMiddle - 0.5F, 0.0F, kMiddle - 0.5F}; });
+    world.registry.patch<controls::Rig>(overview(), [&](auto& written) { written.zoom = 40.0F; });
     world.frame(8);
 }
 
@@ -2416,11 +2384,8 @@ TEST_CASE("Dungeon HUD blocks Hand drops under the minimap", "[cactus-dungeon][c
     world.frame(12);
     const auto worker = world.worker(kMiddle - 1, kMiddle - 1);
     backend::generated_process_root_event(world.registry, units::PickedUpEvent{1}, worker);
-    auto& rig = world.registry.get<controls::Rig>(overview());
-    rig.focus = Vector3{kMiddle - 0.5F, 0.0F, kMiddle - 0.5F};
-    world.registry.patch<controls::Rig>(overview());
-    rig.zoom  = 8.0F;
-    world.registry.patch<controls::Rig>(overview());
+    world.registry.patch<controls::Rig>(overview(), [&](auto& written) { written.focus = Vector3{kMiddle - 0.5F, 0.0F, kMiddle - 0.5F}; });
+    world.registry.patch<controls::Rig>(overview(), [&](auto& written) { written.zoom = 8.0F; });
     world.frame(4);
     REQUIRE(held(world, worker));
     click_world(world, Vector2{1000.0F, 200.0F}, MOUSE_BUTTON_RIGHT);
@@ -2431,13 +2396,9 @@ TEST_CASE("Dungeon HUD blocks Hand drops under the minimap", "[cactus-dungeon][c
 TEST_CASE("Dungeon rendering uses cameras declared by imported modules", "[cactus-dungeon][controls][headless]") {
     World world(7, 1);
     world.frame(8);
-    auto& rig = world.registry.get<controls::Rig>(overview());
-    rig.focus = Vector3{kMiddle - 0.5F, 0.0F, kMiddle - 0.5F};
-    world.registry.patch<controls::Rig>(overview());
-    rig.zoom  = 30.0F;
-    world.registry.patch<controls::Rig>(overview());
-    rig.yaw   = 0.3F;
-    world.registry.patch<controls::Rig>(overview());
+    world.registry.patch<controls::Rig>(overview(), [&](auto& written) { written.focus = Vector3{kMiddle - 0.5F, 0.0F, kMiddle - 0.5F}; });
+    world.registry.patch<controls::Rig>(overview(), [&](auto& written) { written.zoom = 30.0F; });
+    world.registry.patch<controls::Rig>(overview(), [&](auto& written) { written.yaw = 0.3F; });
     world.frame(3);
     const auto main_position = world.registry.get<Transform>(overview()).position;
     const auto map_position  = world.registry.get<Transform>(minimap(world)).position;

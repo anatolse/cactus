@@ -30,7 +30,7 @@ TEST_CASE("Endpoint route allocation prefers the nearer robot", "[headless][endp
     entt::registry registry;
     cactus_headless_test::init_and_load(registry);
     const auto& slots = cactus_gen::detail::generated_named_slots().relation_endpoint_limits;
-    registry.get<game::Control>(slots.Settings).mode = 1;
+    registry.patch<game::Control>(slots.Settings, [&](auto& written) { written.mode = 1; });
     cactus_headless_test::drive_frame(registry);
     const auto& claims = backend::relation_store<game::Claim>(registry);
     CHECK(claims.contains(slots.Second, slots.Finish));
@@ -41,7 +41,7 @@ TEST_CASE("Mixed entity and endpoint capacities select independently", "[headles
     entt::registry registry;
     cactus_headless_test::init_and_load(registry);
     const auto& slots = cactus_gen::detail::generated_named_slots().relation_endpoint_limits;
-    registry.get<game::Control>(slots.Settings).mode = 2;
+    registry.patch<game::Control>(slots.Settings, [&](auto& written) { written.mode = 2; });
     cactus_headless_test::drive_frame(registry);
     CHECK(registry.get<game::Control>(slots.Settings).hits == 2);
 }

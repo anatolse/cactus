@@ -7996,7 +7996,7 @@ TEST_CASE("Codegen EnTT: a reduced spatial pass keeps an unwritten binding in a 
           "[codegen-entt][spatial-join][binding-index]") {
     const auto code = emit_indexed_join(indexed_join_source(""));
     CHECK(code.contains("auto& cactus_index_wall = cactus::runtime::entt_backend::shared_binding_index<cactus::runtime::entt_backend::SpatialBindingIndex3D, "));
-    CHECK(code.contains("cactus::runtime::entt_backend::watch_binding_traits<"));
+    CHECK(code.contains("cactus_index_wall.tracker().follow<"));
     CHECK(code.contains("cactus_found.is_static = !(false);"));
     CHECK(code.contains("box_proxy(wall, 0, cactus::runtime::entt_backend::SapSide::Right"));
     CHECK(code.contains("cactus_index_wall.candidates("));
@@ -8013,7 +8013,7 @@ TEST_CASE("Codegen EnTT: a spatial index leaves out the traits its binding exclu
     REQUIRE(at != std::string::npos);
     source.replace(at, old.size(), old + "            without: Moving\n");
     const auto code    = emit_indexed_join(source);
-    const auto watch   = code.find("watch_binding_traits<");
+    const auto watch   = code.find(".tracker().follow<");
     REQUIRE(watch != std::string::npos);
     const auto watched = code.substr(watch, code.find('\n', watch) - watch);
     CHECK(watched.contains("Moving"));
@@ -8229,7 +8229,7 @@ TEST_CASE("Codegen EnTT: an identity join looks the entity up directly and keeps
           "[codegen-entt][equality-join][binding-index]") {
     const auto code = emit_indexed_join(identity_join_source(""));
     CHECK_FALSE(code.contains("KeyIndex"));
-    CHECK_FALSE(code.contains("watch_binding_traits"));
+    CHECK_FALSE(code.contains(".tracker().follow<"));
     CHECK_FALSE(code.contains("cactus_index_cell"));
     CHECK_FALSE(code.contains("cell_snapshot"));
     const auto member = code.find("named_alive<::cactus_gen::Cell>(registry, cell)");
@@ -8371,7 +8371,7 @@ TEST_CASE("Codegen EnTT: initializing a project starts a new binding-index epoch
     ProgramNode program;
     auto decorated = full_pipeline("trait Pos:\n    var x: float = 0.0\nentity Thing:\n    Pos\n", program);
     const auto code = CppEnttCodegen::generate(decorated);
-    CHECK(generated_function(code, "void generated_init_project").contains("advance_binding_index_epoch();"));
+    CHECK(generated_function(code, "void generated_init_project").contains("reset_world(registry);"));
 }
 
 static std::string linked_codegen(const std::string& case_name,
@@ -11880,7 +11880,7 @@ TEST_CASE("Codegen EnTT: a dependent keep rule runs in its commit round, not in 
     CHECK_FALSE(round.contains("a_fact_on(registry, phase);"));
     CHECK(code.contains("activation.keep_rounds = {.depth = 1, .run = "));
     // Every keep rule run is counted, in its group's place and in its round.
-    CHECK(count_occurrences(code, "start_keep_run<") == 2);
+    CHECK(count_occurrences(code, "keep level: ") == 2);
 }
 
 // Links `root` with the real stdlib and the given modules, and generates its C++.

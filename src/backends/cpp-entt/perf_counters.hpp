@@ -36,6 +36,7 @@ struct PerfCounters {
     std::uint64_t projections        = 0;  // projected components stored or patched
     std::uint64_t key_sorts          = 0;  // row sets sorted by `order by:` keys
     std::uint64_t handler_rows       = 0;  // rows a phase handler's unary or pair pass ran its body for
+    std::uint64_t change_keys        = 0;  // keys a change feed added to a reader's set
 
     PerfCounters& operator+=(const PerfCounters& other) noexcept {
         commands += other.commands;
@@ -66,6 +67,7 @@ struct PerfCounters {
         projections += other.projections;
         key_sorts += other.key_sorts;
         handler_rows += other.handler_rows;
+        change_keys += other.change_keys;
         return *this;
     }
 };
@@ -189,6 +191,10 @@ inline void count_propagated_node() noexcept {
 inline void count_handler_row() noexcept {
     ++counting_target().handler_rows;
 }
+
+inline void count_change_key() noexcept {
+    ++counting_target().change_keys;
+}
 #else
 inline void count_commands(std::size_t /*count*/) noexcept {}
 inline void count_ordering() noexcept {}
@@ -215,6 +221,7 @@ inline void count_domain_row() noexcept {}
 inline void count_color_conversion() noexcept {}
 inline void count_propagated_node() noexcept {}
 inline void count_handler_row() noexcept {}
+inline void count_change_key() noexcept {}
 #endif
 
 }  // namespace cactus::runtime::entt_backend

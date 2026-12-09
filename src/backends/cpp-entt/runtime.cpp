@@ -1492,9 +1492,9 @@ std::uint64_t& render_frame_counter() noexcept {
     return frame;
 }
 
-std::uint64_t& voxel_epoch() noexcept {
-    static std::uint64_t epoch = 0;
-    return epoch;
+std::uint64_t& voxel_world() noexcept {
+    static std::uint64_t world = 0;
+    return world;
 }
 
 entt::entity& active_viewport_storage() noexcept {
@@ -1567,6 +1567,17 @@ void build_voxel_chunk(const VoxelSurfaceGrid& grid, int chunk, std::optional<in
     cache.built   = true;
     cache.ceiling = ceiling;
     ++render_debug_state_storage().voxel_chunk_builds;
+}
+
+// In a check build: a kept chunk draws what a rebuilt one would.
+void check_voxel_chunk(const VoxelSurfaceGrid& grid, int chunk, const VoxelChunkCache& cache) {
+    const auto rebuilt = build_voxel_chunk_meshes(grid, chunk, cache.ceiling);
+    const auto same    = std::ranges::equal(rebuilt, cache.meshes, {}, [](const VoxelTextureMesh& part) {
+        return std::pair{part.texture, part.faces};
+    }, [](const VoxelChunkMesh& mesh) { return std::pair{mesh.texture, mesh.faces}; });
+    if (!same) {
+        fail_incremental_check("voxel surface", "chunk " + std::to_string(chunk) + " differs from a rebuilt one");
+    }
 }
 
 Material& voxel_material(std::uint32_t texture) {
@@ -1658,6 +1669,8 @@ void draw_voxel_volume(VoxelVolumeRender& volume, std::optional<int> ceiling) {
         const auto wanted       = cut ? ceiling : std::nullopt;
         if (!cache.built || cache.ceiling != wanted) {
             build_voxel_chunk(volume.grid, chunk, wanted, cache);
+        } else if (incremental_check_active()) {
+            check_voxel_chunk(volume.grid, chunk, cache);
         }
         for (const auto& chunk_mesh : cache.meshes) {
             const auto frame = voxel_texture_frame(chunk_mesh.texture);
@@ -2177,10 +2190,10 @@ void submit_texture_flipbook(entt::entity owner, AssetHandle texture, float fps)
     std::terminate();
 }
 
-VoxelSurfaceGrid* voxel_volume_begin(entt::entity volume, const VoxelVolumeDesc& desc) noexcept try {
-    if (voxel_epoch() != binding_index_epoch()) {
+VoxelSurfaceGrid* voxel_volume_begin(std::uint64_t world, entt::entity volume, const VoxelVolumeDesc& desc) noexcept try {
+    if (voxel_world() != world) {
         clear_voxel_store();
-        voxel_epoch() = binding_index_epoch();
+        voxel_world() = world;
     }
     auto& render = voxel_volumes()[volume];
     if (render.synced_frame == render_frame_counter()) {
@@ -3212,16 +3225,6 @@ void set_sap_small_domain_threshold_override_for_testing(std::optional<std::size
 }
 
 namespace {
-std::uint64_t& binding_index_epoch_storage() noexcept {
-    static std::uint64_t epoch = 1;
-    return epoch;
-}
-
-BindingIndexTracker*& first_binding_index_tracker() noexcept {
-    static BindingIndexTracker* first = nullptr;
-    return first;
-}
-
 // A member covering more grid cells than this is kept aside instead.
 constexpr std::int64_t kGridCellsPerMemberLimit = 64;
 // Inserts a static grid scans on every query before it merges them.
@@ -3277,41 +3280,6 @@ template <typename Member>
     return member.entity != entt::null && (member.owners & owners) != 0;
 }
 }  // namespace
-
-std::uint64_t binding_index_epoch() noexcept {
-    return binding_index_epoch_storage();
-}
-
-void advance_binding_index_epoch() noexcept {
-    ++binding_index_epoch_storage();
-    BindingIndexTracker::forget_all_pending();
-}
-
-void BindingIndexTracker::link() noexcept {
-    auto& first = first_binding_index_tracker();
-    next_       = first;
-    if (first != nullptr) {
-        first->previous_ = this;
-    }
-    first = this;
-}
-
-void BindingIndexTracker::unlink() noexcept {
-    if (previous_ != nullptr) {
-        previous_->next_ = next_;
-    } else {
-        first_binding_index_tracker() = next_;
-    }
-    if (next_ != nullptr) {
-        next_->previous_ = previous_;
-    }
-}
-
-void BindingIndexTracker::forget_all_pending() noexcept {
-    for (auto* tracker = first_binding_index_tracker(); tracker != nullptr; tracker = tracker->next_) {
-        tracker->pending_ = std::vector<entt::entity>{};
-    }
-}
 
 void StaticGrid3D::clear(float cell_size) {
     size_pending_ = !std::isfinite(cell_size) || cell_size <= 0.0F;
@@ -3401,6 +3369,26 @@ bool StaticGrid3D::remove(entt::entity entity, std::size_t owner) {
         drop(slot);
     }
     return true;
+}
+
+bool StaticGrid3D::holds(entt::entity entity, std::size_t owner, Vector3 min, Vector3 max) const noexcept {
+    const auto slot = find(entity);
+    return slot != SparseSlots::kNone && (members_[slot].owners & owner_mask(owner)) != 0 &&
+           same_bounds(members_[slot].min, members_[slot].max, min, max);
+}
+
+void StaticGrid3D::release(std::size_t owner) {
+    const auto bit = owner_mask(owner);
+    for (std::uint32_t slot = 0; slot < members_.size(); ++slot) {
+        auto& member = members_[slot];
+        if (member.entity == entt::null || (member.owners & bit) == 0) {
+            continue;
+        }
+        member.owners &= ~bit;
+        if (member.owners == 0) {
+            drop(slot);
+        }
+    }
 }
 
 bool StaticGrid3D::merge_due() const noexcept {

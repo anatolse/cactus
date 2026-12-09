@@ -595,4 +595,39 @@ TEST_CASE("Derived rows: exact component entries keep isolated members", "[runti
     CHECK(groups.find_entry(static_cast<entt::entity>(entt::null), world.tiles[0]) == nullptr);
 }
 
+TEST_CASE("Derived relations: the check build catches a cache that missed a change",
+          "[runtime][relations][derived][incremental-check]") {
+    using cactus::runtime::entt_backend::change_feeds;
+    using cactus::runtime::entt_backend::incremental_check_built;
+    using cactus::runtime::entt_backend::IncrementalCheckFailure;
+    struct CheckBuild {
+        CheckBuild() { incremental_check_built() = true; }
+        ~CheckBuild() { incremental_check_built() = false; }
+        CheckBuild(const CheckBuild&)            = delete;
+        CheckBuild& operator=(const CheckBuild&) = delete;
+        CheckBuild(CheckBuild&&)                 = delete;
+        CheckBuild& operator=(CheckBuild&&)      = delete;
+    };
+    const CheckBuild check;
+    World world(4);
+    world.link(0, 1);
+    auto& reach  = derived_relation<Reach>(world.registry);
+    auto& groups = derived_relation<Group>(world.registry);
+    CHECK(from_rows(reach, world.tiles[0]).size() == 2);
+    CHECK(groups.rows().size() == 4);
+    world.link(1, 2);
+    CHECK_NOTHROW(derived_relation<Reach>(world.registry));
+    CHECK(from_rows(reach, world.tiles[0]).size() == 3);
+    CHECK_NOTHROW(derived_relation<Group>(world.registry));
+    CHECK(groups.rows().size() == 4);
+
+    // A row no feed saw: each cache's reader loses what it learned.
+    world.link(2, 3);
+    auto& feeds = change_feeds(world.registry);
+    (void)feeds.take(feeds.reader_of(&reach));
+    (void)feeds.take(feeds.reader_of(&groups));
+    CHECK_THROWS_AS(derived_relation<Reach>(world.registry), IncrementalCheckFailure);
+    CHECK_THROWS_AS(derived_relation<Group>(world.registry), IncrementalCheckFailure);
+}
+
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison,readability-function-cognitive-complexity)

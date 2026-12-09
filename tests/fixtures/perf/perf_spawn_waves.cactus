@@ -1,0 +1,82 @@
+module perf_spawn_waves
+
+use std.core
+
+# size movers stay. Host code starts a wave, which spawns size more movers, and
+# then ends it, which destroys them. While `moving`, the steppers step every
+# tick. The keep runs whole in wave frames and by changes between them.
+
+trait Board:
+    let size: int = 4096
+    let steppers: int = 16
+    var moving: bool = false
+    var wave: bool = false
+    var calm: bool = false
+
+trait Mover:
+    let id: int = 0
+    var x: int = 0
+
+trait Surfer
+
+trait Stepper
+
+trait Even
+
+group keeps:
+    phase: fixed_tick
+
+entity Field:
+    Board
+
+template Runner(id: int):
+    Mover:
+        id = id
+
+template Stepping(id: int):
+    Mover:
+        id = id
+    Stepper
+
+template Rider(id: int):
+    Mover:
+        id = id
+    Surfer
+
+rule Fill:
+    on load:
+        for id in range(0, Field[Board].size):
+            if id < Field[Board].steppers:
+                spawn Stepping(id = id)
+            else:
+                spawn Runner(id = id)
+
+rule StartWave:
+    each: Board as b
+    before: keeps
+    on fixed_tick:
+        if b.wave:
+            for id in range(0, b.size):
+                spawn Rider(id = b.size + id)
+            b.wave = false
+
+rule EndWave:
+    each: Surfer
+    before: keeps
+    on fixed_tick:
+        if Field[Board].calm:
+            destroy self
+
+rule Move:
+    each: Mover as m, Stepper
+    before: keeps
+    on fixed_tick:
+        if Field[Board].moving:
+            m.x += 1
+
+rule EvenMovers:
+    each: Mover as m
+    group: keeps
+    where:
+        m.x % 2 == 0
+    keep Even

@@ -1,0 +1,39 @@
+module perf_every_frame
+
+use std.core
+
+# Every mover writes its x every frame, and only a full reader reads x. The
+# write path should mark no single entity for any reader.
+
+trait Board:
+    let size: int = 4096
+    var total: float = 0.0
+
+trait Mover:
+    var x: float = 0.0
+
+entity Field:
+    Board
+
+template Runner:
+    Mover
+
+rule Fill:
+    on load:
+        for id in range(0, Field[Board].size):
+            spawn Runner()
+
+rule Move:
+    each: Mover as m
+    on fixed_tick:
+        m.x = m.x + fixed_tick.dt
+
+rule Total:
+    pairs:
+        b: Board
+        m: Mover
+    after: Move
+    reduce per b:
+        total = sum(m[Mover].x)
+    on fixed_tick:
+        b[Board].total = total

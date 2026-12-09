@@ -1,25 +1,21 @@
 #pragma once
 
+#include "backends/cpp-entt/change_feeds.hpp"
+
 #include <entt/entt.hpp>
 
-#include <atomic>
 #include <cassert>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <span>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace cactus::runtime::entt_backend {
-
-// Revisions are unique across stores, so a cache never mistakes a new store for the one it read.
-[[nodiscard]] inline std::uint64_t next_relation_revision() noexcept {
-    static std::atomic<std::uint64_t> next{0};
-    return next.fetch_add(1, std::memory_order_relaxed) + 1;
-}
 
 namespace store_detail {
 
@@ -40,33 +36,6 @@ template <typename Value>
 }
 
 }  // namespace store_detail
-
-// Ordered entity pair -> row slot. Linear probing with backward-shift
-// deletion keeps the table free of tombstones, so a steady add/remove cycle
-// never allocates.
-class PairSlotTable {
-public:
-    static constexpr std::uint32_t kNone = std::numeric_limits<std::uint32_t>::max();
-
-    [[nodiscard]] std::uint32_t find(entt::entity from, entt::entity to) const noexcept;
-    // The pair must not be present.
-    void insert(entt::entity from, entt::entity to, std::uint32_t slot);
-    void erase(entt::entity from, entt::entity to) noexcept;
-    void clear() noexcept;
-
-private:
-    struct Bucket {
-        std::uint64_t key  = 0;
-        std::uint32_t slot = kNone;
-    };
-
-    [[nodiscard]] static std::uint64_t key_of(entt::entity from, entt::entity to) noexcept;
-    [[nodiscard]] std::size_t home_of(std::uint64_t key) const noexcept;
-    void grow();
-
-    std::vector<Bucket> buckets_;
-    std::size_t size_ = 0;
-};
 
 // The rows of one relation: a dense, creation-ordered vector keyed by its
 // (from, to) pair, with a list of slots per entity on each end. Erased rows
@@ -183,14 +152,15 @@ public:
         }
     }
 
-    // A reader's journal holds the ends of every row added, changed or erased since it last took it.
-    [[nodiscard]] std::size_t watch() {
-        journals_.emplace_back();
-        return journals_.size() - 1;
+    // From now on every row added, changed or erased marks `slot` of `feeds`.
+    void attach(ChangeFeeds& feeds, std::uint32_t slot) noexcept {
+        feeds_     = &feeds;
+        feed_slot_ = slot;
     }
 
-    [[nodiscard]] std::vector<std::pair<entt::entity, entt::entity>> take_changes(std::size_t reader) {
-        return std::exchange(journals_[reader], {});
+    // The slot the store marks in `feeds`; nullopt when it marks none there.
+    [[nodiscard]] std::optional<std::uint32_t> feed_slot(const ChangeFeeds& feeds) const noexcept {
+        return feeds_ == &feeds ? std::optional{feed_slot_} : std::nullopt;
     }
 
     // A keep run: rows it keeps carry its stamp, `drop_unstamped` erases the rest.
@@ -340,8 +310,8 @@ private:
     }
 
     void note(entt::entity from, entt::entity to) {
-        for (auto& journal : journals_) {
-            journal.emplace_back(from, to);
+        if (feeds_ != nullptr) {
+            feeds_->touch_row(feed_slot_, from, to);
         }
     }
 
@@ -372,7 +342,8 @@ private:
     std::vector<Ends> from_ends_;
     std::vector<Ends> to_ends_;
     PairSlotTable pairs_;
-    std::vector<std::vector<std::pair<entt::entity, entt::entity>>> journals_;
+    ChangeFeeds* feeds_     = nullptr;
+    std::uint32_t feed_slot_ = 0;
     std::uint32_t dead_             = 0;
     std::uint32_t run_              = 0;
     std::size_t stamped_            = 0;  // live rows stamped by the current run
@@ -388,6 +359,18 @@ RelationStore<Row>& uncompacted_relation_store(entt::registry& registry) {
         return *store;
     }
     return registry.ctx().emplace<RelationStore<Row>>();
+}
+
+// The slot that follows `Row`'s rows in `registry`, made on first use.
+template <typename Row>
+[[nodiscard]] std::uint32_t follow_relation(entt::registry& registry, ChangeFeeds& feeds) {
+    auto& store = uncompacted_relation_store<Row>(registry);
+    if (const auto slot = store.feed_slot(feeds)) {
+        return *slot;
+    }
+    const auto slot = feeds.add_slot();
+    store.attach(feeds, slot);
+    return slot;
 }
 
 // Rows erased outside a commit, by host code destroying an end, are compacted here.

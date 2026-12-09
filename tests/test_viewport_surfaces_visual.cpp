@@ -88,9 +88,9 @@ struct Session {
     }
 
     void water(bool on) {
-        registry.get<vp::Viewport>(slots().Game).active  = !on;
-        registry.get<vp::Viewport>(slots().Scene).active = on;
-        registry.get<vp::Viewport>(slots().Water).active = on;
+        registry.patch<vp::Viewport>(slots().Game, [&](auto& written) { written.active = !on; });
+        registry.patch<vp::Viewport>(slots().Scene, [&](auto& written) { written.active = on; });
+        registry.patch<vp::Viewport>(slots().Water, [&](auto& written) { written.active = on; });
     }
 };
 

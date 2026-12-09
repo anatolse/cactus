@@ -47,13 +47,13 @@ struct World {
         cactus_raylib_fake::reset();
         cactus_raylib_fake::set_window_ready(true);
         cactus_headless_test::init_and_load(registry);
-        registry.get<render::shapes::Shape>(slots().Square).color             = kOutOfRange;
-        registry.get<render::sprites::Renderer>(slots().Tile).color           = kOutOfRange;
-        registry.get<render::text::TextLabel>(slots().Caption).color          = kOutOfRange;
-        registry.get<render::text::ScreenLabel>(slots().Hud).color            = kOutOfRange;
-        registry.get<render::meshes::Renderer>(slots().Cube).color            = kOutOfRange;
-        registry.get<render::models::ModelRenderer>(slots().Statue).color     = kOutOfRange;
-        registry.get<game::Probe>(slots().Marker).tint                        = kOutOfRange;
+        registry.patch<render::shapes::Shape>(slots().Square, [&](auto& written) { written.color = kOutOfRange; });
+        registry.patch<render::sprites::Renderer>(slots().Tile, [&](auto& written) { written.color = kOutOfRange; });
+        registry.patch<render::text::TextLabel>(slots().Caption, [&](auto& written) { written.color = kOutOfRange; });
+        registry.patch<render::text::ScreenLabel>(slots().Hud, [&](auto& written) { written.color = kOutOfRange; });
+        registry.patch<render::meshes::Renderer>(slots().Cube, [&](auto& written) { written.color = kOutOfRange; });
+        registry.patch<render::models::ModelRenderer>(slots().Statue, [&](auto& written) { written.color = kOutOfRange; });
+        registry.patch<game::Probe>(slots().Marker, [&](auto& written) { written.tint = kOutOfRange; });
         cactus_headless_test::drive_frame(registry);
     }
 };

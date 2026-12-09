@@ -203,16 +203,18 @@ TEST_CASE("example-bouncy-balls-3d: ball-ball contact rejects self/non-overlappi
 
     // Overlapping (dist 1.0 < radius sum 1.3) and approaching (moving
     // directly toward each other along +/-x).
-    registry.get<cactus_gen::main::SphereCollider>(heavy).radius = 1.0F;
-    registry.get<cactus_gen::main::SphereCollider>(light).radius = 0.3F;
-    registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(heavy).position =
-        Vector3{.x = 0.0F, .y = 0.0F, .z = 0.0F};
-    registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(light).position =
-        Vector3{.x = 1.0F, .y = 0.0F, .z = 0.0F};
+    registry.patch<cactus_gen::main::SphereCollider>(heavy, [&](auto& written) { written.radius = 1.0F; });
+    registry.patch<cactus_gen::main::SphereCollider>(light, [&](auto& written) { written.radius = 0.3F; });
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(heavy, [&](auto& written) {
+        written.position = Vector3{.x = 0.0F, .y = 0.0F, .z = 0.0F};
+    });
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(light, [&](auto& written) {
+        written.position = Vector3{.x = 1.0F, .y = 0.0F, .z = 0.0F};
+    });
     const Vector3 heavy_velocity_before = Vector3{.x = 1.0F, .y = 0.0F, .z = 0.0F};
     const Vector3 light_velocity_before = Vector3{.x = -1.0F, .y = 0.0F, .z = 0.0F};
-    registry.get<cactus_gen::main::Ball>(heavy).velocity = heavy_velocity_before;
-    registry.get<cactus_gen::main::Ball>(light).velocity = light_velocity_before;
+    registry.patch<cactus_gen::main::Ball>(heavy, [&](auto& written) { written.velocity = heavy_velocity_before; });
+    registry.patch<cactus_gen::main::Ball>(light, [&](auto& written) { written.velocity = light_velocity_before; });
 
     // Snapshot every other ball's velocity — none of them overlap each
     // other or the two controlled balls, so a correct self-pair/

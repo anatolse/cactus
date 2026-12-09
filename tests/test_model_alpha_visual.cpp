@@ -100,7 +100,7 @@ TEST_CASE("model alpha visual: lower ModelRenderer.color alpha renders dimmer ag
 
     const auto isolate = [&](entt::entity visible_entity) {
         for (const auto entity : {default_entity, static_entity, animated_entity}) {
-            registry.get<models::ModelRenderer>(entity).visible = (entity == visible_entity);
+            registry.patch<models::ModelRenderer>(entity, [&](auto& written) { written.visible = (entity == visible_entity); });
         }
     };
 

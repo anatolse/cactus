@@ -107,7 +107,7 @@ TEST_CASE("a texture write changes the material without changing faces",
           "[runtime][codegen-entt][stdlib-voxel-volume][render]") {
     World world;
     world.frame();
-    world.registry.get<Cell>(world.cell_at(3, -1, 3)).texture = Wood;
+    world.registry.patch<Cell>(world.cell_at(3, -1, 3), [&](auto& written) { written.texture = Wood; });
     world.frame();
     CHECK(World::debug().voxel_faces_drawn == kFullFaces + kCutFaces);
     // The cut view now needs a wood mesh too.
@@ -118,7 +118,7 @@ TEST_CASE("a replaced world rebuilds the surfaces", "[runtime][codegen-entt][std
     World world;
     world.frame();
     const int builds = World::debug().voxel_chunk_builds;
-    backend::advance_binding_index_epoch();
+    backend::announce_world_changed(world.registry);
     world.frame();
     CHECK(World::debug().voxel_chunk_builds > builds);
     CHECK(World::debug().voxel_faces_drawn == kFullFaces + kCutFaces);

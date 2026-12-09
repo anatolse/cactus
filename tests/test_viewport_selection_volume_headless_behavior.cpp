@@ -105,7 +105,7 @@ TEST_CASE("viewport selection: OnlyIn and Exclusive choose where 3D labels are s
           "[runtime][codegen-entt][stdlib-render][surfaces]") {
     World world(false);
     for (const auto entity : {World::slots().LabelEverywhere, World::slots().LabelInLeft, World::slots().LabelInMask}) {
-        world.registry.get<TextLabel>(entity).visible = true;
+        world.registry.patch<TextLabel>(entity, [&](auto& written) { written.visible = true; });
     }
     const int before = backend::render_debug_state().submitted_texts_3d;
     world.frame();

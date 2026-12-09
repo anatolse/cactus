@@ -294,8 +294,8 @@ TEST_CASE("pausing during a fall keeps the pose, velocity and time until Continu
     World world;
     world.new_game();
     const auto robot = world.robot();
-    world.registry.get<RobotTransform>(robot).position.y += 3.0F;
-    backend::advance_binding_index_epoch();
+    world.registry.patch<RobotTransform>(robot, [&](auto& written) { written.position.y += 3.0F; });
+    backend::announce_world_changed(world.registry);
     world.frame(5);
     world.script().pause = true;
     world.frame();
@@ -370,7 +370,7 @@ TEST_CASE("looking down and clicking digs the cell under the robot", "[runtime][
     world.new_game();
     world.frame(60);
     const auto robot = world.robot();
-    world.registry.get<Robot>(robot).pitch = -1.45F;
+    world.registry.patch<Robot>(robot, [](Robot& robot_state) { robot_state.pitch = -1.45F; });
     world.frame();
     const auto before = world.cells();
     cactus_raylib_fake::set_mouse_button_pressed_this_frame(MOUSE_BUTTON_LEFT, true);
@@ -393,10 +393,10 @@ TEST_CASE("building into the robot's own space is skipped", "[runtime][codegen-e
     world.new_game();
     world.frame(60);
     const auto robot = world.robot();
-    world.registry.get<Robot>(robot).pitch = -1.45F;
+    world.registry.patch<Robot>(robot, [](Robot& robot_state) { robot_state.pitch = -1.45F; });
     world.frame();
-    auto& editor    = world.registry.get<Editor>(robot);
-    editor.target_y = kMinY - 1;
+    world.registry.patch<Editor>(robot, [](Editor& editor) { editor.target_y = kMinY - 1; });
+    const auto& editor = world.registry.get<Editor>(robot);
     const auto before = world.cells();
     cactus_raylib_fake::set_mouse_button_pressed_this_frame(MOUSE_BUTTON_RIGHT, true);
     world.frame();
@@ -593,7 +593,7 @@ TEST_CASE("options step sensitivity and pan speed within limits, and invert Y fl
     world.frame();
     REQUIRE(world.session().mode == Mode::Playing);
     const auto robot                       = world.robot();
-    world.registry.get<Robot>(robot).pitch = 0.0F;
+    world.registry.patch<Robot>(robot, [&](auto& written) { written.pitch = 0.0F; });
     world.session().sensitivity            = 0.01F;
     cactus_raylib_fake::set_mouse_delta(Vector2{.x = 0.0F, .y = 10.0F});
     world.frame();
@@ -758,9 +758,9 @@ TEST_CASE("recovering puts the robot back in a reopened spawn pocket", "[runtime
     REQUIRE_FALSE(world.solid(recipe.spawn_x - 1, floor, recipe.spawn_z - 1));
 
     const auto robot = world.robot();
-    world.registry.get<RobotTransform>(robot).position.x += 4.0F;
-    world.registry.get<Body>(robot).velocity = Vector3{.x = 0.0F, .y = -5.0F, .z = 0.0F};
-    backend::advance_binding_index_epoch();
+    world.registry.patch<RobotTransform>(robot, [&](auto& written) { written.position.x += 4.0F; });
+    world.registry.patch<Body>(robot, [&](auto& written) { written.velocity = Vector3{.x = 0.0F, .y = -5.0F, .z = 0.0F}; });
+    backend::announce_world_changed(world.registry);
     world.script().recover = true;
     world.frame(2);
     for (int dx = -1; dx <= 1; ++dx) {
@@ -803,7 +803,7 @@ TEST_CASE("recovering leaves the cells above the pocket and under its floor alon
     }
     REQUIRE(world.solid(x1, floor + 1, recipe.spawn_z));
 
-    backend::advance_binding_index_epoch();
+    backend::announce_world_changed(world.registry);
     world.script().recover = true;
     world.frame(2);
     for (int x = x0; x <= x1; ++x) {
@@ -980,7 +980,7 @@ TEST_CASE("a save restores dug cells, the robot, the calendar and one set of vie
     world.frame();
     world.commit_region(2, 2, 4, 4);
     world.session().minute = 100.0F;
-    world.registry.get<RobotTransform>(world.robot()).position.x += 3.0F;
+    world.registry.patch<RobotTransform>(world.robot(), [&](auto& written) { written.position.x += 3.0F; });
     world.script().pause = true;
     world.frame();
     world.script().restore = true;

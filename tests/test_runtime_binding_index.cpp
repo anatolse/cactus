@@ -59,16 +59,31 @@ SpatialBindingIndex3D::Classified classify(const entt::registry& registry, entt:
         .bounds    = std::pair{Vector3Subtract(member->center, half), Vector3Add(member->center, half)}};
 }
 
+// Rebuilds `index` from every member, as generated code does for a new world.
 void attach(entt::registry& registry, SpatialBindingIndex3D& index, StaticStore3D& store) {
+    (void)index.tracker().follow<Member, Mover>(registry, 0);
     index.reset(registry, store, 1.0F);
-    watch_binding_traits<Member, Mover>(registry, index.tracker());
     for (const auto entity : registry.view<Member>()) {
         index.tracker().mark(entity);
     }
 }
 
 void catch_up(entt::registry& registry, SpatialBindingIndex3D& index) {
+    (void)index.tracker().follow<Member, Mover>(registry, 0);
     index.catch_up(registry, [&](entt::entity entity) { return classify(registry, entity); });
+}
+
+// What generated code runs before a pass reads the index; true when it rebuilt.
+bool refresh(entt::registry& registry, SpatialBindingIndex3D& index, StaticStore3D& store) {
+    const bool rebuilt = index.tracker().follow<Member, Mover>(registry, registry.view<Member>().size());
+    if (rebuilt) {
+        index.reset(registry, store, 1.0F);
+        for (const auto entity : registry.view<Member>()) {
+            index.tracker().mark(entity);
+        }
+    }
+    index.catch_up(registry, [&](entt::entity entity) { return classify(registry, entity); });
+    return rebuilt;
 }
 
 std::vector<entt::entity> near(const entt::registry& registry, SpatialBindingIndex3D& index, Vector3 min, Vector3 max) {
@@ -154,10 +169,10 @@ std::optional<CellIndex::Key> cell_key(const entt::registry& registry, entt::ent
                                                           dense_key_part(cell->kind)}};
 }
 
-void refresh(entt::registry& registry, CellIndex& index) {
-    if (index.tracker().stale(registry)) {
+bool refresh(entt::registry& registry, CellIndex& index) {
+    const bool rebuilt = index.tracker().follow<Cell>(registry, registry.view<Cell>().size());
+    if (rebuilt) {
         index.reset(registry);
-        watch_binding_traits<Cell>(registry, index.tracker());
         for (const auto entity : registry.view<Cell>()) {
             index.tracker().mark(entity);
         }
@@ -165,6 +180,7 @@ void refresh(entt::registry& registry, CellIndex& index) {
     index.catch_up(
         registry, [&](entt::entity entity) { return cell_key(registry, entity); },
         [&](entt::entity grid) { return grid_extents(registry, grid); });
+    return rebuilt;
 }
 
 using FlatCellIndex = FlatKeyIndex<4>;
@@ -178,15 +194,16 @@ std::optional<FlatCellIndex::Key> flat_cell_key(const entt::registry& registry, 
                               equality_key_part(cell->kind)};
 }
 
-void refresh(entt::registry& registry, FlatCellIndex& index) {
-    if (index.tracker().stale(registry)) {
+bool refresh(entt::registry& registry, FlatCellIndex& index) {
+    const bool rebuilt = index.tracker().follow<Cell>(registry, registry.view<Cell>().size());
+    if (rebuilt) {
         index.reset(registry);
-        watch_binding_traits<Cell>(registry, index.tracker());
         for (const auto entity : registry.view<Cell>()) {
             index.tracker().mark(entity);
         }
     }
     index.catch_up(registry, [&](entt::entity entity) { return flat_cell_key(registry, entity); });
+    return rebuilt;
 }
 
 // Every live cell matching the query, oldest first: what a full scan folds.
@@ -426,8 +443,8 @@ TEST_CASE("a dense index still finds members whose block it cannot address", "[r
 TEST_CASE("a dense index without a block entity uses one block", "[runtime][binding-index]") {
     entt::registry registry;
     DenseKeyIndex<1> index;
+    (void)index.tracker().follow<Cell>(registry, 0);
     index.reset(registry);
-    watch_binding_traits<Cell>(registry, index.tracker());
     const auto key_of = [&](entt::entity entity) -> std::optional<DenseKeyIndex<1>::Key> {
         const auto* cell = registry.try_get<Cell>(entity);
         if (cell == nullptr) {
@@ -441,6 +458,7 @@ TEST_CASE("a dense index without a block entity uses one block", "[runtime][bind
     const auto a = make_cell(registry, entt::null, 0, 0, 2);
     const auto b = make_cell(registry, entt::null, 0, 0, 1);
     const auto c = make_cell(registry, entt::null, 0, 0, 2);
+    REQUIRE_FALSE(index.tracker().follow<Cell>(registry, 0));
     index.catch_up(registry, key_of, extents_of);
     std::vector<entt::entity> found;
     index.find(registry, DenseKeyIndex<1>::Key{.block = entt::null, .values = {2}}, found);
@@ -449,16 +467,16 @@ TEST_CASE("a dense index without a block entity uses one block", "[runtime][bind
     CHECK(found == std::vector{b});
 }
 
-TEST_CASE("a new epoch rebuilds a dense index", "[runtime][binding-index]") {
+TEST_CASE("a new world rebuilds a dense index", "[runtime][binding-index]") {
     entt::registry registry;
     const auto grid = make_grid(registry, 3, 3);
     const auto a    = make_cell(registry, grid, 1, 1);
     CellIndex index;
-    refresh(registry, index);
+    CHECK(refresh(registry, index));
     REQUIRE(dense_find(registry, index, grid, 1, 1) == std::vector{a});
-    advance_binding_index_epoch();
-    CHECK(index.tracker().stale(registry));
-    refresh(registry, index);
+    CHECK_FALSE(refresh(registry, index));
+    announce_world_changed(registry);
+    CHECK(refresh(registry, index));
     CHECK(dense_find(registry, index, grid, 1, 1) == std::vector{a});
     CHECK(index.size() == 1);
 }
@@ -489,8 +507,8 @@ TEST_CASE("a flat index keeps each key's members oldest first", "[runtime][bindi
     index.find(registry, key, found);
     CHECK(found == std::vector{second});
     CHECK(index.size() == 2);
-    advance_binding_index_epoch();
-    refresh(registry, index);
+    announce_world_changed(registry);
+    CHECK(refresh(registry, index));
     CHECK(index.size() == 2);
 }
 
@@ -522,7 +540,7 @@ TEST_CASE("dense and flat indexes find what a full scan finds", "[runtime][bindi
             }
         }
         if (round == 30) {
-            advance_binding_index_epoch();
+            announce_world_changed(registry);
         }
         refresh(registry, dense);
         refresh(registry, flat);
@@ -766,9 +784,7 @@ TEST_CASE("a spatial binding index follows membership through signals", "[runtim
     const auto b = make(registry, Vector3{.x = 3.0F, .y = 0.0F, .z = 0.0F});
     SpatialBindingIndex3D index;
     StaticStore3D store;
-    REQUIRE(index.tracker().stale(registry));
     attach(registry, index, store);
-    CHECK_FALSE(index.tracker().stale(registry));
     catch_up(registry, index);
     CHECK(index.static_size() == 2);
     CHECK(near(registry, index, Vector3{.x = -1.0F, .y = -1.0F, .z = -1.0F}, Vector3{.x = 1.0F, .y = 1.0F, .z = 1.0F}) ==
@@ -805,9 +821,8 @@ TEST_CASE("spatial indexes sharing a store each see only their own members", "[r
         return found;
     };
     const auto refresh_solids = [&] {
-        if (solids.tracker().stale(registry)) {
+        if (solids.tracker().follow<Member, Mover, Solid>(registry, 0)) {
             solids.reset(registry, store, 1.0F);
-            watch_binding_traits<Member, Mover, Solid>(registry, solids.tracker());
             for (const auto entity : registry.view<Member, Solid>()) {
                 solids.tracker().mark(entity);
             }
@@ -837,8 +852,8 @@ TEST_CASE("spatial indexes sharing a store each see only their own members", "[r
     refresh_solids();
     CHECK(store.grid().size() == 1);
 
-    // A new epoch resets the store once; every sharer then refiles its members.
-    advance_binding_index_epoch();
+    // A new world resets the store once; every sharer then refiles its members.
+    announce_world_changed(registry);
     registry.emplace<Solid>(plain);
     attach(registry, all, store);
     catch_up(registry, all);
@@ -846,6 +861,57 @@ TEST_CASE("spatial indexes sharing a store each see only their own members", "[r
     CHECK(store.grid().size() == 1);
     CHECK(near(registry, solids, lo, hi) == std::vector{plain});
     CHECK(near(registry, all, lo, hi) == std::vector{plain});
+}
+
+TEST_CASE("a spatial index rebuilt in the same world drops what it held and keeps its owner",
+          "[runtime][binding-index]") {
+    entt::registry registry;
+    std::vector<entt::entity> members;
+    members.reserve(200);
+    for (int i = 0; i < 200; ++i) {
+        members.push_back(make(registry, Vector3{.x = static_cast<float>(i) * 2.0F, .y = 0.0F, .z = 0.0F}));
+        registry.emplace<Solid>(members.back());
+    }
+    StaticStore3D store;
+    SpatialBindingIndex3D all;
+    SpatialBindingIndex3D solids;
+    const auto refresh_solids = [&] {
+        const bool rebuilt = solids.tracker().follow<Member, Mover, Solid>(registry, registry.view<Solid>().size());
+        if (rebuilt) {
+            solids.reset(registry, store, 1.0F);
+            for (const auto entity : registry.view<Member, Solid>()) {
+                solids.tracker().mark(entity);
+            }
+        }
+        solids.catch_up(registry, [&](entt::entity entity) {
+            auto found   = classify(registry, entity);
+            found.member = found.member && registry.all_of<Solid>(entity);
+            return found;
+        });
+        return rebuilt;
+    };
+    const Vector3 lo{.x = -1.0F, .y = -1.0F, .z = -1.0F};
+    const Vector3 hi{.x = 400.0F, .y = 1.0F, .z = 1.0F};
+    REQUIRE(refresh(registry, all, store));
+    REQUIRE(refresh_solids());
+
+    // More changes than the reader holds rebuild the index; 40 rebuilds pass the owner limit.
+    for (int round = 0; round < 40; ++round) {
+        const bool solid = round % 2 == 1;
+        for (std::size_t i = 0; i < 150; ++i) {
+            if (solid) {
+                registry.emplace<Solid>(members[i]);
+            } else {
+                registry.remove<Solid>(members[i]);
+            }
+        }
+        CHECK(refresh_solids());
+        CHECK_FALSE(refresh(registry, all, store));
+        CHECK(near(registry, solids, lo, hi).size() == (solid ? 200U : 50U));
+        CHECK(solids.static_size() == (solid ? 200U : 50U));
+        CHECK(near(registry, all, lo, hi).size() == 200U);
+    }
+    CHECK(store.grid().size() == 200U);
 }
 
 TEST_CASE("dynamic members stay in creation order", "[runtime][binding-index]") {
@@ -868,44 +934,69 @@ TEST_CASE("dynamic members stay in creation order", "[runtime][binding-index]") 
     }
 }
 
-TEST_CASE("a new epoch drops what every tracker marked in the old world", "[runtime][binding-index]") {
+TEST_CASE("a spatial index catches host patches and rebuilds for a new world", "[runtime][binding-index]") {
     entt::registry registry;
-    BindingIndexTracker kept;
-    kept.reset(registry);
-    kept.mark(entt::entity{1});
-    BindingIndexTracker copy{kept};
-    BindingIndexTracker moved{std::move(copy)};
-    {
-        BindingIndexTracker gone;
-        gone.reset(registry);
-    }
-    moved.mark(entt::entity{2});
-    advance_binding_index_epoch();
-    CHECK(kept.take_pending().empty());
-    CHECK(moved.take_pending().empty());
-
-    // A stale tracker ignores signals; after a reset it records them again.
-    kept.on_signal(registry, entt::entity{3});
-    CHECK(kept.take_pending().empty());
-    kept.reset(registry);
-    kept.on_signal(registry, entt::entity{4});
-    CHECK(kept.take_pending() == std::vector{entt::entity{4}});
-    kept = moved;
-    kept = BindingIndexTracker{};
-    CHECK(kept.stale(registry));
-}
-
-TEST_CASE("a new epoch makes an index stale", "[runtime][binding-index]") {
-    entt::registry registry;
+    const auto a = make(registry, Vector3{.x = 0.0F, .y = 0.0F, .z = 0.0F});
     SpatialBindingIndex3D index;
     StaticStore3D store;
-    attach(registry, index, store);
-    REQUIRE_FALSE(index.tracker().stale(registry));
-    advance_binding_index_epoch();
-    CHECK(index.tracker().stale(registry));
+    const Vector3 lo{.x = 4.0F, .y = -1.0F, .z = -1.0F};
+    const Vector3 hi{.x = 6.0F, .y = 1.0F, .z = 1.0F};
+    CHECK(refresh(registry, index, store));
+    CHECK_FALSE(refresh(registry, index, store));
+    CHECK(near(registry, index, lo, hi).empty());
+
+    // A static member's patch reaches the index through its trait's feed.
+    registry.patch<Member>(a, [](Member& member) { member.center.x = 5.0F; });
+    CHECK_FALSE(refresh(registry, index, store));
+    CHECK(near(registry, index, lo, hi) == std::vector{a});
+
+    announce_world_changed(registry);
+    CHECK(refresh(registry, index, store));
+    CHECK(near(registry, index, lo, hi) == std::vector{a});
+
     entt::registry other;
-    attach(registry, index, store);
-    CHECK(index.tracker().stale(other));
+    const auto b = make(other, Vector3{.x = 5.0F, .y = 0.0F, .z = 0.0F});
+    CHECK(refresh(other, index, store));
+    CHECK(near(other, index, lo, hi) == std::vector{b});
+}
+
+// Turns the check build's comparisons on for one test.
+struct CheckBuild {
+    CheckBuild() { incremental_check_built() = true; }
+    ~CheckBuild() { incremental_check_built() = false; }
+    CheckBuild(const CheckBuild&)            = delete;
+    CheckBuild& operator=(const CheckBuild&) = delete;
+    CheckBuild(CheckBuild&&)                 = delete;
+    CheckBuild& operator=(CheckBuild&&)      = delete;
+};
+
+// Drops what `owner`'s reader learned, as a write no feed saw would.
+void miss_changes(entt::registry& registry, const void* owner) {
+    auto& feeds = change_feeds(registry);
+    (void)feeds.take(feeds.reader_of(owner));
+}
+
+TEST_CASE("the check build catches an index that missed a change", "[runtime][binding-index][incremental-check]") {
+    const CheckBuild check;
+    entt::registry registry;
+    const auto a = make(registry, Vector3{.x = 0.0F, .y = 0.0F, .z = 0.0F});
+    SpatialBindingIndex3D spatial;
+    StaticStore3D store;
+    CHECK(refresh(registry, spatial, store));
+    registry.patch<Member>(a, [](Member& member) { member.center.x = 5.0F; });
+    CHECK_NOTHROW(refresh(registry, spatial, store));
+
+    registry.patch<Member>(a, [](Member& member) { member.center.x = 9.0F; });
+    miss_changes(registry, &spatial.tracker());
+    CHECK_THROWS_AS(refresh(registry, spatial, store), IncrementalCheckFailure);
+
+    const auto grid = make_grid(registry, 3, 3);
+    const auto cell = make_cell(registry, grid, 1, 1);
+    CellIndex dense;
+    CHECK(refresh(registry, dense));
+    registry.patch<Cell>(cell, [](Cell& value) { value.x = 2; });
+    miss_changes(registry, &dense.tracker());
+    CHECK_THROWS_AS(refresh(registry, dense), IncrementalCheckFailure);
 }
 
 TEST_CASE("segment and aligned box proxies bound what ray_box can hit", "[runtime][binding-index]") {
@@ -977,7 +1068,7 @@ TEST_CASE("candidates merge static and dynamic members oldest first", "[runtime]
 }
 TEST_CASE("an ordered membership sorts once while its traits do not change", "[runtime][binding-index][membership]") {
     entt::registry registry;
-    advance_binding_index_epoch();
+    announce_world_changed(registry);
     std::vector<entt::entity> made;
     for (int index = 0; index < 4; ++index) {
         made.push_back(make_ordered(registry));
@@ -1012,7 +1103,7 @@ TEST_CASE("an ordered membership sorts once while its traits do not change", "[r
         CHECK(membership.builds() == builds + 1);
     }
     SECTION("a restored world rebuilds") {
-        advance_binding_index_epoch();
+        announce_world_changed(registry);
         registry.remove<Mover>(made[3]);
         CHECK(ordered_membership<Mover>(registry) == std::vector<entt::entity>{made[0], made[2]});
     }
@@ -1027,7 +1118,7 @@ TEST_CASE("an ordered membership sorts once while its traits do not change", "[r
 
 TEST_CASE("an ordered membership leaves out entities with an excluded trait", "[runtime][binding-index][membership]") {
     entt::registry registry;
-    advance_binding_index_epoch();
+    announce_world_changed(registry);
     std::vector<entt::entity> made;
     for (int index = 0; index < 4; ++index) {
         made.push_back(make_ordered(registry));
@@ -1061,7 +1152,7 @@ TEST_CASE("an ordered membership leaves out entities with an excluded trait", "[
 
 TEST_CASE("an ordered membership of several traits needs all of them", "[runtime][binding-index][membership]") {
     entt::registry registry;
-    advance_binding_index_epoch();
+    announce_world_changed(registry);
     const auto first  = make_ordered(registry);
     const auto second = make_ordered(registry);
     registry.emplace<Mover>(first);

@@ -608,6 +608,16 @@ grid_region_joins.cactus examples grid_region_joins.DiskPairs/on std.core.fixed_
     named_writes: [grid_region_joins.Settings: grid_region_joins.Control{trace}]
     named_requirements: grid_region_joins.Settings/grid_region_joins.Control
     iteration_order: free
+incremental_keep_runtime.cactus fixtures incremental_keep_runtime.KeepBound/on std.core.fixed_tick
+    reads: incremental_keep_runtime.Path
+    read_fields: incremental_keep_runtime.Path{}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: creation
 incremental_keep_runtime.cactus fixtures incremental_keep_runtime.KeepCaught/on std.core.fixed_tick
     reads: incremental_keep_runtime.Unit
     read_fields: incremental_keep_runtime.Unit{x}

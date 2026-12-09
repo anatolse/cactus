@@ -13,16 +13,24 @@
 
 namespace cactus {
 
-// The versions a program keeps so that a keep rule or a phase handler whose
-// inputs did not change since its last run is skipped: one slot per trait
-// they read, changed by every membership change, and one per `var` field they
-// read or a handler writes, changed at every write site.
+// The change feed slots a program plans so that a keep rule or a phase handler
+// learns what changed since its last run: one slot per trait they read, changed
+// by every membership change and host patch, one per `var` field they read or a
+// handler writes, changed at every write site, and one per relation they read.
 class KeepSlotPlan {
 public:
+    // What a reader learns of a relation slot's row change: only that one happened, an end's entity, or the row.
+    enum class RelationRead : std::uint8_t { Whole, From, To, BothEnds, Row };
+
+    struct RelationInput {
+        std::uint32_t slot = 0;
+        RelationRead read  = RelationRead::Whole;
+    };
+
     struct Keep {
         std::uint32_t index = 0;
         std::vector<std::uint32_t> slots;  // sorted
-        std::vector<SymbolId> relations;
+        std::vector<RelationInput> relations;
         // What it keeps: a change it did not make itself, by host code, makes it run again.
         std::optional<std::uint32_t> output_slot;
         std::optional<SymbolId> output_relation;
@@ -33,7 +41,7 @@ public:
     struct Handler {
         std::uint32_t index = 0;
         std::vector<std::uint32_t> slots;  // what it reads and writes, sorted
-        std::vector<SymbolId> relations;
+        std::vector<RelationInput> relations;
         HandlerEvaluation evaluation;
     };
 
@@ -53,10 +61,10 @@ public:
     // The slots of every tracked field `contract` writes.
     [[nodiscard]] std::vector<std::uint32_t> contract_write_slots(const HandlerContract& contract) const;
 
-    // The program's version storage and the storage signals that change trait slots.
+    // The program's change feeds and the storage signals that change trait slots.
     [[nodiscard]] std::string emit_setup(const DecoratedProgram& program) const;
 
-    // `generated_keep_versions(registry).touch(...)` for each slot, one statement per line.
+    // `generated_change_feeds(registry).touch(...)` for each slot, one statement per line.
     // With `entity`, a delta unit that reads a slot re-evaluates only that entity's rows;
     // with `writer`, the writing handler's own unit is left alone.
     [[nodiscard]] static std::string touches(const std::vector<std::uint32_t>& slots,
@@ -65,16 +73,21 @@ public:
                                              std::optional<std::uint32_t> writer = std::nullopt);
 
 private:
+    [[nodiscard]] std::string emit_host_write_check(const DecoratedProgram& program) const;
     void add_input_slots(const KeepInputs& read);
     void add_slots(const KeepInputs& read, const SymbolId& kept);
     [[nodiscard]] std::vector<std::uint32_t> input_slots(const KeepInputs& read) const;
-    [[nodiscard]] Keep make_keep(KeepInputs& read, const SymbolId& kept) const;
+    [[nodiscard]] std::vector<RelationInput> relation_inputs(const KeepInputs& read,
+                                                             const std::optional<SymbolId>& row_domain,
+                                                             const std::vector<RelationEnds>& ends) const;
+    [[nodiscard]] Keep make_keep(const KeepInputs& read, const SymbolId& kept) const;
 
     std::unordered_map<HandlerIdentity, Keep, HandlerIdentityHash> keeps_;
     std::unordered_map<HandlerIdentity, Handler, HandlerIdentityHash> handlers_;
     std::vector<std::uint32_t> watched_;  // sorted
     std::map<std::string, std::pair<SymbolId, std::uint32_t>> traits_;  // by canonical id
     std::map<std::pair<std::string, std::string>, std::uint32_t> fields_;
+    std::map<std::string, std::pair<SymbolId, std::uint32_t>> relations_;  // by canonical id
     std::size_t slot_count_ = 0;
 };
 

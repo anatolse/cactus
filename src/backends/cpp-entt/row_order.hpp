@@ -35,7 +35,7 @@ public:
     static_assert(Storage::storage_policy == entt::deletion_policy::swap_and_pop,
                   "a walked storage must remove by swap-and-pop");
 
-    explicit StorageOrder(entt::registry& registry) : registry_(&registry), epoch_(binding_index_epoch()) {
+    explicit StorageOrder(entt::registry& registry) : registry_(&registry), world_(world_of(registry)) {
         registry.on_construct<Trait>().template connect<&StorageOrder::on_construct>(*this);
         registry.on_destroy<Trait>().template connect<&StorageOrder::on_destroy>(*this);
     }
@@ -47,7 +47,7 @@ public:
 
     // Whether the storage holds its entities oldest first, as far as the signals tell.
     [[nodiscard]] bool holds() const noexcept {
-        return ordered_ && epoch_ == binding_index_epoch();
+        return ordered_ && world_ == world_of(*registry_);
     }
 
     // The storage, oldest first; repairs it, counting one ordering, when the order was broken.
@@ -58,7 +58,7 @@ public:
                 repair(pool);
             }
             ordered_ = true;
-            epoch_   = binding_index_epoch();
+            world_   = world_of(*registry_);
         }
 #ifdef CACTUS_CHECK_STORAGE_ORDER
         check(pool);
@@ -118,7 +118,7 @@ private:
 #endif
 
     entt::registry* registry_;
-    std::uint64_t epoch_;
+    std::uint64_t world_;
     bool ordered_ = false;
     std::vector<std::pair<std::uint64_t, entt::entity>> rows_;  // kept so a repair every frame reuses it
 };

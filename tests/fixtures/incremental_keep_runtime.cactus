@@ -21,6 +21,11 @@ trait Caught
 trait Log:
     var trace: string = ""
 
+trait Spawner:
+    var wave: int = 0
+
+trait Bound
+
 relation Over:
     from: Unit
     to: Spot
@@ -34,11 +39,16 @@ relation Source:
     from: Unit
     to: Unit
 
+relation Path:
+    from: Spot
+    to: Spot
+
 group keeps:
     phase: fixed_tick
 
 entity Book:
     Log
+    Spawner
 
 template Walker(id: int, x: int):
     Unit:
@@ -72,6 +82,15 @@ rule Walk:
             u.x += u.step
             u.step = 0
 
+# A wave of `wave` walkers far from every spot.
+rule Surge:
+    each: Spawner as w
+    before: keeps
+    on fixed_tick:
+        for i in range(0, w.wave):
+            spawn Walker(id = 100 + i, x = 100)
+        w.wave = 0
+
 rule Doom:
     each: Spot as s
     before: keeps
@@ -101,6 +120,14 @@ rule KeepSource:
     each: Link as l
     group: keeps
     keep Source(l.from, l.from)
+
+# Reads Path rows: a new row re-evaluates only the spot at its from end.
+rule KeepBound:
+    each: Spot
+    group: keeps
+    where:
+        Path(self, _)
+    keep Bound
 
 rule TraceCaught:
     each: Unit as u

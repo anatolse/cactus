@@ -41,7 +41,7 @@ struct World {
         for (auto [entity, spinner] : registry.view<game::Spinner>().each()) {
             spinner.angle = 4.95F;
         }
-        backend::advance_binding_index_epoch();
+        backend::announce_world_changed(registry);
     }
 
     // Runs the tick phase alone and leaves its outputs queued.
@@ -99,6 +99,29 @@ TEST_CASE("parallel handlers queue their commands in the sequential order", "[pa
     }
     CHECK(world.registry.view<game::Lit>().size() == movers);
     CHECK(world.registry.view<game::Tagged>().empty());
+}
+
+TEST_CASE("a delta handler reads what parallel delta handlers wrote", "[parallel-handlers][headless][change-feeds]") {
+    World world;
+    for (auto [entity, mover] : world.registry.view<game::Mover>().each()) {
+        world.registry.patch<game::Mover>(entity, [](game::Mover& value) {
+            value.x  = 30.3F;
+            value.vx = 0.0F;
+        });
+    }
+    for (int frame = 0; frame < 3; ++frame) {
+        cactus_headless_test::drive_frame(world.registry);
+    }
+    std::size_t lit = 0;
+    for (const auto [entity, mover] : world.registry.view<game::Mover>().each()) {
+        CHECK(mover.shade == mover.lit * 2);
+        CHECK(mover.shown == mover.shade + 1);
+        lit += mover.lit > 0 ? 1U : 0U;
+    }
+    CHECK(lit > 0);
+    for (const auto [entity, spinner] : world.registry.view<game::Spinner>().each()) {
+        CHECK(spinner.twist == spinner.tagged * 3);
+    }
 }
 
 TEST_CASE("a parallel build runs the fixture to the same counts on any worker count", "[parallel-handlers][headless]") {

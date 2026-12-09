@@ -1488,12 +1488,28 @@ void emit_scheduler_state_struct(std::ostringstream& out,
     out << "};\n\n";
 }
 
+// In a check build, host code's writes between two activations are checked. An activation
+// nested in another, such as a persistence outcome, is no host boundary.
+std::string host_write_check_call(std::string_view point) {
+    std::string out = "#ifdef CACTUS_INCREMENTAL_CHECK\n";
+    if (point == "Start") {
+        out += "    const bool host_boundary = !generated_scheduler_state().activation.active;\n";
+    }
+    out += "    if (host_boundary) {\n";
+    out += "        cactus::runtime::entt_backend::check_host_writes(registry, "
+           "cactus::runtime::entt_backend::HostCheckPoint::" +
+           std::string(point) + ");\n";
+    out += "    }\n#endif\n";
+    return out;
+}
+
 // The load/unload boundary helper and the external-event drain, which runs
 // host-clock delays as activations of their own.
 void emit_host_clock_entry_points(std::ostringstream& out, const DeliveryPlan& delivery, const DecoratedProgram& program) {
     // The load and unload boundaries: one host-clock activation each.
     out << "template <typename Occurrence>\n";
     out << "void generated_run_boundary_activation(entt::registry& registry, const Occurrence& occurrence) {\n";
+    out << host_write_check_call("Start");
     out << "    auto& activation = generated_scheduler_state().activation;\n";
     out << "    activation.active = true;\n";
     out << rule_trace::hook(program, "rule_trace_activation(generated_trace_event_name(occurrence), 0)", "    ");
@@ -1506,9 +1522,11 @@ void emit_host_clock_entry_points(std::ostringstream& out, const DeliveryPlan& d
     // A SaveRequested queued by the boundary is processed at the boundary too.
     out << "    generated_process_persistence_boundary(registry);\n";
     out << "    activation.active = false;\n";
+    out << host_write_check_call("End");
     out << "}\n\n";
 
     out << "void generated_drain_external_events(entt::registry& registry) {\n";
+    out << host_write_check_call("Start");
     out << "    auto& activation = generated_scheduler_state().activation;\n";
     out << "    auto& queue = activation.root_event_queue;\n";
     // Only delays queued before this drain run in it, so one drain always ends.
@@ -1542,6 +1560,7 @@ void emit_host_clock_entry_points(std::ostringstream& out, const DeliveryPlan& d
     // itself guards against the reentrant nested call this makes when it
     // delivers each outcome as its own activation.
     out << "    generated_process_persistence_boundary(registry);\n";
+    out << host_write_check_call("End");
     out << "}\n\n";
 }
 
@@ -4670,7 +4689,10 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program) {
     out << "    (void)registry;\n";
     out << "    cactus::runtime::entt_backend::reset_quit_request();\n";
     out << "    cactus::runtime::entt_backend::clear_runtime_faults();\n";
-    out << "    cactus::runtime::entt_backend::advance_binding_index_epoch();\n";
+    out << "    cactus::runtime::entt_backend::reset_world(registry);\n";
+    out << "#ifdef CACTUS_INCREMENTAL_CHECK\n";
+    out << "    cactus::runtime::entt_backend::incremental_check_built() = true;\n";
+    out << "#endif\n";
     out << emit_component_move_counting(program);
     if (program_has_clamped_fields(program)) {
         out << "    generated_connect_clamped_fields(registry);\n";

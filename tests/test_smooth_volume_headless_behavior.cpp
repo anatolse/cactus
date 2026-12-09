@@ -188,7 +188,7 @@ TEST_CASE("a tunnel dug in any order and pace draws the same surface",
     Vertices dug_by_rule;
     {
         World world;
-        world.registry.get<Tunnel>(slots().smooth_volume.Digger).active = true;
+        world.registry.patch<Tunnel>(slots().smooth_volume.Digger, [&](auto& written) { written.active = true; });
         world.frame(20);
         CHECK(world.registry.get<Tunnel>(slots().smooth_volume.Digger).next_x == 18);
         CHECK_FALSE(world.registry.all_of<Solid>(world.cell_at(10, 2, 2)));
@@ -210,14 +210,14 @@ TEST_CASE("a restored smooth volume draws the saved vertices",
     World world;
     world.dig(4, 2, 2);
     world.dig(5, 3, 2);
-    world.registry.get<StorageControl>(slots().smooth_volume.Storage).save = true;
+    world.registry.patch<StorageControl>(slots().smooth_volume.Storage, [&](auto& written) { written.save = true; });
     world.frame(2);
     REQUIRE(world.registry.get<StorageControl>(slots().smooth_volume.Storage).saved);
     const auto saved = world.draw();
 
     world.dig(12, 2, 2);
     world.registry.emplace<Solid>(world.cell_at(4, 2, 2));
-    world.registry.get<StorageControl>(slots().smooth_volume.Storage).restore = true;
+    world.registry.patch<StorageControl>(slots().smooth_volume.Storage, [&](auto& written) { written.restore = true; });
     world.frame(3);
     REQUIRE(world.registry.get<StorageControl>(slots().smooth_volume.Storage).restores == 1);
     REQUIRE(world.renderer().style == SurfaceStyle::Smooth);

@@ -157,14 +157,14 @@ TEST_CASE("Standard UI: a second arrangement pass in one frame sees a z_index ch
     auto& registry   = hud.registry;
     const auto first = hud.nodes[1];
     const auto last  = hud.nodes[6];
-    registry.get<ui::Node>(first).z_index = 0;
-    registry.get<ui::Node>(last).z_index  = 0;
+    registry.patch<ui::Node>(first, [&](auto& written) { written.z_index = 0; });
+    registry.patch<ui::Node>(last, [&](auto& written) { written.z_index = 0; });
 
     layout::measure_ui_on(registry, cactus_gen::stdlib::core::LateTickPhase{});
     layout::arrange_ui_on(registry, cactus_gen::stdlib::core::LateTickPhase{});
     CHECK(registry.get<ui::ComputedLayout>(first).draw_order < registry.get<ui::ComputedLayout>(last).draw_order);
 
-    registry.get<ui::Node>(first).z_index = 9;
+    registry.patch<ui::Node>(first, [&](auto& written) { written.z_index = 9; });
     layout::arrange_ui_on(registry, cactus_gen::stdlib::core::LateTickPhase{});
     CHECK(registry.get<ui::ComputedLayout>(last).draw_order < registry.get<ui::ComputedLayout>(first).draw_order);
 }

@@ -108,7 +108,7 @@ TEST_CASE("relations: kept and stored relations", "[runtime][relations]") {
     }
 
     {  // wildcard remove drops every claim of the recalled robot
-        registry.get<game::Robot>(slots.Far).recalled = true;
+        registry.patch<game::Robot>(slots.Far, [&](auto& written) { written.recalled = true; });
         world.tick();
         CHECK_FALSE(world.rows<game::Claim>().has_from(slots.Far));
         world.tick();
@@ -132,11 +132,11 @@ TEST_CASE("relations: kept and stored relations", "[runtime][relations]") {
     }
 
     {  // a paused keeper leaves its rows as they were
-        registry.get<game::Control>(slots.Settings).frozen = true;
+        registry.patch<game::Control>(slots.Settings, [&](auto& written) { written.frozen = true; });
         registry.remove<game::Floor>(slots.Second);
         world.tick();
         CHECK(world.rows<game::Walk>().contains(slots.Heart, slots.Second));
-        registry.get<game::Control>(slots.Settings).frozen = false;
+        registry.patch<game::Control>(slots.Settings, [&](auto& written) { written.frozen = false; });
         world.tick();
         auto& walk = world.rows<game::Walk>();
         CHECK(walk.size() == 2);

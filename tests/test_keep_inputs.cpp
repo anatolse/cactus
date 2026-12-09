@@ -90,6 +90,27 @@ struct Analysis {
         return classify_keep(*node, *contract, relation);
     }
 
+    // The bound ends of each relation the keep's tests read, as "Relation:from,to" with 0/1 flags.
+    [[nodiscard]] std::vector<std::string> keep_ends(const std::string& rule) const {
+        const auto contract = std::ranges::find_if(
+            program.handler_contracts, [&](const auto& candidate) { return candidate.rule.local_name == rule; });
+        REQUIRE(contract != program.handler_contracts.end());
+        const auto node = std::ranges::find_if(ast->declarations, [&](const auto& decl) {
+            const auto* candidate = std::get_if<RuleNode>(&decl);
+            return candidate != nullptr && candidate->name == rule;
+        });
+        REQUIRE(node != ast->declarations.end());
+        const auto relation = [&](const SymbolId& symbol) -> const ResolvedRelation* {
+            const auto it = program.relations.find(symbol.local_name);
+            return it == program.relations.end() ? nullptr : &it->second;
+        };
+        std::vector<std::string> result;
+        for (const auto& ends : keep_relation_ends(std::get<RuleNode>(*node), *contract, relation)) {
+            result.push_back(ends.relation.local_name + ":" + (ends.from ? "1" : "0") + "," + (ends.to ? "1" : "0"));
+        }
+        return result;
+    }
+
     [[nodiscard]] std::optional<HandlerEvaluation> phase_level(const std::string& rule) const {
         const auto contract = std::ranges::find_if(
             program.handler_contracts, [&](const auto& candidate) { return candidate.rule.local_name == rule; });
@@ -280,6 +301,50 @@ TEST_CASE("keep levels: each construct that reads beyond the row is named", "[ke
     CHECK(full_reason(analysis, "Limited") == "the named entity read `Board[Stats]`");
     CHECK(full_reason(analysis, "Linked") == "the relation test `Link`");
     CHECK(full_reason(analysis, "Reached") == "the derived relation `Reach`");
+}
+
+TEST_CASE("keep levels: a relation test with an end bound to the row is delta", "[keep-levels]") {
+    const auto analysis = analyze(
+        "rule Linked:\n"
+        "    each: Unit\n"
+        "    group: keeps\n"
+        "    where:\n"
+        "        Link(self, _)\n"
+        "    keep Frozen\n"
+        "rule Targeted:\n"
+        "    each: Unit\n"
+        "    group: keeps\n"
+        "    where:\n"
+        "        Link(_, self) or Echo(Root, self)\n"
+        "    keep Marked\n");
+    CHECK(analysis.evaluation("Linked").level == KeepLevel::Delta);
+    CHECK(analysis.keep_ends("Linked") == std::vector<std::string>{"Link:1,0"});
+    CHECK(analysis.evaluation("Targeted").level == KeepLevel::Delta);
+    CHECK(analysis.keep_ends("Targeted") == std::vector<std::string>{"Echo:0,1", "Link:0,1"});
+}
+
+TEST_CASE("keep levels: a pair keep binds both ends; an unbound test is full", "[keep-levels]") {
+    const auto analysis = analyze(
+        "rule Both:\n"
+        "    pairs:\n"
+        "        a: Unit\n"
+        "        b: Unit\n"
+        "    group: keeps\n"
+        "    where:\n"
+        "        a[Unit].id == b[Unit].id\n"
+        "        Link(a, b)\n"
+        "        Echo(b, _)\n"
+        "    keep Kept(a, b)\n"
+        "rule Rooted:\n"
+        "    each: Unit\n"
+        "    group: keeps\n"
+        "    where:\n"
+        "        Link(Root, _)\n"
+        "    keep Seen\n");
+    CHECK(analysis.evaluation("Both").level == KeepLevel::Delta);
+    CHECK(analysis.keep_ends("Both") == std::vector<std::string>{"Echo:1,0", "Link:1,1"});
+    CHECK(full_reason(analysis, "Rooted") == "the relation test `Link`");
+    CHECK(analysis.keep_ends("Rooted").empty());
 }
 
 TEST_CASE("keep levels: a keep reads its own cells at the delta level and a single trait's at full",
@@ -566,6 +631,24 @@ TEST_CASE("phase handler levels: pass shapes that can't find a changed entity's 
                          "    on fixed_tick:\n"
                          "        b[Shadow].shade = a[Unit].x\n",
                          full) == "`limit:`");
+}
+
+TEST_CASE("phase handler levels: a relation test with an end bound to the row is delta", "[phase-handler-levels]") {
+    const auto analysis = analyze(
+        "rule Bound:\n"
+        "    each: Unit as u\n"
+        "    where:\n"
+        "        Link(self, _)\n"
+        "    on fixed_tick:\n"
+        "        u.y = u.x\n");
+    CHECK(analysis.phase_level("Bound")->level == HandlerLevel::Delta);
+    CHECK(handler_reason("rule R:\n"
+                         "    each: Unit as u\n"
+                         "    where:\n"
+                         "        Link(Root, _)\n"
+                         "    on fixed_tick:\n"
+                         "        u.y = u.x\n",
+                         HandlerLevel::Full) == "the relation test `Link`");
 }
 
 TEST_CASE("phase handler levels: a when: clause leaves the level", "[phase-handler-levels]") {

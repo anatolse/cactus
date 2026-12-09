@@ -367,11 +367,12 @@ struct ProjectConfig {
 void reset_render_debug_state() noexcept;
 // ── Voxel volumes (std.voxel.volume) ────────────────────────────────────────
 // render_voxel_volumes gets the volume's grid from voxel_volume_begin
-// when this frame's cells still need observing (null otherwise), notes every
+// when this frame's cells still need observing (null otherwise; a new world
+// clears every volume's surfaces first), notes every
 // solid cell of the volume on it with EarlierCell, and calls voxel_volume_end.
 // submit_voxel_volume then draws the volume in the current viewport, hiding
 // cells above `ceiling`.
-[[nodiscard]] VoxelSurfaceGrid* voxel_volume_begin(entt::entity volume, const VoxelVolumeDesc& desc) noexcept;
+[[nodiscard]] VoxelSurfaceGrid* voxel_volume_begin(std::uint64_t world, entt::entity volume, const VoxelVolumeDesc& desc) noexcept;
 void voxel_volume_end(entt::entity volume) noexcept;
 
 // Frames in a vertical strip of square frames; nullopt unless the height is a
@@ -499,7 +500,7 @@ void render_voxel_volumes(entt::registry& registry, const Hidden& hidden) {
                                    .surface   = {.smooth    = renderer.style == Smooth,
                                                  .roughness = renderer.roughness,
                                                  .seed      = renderer.seed}};
-        if (auto* grid = voxel_volume_begin(volume_entity, desc)) {
+        if (auto* grid = voxel_volume_begin(world_of(registry), volume_entity, desc)) {
             const EarlierCell earlier{.registry = &registry};
             // Walks the cells in storage order, which keeps the scan sequential.
             const auto& solid = registry.storage<Solid>();
@@ -2272,6 +2273,7 @@ struct TaskOutputs {
     ActivationRuntime<Occurrence> activation;
     std::vector<RangeFault> faults;
     PerfCounters counters;
+    FeedWrites feed_writes;
 };
 
 template <typename Occurrence>
@@ -2293,7 +2295,8 @@ class OutputRedirect {
 public:
     explicit OutputRedirect(TaskOutputs<Occurrence>& outputs)
         : activation_(std::exchange(task_activation<Occurrence>(), &outputs.activation)),
-          faults_(std::exchange(task_range_faults(), &outputs.faults))
+          faults_(std::exchange(task_range_faults(), &outputs.faults)),
+          feed_writes_(std::exchange(feed_write_buffer(), &outputs.feed_writes))
 #ifdef CACTUS_RAYLIB_FAKE
           ,
           counters_(std::exchange(task_perf_counters(), &outputs.counters))
@@ -2307,6 +2310,7 @@ public:
     ~OutputRedirect() {
         task_activation<Occurrence>() = activation_;
         task_range_faults()           = faults_;
+        feed_write_buffer()           = feed_writes_;
 #ifdef CACTUS_RAYLIB_FAKE
         task_perf_counters() = counters_;
 #endif
@@ -2315,6 +2319,7 @@ public:
 private:
     ActivationRuntime<Occurrence>* activation_;
     std::vector<RangeFault>* faults_;
+    FeedWrites* feed_writes_;
 #ifdef CACTUS_RAYLIB_FAKE
     PerfCounters* counters_;
 #endif
@@ -2340,6 +2345,9 @@ void merge_task_outputs(ActivationRuntime<Occurrence>& main, std::array<TaskOutp
                              std::make_move_iterator(task.activation.commands.end()));
         for (const auto& fault : task.faults) {
             report_range_fault(fault);
+        }
+        if (task.feed_writes.feeds != nullptr) {
+            task.feed_writes.feeds->merge(task.feed_writes.writes);
         }
 #ifdef CACTUS_RAYLIB_FAKE
         perf_counters() += task.counters;

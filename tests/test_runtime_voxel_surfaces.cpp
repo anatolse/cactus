@@ -95,6 +95,36 @@ TEST_CASE("removing a cell exposes its neighbour and marks the chunk dirty", "[r
     CHECK_FALSE(grid.take_dirty_chunks().empty());
 }
 
+TEST_CASE("dirty chunks come ascending, and past a quarter of the chunks every chunk is dirty",
+          "[runtime][voxel-surfaces]") {
+    constexpr int kSide  = 32;
+    constexpr int kSpan  = VoxelSurfaceGrid::kChunk;
+    const auto desc      = VoxelVolumeDesc{.min = {0, 0, 0}, .max = {(kSide * kSpan) - 1, 0, (kSide * kSpan) - 1}};
+    const auto in_chunks = [&](int count) {
+        std::vector<Cell> cells;
+        for (int chunk = count - 1; chunk >= 0; --chunk) {
+            cells.push_back(Cell{.x = ((chunk % kSide) * kSpan) + (kSpan / 2),
+                                 .y = 0,
+                                 .z = ((chunk / kSide) * kSpan) + (kSpan / 2),
+                                 .texture = 1});
+        }
+        return cells;
+    };
+    VoxelSurfaceGrid grid;
+    observe(grid, desc, {});
+    REQUIRE(grid.chunk_count() == kSide * kSide);
+    CHECK(grid.take_dirty_chunks().size() == static_cast<std::size_t>(kSide * kSide));
+
+    observe(grid, desc, in_chunks(100));
+    const auto few = grid.take_dirty_chunks();
+    CHECK(few.size() == 100U);
+    CHECK(std::ranges::is_sorted(few));
+
+    observe(grid, desc, in_chunks(400));
+    CHECK(grid.take_dirty_chunks().size() == static_cast<std::size_t>(kSide * kSide));
+    CHECK(grid.take_dirty_chunks().empty());
+}
+
 TEST_CASE("an unchanged frame dirties nothing", "[runtime][voxel-surfaces]") {
     VoxelSurfaceGrid grid;
     observe(grid, {{1, 0, 1, 7}, {2, 0, 1, 8}});

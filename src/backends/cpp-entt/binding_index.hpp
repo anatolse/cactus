@@ -1,5 +1,6 @@
 #pragma once
 
+#include "backends/cpp-entt/change_feeds.hpp"
 #include "backends/cpp-entt/creation_order.hpp"
 
 #include <entt/entt.hpp>
@@ -16,6 +17,8 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -25,17 +28,10 @@ namespace cactus::runtime::entt_backend {
 // ── Persistent pair-binding indexes ──────────────────────────────────────────
 // A pair pass that reduces per one binding can look up the other binding's
 // candidates in an index kept across passes, instead of snapshotting every
-// member each pass. Indexes follow membership through EnTT construct/destroy
-// signals on the traits that decide it; generated code reclassifies each
-// marked entity before the pass reads the index. Candidates come back in
+// member each pass. An index reads the change feeds of the traits that decide
+// its members and their keys or bounds; generated code reclassifies each
+// changed entity before the pass reads the index. Candidates come back in
 // creation order, so folds see their rows in the same order as a full scan.
-
-// Changes whenever a world is initialized or replaced, so an index built for an
-// earlier world rebuilds before its next use. Indexes see the program's own
-// writes and structural changes; a host that writes trait fields directly calls
-// advance_binding_index_epoch() afterwards.
-[[nodiscard]] std::uint64_t binding_index_epoch() noexcept;
-void advance_binding_index_epoch() noexcept;
 
 using OrderedEntity = std::pair<std::uint64_t, entt::entity>;
 
@@ -46,68 +42,80 @@ using OrderedEntity = std::pair<std::uint64_t, entt::entity>;
            a_max.z >= b_min.z && b_max.z >= a_min.z;
 }
 
-// The world and epoch something was built for.
+// In a check build: an index of `size` entities holds every member and nothing else.
+// Held(entity) -> nullopt for a non-member, else whether the index holds it as it is now.
+template <typename Held>
+void check_index_members(const entt::registry& registry,
+                         std::string_view index,
+                         std::string_view missing,
+                         std::size_t size,
+                         const Held& held) {
+    if (!incremental_check_active()) {
+        return;
+    }
+    std::size_t members = 0;
+    for (const auto entity : registry.view<entt::entity>()) {
+        const std::optional<bool> found = held(entity);
+        if (!found.has_value()) {
+            continue;
+        }
+        ++members;
+        if (!*found) {
+            fail_incremental_check(index, "member " + keep_row_name(entity) + " " + std::string(missing));
+        }
+    }
+    if (members != size) {
+        fail_incremental_check(index, "holds entities that are no longer members");
+    }
+}
+
+// The world something was built for.
 struct WorldStamp {
     const entt::registry* registry = nullptr;
-    std::uint64_t epoch            = 0;
+    std::uint64_t world            = 0;
 
     [[nodiscard]] bool stale(const entt::registry& current) const noexcept {
-        return registry != &current || epoch != binding_index_epoch();
+        return registry != &current || world != world_of(current);
     }
     void stamp(const entt::registry& current) noexcept {
         registry = &current;
-        epoch    = binding_index_epoch();
+        world    = world_of(current);
     }
 };
 
-// Which world an index was built for, and the entities whose membership may
-// have changed since it last caught up. Every live tracker is listed, so a new
-// epoch can drop what each one marked in the world it replaces.
+// The entities whose membership, key or bounds may have changed since an index
+// last caught up: a reader of the feeds of the traits that decide them.
 class BindingIndexTracker {
 public:
-    BindingIndexTracker() noexcept { link(); }
-    BindingIndexTracker(const BindingIndexTracker& other)
-        : built_(other.built_), pending_(other.pending_), taken_(other.taken_) {
-        link();
-    }
-    BindingIndexTracker(BindingIndexTracker&& other) noexcept
-        : built_(other.built_), pending_(std::move(other.pending_)), taken_(std::move(other.taken_)) {
-        link();
-    }
-    BindingIndexTracker& operator=(const BindingIndexTracker& other) {
-        if (this == &other) {
-            return *this;
+    // Takes the changes of Traits' entities in `registry` since the last call; `domain`
+    // bounds how many it holds. True when the index must rebuild from every member:
+    // it was built for another world, or more changed than its reader holds.
+    template <typename... Traits>
+    [[nodiscard]] bool follow(entt::registry& registry, std::size_t domain) {
+        auto& feeds       = change_feeds(registry);
+        const auto reader = feeds.reader_of(this);
+        if (built_.stale(registry)) {
+            (feeds.read(follow_trait<Traits>(registry, feeds), reader), ...);
+            (void)feeds.take(reader);
+            built_.stamp(registry);
+            pending_.clear();
+            return true;
         }
-        built_   = other.built_;
-        pending_ = other.pending_;
-        taken_   = other.taken_;
-        return *this;
-    }
-    BindingIndexTracker& operator=(BindingIndexTracker&& other) noexcept {
-        built_   = other.built_;
-        pending_ = std::move(other.pending_);
-        taken_   = std::move(other.taken_);
-        return *this;
-    }
-    ~BindingIndexTracker() { unlink(); }
-
-    // Frees what every live tracker has marked; called when the epoch advances.
-    static void forget_all_pending() noexcept;
-
-    [[nodiscard]] bool stale(const entt::registry& registry) const noexcept { return built_.stale(registry); }
-
-    void reset(const entt::registry& registry) {
-        built_.stamp(registry);
-        pending_.clear();
-    }
-
-    // Signal listener for on_construct / on_destroy of a watched trait.
-    // A stale index rebuilds from every member, so it ignores changes until then.
-    void on_signal(entt::registry& /*registry*/, entt::entity entity) {
-        if (built_.epoch == binding_index_epoch()) {
-            pending_.push_back(entity);
+        feeds.limit(reader, domain);
+        auto changes = feeds.take(reader);
+        if (changes.all) {
+            pending_.clear();
+            return true;
         }
+        if (pending_.empty()) {
+            pending_.swap(changes.entities);
+        } else {
+            pending_.insert(pending_.end(), changes.entities.begin(), changes.entities.end());
+        }
+        return false;
     }
+
+    void reset() noexcept { pending_.clear(); }
 
     void mark(entt::entity entity) { pending_.push_back(entity); }
 
@@ -133,14 +141,9 @@ public:
 private:
     static constexpr std::size_t kKeptBuffer = 1024;
 
-    void link() noexcept;
-    void unlink() noexcept;
-
     WorldStamp built_;
     std::vector<entt::entity> pending_;
     std::vector<entt::entity> taken_;
-    BindingIndexTracker* previous_ = nullptr;
-    BindingIndexTracker* next_     = nullptr;
 };
 
 // One index per Key: passes whose generated index code is identical share it,
@@ -149,20 +152,6 @@ template <typename Index, std::uint64_t Key>
 [[nodiscard]] Index& shared_binding_index() {
     static Index index;
     return index;
-}
-
-// Connects `tracker` to construct and destroy of every trait in Traits,
-// replacing any earlier connection of the same tracker on those storages.
-template <typename... Traits>
-void watch_binding_traits(entt::registry& registry, BindingIndexTracker& tracker) {
-    (
-        [&] {
-            registry.on_construct<Traits>().disconnect(&tracker);
-            registry.on_destroy<Traits>().disconnect(&tracker);
-            registry.on_construct<Traits>().template connect<&BindingIndexTracker::on_signal>(tracker);
-            registry.on_destroy<Traits>().template connect<&BindingIndexTracker::on_signal>(tracker);
-        }(),
-        ...);
 }
 
 // The entities carrying every trait in Required and none in Excluded, oldest
@@ -326,6 +315,10 @@ public:
     bool insert(entt::entity entity, Vector3 min, Vector3 max, std::size_t owner = 0);
     // Whether `owner` held the member.
     bool remove(entt::entity entity, std::size_t owner = 0);
+    // Drops every member `owner` holds.
+    void release(std::size_t owner);
+    // Whether `owner` holds the member with these bounds.
+    [[nodiscard]] bool holds(entt::entity entity, std::size_t owner, Vector3 min, Vector3 max) const noexcept;
     // Appends every member held by one of `owners` whose bounds overlap
     // [min, max], in no order and possibly more than once.
     void query(Vector3 min, Vector3 max, std::vector<entt::entity>& out, std::uint32_t owners = kAllOwners);
@@ -375,16 +368,22 @@ private:
 };
 
 // A static grid that spatial indexes with the same bounds code share. It is
-// cleared once per world; each index that then resets joins as a new owner.
+// cleared once per world; an index joins once per world as a new owner, and
+// one that resets again in the same world drops what it held.
 class StaticStore3D {
 public:
-    // The owner number of the joining index.
-    std::size_t join(const entt::registry& registry, float cell_size) {
+    // The owner number of the joining index; `joined` is the index's stamp of its last join.
+    std::size_t join(const entt::registry& registry, float cell_size, WorldStamp& joined, std::size_t owner) {
         if (built_.stale(registry)) {
             built_.stamp(registry);
             grid_.clear(cell_size);
             owners_ = 0;
         }
+        if (!joined.stale(registry)) {
+            grid_.release(owner);
+            return owner;
+        }
+        joined.stamp(registry);
         return std::min(owners_++, StaticGrid3D::kMaxOwners - 1);
     }
 
@@ -434,8 +433,8 @@ public:
     };
 
     void reset(const entt::registry& registry, StaticStore3D& store, float cell_size) {
-        tracker_.reset(registry);
-        owner_        = store.join(registry, cell_size);
+        tracker_.reset();
+        owner_        = store.join(registry, cell_size, joined_, owner_);
         grid_         = &store.grid();
         static_count_ = 0;
         dynamic_.clear();
@@ -467,6 +466,7 @@ public:
             }
         }
         tracker_.settle();
+        check_members(registry, classify);
     }
 
     using Bounds        = std::pair<Vector3, Vector3>;
@@ -527,11 +527,28 @@ public:
     [[nodiscard]] const std::vector<OrderedEntity>& dynamic_members() const noexcept { return dynamic_; }
     [[nodiscard]] std::size_t static_size() const noexcept { return static_count_; }
 
+    // In a check build: the index holds exactly what a rebuild from every member would.
+    template <typename Classify>
+    void check_members(const entt::registry& registry, const Classify& classify) const {
+        check_index_members(registry, "spatial index", "is missing or stale", static_count_ + dynamic_.size(),
+                            [&](entt::entity entity) -> std::optional<bool> {
+                                const Classified found = classify(entity);
+                                if (!found.member || (found.is_static && !found.bounds.has_value())) {
+                                    return std::nullopt;
+                                }
+                                return found.is_static ? grid_->holds(entity, owner_, found.bounds->first,
+                                                                      found.bounds->second)
+                                                       : std::ranges::contains(dynamic_, entity,
+                                                                               &OrderedEntity::second);
+                            });
+    }
+
 private:
     static constexpr std::size_t kKeptScratch = 4096;
 
     BindingIndexTracker tracker_;
     StaticGrid3D* grid_       = nullptr;
+    WorldStamp joined_;
     std::size_t owner_        = 0;
     std::size_t static_count_ = 0;
     std::vector<OrderedEntity> dynamic_;
@@ -566,6 +583,21 @@ void catch_up_in_creation_order(BindingIndexTracker& tracker,
     for (const auto& [member, key] : joining) {
         insert(member.second, member.first, key);
     }
+}
+
+// In a check build: `index` holds exactly the members `key_of` names, each under its key.
+template <typename Index, typename KeyOf>
+void check_key_index(const Index& index, const entt::registry& registry, const KeyOf& key_of) {
+    std::vector<entt::entity> found;
+    check_index_members(registry, "equality index", "is missing under its key", index.size(),
+                        [&](entt::entity entity) -> std::optional<bool> {
+                            const auto key = key_of(entity);
+                            if (!key.has_value()) {
+                                return std::nullopt;
+                            }
+                            index.find(registry, *key, found);
+                            return std::ranges::contains(found, entity);
+                        });
 }
 
 // Splices `entity` into an oldest-first chain. NextOf(bits) -> bits; SetNext(bits, bits).
@@ -627,8 +659,8 @@ public:
 
     [[nodiscard]] BindingIndexTracker& tracker() noexcept { return tracker_; }
 
-    void reset(const entt::registry& registry) {
-        tracker_.reset(registry);
+    void reset(const entt::registry& /*registry*/) {
+        tracker_.reset();
         rows_.clear();
         next_.clear();
         block_of_.clear();
@@ -649,6 +681,7 @@ public:
             [&](entt::entity entity, std::uint64_t ordinal, const Key& key) {
                 insert(registry, entity, ordinal, key, extents_of);
             });
+        check_key_index(*this, registry, key_of);
     }
 
     // Replaces `out` with the members whose key equals `key`, oldest first.
@@ -915,8 +948,8 @@ public:
 
     [[nodiscard]] BindingIndexTracker& tracker() noexcept { return tracker_; }
 
-    void reset(const entt::registry& registry) {
-        tracker_.reset(registry);
+    void reset(const entt::registry& /*registry*/) {
+        tracker_.reset();
         table_.clear();
         members_.clear();
         slot_of_.clear();
@@ -930,6 +963,7 @@ public:
         catch_up_in_creation_order(
             tracker_, registry, [&](entt::entity entity) { erase(entity); }, key_of,
             [&](entt::entity entity, std::uint64_t ordinal, const Key& key) { insert(registry, entity, ordinal, key); });
+        check_key_index(*this, registry, key_of);
     }
 
     // Replaces `out` with the members whose key equals `key`, oldest first.

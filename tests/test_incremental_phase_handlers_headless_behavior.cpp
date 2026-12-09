@@ -4,7 +4,7 @@
 #error "CACTUS_HEADLESS_GENERATED_CPP must name the generated translation unit"
 #endif
 
-#ifndef CACTUS_KEEP_CHECK
+#ifndef CACTUS_INCREMENTAL_CHECK
 #error "this test runs every skipped or narrowed handler in check mode"
 #endif
 
@@ -47,7 +47,7 @@ struct World {
     }
 
     void in_mode(const std::function<void()>& step) {
-        auto& enabled      = backend::incremental_handlers_enabled();
+        auto& enabled      = backend::incremental_runs_enabled();
         const bool before  = enabled;
         enabled            = incremental;
         step();
@@ -209,15 +209,31 @@ TEST_CASE("incremental phase handlers: a tile joining a selection by a trait the
     CHECK(twins.incremental.picture().tiles.at({5, 2}) == std::tuple{99, 0});
 }
 
+TEST_CASE("incremental phase handlers: check mode names a direct host write before any handler runs",
+          "[incremental-phase-handlers][change-feeds]") {
+    World world(true);
+    const auto tile = world.tile(2, 2);
+    world.registry.get<game::Tile>(tile).kind = 3;
+    const auto rows = backend::perf_counters().handler_rows;
+    CHECK_THROWS_WITH(world.tick(),
+                      Catch::Matchers::ContainsSubstring("incremental_phase_handlers.Tile.kind") &&
+                          Catch::Matchers::ContainsSubstring(backend::keep_row_name(tile)) &&
+                          Catch::Matchers::ContainsSubstring("no announced write"));
+    CHECK(backend::perf_counters().handler_rows == rows);
+}
+
 TEST_CASE("incremental phase handlers: check mode names a write that bypassed the change tracking",
           "[incremental-phase-handlers]") {
     World world(true);
     world.tick();
     // A host write without `registry.patch` reports no change, so Paint skips the tile.
+    // Without the host-write check, the write reaches the handler check.
+    const auto host_check = std::exchange(backend::host_write_check(), nullptr);
     world.registry.get<game::Tile>(world.tile(2, 2)).kind = 3;
     CHECK_THROWS_WITH(world.tick(),
                       Catch::Matchers::ContainsSubstring("rule incremental_phase_handlers.Paint") &&
                           Catch::Matchers::ContainsSubstring("field Tile.texture"));
+    backend::host_write_check() = host_check;
 }
 
 TEST_CASE("incremental phase handlers: a restored world runs every handler whole", "[incremental-phase-handlers]") {

@@ -103,7 +103,7 @@ TEST_CASE("per-view visibility: with no rows every viewport draws everything",
 TEST_CASE("per-view visibility: a hidden 3D label is submitted for the other viewport only",
           "[runtime][codegen-entt][stdlib-render][visibility]") {
     World world(false);
-    world.registry.get<TextLabel>(cactus_gen::detail::generated_named_slots().per_view_visibility.Label).visible = true;
+    world.registry.patch<TextLabel>(cactus_gen::detail::generated_named_slots().per_view_visibility.Label, [&](auto& written) { written.visible = true; });
     const auto submitted = [&] {
         const int before = World::debug().submitted_texts_3d;
         world.frame();

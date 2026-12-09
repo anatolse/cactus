@@ -118,7 +118,7 @@ TEST_CASE("a world snapshot records the latest value of an explicitly persistent
     auto& registry = world.registry;
 
     const auto boss_entity = entity_with<cactus_gen::world_persistence::Health>(registry);
-    registry.get<cactus_gen::world_persistence::Health>(boss_entity).current = 137;
+    registry.patch<cactus_gen::world_persistence::Health>(boss_entity, [&](auto& written) { written.current = 137; });
 
     const auto snapshot = capture(registry);
     auto boss          = record_for_archetype(snapshot, "world_persistence.Boss");
@@ -145,8 +145,8 @@ TEST_CASE("a world snapshot records an enemy's original spawn argument, not its 
     // ENEMY_MAXIMUM (700) was evaluated once at construction. Mutating the
     // unmarked field afterwards must not change what the save records.
     REQUIRE(registry.get<cactus_gen::world_persistence::Health>(enemy).maximum == 700);
-    registry.get<cactus_gen::world_persistence::Health>(enemy).maximum = 900;
-    registry.get<cactus_gen::world_persistence::Health>(enemy).current = 42;
+    registry.patch<cactus_gen::world_persistence::Health>(enemy, [&](auto& written) { written.maximum = 900; });
+    registry.patch<cactus_gen::world_persistence::Health>(enemy, [&](auto& written) { written.current = 42; });
 
     const auto snapshot = capture(registry);
     const auto record  = record_for_archetype(snapshot, "world_persistence.Enemy");
@@ -268,7 +268,7 @@ TEST_CASE("a world snapshot orders entities by relative creation order", "[runti
     const auto first_enemy =
         *registry.view<cactus_gen::world_persistence::Health, cactus_gen::stdlib::transform::flat::LocalTransform>()
              .begin();
-    registry.get<cactus_gen::world_persistence::Health>(first_enemy).current = 111;
+    registry.patch<cactus_gen::world_persistence::Health>(first_enemy, [&](auto& written) { written.current = 111; });
 
     queue_spawns(registry, 1, 0);
     drive_frame(registry, kStep);
@@ -280,7 +280,7 @@ TEST_CASE("a world snapshot orders entities by relative creation order", "[runti
         }
     }
     REQUIRE(second_enemy != entt::entity{entt::null});
-    registry.get<cactus_gen::world_persistence::Health>(second_enemy).current = 222;
+    registry.patch<cactus_gen::world_persistence::Health>(second_enemy, [&](auto& written) { written.current = 222; });
 
     const auto snapshot = capture(registry);
 
@@ -560,7 +560,7 @@ TEST_CASE("restoring an enemy reproduces its original spawn argument, not a late
 
     // Mutate the unmarked field after capture: a correct restore must not
     // re-evaluate the spawn expression or reflect this mutation.
-    registry.get<cactus_gen::world_persistence::Health>(enemy).maximum = 12345;
+    registry.patch<cactus_gen::world_persistence::Health>(enemy, [&](auto& written) { written.maximum = 12345; });
 
     const auto outcome = cactus::runtime::entt_backend::generated_restore_world(registry, snapshot);
     REQUIRE(outcome.ok);
@@ -660,7 +660,7 @@ TEST_CASE("a successful restore drops the ineligible camera and RestoreCompleted
     // resets the deferred-spawn reservation cursor (design decision 2), so
     // the rebuilt camera can legitimately land on the same numeric id as
     // the one it replaced.
-    registry.get<cactus_gen::world_persistence::ActiveCamera>(original_camera).zoom = 5.0F;
+    registry.patch<cactus_gen::world_persistence::ActiveCamera>(original_camera, [&](auto& written) { written.zoom = 5.0F; });
 
     auto& control = registry.get<cactus_gen::world_persistence::RestoreControl>(
         entity_with<cactus_gen::world_persistence::RestoreControl>(registry));

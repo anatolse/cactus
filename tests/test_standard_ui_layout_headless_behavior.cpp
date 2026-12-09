@@ -79,7 +79,7 @@ TEST_CASE("Standard UI measures bottom-up and arranges top-down across edge-case
 
     const auto hidden = create_node(registry);
     set_parent(registry, hidden, text);
-    registry.get<cactus_gen::stdlib::ui::Node>(hidden).visible = false;
+    registry.patch<cactus_gen::stdlib::ui::Node>(hidden, [&](auto& written) { written.visible = false; });
 
     const auto deep = create_node(registry);
     set_parent(registry, deep, hidden);
@@ -155,7 +155,7 @@ TEST_CASE("Standard UI measures bottom-up and arranges top-down across edge-case
         grid_explicit, cactus_gen::stdlib::ui::GridItem{.column = 1, .row = 2, .column_span = 0, .row_span = 2});
 
     const auto anchor_root                                = create_node(registry);
-    registry.get<cactus_gen::stdlib::ui::Node>(anchor_root).clip_children = true;
+    registry.patch<cactus_gen::stdlib::ui::Node>(anchor_root, [&](auto& written) { written.clip_children = true; });
     registry.emplace<cactus_gen::stdlib::ui::Visual>(
         anchor_root, cactus_gen::stdlib::ui::Visual{.scale = {0.5F, 2.0F}, .opacity = 0.8F});
     const auto centered = create_node(registry);
@@ -181,7 +181,7 @@ TEST_CASE("Standard UI measures bottom-up and arranges top-down across edge-case
 
     const auto clipping_child = create_node(registry);
     set_parent(registry, clipping_child, anchor_root);
-    registry.get<cactus_gen::stdlib::ui::Node>(clipping_child).clip_children = true;
+    registry.patch<cactus_gen::stdlib::ui::Node>(clipping_child, [&](auto& written) { written.clip_children = true; });
     registry.emplace<cactus_gen::stdlib::ui::PreferredSize>(
         clipping_child, cactus_gen::stdlib::ui::PreferredSize{.min_size = {100, 100}});
     registry.emplace<cactus_gen::stdlib::ui::Anchors>(clipping_child,
@@ -215,13 +215,13 @@ TEST_CASE("Standard UI measures bottom-up and arranges top-down across edge-case
     const auto atomic_root = create_node(registry);
     const auto atomic_a    = create_node(registry);
     set_parent(registry, atomic_a, atomic_root);
-    registry.get<cactus_gen::stdlib::ui::Node>(atomic_a).z_index = 0;
+    registry.patch<cactus_gen::stdlib::ui::Node>(atomic_a, [&](auto& written) { written.z_index = 0; });
     const auto atomic_a_high                     = create_node(registry);
     set_parent(registry, atomic_a_high, atomic_a);
-    registry.get<cactus_gen::stdlib::ui::Node>(atomic_a_high).z_index = 1000;
+    registry.patch<cactus_gen::stdlib::ui::Node>(atomic_a_high, [&](auto& written) { written.z_index = 1000; });
     const auto atomic_b                               = create_node(registry);
     set_parent(registry, atomic_b, atomic_root);
-    registry.get<cactus_gen::stdlib::ui::Node>(atomic_b).z_index = 1;
+    registry.patch<cactus_gen::stdlib::ui::Node>(atomic_b, [&](auto& written) { written.z_index = 1; });
 
     // Sibling order must follow z_index, not creation order: reordered_first is
     // created first but carries the higher z_index, so it must paint after (and
@@ -229,10 +229,10 @@ TEST_CASE("Standard UI measures bottom-up and arranges top-down across edge-case
     const auto reorder_root  = create_node(registry);
     const auto reorder_first = create_node(registry);
     set_parent(registry, reorder_first, reorder_root);
-    registry.get<cactus_gen::stdlib::ui::Node>(reorder_first).z_index = 5;
+    registry.patch<cactus_gen::stdlib::ui::Node>(reorder_first, [&](auto& written) { written.z_index = 5; });
     const auto reorder_second                         = create_node(registry);
     set_parent(registry, reorder_second, reorder_root);
-    registry.get<cactus_gen::stdlib::ui::Node>(reorder_second).z_index = 0;
+    registry.patch<cactus_gen::stdlib::ui::Node>(reorder_second, [&](auto& written) { written.z_index = 0; });
     const auto reorder_tie_a                           = create_node(registry);
     set_parent(registry, reorder_tie_a, reorder_root);
     const auto reorder_tie_b = create_node(registry);

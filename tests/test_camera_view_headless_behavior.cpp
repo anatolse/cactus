@@ -75,7 +75,7 @@ TEST_CASE("A resize is seen in the next frame's input phase", "[runtime][camera-
 TEST_CASE("A view follows its moving camera", "[runtime][camera-view]") {
     World world;
     const auto right = slots().camera_view.Right;
-    world.registry.get<Mover>(right).step = Vector3{.x = 1.0F, .y = 0.0F, .z = -0.5F};
+    world.registry.patch<Mover>(right, [&](auto& written) { written.step = Vector3{.x = 1.0F, .y = 0.0F, .z = -0.5F}; });
     for (int frame = 0; frame < 2; ++frame) {
         drive_frame(world.registry);
         const auto& pose = world.registry.get<WorldTransform>(right);

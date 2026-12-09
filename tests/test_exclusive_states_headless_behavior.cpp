@@ -217,7 +217,7 @@ TEST_CASE("exclusive states keep one variant per carrier through every transitio
     }
 
     {  // a final variant is never left or reset
-        registry.get<Dying>(grunt).elapsed = 0.4F;
+        registry.patch<Dying>(grunt, [&](auto& written) { written.elapsed = 0.4F; });
         world.order(grunt, Order::Die);
         world.frame();
         CHECK(registry.get<Dying>(grunt).elapsed == 0.4F);

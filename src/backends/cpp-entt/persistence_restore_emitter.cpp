@@ -419,7 +419,7 @@ std::string EnttRestoreEmitter::emit_world_restore(const DecoratedProgram& progr
     // world starts with every projected table empty.
     out << "    registry = std::move(staged);\n";
     out << "    ::cactus_gen::detail::reset_projections(registry);\n";
-    out << "    advance_binding_index_epoch();\n";
+    out << "    reset_world(registry);\n";
     out << "    reset_pointer_router_state();\n";
     out << "    reset_editor_camera_rig_state();\n";
     // Resets the whole SchedulerState, not just .activation: per-phase

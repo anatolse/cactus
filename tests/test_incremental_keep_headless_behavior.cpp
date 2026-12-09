@@ -4,7 +4,7 @@
 #error "CACTUS_HEADLESS_GENERATED_CPP must name the generated translation unit"
 #endif
 
-#ifndef CACTUS_KEEP_CHECK
+#ifndef CACTUS_INCREMENTAL_CHECK
 #error "this test runs every keep in check mode"
 #endif
 
@@ -15,8 +15,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <cstdint>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -43,11 +45,24 @@ struct World {
     }
 
     void step(entt::entity unit, int by) {
-        registry.get<game::Unit>(unit).step = by;
+        registry.patch<game::Unit>(unit, [&](game::Unit& value) { value.step = by; });
     }
 
     void doom(entt::entity spot) {
-        registry.get<game::Spot>(spot).doomed = true;
+        registry.patch<game::Spot>(spot, [](game::Spot& value) { value.doomed = true; });
+    }
+
+    void wave(int size) {
+        registry.patch<game::Spawner>(slots().Book, [&](game::Spawner& value) { value.wave = size; });
+    }
+
+    // Change keys the readers of a field got while host code ran `change` and the world ticked once.
+    template <typename Change>
+    std::uint64_t keys_after(const Change& change) {
+        const auto before = backend::perf_counters().change_keys;
+        change();
+        tick();
+        return backend::perf_counters().change_keys - before;
     }
 
     std::string& trace() {
@@ -144,10 +159,79 @@ TEST_CASE("incremental keep: host code announces a write with patch", "[incremen
     CHECK(world.over() == std::vector<OverRow>{{n.C, n.S1, 31}, {n.A, n.S3, 13}});
 }
 
+TEST_CASE("incremental keep: one changed unit reaches each reader once", "[incremental-keep][change-feeds]") {
+    World world;
+    const auto& n  = World::slots();
+    const auto one = world.keys_after([&] { world.step(n.A, -1); });
+    CHECK(one > 0);
+    const auto two = world.keys_after([&] {
+        world.step(n.A, -1);
+        world.step(n.B, -1);
+    });
+    CHECK(two == 2 * one);
+}
+
+TEST_CASE("incremental keep: a reader sees ten writes of one entity once", "[incremental-keep][change-feeds]") {
+    World world;
+    const auto& n  = World::slots();
+    const auto one = world.keys_after([&] { world.step(n.A, -1); });
+    const auto ten = world.keys_after([&] {
+        for (int write = 0; write < 10; ++write) {
+            world.step(n.A, write % 2 == 0 ? -1 : 1);
+        }
+    });
+    CHECK(ten == one);
+}
+
+TEST_CASE("incremental keep: one added link marks only its end", "[incremental-keep][change-feeds]") {
+    World world;
+    const auto& n = World::slots();
+    world.tick();
+    // Three spots are too few for a delta run; the key is what a large domain re-evaluates.
+    const auto keys = world.keys_after([&] { backend::add_relation_row(world.registry, n.S1, n.S2, game::Path{}); });
+    CHECK(keys == 1);
+    CHECK(world.registry.all_of<game::Bound>(n.S1));
+    CHECK_FALSE(world.registry.all_of<game::Bound>(n.S2));
+}
+
+TEST_CASE("incremental keep: a wave of spawns keeps every row right", "[incremental-keep][change-feeds]") {
+    World world;
+    const auto& n = World::slots();
+    world.wave(200);
+    world.tick();
+    world.tick();
+    CHECK(world.registry.view<game::Unit>().size() == 203);
+    CHECK(world.over() == std::vector<OverRow>{{n.C, n.S1, 31}});
+    world.step(n.A, -6);
+    world.tick();
+    CHECK(world.registry.all_of<game::Caught>(n.A));
+}
+
+TEST_CASE("incremental keep: check mode names a direct host write", "[incremental-keep][change-feeds]") {
+    World world;
+    const auto& n = World::slots();
+    world.registry.get<game::Unit>(n.A).x = 3;
+    REQUIRE_THROWS_WITH(world.tick(),
+                        Catch::Matchers::ContainsSubstring("incremental_keep_runtime.Unit.x") &&
+                            Catch::Matchers::ContainsSubstring(backend::keep_row_name(n.A)) &&
+                            Catch::Matchers::ContainsSubstring("no announced write"));
+}
+
+TEST_CASE("incremental keep: an announced bulk write passes the check", "[incremental-keep][change-feeds]") {
+    World world;
+    const auto& n = World::slots();
+    world.registry.get<game::Unit>(n.A).x = 3;
+    backend::announce_world_changed(world.registry);
+    world.tick();
+    CHECK(world.over() == std::vector<OverRow>{{n.C, n.S1, 31}, {n.A, n.S3, 13}});
+}
+
 // Leaves the scheduler mid-commit, so it runs last.
 TEST_CASE("incremental keep: check mode names a stale keep and its row", "[incremental-keep]") {
     World world;
     const auto& n = World::slots();
+    // Without the host-write check, the direct write reaches the keep check.
+    backend::host_write_check() = nullptr;
     world.registry.get<game::Unit>(n.A).x = 3;
     REQUIRE_THROWS_WITH(world.tick(),
                         Catch::Matchers::ContainsSubstring("incremental_keep_runtime.KeepOver") &&

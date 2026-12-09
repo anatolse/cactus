@@ -69,7 +69,7 @@ TEST_CASE("A pair rule reads a row end against a joined binding", "[headless][re
 TEST_CASE("A row goes when its end loses the end trait", "[headless][relations][end-reads]") {
     World world;
     const auto& slots = World::slots();
-    world.registry.get<game::Control>(slots.Settings).fade = 1;
+    world.registry.patch<game::Control>(slots.Settings, [&](auto& written) { written.fade = 1; });
     world.tick();
     CHECK_FALSE(world.registry.all_of<game::Target>(slots.Mouse));
     CHECK_FALSE(world.sees().contains(slots.Owl, slots.Mouse));

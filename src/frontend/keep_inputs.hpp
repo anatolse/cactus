@@ -92,6 +92,24 @@ struct HandlerLookups {
                                                                       const HandlerContract& contract,
                                                                       const HandlerLookups& lookups);
 
+// A stored relation a delta unit tests with an end bound to its row, and which ends its tests bind.
+struct RelationEnds {
+    SymbolId relation;
+    bool from = false;
+    bool to   = false;
+};
+
+// The relations a keep rule's tests read through its row's bindings, by canonical id.
+[[nodiscard]] std::vector<RelationEnds> keep_relation_ends(const RuleNode& rule,
+                                                           const HandlerContract& contract,
+                                                           const RelationLookup& find_relation);
+
+// The same for a phase handler.
+[[nodiscard]] std::vector<RelationEnds> handler_relation_ends(const RuleNode& rule,
+                                                              const EventHandlerNode& handler,
+                                                              const HandlerContract& contract,
+                                                              const RelationLookup& find_relation);
+
 // The same for a graph handler and its rule; nullopt for an extern handler or a missing rule.
 [[nodiscard]] std::optional<HandlerEvaluation> classify_phase_handler(const HandlerNode& handler,
                                                                       const RuleNode* rule,

@@ -1,0 +1,40 @@
+module perf_relation_keep_delta
+
+use std.core
+
+# A size-tile grid. Host code adds one Walk row per frame; the keep that reads
+# Walk should re-evaluate only the tiles at that row's ends, not every tile.
+
+trait Board:
+    let size: int = 10000
+
+trait Tile:
+    let id: int = 0
+
+trait Linked
+
+relation Walk:
+    from: Tile
+    to: Tile
+
+group keeps:
+    phase: fixed_tick
+
+entity Field:
+    Board
+
+template Cell(id: int):
+    Tile:
+        id = id
+
+rule Fill:
+    on load:
+        for id in range(0, Field[Board].size):
+            spawn Cell(id = id)
+
+rule KeepLinked:
+    each: Tile
+    group: keeps
+    where:
+        Walk(self, _)
+    keep Linked

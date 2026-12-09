@@ -81,9 +81,8 @@ TEST_CASE("A drag rectangle keeps InBox on exactly the units drawn inside it", "
 TEST_CASE("Moving the drag rectangle away removes InBox", "[runtime][camera-projection]") {
     World world;
     REQUIRE(world.in_box(slots().Center));
-    auto& drag = world.registry.get<Drag>(slots().Selection);
-    drag.min   = Vector2{.x = 0.0F, .y = 0.0F};
-    drag.max   = Vector2{.x = 10.0F, .y = 10.0F};
+    world.registry.patch<Drag>(slots().Selection, [&](auto& written) { written.min = Vector2{.x = 0.0F, .y = 0.0F}; });
+    world.registry.patch<Drag>(slots().Selection, [&](auto& written) { written.max = Vector2{.x = 10.0F, .y = 10.0F}; });
     drive_frame(world.registry);
     CHECK(world.registry.view<InBox>().empty());
 }

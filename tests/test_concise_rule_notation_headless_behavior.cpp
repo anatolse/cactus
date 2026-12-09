@@ -49,10 +49,11 @@ TEST_CASE("Inline and block rules agree on movement, empty groups and kept lifec
             registry.get<cactus_gen::concise_rule_notation::BlockBody>(slots.concise_rule_notation.BlockEmpty).total ==
             0);
     }
-    registry.get<cactus_gen::concise_rule_notation::CompactControl>(slots.concise_rule_notation.CompactSettings)
-        .enabled = false;
-    registry.get<cactus_gen::concise_rule_notation::BlockControl>(slots.concise_rule_notation.BlockSettings).enabled =
-        false;
+    registry.patch<cactus_gen::concise_rule_notation::CompactControl>(
+        slots.concise_rule_notation.CompactSettings, [](auto& written) { written.enabled = false; });
+    registry.patch<cactus_gen::concise_rule_notation::BlockControl>(slots.concise_rule_notation.BlockSettings, [&](auto& written) {
+        written.enabled = false;
+    });
     cactus_headless_test::drive_frame(registry, 1.0F / 60.0F);
     CHECK(registry.get<cactus_gen::concise_rule_notation::CompactBody>(compact).x == 3);
     CHECK(registry.get<cactus_gen::concise_rule_notation::BlockBody>(block).x == 3);

@@ -43,7 +43,7 @@ TEST_CASE("restore rebinds a named entity and restores its persist field",
           "[runtime][persistence][restore][named-entity]") {
     entt::registry registry;
     init_and_load(registry);
-    registry.get<Match>(only_entity<Match>(registry)).best = 7;
+    registry.patch<Match>(only_entity<Match>(registry), [&](auto& written) { written.best = 7; });
     const auto snapshot = capture(registry);
 
     entt::registry restored;

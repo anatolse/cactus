@@ -32,7 +32,7 @@ TEST_CASE("nested lexical locals mutate outer accumulators and cursors at runtim
     const auto boss = registry.create();
     registry.emplace<cactus_gen::lexical_local_mutation_runtime::Boss>(
         boss, cactus_gen::lexical_local_mutation_runtime::Boss{.rank = 7});
-    registry.get<cactus_gen::lexical_local_mutation_runtime::Results>(observer).subject = boss;
+    registry.patch<cactus_gen::lexical_local_mutation_runtime::Results>(observer, [&](auto& written) { written.subject = boss; });
 
     drive_frame(registry);
 

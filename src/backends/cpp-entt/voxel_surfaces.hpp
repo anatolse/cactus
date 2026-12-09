@@ -1,5 +1,7 @@
 #pragma once
 
+#include "backends/cpp-entt/key_set.hpp"
+
 #include <raylib.h>
 
 #include <array>
@@ -112,7 +114,13 @@ private:
     std::vector<std::uint32_t> texture_;
     std::vector<std::uint64_t> owner_;
     std::vector<std::uint32_t> seen_;
-    std::vector<std::uint8_t> dirty_;
+    struct ChunkSlot {
+        static constexpr int kFree = -1;
+        [[nodiscard]] static std::size_t of(int chunk) noexcept { return static_cast<std::size_t>(chunk); }
+    };
+    // Past delta_cap of the chunks, every chunk is dirty.
+    KeySet<int, ChunkSlot> dirty_;
+    bool all_dirty_ = false;
     std::uint32_t frame_    = 0;
     std::size_t noted_      = 0;
     std::size_t solid_count_ = 0;

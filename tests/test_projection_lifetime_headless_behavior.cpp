@@ -105,12 +105,12 @@ TEST_CASE("projection lifetime: a phase that does not run keeps its set", "[runt
 
 TEST_CASE("projection lifetime: a tick with no event produces an empty table", "[runtime][projection-lifetime]") {
     World world;
-    world.registry.get<game::Trigger>(slots().Gun).armed = true;
+    world.registry.patch<game::Trigger>(slots().Gun, [&](auto& written) { written.armed = true; });
     world.frame();
     REQUIRE(world.registry.all_of<game::Flash>(slots().Gun));
     CHECK(world.registry.get<game::Flash>(slots().Gun).strength == 2.0F);
 
-    world.registry.get<game::Trigger>(slots().Gun).armed = false;
+    world.registry.patch<game::Trigger>(slots().Gun, [&](auto& written) { written.armed = false; });
     world.frame();
     CHECK(world.none<game::Flash>());
 }
@@ -147,14 +147,14 @@ TEST_CASE("projection lifetime: the world digest observes projected values", "[r
     world.shine(slots().Left, true);
     world.frame();
     const auto before = cactus::runtime::entt_backend::generated_world_digest(world.registry);
-    world.registry.get<game::Lit>(slots().Left).level = 7;
+    world.registry.patch<game::Lit>(slots().Left, [&](auto& written) { written.level = 7; });
     CHECK(cactus::runtime::entt_backend::generated_world_digest(world.registry) != before);
 }
 
 TEST_CASE("projection lifetime: a successful restore starts with empty tables", "[runtime][projection-lifetime]") {
     World world;
     world.shine(slots().Left, true);
-    world.registry.get<game::Trigger>(slots().Gun).armed = true;
+    world.registry.patch<game::Trigger>(slots().Gun, [&](auto& written) { written.armed = true; });
     world.frame();
     REQUIRE_FALSE(world.empty_tables());
 

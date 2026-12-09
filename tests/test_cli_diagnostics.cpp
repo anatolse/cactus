@@ -355,7 +355,8 @@ TEST_CASE("CLI: --report-cost shows keep levels and their reasons", "[cli][cost-
     CHECK(handler_line(report, "keeps.HasFact/on std.core.tick").ends_with("  keep delta"));
     CHECK(handler_line(report, "keeps.HurtFact/on std.core.tick")
               .ends_with("  N(Health)  keep full: the named entity read `Door[Gate]`"));
-    CHECK(handler_line(report, "keeps.LinkedFact/on std.core.tick").ends_with("  keep full: the relation test `Link`"));
+    CHECK(handler_line(report, "keeps.LinkedFact/on std.core.tick").ends_with("  Δ(Health)  keep delta"));
+    CHECK(handler_line(report, "keeps.HeroLinkedFact/on std.core.tick").ends_with("  keep full: the relation test `Link`"));
     CHECK(handler_line(report, "keeps.ReachFact/on std.core.tick").ends_with("  keep full: the derived relation `Reach`"));
     CHECK(handler_line(report, "keeps.NearFact/on std.core.tick")
               .ends_with("  keep full: the pair plan, which can't look up rows from both bindings"));

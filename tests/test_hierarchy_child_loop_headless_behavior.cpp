@@ -77,7 +77,7 @@ TEST_CASE("hierarchy child loop headless: a projected filter trait keeps the sna
     world.item();
     world.item();
 
-    world.registry.get<fixture::Box>(world.box).armed = true;
+    world.registry.patch<fixture::Box>(world.box, [&](auto& written) { written.armed = true; });
     cactus_headless_test::drive_frame(world.registry);
     CHECK(world.registry.get<fixture::Box>(world.box).marked == 1);
 }

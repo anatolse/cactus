@@ -78,10 +78,13 @@ void sort_by_other_end(const entt::registry& registry, std::vector<Entry>& rows,
         rows, {}, [&](const Entry& entry) { return creation_ordinal(registry, key_is_from ? entry.to : entry.from); });
 }
 
+inline constexpr auto ends = [](const auto& entry) { return std::pair{entry.from, entry.to}; };
+
 }  // namespace derived_detail
 
-// Revision bookkeeping shared by every derived cache: a cache is current
-// while its source's revision and, for closure and components, its members are unchanged.
+// Revision bookkeeping shared by every derived cache: a cache reads the feeds
+// of its source's rows and, for closure and components, of its end trait, and
+// is current while neither changed.
 template <typename Row>
 class DerivedCacheBase {
 public:
@@ -95,36 +98,36 @@ public:
         return builds_;
     }
 
-    void members_changed() noexcept {
-        members_changed_ = true;
-    }
-
     [[nodiscard]] std::pair<std::uint64_t, std::uint64_t> order_of(const DerivedEntry<Row>& entry) const {
         return {creation_ordinal(*registry_, entry.from), creation_ordinal(*registry_, entry.to)};
     }
 
 protected:
-    // Members come and go with the end trait, not only with links.
-    template <typename Cache>
-    static void watch_members(entt::registry& registry) {
-        using Member = Row::FromTrait;
-        registry.on_construct<Member>().template connect<&DerivedCacheBase::mark_members<Cache>>();
-        registry.on_destroy<Member>().template connect<&DerivedCacheBase::mark_members<Cache>>();
-    }
-
     // True when the cached rows are stale and must be dropped.
     bool sync(entt::registry& registry) {
-        // Concurrent readers reach here; an unchanged pointer must not be written.
+        // Concurrent readers reach here; an unchanged value must not be written.
         if (registry_ != &registry) {
             registry_ = &registry;
         }
-        const auto current = source_rows<typename Row::Source>(registry).revision();
-        if (current == source_revision_ && !members_changed_) {
+        auto& feeds = change_feeds(registry);
+        if (world_ != feeds.world()) {
+            reader_ = feeds.reader_of(this);
+            follow(registry, feeds, reader_);
+            world_ = feeds.world();
+        }
+        bool changed = !feeds.take(reader_).empty();
+        // A derived source has no feed: its rows change with its cache's revision.
+        if constexpr (DerivedRow<typename Row::Source>) {
+            if (const auto current = source_rows<typename Row::Source>(registry).revision();
+                current != source_revision_) {
+                source_revision_ = current;
+                changed          = true;
+            }
+        }
+        if (!changed) {
             return false;
         }
-        source_revision_ = current;
-        members_changed_ = false;
-        revision_        = next_relation_revision();
+        revision_ = next_relation_revision();
         return true;
     }
 
@@ -141,18 +144,22 @@ protected:
     }
 
 private:
-    template <typename Cache>
-    static void mark_members(entt::registry& registry, entt::entity /*entity*/) {
-        if (auto* cache = registry.ctx().find<Cache>()) {
-            cache->members_changed();
+    // Closure and components also change when an end-trait carrier comes or goes.
+    void follow(entt::registry& registry, ChangeFeeds& feeds, std::uint32_t reader) {
+        if constexpr (!DerivedRow<typename Row::Source>) {
+            feeds.read_whole(follow_relation<typename Row::Source>(registry, feeds), reader);
+        }
+        if constexpr (Row::kDerivation != Derivation::Shortest) {
+            feeds.read_whole(follow_trait<typename Row::FromTrait>(registry, feeds), reader);
         }
     }
 
     entt::registry* registry_      = nullptr;
+    std::uint64_t world_           = 0;
+    std::uint32_t reader_          = 0;
     std::uint64_t source_revision_ = 0;
     std::uint64_t revision_        = 0;
     std::size_t builds_            = 0;
-    bool members_changed_          = false;
 };
 
 // Rows of one key: oldest-first by the other end, plus a bitset of the other ends.
@@ -185,10 +192,11 @@ public:
         if (this->sync(registry)) {
             forward_.clear();
             reverse_.clear();
+            return;
         }
+        check_kept_keys();
     }
 
-    static void connect(entt::registry& /*registry*/) {}
 
     // With both ends fixed the `to` end keys the lookup: games have fewer goals than walkers.
     [[nodiscard]] bool contains(entt::entity from, entt::entity to) {
@@ -245,6 +253,27 @@ public:
     }
 
 private:
+    // In a check build: every kept key matches a fresh search.
+    void check_kept_keys() const {
+        if (!incremental_check_active()) {
+            return;
+        }
+        for (const bool forward : {true, false}) {
+            for (const auto& [key, kept] : forward ? forward_ : reverse_) {
+                if (!this->registry().valid(key)) {
+                    continue;
+                }
+                std::vector<Entry> fresh;
+                static_cast<const Cache*>(this)->compute(key, forward, fresh);
+                derived_detail::sort_by_other_end(this->registry(), fresh, forward);
+                if (!std::ranges::equal(fresh, kept.rows, {}, derived_detail::ends, derived_detail::ends)) {
+                    fail_incremental_check("derived relation",
+                                           "key " + keep_row_name(key) + " differs from a fresh search");
+                }
+            }
+        }
+    }
+
     const KeyedRows<Row>& keyed(entt::entity key, bool forward) {
         auto& keys = forward ? forward_ : reverse_;
         if (const auto found = keys.find(key); found != keys.end()) {
@@ -274,10 +303,6 @@ private:
 template <typename Row>
 class ClosureCache : public KeyedDerivedCache<Row, ClosureCache<Row>> {
 public:
-    static void connect(entt::registry& registry) {
-        ClosureCache::template watch_members<ClosureCache>(registry);
-    }
-
     void compute(entt::entity key, bool forward, std::vector<DerivedEntry<Row>>& rows) const {
         const auto& source = this->source();
         std::vector<std::uint8_t> seen;
@@ -449,11 +474,9 @@ public:
     void refresh(entt::registry& registry) {
         if (this->sync(registry)) {
             built_ = false;
+            return;
         }
-    }
-
-    static void connect(entt::registry& registry) {
-        ComponentCache::template watch_members<ComponentCache>(registry);
+        check_built();
     }
 
     [[nodiscard]] std::span<const Entry> rows() {
@@ -501,6 +524,19 @@ private:
     [[nodiscard]] std::uint32_t position(entt::entity entity) const {
         const auto index = derived_detail::at(positions_, entity, derived_detail::kNone);
         return index != derived_detail::kNone && entries_[index].from == entity ? index : derived_detail::kNone;
+    }
+
+    // In a check build: built components match a fresh build.
+    void check_built() const {
+        if (!built_ || !incremental_check_active()) {
+            return;
+        }
+        auto fresh   = *this;
+        fresh.built_ = false;
+        fresh.build();
+        if (!std::ranges::equal(fresh.entries_, entries_, {}, derived_detail::ends, derived_detail::ends)) {
+            fail_incremental_check("derived relation", "components differ from a fresh build");
+        }
     }
 
     const Entry* member(entt::entity entity) {
@@ -569,7 +605,6 @@ DerivedRelation<Row>& derived_relation(entt::registry& registry) {
     auto* cache = registry.ctx().find<DerivedRelation<Row>>();
     if (cache == nullptr) {
         cache = &registry.ctx().emplace<DerivedRelation<Row>>();
-        DerivedRelation<Row>::connect(registry);
     }
     cache->refresh(registry);
     return *cache;

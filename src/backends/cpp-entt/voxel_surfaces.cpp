@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <numeric>
+#include <utility>
 
 namespace cactus::runtime::entt_backend {
 
@@ -170,7 +172,8 @@ void VoxelSurfaceGrid::begin(const VoxelVolumeDesc& desc) {
         texture_.assign(cells, 0);
         owner_.assign(cells, 0);
         seen_.assign(cells, 0);
-        dirty_.assign(static_cast<std::size_t>(chunk_count()), 1);
+        dirty_.release();
+        all_dirty_ = true;
         frame_       = 0;
         solid_count_ = 0;
         ++revision_;
@@ -199,13 +202,17 @@ int VoxelSurfaceGrid::chunk_of(int x, int y, int z) const noexcept {
 }
 
 void VoxelSurfaceGrid::mark_dirty(int x, int y, int z, bool neighbours) {
-    dirty_[static_cast<std::size_t>(chunk_of(x, y, z))] = 1;
     ++revision_;
     const auto mark = [&](int nx, int ny, int nz) {
-        if (index(nx, ny, nz).has_value()) {
-            dirty_[static_cast<std::size_t>(chunk_of(nx, ny, nz))] = 1;
+        if (all_dirty_ || !index(nx, ny, nz).has_value() || !dirty_.add(chunk_of(nx, ny, nz))) {
+            return;
+        }
+        if (dirty_.size() > delta_cap(static_cast<std::size_t>(chunk_count()))) {
+            dirty_.release();
+            all_dirty_ = true;
         }
     };
+    mark(x, y, z);
     if (desc_.surface.smooth) {
         for (int dx = -1; dx <= 1; ++dx) {
             for (int dy = -1; dy <= 1; ++dy) {
@@ -332,13 +339,13 @@ std::vector<VoxelFaceQuad> VoxelSurfaceGrid::chunk_faces(int chunk, std::optiona
 }
 
 std::vector<int> VoxelSurfaceGrid::take_dirty_chunks() {
-    std::vector<int> dirty;
-    for (std::size_t chunk = 0; chunk < dirty_.size(); ++chunk) {
-        if (dirty_[chunk] != 0) {
-            dirty.push_back(static_cast<int>(chunk));
-            dirty_[chunk] = 0;
-        }
+    if (std::exchange(all_dirty_, false)) {
+        std::vector<int> every(static_cast<std::size_t>(chunk_count()));
+        std::ranges::iota(every, 0);
+        return every;
     }
+    auto dirty = dirty_.take();
+    std::ranges::sort(dirty);
     return dirty;
 }
 

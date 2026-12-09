@@ -798,10 +798,15 @@ std::string member_test_cpp(const PairBindingCodegen& binding, const std::string
            exclusion_test_cpp(binding, entity);
 }
 
-// The traits whose construction or destruction can change the binding's membership.
-std::string membership_traits_cpp(const PairBindingCodegen& binding) {
+// The traits whose changes can change the binding's membership, then the traits `keys` read.
+std::string followed_traits_cpp(const PairBindingCodegen& binding, const std::vector<std::string>& keys) {
     auto traits = binding.cpp_types;
     traits.insert(traits.end(), binding.exclude_cpp_types.begin(), binding.exclude_cpp_types.end());
+    for (const auto& key : keys) {
+        if (!std::ranges::contains(traits, key)) {
+            traits.push_back(key);
+        }
+    }
     return join_strings(traits, ", ");
 }
 
@@ -4265,7 +4270,7 @@ static std::string compared_write(const VarAssign& assign,
     std::string out   = ind + "if (cactus::runtime::entt_backend::assign_changed(" + lhs + ", " + value + ")) {\n";
     for (const auto slot : slots) {
         out += ind + "    cactus::runtime::entt_backend::touch_changed_field(cactus::runtime::entt_backend::"
-                     "generated_keep_versions(registry), " +
+                     "generated_change_feeds(registry), " +
                std::to_string(slot) + "U, " + entity + ", " +
                (writer.has_value() ? std::to_string(*writer) + "U" : "std::nullopt") + ", \"" + field + "\");\n";
     }
@@ -6576,6 +6581,14 @@ static bool emit_walked_pass(std::ostringstream& out,
     return true;
 }
 
+// `delta_fits(...)` for the unit being emitted: whether `changed` of `domain` entities run by changes.
+static std::string delta_fits_cpp(const std::string& changed, const std::string& domain) {
+    const auto* body   = active_scope<HandlerBodyCodegen>();
+    const auto reader  = body->keep_plan != nullptr ? body->keep_plan->index : body->handler_plan->index;
+    return "cactus::runtime::entt_backend::delta_fits(cactus::runtime::entt_backend::generated_change_feeds(registry), " +
+           std::to_string(reader) + ", " + changed + ", " + domain + ")";
+}
+
 // The handler body being emitted, when it is a delta phase handler's.
 static HandlerBodyCodegen* delta_handler_body() {
     auto* body = active_scope<HandlerBodyCodegen>();
@@ -6599,9 +6612,10 @@ static void emit_unary_delta_pass(std::ostringstream& out,
         return !std::ranges::contains(fused, cpp, &FusedRead::cpp);
     });
     if (!stored.empty()) {
-        out << "        if (cactus_dirty.has_value() && cactus::runtime::entt_backend::keep_delta_too_large(\n";
-        out << "                cactus_dirty->size(), cactus::runtime::entt_backend::view_size_hint(registry.view<"
-            << join_strings(stored, ", ") << ">()))) {\n";
+        out << "        if (cactus_dirty.has_value() && !"
+            << delta_fits_cpp("cactus_dirty->size()", "cactus::runtime::entt_backend::view_size_hint(registry.view<" +
+                                                          join_strings(stored, ", ") + ">())")
+            << ") {\n";
         out << "            cactus_dirty.reset();\n";
         out << "        }\n";
     }
@@ -7382,14 +7396,25 @@ static void emit_keep_slot_array(std::ostringstream& out, std::string_view name,
     out << "};\n";
 }
 
-// `start_keep_run` / `start_handler_run` template arguments: the stored relations a unit reads.
-static std::string relation_type_list(const std::vector<SymbolId>& relations) {
-    std::vector<std::string> names;
-    names.reserve(relations.size());
-    for (const auto& relation : relations) {
-        names.push_back(EnttCodegenUtils::relation_cpp_name(relation));
-    }
-    return join_strings(names, ", ");
+// Starts a keep or phase handler run as `run_start`. `check_active` names the runtime
+// function that says a check run is under way; `output` is a keep's version of what it keeps.
+static void emit_unit_run_start(std::ostringstream& out,
+                                const std::string& level,
+                                std::uint32_t index,
+                                bool delta,
+                                std::string_view check_active,
+                                const std::string& output) {
+    out << "    // " << level << "\n";
+    out << "#ifdef CACTUS_INCREMENTAL_CHECK\n";
+    out << "    [[maybe_unused]] const bool cactus_full_check = cactus::runtime::entt_backend::" << check_active
+        << "();\n";
+    out << "#else\n";
+    out << "    [[maybe_unused]] constexpr bool cactus_full_check = false;\n";
+    out << "#endif\n";
+    out << "    auto run_start = cactus::runtime::entt_backend::start_unit_run(\n";
+    out << "        cactus::runtime::entt_backend::generated_change_feeds(registry), " << index
+        << ", {.delta = " << (delta ? "true" : "false") << ", .full_check = cactus_full_check"
+        << (output.empty() ? std::string{} : ", .output = " + output) << "});\n";
 }
 
 // A keep run whose inputs did not change since its last run is skipped. In
@@ -7407,34 +7432,28 @@ static void emit_keep_skip_check(std::ostringstream& out,
         return;
     }
     const bool delta = keep->evaluation.level == KeepLevel::Delta;
-    out << "    // keep level: " << (delta ? std::string("delta") : "full, " + keep->evaluation.reason) << "\n";
     const auto output = keep->output_relation.has_value()
                             ? "cactus::runtime::entt_backend::uncompacted_relation_store<" +
                                   EnttCodegenUtils::relation_cpp_name(*keep->output_relation) +
                                   ">(registry).revision()"
-                            : "cactus::runtime::entt_backend::generated_keep_versions(registry).version(" +
+                            : "cactus::runtime::entt_backend::generated_change_feeds(registry).version(" +
                                   std::to_string(*keep->output_slot) + ")";
     const auto index        = std::to_string(keep->index);
     body.keep_plan          = keep;
     body.keep_self_call     = self_call;
     body.keep_check_rule    = make_canonical_id(*sys.resolved_rule_id);
-    body.keep_output_record = "cactus::runtime::entt_backend::generated_keep_versions(registry).record_output(" + index +
+    body.keep_output_record = "cactus::runtime::entt_backend::generated_change_feeds(registry).record_output(" + index +
                               ", " + output + ");";
-    out << "#ifdef CACTUS_KEEP_CHECK\n";
-    out << "    const bool cactus_full_check = cactus::runtime::entt_backend::keep_full_check_active();\n";
-    out << "#else\n";
-    out << "    constexpr bool cactus_full_check = false;\n";
-    out << "#endif\n";
-    emit_keep_slot_array(out, "cactus_keep_inputs", keep->slots);
-    out << (delta ? "    auto" : "    const auto") << " cactus_keep_start = cactus::runtime::entt_backend::start_keep_run<"
-        << relation_type_list(keep->relations) << ">(\n";
-    out << "        registry, cactus::runtime::entt_backend::generated_keep_versions(registry), " << index
-        << ", cactus_keep_inputs, [&] { return " << output << "; }, " << (delta ? "true" : "false")
-        << ", cactus_full_check);\n";
-    out << "    [[maybe_unused]] const bool cactus_keep_whole = cactus_keep_start.whole;\n";
-    out << "    const bool cactus_keep_unchanged = cactus_keep_start.unchanged;\n";
-    out << "#ifdef CACTUS_KEEP_CHECK\n";
-    out << "    if (cactus_keep_unchanged && !cactus::runtime::entt_backend::keep_check_enabled()) {\n";
+    emit_unit_run_start(out,
+                        "keep level: " + (delta ? std::string("delta") : "full, " + keep->evaluation.reason),
+                        keep->index,
+                        delta,
+                        "keep_full_check_active",
+                        output);
+    out << "    [[maybe_unused]] const bool cactus_keep_whole = run_start.whole;\n";
+    out << "    const bool cactus_keep_unchanged = run_start.unchanged;\n";
+    out << "#ifdef CACTUS_INCREMENTAL_CHECK\n";
+    out << "    if (cactus_keep_unchanged && !cactus::runtime::entt_backend::incremental_check_enabled()) {\n";
     out << "#else\n";
     out << "    if (cactus_keep_unchanged) {\n";
     out << "#endif\n";
@@ -7442,7 +7461,7 @@ static void emit_keep_skip_check(std::ostringstream& out,
     out << "    }\n";
     out << "    [[maybe_unused]] std::optional<std::vector<entt::entity>> cactus_units;\n";
     if (delta) {
-        out << "    [[maybe_unused]] auto& cactus_dirty = cactus_keep_start.dirty;\n";
+        out << "    [[maybe_unused]] auto& cactus_dirty = run_start.dirty;\n";
     }
 }
 
@@ -7452,8 +7471,8 @@ static void emit_handler_check(std::ostringstream& out,
                                const std::string& self_call,
                                const std::string& condition,
                                const std::string& indent) {
-    out << "#ifdef CACTUS_KEEP_CHECK\n";
-    out << indent << "if (" << condition << "cactus::runtime::entt_backend::keep_check_enabled()) {\n";
+    out << "#ifdef CACTUS_INCREMENTAL_CHECK\n";
+    out << indent << "if (" << condition << "cactus::runtime::entt_backend::incremental_check_enabled()) {\n";
     out << indent << "    const cactus::runtime::entt_backend::HandlerCheckRun cactus_check(\""
         << make_canonical_id(*sys.resolved_rule_id) << "\");\n";
     out << indent << "    " << self_call << ";\n";
@@ -7475,21 +7494,17 @@ static void emit_handler_skip_check(std::ostringstream& out,
     }
     const bool delta  = handler->evaluation.level == HandlerLevel::Delta;
     body.handler_plan = handler;
-    out << "    // handler level: " << (delta ? std::string("delta") : "full, " + handler->evaluation.reason) << "\n";
-    out << "#ifdef CACTUS_KEEP_CHECK\n";
-    out << "    [[maybe_unused]] const bool cactus_full_check = cactus::runtime::entt_backend::handler_check_active();\n";
-    out << "#else\n";
-    out << "    [[maybe_unused]] constexpr bool cactus_full_check = false;\n";
-    out << "#endif\n";
-    out << "    auto cactus_handler_start = cactus::runtime::entt_backend::start_handler_run<"
-        << relation_type_list(handler->relations) << ">(\n";
-    out << "        registry, cactus::runtime::entt_backend::generated_keep_versions(registry), " << handler->index
-        << ", " << (delta ? "true" : "false") << ", cactus_full_check);\n";
-    out << "    if (cactus_handler_start.unchanged) {\n";
+    emit_unit_run_start(out,
+                        "handler level: " + (delta ? std::string("delta") : "full, " + handler->evaluation.reason),
+                        handler->index,
+                        delta,
+                        "handler_check_active",
+                        {});
+    out << "    if (run_start.unchanged) {\n";
     emit_handler_check(out, sys, self_call, "", "        ");
     out << "        return;\n";
     out << "    }\n";
-    out << "    [[maybe_unused]] auto& cactus_dirty = cactus_handler_start.dirty;\n";
+    out << "    [[maybe_unused]] auto& cactus_dirty = run_start.dirty;\n";
 }
 
 // Writes the handler makes outside any assignment or `set` (natives, whole
@@ -7519,7 +7534,7 @@ static void emit_uncovered_write_touches(std::ostringstream& out,
     }
     emit_keep_slot_array(out, "cactus_keep_writes", slots);
     out << "    const cactus::runtime::entt_backend::KeepTouchOnExit cactus_keep_touch(\n";
-    out << "        cactus::runtime::entt_backend::generated_keep_versions(registry), cactus_keep_writes);\n";
+    out << "        cactus::runtime::entt_backend::generated_change_feeds(registry), cactus_keep_writes);\n";
 }
 
 // What a keep's command runs once it applied, so that its own change does not wake it.
@@ -7624,7 +7639,7 @@ static void emit_kept_check(std::ostringstream& out,
     const auto cpp    = EnttCodegenUtils::trait_cpp_name(keep.resolved_target, keep.target_name, program);
     const auto result = "cactus::runtime::entt_backend::KeptTraitResult<std::ranges::range_value_t<decltype(" + added +
                         ")>>";
-    out << "#ifdef CACTUS_KEEP_CHECK\n";
+    out << "#ifdef CACTUS_INCREMENTAL_CHECK\n";
     out << "    {\n";
     out << "        const auto cactus_same = [](const " << cpp << "& " << (keep.fields.empty() ? "" : "cactus_left")
         << ", const " << cpp << "& " << (keep.fields.empty() ? "" : "cactus_right") << ") {\n";
@@ -7647,7 +7662,7 @@ static void emit_kept_check(std::ostringstream& out,
         << ", cactus_leaving, \"" << rule << "\", cactus_same);\n";
     out << "            return;\n";
     out << "        }\n";
-    out << "        if (cactus_units.has_value() && cactus::runtime::entt_backend::keep_check_enabled()) {\n";
+    out << "        if (cactus_units.has_value() && cactus::runtime::entt_backend::incremental_check_enabled()) {\n";
     out << "            {\n";
     out << "                const cactus::runtime::entt_backend::KeepFullCheck cactus_full;\n";
     out << "                " << body->keep_self_call << ";\n";
@@ -7729,7 +7744,7 @@ static void emit_relation_keep_run(std::ostringstream& out) {
     }
     if (const auto rule = keep_check_rule(); !rule.empty() && body != nullptr) {
         const auto* const from_end = body->keep_units_from_end ? "true" : "false";
-        out << "#ifdef CACTUS_KEEP_CHECK\n";
+        out << "#ifdef CACTUS_INCREMENTAL_CHECK\n";
         out << "    if (cactus_full_check) {\n";
         out << "        cactus::runtime::entt_backend::keep_check_expected() = cactus_kept_rows;\n";
         out << "        return;\n";
@@ -7740,7 +7755,7 @@ static void emit_relation_keep_run(std::ostringstream& out) {
         out << "        return;\n";
         out << "    }\n";
         const auto* const delta = body->keep_row_witnessed ? "cactus_row_changes" : "cactus_units";
-        out << "    if (" << delta << ".has_value() && cactus::runtime::entt_backend::keep_check_enabled()) {\n";
+        out << "    if (" << delta << ".has_value() && cactus::runtime::entt_backend::incremental_check_enabled()) {\n";
         out << "        {\n";
         out << "            const cactus::runtime::entt_backend::KeepFullCheck cactus_full;\n";
         out << "            " << body->keep_self_call << ";\n";
@@ -8337,17 +8352,16 @@ void EnttSystemEmitter::assign_static_stores(std::string& code) {
     code = std::move(named);
 }
 
-// Rebuilds `index` from every current member when it was built for another
-// world; the catch_up call that follows then reclassifies the marked entities.
+// Takes the changes of the `followed` traits' entities, or rebuilds `index` from every
+// current member; the catch_up call that follows then reclassifies the marked entities.
 static void emit_index_refresh(std::ostringstream& out,
                                const std::string& index,
                                const std::string& reset_args,
-                               const std::string& watched,
+                               const std::string& followed,
                                const std::string& member_view) {
-    out << "    if (" << index << ".tracker().stale(registry)) {\n";
+    out << "    if (" << index << ".tracker().follow<" << followed
+        << ">(registry, cactus::runtime::entt_backend::view_size_hint(" << member_view << "))) {\n";
     out << "        " << index << ".reset(registry" << reset_args << ");\n";
-    out << "        cactus::runtime::entt_backend::watch_binding_traits<" << watched << ">(registry, " << index
-        << ".tracker());\n";
     out << "        for (const auto cactus_member : " << member_view << ") {\n";
     out << "            " << index << ".tracker().mark(cactus_member);\n";
     out << "        }\n";
@@ -8857,8 +8871,14 @@ static void emit_equality_index_sync(std::ostringstream& out,
     const auto& name        = binding.scope.binding_name;
     const auto index        = "cactus_index_" + name;
     const auto index_type   = equality_index_type(plan);
+    std::vector<std::string> keys;
+    for (const auto& part : plan.parts) {
+        if (part.key->trait.has_value()) {
+            keys.push_back(EnttCodegenUtils::trait_cpp_name(*part.key->trait, part.key->trait->local_name, program));
+        }
+    }
     std::ostringstream sync;
-    emit_index_refresh(sync, index, "", membership_traits_cpp(binding), member_view_cpp(binding));
+    emit_index_refresh(sync, index, "", followed_traits_cpp(binding, keys), member_view_cpp(binding));
     sync << "    " << index << ".catch_up(\n";
     sync << "        registry,\n";
     sync << "        [&](entt::entity " << name << ") -> std::optional<" << index_type << "::Key> {\n";
@@ -9048,7 +9068,7 @@ static void emit_grid_index_sync(std::ostringstream& out,
     }
     const auto block = plan.container.empty() ? std::string{"entt::null"} : "cactus_cell." + cpp_escaped(plan.container);
     std::ostringstream sync;
-    emit_index_refresh(sync, index, "", membership_traits_cpp(binding), member_view_cpp(binding));
+    emit_index_refresh(sync, index, "", followed_traits_cpp(binding, {trait_cpp}), member_view_cpp(binding));
     sync << "    " << index << ".catch_up(\n";
     sync << "        registry,\n";
     sync << "        [&](entt::entity " << name << ") -> std::optional<" << index_type << "::Key> {\n";
@@ -9289,8 +9309,7 @@ static void emit_pair_delta_setup(std::ostringstream& out,
     // until a run with few changes rebuilds them, so a world that moves whole pays no upkeep.
     out << "    const auto cactus_unit_domain = " << unit_members << ".size();\n";
     out << "    const bool cactus_few_changes =\n";
-    out << "        cactus_dirty.has_value() && !cactus::runtime::entt_backend::keep_delta_too_large("
-           "cactus_dirty->size(), cactus_unit_domain);\n";
+    out << "        cactus_dirty.has_value() && " << delta_fits_cpp("cactus_dirty->size()", "cactus_unit_domain") << ";\n";
     out << "    if (cactus_few_changes && cactus_keep_keys.built) {\n";
     out << "        auto cactus_found = cactus::runtime::entt_backend::keep_pair_units(\n";
     out << "            registry, cactus_keep_keys, *cactus_dirty, cactus_in_unit, cactus_unit_key, cactus_in_other, "
@@ -9526,9 +9545,8 @@ static void emit_unary_keep_handler_body(std::ostringstream& out,
     out << (active.empty() ? "    {\n" : "    if (" + active + ") {\n");
     emit_view_declaration(out, domain.filter_cpp_types, domain.exclude_cpp_types, 2);
     if (delta_keep_body() != nullptr) {
-        out << "        if (cactus_dirty.has_value() && !cactus::runtime::entt_backend::keep_delta_too_large(\n";
-        out << "                                            cactus_dirty->size(), "
-               "cactus::runtime::entt_backend::view_size_hint(view))) {\n";
+        out << "        if (cactus_dirty.has_value() && "
+            << delta_fits_cpp("cactus_dirty->size()", "cactus::runtime::entt_backend::view_size_hint(view)") << ") {\n";
         out << "            cactus_units = cactus::runtime::entt_backend::live_oldest_first(registry, "
                "std::move(*cactus_dirty));\n";
         out << "        }\n";
@@ -9754,25 +9772,20 @@ static void emit_row_callbacks(std::ostringstream& out,
     out << "    };\n";
 }
 
-// A delta row-domain keep re-evaluates only the source rows its relation's
-// journal names since the last run, and counts each kept row's witnesses.
-static void emit_keep_row_delta(std::ostringstream& out, const SymbolId& relation, std::uint32_t keep) {
+// A delta row-domain keep re-evaluates only the source rows its feed names
+// since the last run, and counts each kept row's witnesses.
+static void emit_keep_row_delta(std::ostringstream& out, std::uint32_t keep) {
     out << "    std::optional<cactus::runtime::entt_backend::KeepRowChanges<"
            "std::ranges::range_value_t<decltype(cactus_kept_rows)>>> cactus_row_changes;\n";
     out << "    auto& cactus_row_state = cactus::runtime::entt_backend::keep_state<" << keep
         << ", cactus::runtime::entt_backend::KeepRowState>(registry);\n";
     out << "    auto& cactus_witnesses = cactus_row_state.witnesses;\n";
     out << "    if (!cactus_full_check) {\n";
-    out << "        auto& cactus_source = cactus::runtime::entt_backend::uncompacted_relation_store<"
-        << EnttCodegenUtils::relation_cpp_name(relation) << ">(registry);\n";
-    out << "        if (!cactus_row_state.reader.has_value()) {\n";
-    out << "            cactus_row_state.reader = cactus_source.watch();\n";
-    out << "        }\n";
-    out << "        auto cactus_changed = cactus_source.take_changes(*cactus_row_state.reader);\n";
-    out << "        if (!cactus_keep_whole && !cactus_keep_unchanged && cactus_row_state.built &&\n";
-    out << "            !cactus::runtime::entt_backend::keep_delta_too_large(cactus_changed.size(), cactus_rows.size())) {\n";
+    out << "        auto& changed_rows = run_start.rows;\n";
+    out << "        if (cactus_row_state.built && cactus_dirty.has_value() && cactus_dirty->empty() &&\n";
+    out << "            " << delta_fits_cpp("changed_rows.size()", "cactus_rows.size()") << ") {\n";
     out << "            cactus_row_changes = cactus::runtime::entt_backend::keep_row_delta(\n";
-    out << "                cactus_rows, cactus_witnesses, std::move(cactus_changed), cactus_row_passes, cactus_row_body, "
+    out << "                cactus_rows, cactus_witnesses, std::move(changed_rows), cactus_row_passes, cactus_row_body, "
            "cactus_kept_rows);\n";
     out << "        } else {\n";
     out << "            cactus_witnesses.clear();\n";
@@ -9827,7 +9840,7 @@ static void emit_row_pass(std::ostringstream& out,
     const bool witnessed = unary && sys.keep.has_value() && body != nullptr;
     if (witnessed) {
         body->keep_row_witnessed = true;
-        emit_keep_row_delta(out, relation, body->keep_plan->index);
+        emit_keep_row_delta(out, body->keep_plan->index);
         out << "    if (!cactus_row_changes.has_value()) {\n";
     }
     out << "    std::vector<std::pair<entt::entity, const cactus_row_entry*>> cactus_row_tuples;\n";

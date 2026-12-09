@@ -39,7 +39,7 @@ struct World {
         cactus_raylib_fake::set_window_ready(window_ready);
         cactus_headless_test::init_and_load(registry);
         // The fake GL cannot bake 3D text, so the volume label shows only without a window.
-        registry.get<cactus_gen::stdlib::render::text::TextLabel>(slots().VolumeLabel).visible = !window_ready;
+        registry.patch<cactus_gen::stdlib::render::text::TextLabel>(slots().VolumeLabel, [&](auto& written) { written.visible = !window_ready; });
         backend::reset_render_debug_state();
         cactus_headless_test::drive_frame(registry);
     }

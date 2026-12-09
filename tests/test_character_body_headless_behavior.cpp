@@ -188,6 +188,28 @@ TEST_CASE("a fast body stops on the near side of a thin wall", "[runtime][codege
     CHECK(world.position(body).x > 81.0F);
 }
 
+// The wall moves into the path of FreeMover, which starts at x = 0 and moves +X at 3 units/s.
+TEST_CASE("a host patch moves a static solid for the next tick", "[runtime][codegen-entt][stdlib-character-body][change-feeds]") {
+    World world;
+    const auto mover = slots().character_body.FreeMover;
+    world.tick();
+    world.registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(slots().character_body.ThinWall,
+                                    [](cactus_gen::stdlib::transform::volume::WorldTransform& wall) { wall.position = Vector3{.x = 1.0F, .y = 1.5F, .z = 0.0F}; });
+    world.tick(30);
+    CHECK(world.position(mover).x + kRadius <= 1.0F - 0.025F + 1e-3F);
+}
+
+TEST_CASE("an announced bulk host edit reaches every solid", "[runtime][codegen-entt][stdlib-character-body][change-feeds]") {
+    World world;
+    const auto mover = slots().character_body.FreeMover;
+    world.tick();
+    world.position(slots().character_body.LongWall).x = 300.0F;
+    world.position(slots().character_body.ThinWall)  = Vector3{.x = 1.0F, .y = 1.5F, .z = 0.0F};
+    cactus::runtime::entt_backend::announce_world_changed(world.registry);
+    world.tick(30);
+    CHECK(world.position(mover).x + kRadius <= 1.0F - 0.025F + 1e-3F);
+}
+
 TEST_CASE("diagonal motion slides along a wall", "[runtime][codegen-entt][stdlib-character-body]") {
     World world;
     const auto slider = slots().character_body.WallSlider;

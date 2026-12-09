@@ -22,6 +22,8 @@ trait Hurt
 
 trait Linked
 
+trait HeroLinked
+
 trait Reachable
 
 trait Near
@@ -97,6 +99,14 @@ rule LinkedFact:
     where:
         Link(self, _)
     keep Linked
+
+rule HeroLinkedFact:
+    each:
+        Health
+    group: facts
+    where:
+        Link(Hero, _)
+    keep HeroLinked
 
 rule ReachFact:
     pairs:

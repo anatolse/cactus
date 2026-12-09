@@ -55,7 +55,7 @@ struct World {
         fake::set_window_ready(window_ready);
         cactus_headless_test::init_and_load(registry);
         // The fake GL cannot bake 3D text, so the label shows only without a window.
-        registry.get<TextLabel>(slots().Label).visible = !window_ready;
+        registry.patch<TextLabel>(slots().Label, [&](auto& written) { written.visible = !window_ready; });
         frame();
     }
 

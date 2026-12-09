@@ -11,9 +11,10 @@ A delta or full handler is skipped when none of its inputs changed.
 
 phase std.core.tick  depth 1
   keeps.HasFact/on std.core.tick  k  keep delta
+  keeps.HeroLinkedFact/on std.core.tick  N(Health)  keep full: the relation test `Link`
   keeps.HurtFact/on std.core.tick  N(Health)  keep full: the named entity read `Door[Gate]`
   keeps.Join/on std.core.tick  N(Health)·N(Health)
-  keeps.LinkedFact/on std.core.tick  N(Health)  keep full: the relation test `Link`
+  keeps.LinkedFact/on std.core.tick  Δ(Health)  keep delta
   keeps.LowFact/on std.core.tick  Δ(Health)  keep delta
   keeps.NearFact/on std.core.tick  N(Health)·N(Health)  keep full: the pair plan, which can't look up rows from both bindings
   keeps.ReachFact/on std.core.tick  N(Health)·k  keep full: the derived relation `Reach`

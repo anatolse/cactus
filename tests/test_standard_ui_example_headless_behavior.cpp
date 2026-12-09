@@ -218,7 +218,7 @@ TEST_CASE("standard-ui example: a click hits what was drawn", "[example-behavior
                 .y = drawn.click_button.position.y + (drawn.click_button.size.y / 2.0F)});
 
     // The panel moves away before the next frame routes the press.
-    registry.get<cactus_gen::stdlib::ui::Anchors>(find_center_panel(registry)).offset.x = 300.0F;
+    registry.patch<cactus_gen::stdlib::ui::Anchors>(find_center_panel(registry), [&](auto& written) { written.offset.x = 300.0F; });
     cactus_raylib_fake::set_mouse_button_pressed_this_frame(0, true);
     cactus_headless_test::drive_frame(registry);
     cactus_raylib_fake::set_mouse_button_pressed_this_frame(0, false);

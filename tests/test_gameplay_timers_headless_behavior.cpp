@@ -68,7 +68,7 @@ void request_start(entt::registry& registry, entt::entity timer, float duration)
 // at that step's activation commit: the returned bullet has not advanced yet,
 // because its first advance is the *next* eligible step.
 entt::entity fire_one_bullet(entt::registry& registry) {
-    registry.get<cactus_gen::gameplay_timers::Muzzle>(player_of(registry)).pending_shots = 1;
+    registry.patch<cactus_gen::gameplay_timers::Muzzle>(player_of(registry), [&](auto& written) { written.pending_shots = 1; });
     drive_frame(registry, kStep);
     return entity_with<cactus_gen::gameplay_timers::Bullet>(registry);
 }
@@ -103,15 +103,17 @@ TEST_CASE("a stopped game clock keeps a bullet alive, and it resumes where it st
     auto& registry = world.registry;
 
     const auto bullet = fire_one_bullet(registry);
-    auto& pace =
-        registry.get<cactus_gen::stdlib::core::Pace>(cactus_gen::detail::generated_named_slots().stdlib.core.Clock);
+    const auto set_pace = [&](float scale) {
+        registry.patch<cactus_gen::stdlib::core::Pace>(cactus_gen::detail::generated_named_slots().stdlib.core.Clock,
+                                                       [&](auto& written) { written.scale = scale; });
+    };
 
-    pace.scale = 0.0F;
+    set_pace(0.0F);
     drive_frame(registry, 3.0F * kStep);
     CHECK(registry.valid(bullet));
     CHECK(registry.get<Span>(bullet).elapsed == cactus::Duration{});
 
-    pace.scale = 1.0F;
+    set_pace(1.0F);
     drive_frame(registry, kStep);
     CHECK(registry.get<Span>(bullet).elapsed == kStepDuration);
 }
@@ -133,7 +135,7 @@ TEST_CASE("a span does not simulate catch-up time the fixed phase dropped", "[ru
 
     const auto bullet = fire_one_bullet(registry);
 
-    registry.get<Span>(bullet).length = milliseconds(1000);
+    registry.patch<Span>(bullet, [&](auto& written) { written.length = milliseconds(1000); });
 
     // A one-second frame is due 60 fixed steps but std.core.fixed_tick caps
     // repetitions at max: 8; the other 52 steps' worth of time is dropped and
@@ -150,7 +152,7 @@ TEST_CASE("an expiring span with no length ends at once", "[runtime][stdlib][tim
     const auto bullet = fire_one_bullet(registry);
 
     const auto length                 = GENERATE(milliseconds(0), milliseconds(-5000));
-    registry.get<Span>(bullet).length = length;
+    registry.patch<Span>(bullet, [&](auto& written) { written.length = length; });
 
     drive_frame(registry, kStep);
     CHECK_FALSE(registry.valid(bullet));
@@ -169,8 +171,8 @@ TEST_CASE("timer spans end once and relay through their own entity", "[runtime][
     CHECK(registry.get<cactus_gen::gameplay_timers::TimerOwner>(shield_timer).owner == player);
     CHECK_FALSE(registry.all_of<Span>(reload_timer));
 
-    registry.get<cactus_gen::gameplay_timers::TimerRequests>(reload_timer).starts = 1;
-    registry.get<cactus_gen::gameplay_timers::TimerRequests>(shield_timer).starts = 1;
+    registry.patch<cactus_gen::gameplay_timers::TimerRequests>(reload_timer, [&](auto& written) { written.starts = 1; });
+    registry.patch<cactus_gen::gameplay_timers::TimerRequests>(shield_timer, [&](auto& written) { written.starts = 1; });
     drive_frame(registry, kStep);
 
     CHECK(registry.get<Span>(reload_timer).elapsed == kStepDuration);
@@ -204,7 +206,7 @@ TEST_CASE("a rewind aimed at an entity without a span is a no-match, not an impl
     auto& registry = world.registry;
 
     const auto player = player_of(registry);
-    registry.get<cactus_gen::gameplay_timers::TimerRequests>(player).rewind_pending = true;
+    registry.patch<cactus_gen::gameplay_timers::TimerRequests>(player, [&](auto& written) { written.rewind_pending = true; });
 
     for (int step = 0; step < 20; ++step) {
         drive_frame(registry, kStep);
@@ -243,7 +245,7 @@ TEST_CASE("a rewind runs a span again with the same length", "[runtime][stdlib][
     for (int step = 0; step < 4; ++step) {
         drive_frame(registry, kStep);
     }
-    registry.get<cactus_gen::gameplay_timers::TimerRequests>(reload_timer).rewind_pending = true;
+    registry.patch<cactus_gen::gameplay_timers::TimerRequests>(reload_timer, [&](auto& written) { written.rewind_pending = true; });
     drive_frame(registry, kStep);
     CHECK(registry.get<Span>(reload_timer).elapsed == kStepDuration);
 

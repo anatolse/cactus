@@ -85,7 +85,13 @@ template <typename Step>
             .projection_resets  = after.projection_resets - before.projection_resets,
             .projections        = after.projections - before.projections,
             .key_sorts          = after.key_sorts - before.key_sorts,
-            .handler_rows       = after.handler_rows - before.handler_rows};
+            .handler_rows       = after.handler_rows - before.handler_rows,
+            .change_keys        = after.change_keys - before.change_keys};
+}
+
+// Rows unary passes visited: a keep counts each as a candidate, a handler as a domain row.
+[[nodiscard]] inline std::uint64_t unary_rows(const backend::PerfCounters& work) {
+    return work.candidates + work.domain_rows;
 }
 
 // Median milliseconds per call of `step`, after a warm-up.

@@ -44,6 +44,11 @@ cactus_gen::main::Match& match_state(entt::registry& registry) {
     return registry.get<cactus_gen::main::Match>(game);
 }
 
+void end_match(entt::registry& registry) {
+    registry.patch<cactus_gen::main::Match>(cactus_gen::detail::generated_named_slots().main.Game,
+                                           [](auto& match) { match.over = true; });
+}
+
 entt::entity crosshair_hud() {
     return cactus_gen::detail::generated_named_slots().main.CrosshairHud;
 }
@@ -242,8 +247,9 @@ TEST_CASE("first-person arena headless: each corner spawner produces an independ
         drive_frames(registry, 10);
         for (const auto enemy :
              registry.view<cactus_gen::main::Enemy, cactus_gen::stdlib::transform::volume::WorldTransform>()) {
-            registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(enemy).position =
-                Vector3{.x = 100.0F, .y = 0.9F, .z = 100.0F};
+            registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(enemy, [&](auto& written) {
+                written.position = Vector3{.x = 100.0F, .y = 0.9F, .z = 100.0F};
+            });
         }
     }
     CHECK(count<cactus_gen::main::RobotEnemy>(registry) == 4);
@@ -265,17 +271,17 @@ TEST_CASE("first-person arena headless: facing-relative movement, seeking, wall 
     // origin lies further along the same z direction. Only a real chase of
     // the player keeps the seeker's x converged on the player's x instead
     // of drifting toward zero.
-    player_transform.position   = Vector3{.x = 5.0F, .y = 0.9F, .z = 8.0F};
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(player, [&](auto& written) { written.position = Vector3{.x = 5.0F, .y = 0.9F, .z = 8.0F}; });
     auto& seeker_transform      = registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(seeker);
-    seeker_transform.position   = Vector3{.x = 5.0F, .y = 0.9F, .z = 12.0F};
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(seeker, [&](auto& written) { written.position = Vector3{.x = 5.0F, .y = 0.9F, .z = 12.0F}; });
     const float distance_before = horizontal_distance(player_transform.position, seeker_transform.position);
     drive_frames(registry, 30);
     CHECK(horizontal_distance(player_transform.position, seeker_transform.position) < distance_before);
     CHECK(seeker_transform.position.x == Catch::Approx(5.0F).margin(0.05F));
 
     registry.destroy(seeker);
-    player_transform.position = Vector3{.x = 0.0F, .y = 0.9F, .z = -14.35F};
-    player_transform.rotation = QuaternionIdentity();
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(player, [&](auto& written) { written.position = Vector3{.x = 0.0F, .y = 0.9F, .z = -14.35F}; });
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(player, [&](auto& written) { written.rotation = QuaternionIdentity(); });
     cactus_raylib_fake::set_key_down(KEY_W, true);
     drive_frames(registry, 60);
     cactus_raylib_fake::set_key_down(KEY_W, false);
@@ -283,18 +289,18 @@ TEST_CASE("first-person arena headless: facing-relative movement, seeking, wall 
 
     // Heading diagonally into the same wall keeps the motion along it.
     auto& camera_state        = registry.get<cactus_gen::stdlib::camera::volume::FirstPersonCamera>(player);
-    player_transform.position = Vector3{.x = 0.0F, .y = 0.9F, .z = -14.35F};
-    player_transform.rotation = QuaternionFromEuler(0.0F, 0.78539816F, 0.0F);
-    camera_state.yaw          = 0.78539816F;
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(player, [&](auto& written) { written.position = Vector3{.x = 0.0F, .y = 0.9F, .z = -14.35F}; });
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(player, [&](auto& written) { written.rotation = QuaternionFromEuler(0.0F, 0.78539816F, 0.0F); });
+    registry.patch<cactus_gen::stdlib::camera::volume::FirstPersonCamera>(player, [&](auto& written) { written.yaw = 0.78539816F; });
     cactus_raylib_fake::set_key_down(KEY_W, true);
     drive_frames(registry, 30);
     cactus_raylib_fake::set_key_down(KEY_W, false);
     CHECK(player_transform.position.z >= -14.41F);
     CHECK(player_transform.position.x < -1.0F);
 
-    player_transform.position = Vector3{.x = 8.4F, .y = 0.9F, .z = 0.0F};
-    player_transform.rotation = QuaternionFromEuler(0.0F, 1.57079633F, 0.0F);
-    camera_state.yaw          = 1.57079633F;
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(player, [&](auto& written) { written.position = Vector3{.x = 8.4F, .y = 0.9F, .z = 0.0F}; });
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(player, [&](auto& written) { written.rotation = QuaternionFromEuler(0.0F, 1.57079633F, 0.0F); });
+    registry.patch<cactus_gen::stdlib::camera::volume::FirstPersonCamera>(player, [&](auto& written) { written.yaw = 1.57079633F; });
     cactus_raylib_fake::set_key_down(KEY_W, true);
     drive_frames(registry, 100);
     cactus_raylib_fake::set_key_down(KEY_W, false);
@@ -302,9 +308,9 @@ TEST_CASE("first-person arena headless: facing-relative movement, seeking, wall 
     CHECK(player_transform.position.y == Catch::Approx(4.9F).margin(0.05F));
     CHECK(registry.get<cactus_gen::stdlib::physics::volume::CharacterBody>(player).grounded);
 
-    player_transform.position = Vector3{.x = 0.0F, .y = 0.9F, .z = 8.0F};
-    camera_state.yaw          = 0.0F;
-    player_transform.rotation = QuaternionIdentity();
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(player, [&](auto& written) { written.position = Vector3{.x = 0.0F, .y = 0.9F, .z = 8.0F}; });
+    registry.patch<cactus_gen::stdlib::camera::volume::FirstPersonCamera>(player, [&](auto& written) { written.yaw = 0.0F; });
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(player, [&](auto& written) { written.rotation = QuaternionIdentity(); });
     cactus_raylib_fake::set_mouse_delta(Vector2{.x = -785.3982F, .y = -2000.0F});
     cactus_raylib_fake::set_key_down(KEY_W, true);
     cactus_headless_test::drive_frame(registry, kFrameDt);
@@ -327,7 +333,7 @@ TEST_CASE("first-person arena headless: player falls gradually off a ledge inste
     // Off the roof's footprint (x in [-4,4], z in [-4,4]) and away from the
     // exterior stairs (around x in [4.25,7.75], z = 0), so the only surface
     // below is the arena floor several meters down.
-    player_transform.position  = Vector3{.x = 4.5F, .y = 4.9F, .z = -10.0F};
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(player, [&](auto& written) { written.position = Vector3{.x = 4.5F, .y = 4.9F, .z = -10.0F}; });
 
     cactus_headless_test::drive_frame(registry, kFrameDt);
     CHECK(player_transform.position.y > 4.5F);
@@ -345,7 +351,7 @@ TEST_CASE("first-person arena headless: player jumps while grounded and cannot r
 
     const auto player          = only_entity<cactus_gen::main::Player>(registry);
     auto& player_transform     = registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(player);
-    player_transform.position  = Vector3{.x = 0.0F, .y = 0.9F, .z = 8.0F};
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(player, [&](auto& written) { written.position = Vector3{.x = 0.0F, .y = 0.9F, .z = 8.0F}; });
     auto& body                 = registry.get<cactus_gen::stdlib::physics::volume::CharacterBody>(player);
 
     cactus_raylib_fake::set_key_pressed_this_frame(KEY_SPACE, true);
@@ -383,9 +389,9 @@ TEST_CASE("first-person arena headless: enemy steers around a wall directly bloc
     // offset, so a naive straight-line pursuit drives directly into the wall
     // face and, absent steering, gets pushed back to the same spot every
     // tick with nothing to break the symmetry.
-    player_transform.position    = Vector3{.x = -2.5F, .y = 0.9F, .z = 0.0F};
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(player, [&](auto& written) { written.position = Vector3{.x = -2.5F, .y = 0.9F, .z = 0.0F}; });
     auto& seeker_transform       = registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(seeker);
-    seeker_transform.position    = Vector3{.x = -2.5F, .y = 0.9F, .z = -8.0F};
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(seeker, [&](auto& written) { written.position = Vector3{.x = -2.5F, .y = 0.9F, .z = -8.0F}; });
     const Vector3 seeker_start   = seeker_transform.position;
     const float distance_before  = horizontal_distance(player_transform.position, seeker_transform.position);
 
@@ -410,9 +416,9 @@ TEST_CASE("first-person arena headless: enemy vaults a low obstacle instead of o
     // taller than PLAYER_STEP_HEIGHT (not auto-steppable) but short enough
     // to clear with a jump. Player and seeker sit aligned through its
     // center.
-    player_transform.position   = Vector3{.x = 0.0F, .y = 0.9F, .z = 9.0F};
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(player, [&](auto& written) { written.position = Vector3{.x = 0.0F, .y = 0.9F, .z = 9.0F}; });
     auto& seeker_transform      = registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(seeker);
-    seeker_transform.position   = Vector3{.x = 0.0F, .y = 0.9F, .z = 1.0F};
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(seeker, [&](auto& written) { written.position = Vector3{.x = 0.0F, .y = 0.9F, .z = 1.0F}; });
     const float distance_before = horizontal_distance(player_transform.position, seeker_transform.position);
 
     float max_height = seeker_transform.position.y;
@@ -432,15 +438,14 @@ TEST_CASE("first-person arena headless: enemy does not try to vault a wall too t
     cactus_headless_test::drive_one_frame(registry, kFrameDt);
 
     const auto player      = only_entity<cactus_gen::main::Player>(registry);
-    auto& player_transform = registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(player);
     const auto seeker      = isolate_single_enemy(registry);
 
     // Same aligned-through-a-wall setup as the steering test (BuildingNorthLeft,
     // 4m tall — clearly too tall to vault), but here checking height instead
     // of steering: the enemy must never jump at it.
-    player_transform.position = Vector3{.x = -2.5F, .y = 0.9F, .z = 0.0F};
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(player, [&](auto& written) { written.position = Vector3{.x = -2.5F, .y = 0.9F, .z = 0.0F}; });
     auto& seeker_transform    = registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(seeker);
-    seeker_transform.position = Vector3{.x = -2.5F, .y = 0.9F, .z = -8.0F};
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(seeker, [&](auto& written) { written.position = Vector3{.x = -2.5F, .y = 0.9F, .z = -8.0F}; });
 
     float max_height = seeker_transform.position.y;
     for (int chunk = 0; chunk < 60; ++chunk) {
@@ -465,13 +470,16 @@ TEST_CASE("first-person arena headless: bullets follow aim, serialize contacts, 
     ++iterator;
     const auto second_enemy = *iterator;
     for (const auto enemy : enemies) {
-        registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(enemy).position =
-            Vector3{.x = 12.0F, .y = 0.9F, .z = 12.0F};
+        registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(enemy, [&](auto& written) {
+            written.position = Vector3{.x = 12.0F, .y = 0.9F, .z = 12.0F};
+        });
     }
-    registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(first_enemy).position =
-        Vector3{.x = 0.0F, .y = 0.9F, .z = 8.5F};
-    registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(second_enemy).position =
-        Vector3{.x = 0.0F, .y = 0.9F, .z = 8.5F};
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(first_enemy, [&](auto& written) {
+        written.position = Vector3{.x = 0.0F, .y = 0.9F, .z = 8.5F};
+    });
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(second_enemy, [&](auto& written) {
+        written.position = Vector3{.x = 0.0F, .y = 0.9F, .z = 8.5F};
+    });
 
     cactus_raylib_fake::set_mouse_button_pressed_this_frame(MOUSE_BUTTON_LEFT, true);
     cactus_headless_test::drive_frame(registry, kFrameDt);
@@ -487,8 +495,8 @@ TEST_CASE("first-person arena headless: bullets follow aim, serialize contacts, 
     const auto contact_position = Vector3{.x = bullet_position.x + velocity.x * kFrameDt,
                                           .y = bullet_position.y + velocity.y * kFrameDt,
                                           .z = bullet_position.z + velocity.z * kFrameDt};
-    registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(first_enemy).position  = contact_position;
-    registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(second_enemy).position = contact_position;
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(first_enemy, [&](auto& written) { written.position = contact_position; });
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(second_enemy, [&](auto& written) { written.position = contact_position; });
     cactus_headless_test::drive_frame(registry, kFrameDt);
     CHECK(count<cactus_gen::main::Bullet>(registry) == 0);
     const auto dying       = registry.view<cactus_gen::main::Enemy>();
@@ -501,8 +509,9 @@ TEST_CASE("first-person arena headless: bullets follow aim, serialize contacts, 
         if (registry.all_of<cactus_gen::main::EnemyLife::Dying>(enemy)) {
             dying_enemy = enemy;
         } else {
-            registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(enemy).position =
-                Vector3{.x = 12.0F, .y = 0.9F, .z = 12.0F};
+            registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(enemy, [&](auto& written) {
+                written.position = Vector3{.x = 12.0F, .y = 0.9F, .z = 12.0F};
+            });
         }
     }
     REQUIRE(registry.valid(dying_enemy));
@@ -557,7 +566,7 @@ TEST_CASE("first-person arena headless: game over is exactly once, terminal, and
     const auto enemy =
         *registry.view<cactus_gen::main::Enemy, cactus_gen::stdlib::transform::volume::WorldTransform>().begin();
     auto& enemy_transform    = registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(enemy);
-    enemy_transform.position = player_transform.position;
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(enemy, [&](auto& written) { written.position = player_transform.position; });
     cactus_headless_test::drive_frame(registry, kFrameDt);
 
     const auto& state = match_state(registry);
@@ -600,8 +609,8 @@ entt::entity fire_bullet(entt::registry& registry) {
 
 // A host that writes trait fields itself, as these tests do, tells the runtime
 // so its persistent pair indexes see the new values.
-void moved_by_host() {
-    cactus::runtime::entt_backend::advance_binding_index_epoch();
+void moved_by_host(entt::registry& registry) {
+    cactus::runtime::entt_backend::announce_world_changed(registry);
 }
 
 // An enemy without a CharacterBody doesn't move, so it stays where a test puts it.
@@ -623,8 +632,8 @@ TEST_CASE("first-person arena headless: an enemy catches the player at contact, 
     auto& player_transform    = registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(player);
     const auto seeker      = isolate_single_enemy(registry);
     auto& seeker_transform    = registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(seeker);
-    player_transform.position = Vector3{.x = 5.0F, .y = 0.9F, .z = 8.0F};
-    seeker_transform.position = Vector3{.x = 5.0F, .y = 0.9F, .z = 4.0F};
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(player, [&](auto& written) { written.position = Vector3{.x = 5.0F, .y = 0.9F, .z = 8.0F}; });
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(seeker, [&](auto& written) { written.position = Vector3{.x = 5.0F, .y = 0.9F, .z = 4.0F}; });
 
     for (int frame = 0; frame < 300 && !match_state(registry).over; ++frame) {
         cactus_headless_test::drive_frame(registry, kFrameDt);
@@ -649,18 +658,17 @@ TEST_CASE("first-person arena headless: a dying enemy can't catch the player",
 
     const auto player        = only_entity<cactus_gen::main::Player>(registry);
     const auto enemy       = still_enemy(registry);
-    auto& enemy_transform    = registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(enemy);
     const auto bullet      = fire_bullet(registry);
     const auto bullet_from   = registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(bullet).position;
-    enemy_transform.position = Vector3{.x = bullet_from.x, .y = 0.9F, .z = bullet_from.z - 3.0F};
-    moved_by_host();
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(enemy, [&](auto& written) { written.position = Vector3{.x = bullet_from.x, .y = 0.9F, .z = bullet_from.z - 3.0F}; });
+    moved_by_host(registry);
     for (int frame = 0; frame < 20 && !registry.all_of<cactus_gen::main::EnemyLife::Dying>(enemy); ++frame) {
         cactus_headless_test::drive_frame(registry, kFrameDt);
     }
     REQUIRE(registry.all_of<cactus_gen::main::EnemyLife::Dying>(enemy));
 
-    enemy_transform.position = registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(player).position;
-    moved_by_host();
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(enemy, [&](auto& written) { written.position = registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(player).position; });
+    moved_by_host(registry);
     drive_frames(registry, 20);
     CHECK_FALSE(registry.all_of<cactus_gen::main::Caught>(player));
     CHECK_FALSE(match_state(registry).over);
@@ -675,9 +683,10 @@ TEST_CASE("first-person arena headless: a dying enemy hit again keeps its death 
     const auto enemy       = still_enemy(registry);
     const auto bullet      = fire_bullet(registry);
     const auto bullet_from = registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(bullet).position;
-    registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(enemy).position =
-        Vector3{.x = bullet_from.x, .y = 0.9F, .z = bullet_from.z - 3.0F};
-    moved_by_host();
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(enemy, [&](auto& written) {
+        written.position = Vector3{.x = bullet_from.x, .y = 0.9F, .z = bullet_from.z - 3.0F};
+    });
+    moved_by_host(registry);
     for (int frame = 0; frame < 20 && !registry.all_of<cactus_gen::main::EnemyLife::Dying>(enemy); ++frame) {
         cactus_headless_test::drive_frame(registry, kFrameDt);
     }
@@ -714,8 +723,8 @@ TEST_CASE("first-person arena headless: bullets hit an enemy's body, not its hur
     const auto bullet      = fire_bullet(registry);
     const auto bullet_from = registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(bullet).position;
     // Past the body's reach but inside the hurtbox's.
-    enemy_transform.position = Vector3{.x = bullet_from.x + 0.52F, .y = 0.9F, .z = bullet_from.z - 2.0F};
-    moved_by_host();
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(enemy, [&](auto& written) { written.position = Vector3{.x = bullet_from.x + 0.52F, .y = 0.9F, .z = bullet_from.z - 2.0F}; });
+    moved_by_host(registry);
     drive_frames(registry, 12);
     CHECK_FALSE(registry.all_of<cactus_gen::main::EnemyLife::Dying>(enemy));
     REQUIRE(registry.valid(bullet));
@@ -732,14 +741,13 @@ TEST_CASE("first-person arena headless: camera world pose follows the player's p
     const auto player      = only_entity<cactus_gen::main::Player>(registry);
     const auto camera      = only_entity<cactus_gen::main::CameraRig>(registry);
     auto& player_transform = registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(player);
-    auto& camera_state     = registry.get<cactus_gen::stdlib::camera::volume::FirstPersonCamera>(player);
 
     constexpr float kYaw      = 0.8F;
     constexpr float kPitch    = -0.3F;
-    player_transform.position = Vector3{.x = 3.0F, .y = 0.9F, .z = -5.0F};
-    player_transform.rotation = QuaternionFromEuler(0.0F, kYaw, 0.0F);
-    camera_state.yaw          = kYaw;
-    camera_state.pitch        = kPitch;
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(player, [&](auto& written) { written.position = Vector3{.x = 3.0F, .y = 0.9F, .z = -5.0F}; });
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(player, [&](auto& written) { written.rotation = QuaternionFromEuler(0.0F, kYaw, 0.0F); });
+    registry.patch<cactus_gen::stdlib::camera::volume::FirstPersonCamera>(player, [&](auto& written) { written.yaw = kYaw; });
+    registry.patch<cactus_gen::stdlib::camera::volume::FirstPersonCamera>(player, [&](auto& written) { written.pitch = kPitch; });
     cactus_headless_test::drive_frame(registry, kFrameDt);
 
     const auto& camera_transform     = registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(camera);
@@ -830,8 +838,7 @@ TEST_CASE("first-person arena headless: cursor_captured stays consistent with ac
     auto& player_transform = registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(player);
     const auto enemy =
         *registry.view<cactus_gen::main::Enemy, cactus_gen::stdlib::transform::volume::WorldTransform>().begin();
-    auto& enemy_transform    = registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(enemy);
-    enemy_transform.position = player_transform.position;
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(enemy, [&](auto& written) { written.position = player_transform.position; });
     cactus_headless_test::drive_frame(registry, kFrameDt);
 
     REQUIRE(match_state(registry).over);
@@ -861,8 +868,9 @@ TEST_CASE("first-person arena headless: pressing R after game over fully restart
 
     const auto pre_restart_enemy =
         *registry.view<cactus_gen::main::Enemy, cactus_gen::stdlib::transform::volume::WorldTransform>().begin();
-    registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(pre_restart_enemy).position =
-        player_transform.position;
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(pre_restart_enemy, [&](auto& written) {
+        written.position = player_transform.position;
+    });
     cactus_headless_test::drive_frame(registry, kFrameDt);
     REQUIRE(match_state(registry).over);
     REQUIRE(match_state(registry).over_count == 1);
@@ -870,10 +878,10 @@ TEST_CASE("first-person arena headless: pressing R after game over fully restart
     // Disturb the player's transform/camera as if they'd wandered before
     // dying, proving restart actually resets it instead of it already
     // happening to sit at spawn.
-    player_transform.position = Vector3{.x = 5.0F, .y = 2.0F, .z = -3.0F};
-    player_transform.rotation = QuaternionFromEuler(0.0F, 1.0F, 0.0F);
-    camera_state.yaw          = 1.0F;
-    camera_state.pitch        = 0.4F;
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(player, [&](auto& written) { written.position = Vector3{.x = 5.0F, .y = 2.0F, .z = -3.0F}; });
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(player, [&](auto& written) { written.rotation = QuaternionFromEuler(0.0F, 1.0F, 0.0F); });
+    registry.patch<cactus_gen::stdlib::camera::volume::FirstPersonCamera>(player, [&](auto& written) { written.yaw = 1.0F; });
+    registry.patch<cactus_gen::stdlib::camera::volume::FirstPersonCamera>(player, [&](auto& written) { written.pitch = 0.4F; });
 
     cactus_raylib_fake::set_key_pressed_this_frame(KEY_R, true);
     cactus_headless_test::drive_frame(registry, kFrameDt);
@@ -916,7 +924,7 @@ TEST_CASE("first-person arena headless: R has no effect while the game is not ov
 
     const auto player             = only_entity<cactus_gen::main::Player>(registry);
     auto& player_transform        = registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(player);
-    player_transform.position     = Vector3{.x = 5.0F, .y = 0.9F, .z = -3.0F};
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(player, [&](auto& written) { written.position = Vector3{.x = 5.0F, .y = 0.9F, .z = -3.0F}; });
     const auto enemy_count_before = count<cactus_gen::main::Enemy>(registry);
 
     cactus_raylib_fake::set_key_pressed_this_frame(KEY_R, true);
@@ -937,7 +945,7 @@ TEST_CASE("first-person arena headless: overlapping live enemies of any kind are
 
     // End the game so SeekPlayer no-ops and only the controller's push-out
     // moves these two enemies below.
-    match_state(registry).over = true;
+    end_match(registry);
 
     const auto robot =
         *registry.view<cactus_gen::main::RobotEnemy, cactus_gen::stdlib::transform::volume::WorldTransform>().begin();
@@ -951,8 +959,8 @@ TEST_CASE("first-person arena headless: overlapping live enemies of any kind are
 
     auto& robot_transform     = registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(robot);
     auto& knight_transform    = registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(knight);
-    robot_transform.position  = Vector3{.x = 0.0F, .y = 0.9F, .z = 0.0F};
-    knight_transform.position = Vector3{.x = 0.1F, .y = 0.9F, .z = 0.0F};
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(robot, [&](auto& written) { written.position = Vector3{.x = 0.0F, .y = 0.9F, .z = 0.0F}; });
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(knight, [&](auto& written) { written.position = Vector3{.x = 0.1F, .y = 0.9F, .z = 0.0F}; });
     const float radius_sum    = registry.get<cactus_gen::stdlib::physics::volume::CapsuleCollider>(robot).radius +
                                 registry.get<cactus_gen::stdlib::physics::volume::CapsuleCollider>(knight).radius;
 
@@ -966,7 +974,7 @@ TEST_CASE("first-person arena headless: a dying enemy does not participate in se
     entt::registry registry;
     cactus_headless_test::drive_one_frame(registry, kFrameDt);
 
-    match_state(registry).over = true;
+    end_match(registry);
 
     const auto enemies =
         registry.view<cactus_gen::main::Enemy, cactus_gen::stdlib::transform::volume::WorldTransform>();
@@ -982,13 +990,13 @@ TEST_CASE("first-person arena headless: a dying enemy does not participate in se
     // Set outside a commit, so do what StartDying would.
     cactus::runtime::entt_backend::enter_state<cactus_gen::main::EnemyLife, 1>(
         registry, dying_enemy, cactus_gen::main::EnemyLife::Dying{});
-    registry.get<cactus_gen::stdlib::physics::volume::Collider>(dying_enemy).layer = 0;
-    registry.get<cactus_gen::stdlib::physics::volume::Collider>(dying_enemy).mask  = 1;
+    registry.patch<cactus_gen::stdlib::physics::volume::Collider>(dying_enemy, [&](auto& written) { written.layer = 0; });
+    registry.patch<cactus_gen::stdlib::physics::volume::Collider>(dying_enemy, [&](auto& written) { written.mask = 1; });
 
     auto& live_transform     = registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(live);
     auto& dying_transform    = registry.get<cactus_gen::stdlib::transform::volume::WorldTransform>(dying_enemy);
-    live_transform.position  = Vector3{.x = 0.0F, .y = 0.9F, .z = 0.0F};
-    dying_transform.position = Vector3{.x = 0.1F, .y = 0.9F, .z = 0.0F};
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(live, [&](auto& written) { written.position = Vector3{.x = 0.0F, .y = 0.9F, .z = 0.0F}; });
+    registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(dying_enemy, [&](auto& written) { written.position = Vector3{.x = 0.1F, .y = 0.9F, .z = 0.0F}; });
 
     drive_frames(registry, 10);
     CHECK(live_transform.position.x == Catch::Approx(0.0F).margin(0.001F));
@@ -1017,15 +1025,15 @@ entt::entity fire_one_bullet(entt::registry& registry) {
 }
 
 void aim(entt::registry& registry, entt::entity bullet, Vector3 position, Vector3 velocity) {
-    registry.get<WorldTransform>(bullet).position = position;
-    registry.get<cactus_gen::main::Bullet>(bullet).velocity = velocity;
+    registry.patch<WorldTransform>(bullet, [&](auto& written) { written.position = position; });
+    registry.patch<cactus_gen::main::Bullet>(bullet, [&](auto& written) { written.velocity = velocity; });
 }
 
 // Reuses one perimeter wall as a free-standing box.
 entt::entity place_wall(entt::registry& registry, Vector3 position, Vector3 size) {
     const auto wall = *registry.view<cactus_gen::main::PerimeterWall>().begin();
-    registry.get<WorldTransform>(wall).position              = position;
-    registry.get<cactus_gen::stdlib::physics::volume::BoxCollider>(wall).size = size;
+    registry.patch<WorldTransform>(wall, [&](auto& written) { written.position = position; });
+    registry.patch<cactus_gen::stdlib::physics::volume::BoxCollider>(wall, [&](auto& written) { written.size = size; });
     return wall;
 }
 
@@ -1044,7 +1052,7 @@ TEST_CASE("first-person arena headless: a fast bullet does not tunnel through a 
     const auto bullet = fire_one_bullet(registry);
 
     place_wall(registry, Vector3{.x = 0.0F, .y = kSkyY, .z = 3.0F}, Vector3{.x = 2.0F, .y = 2.0F, .z = 0.05F});
-    registry.get<WorldTransform>(enemy).position = Vector3{.x = 0.0F, .y = kSkyY, .z = 4.5F};
+    registry.patch<WorldTransform>(enemy, [&](auto& written) { written.position = Vector3{.x = 0.0F, .y = kSkyY, .z = 4.5F}; });
     // One tick moves the bullet 1.5 m, from in front of the wall to past it.
     aim(registry, bullet, Vector3{.x = 0.0F, .y = kSkyY, .z = 2.5F}, Vector3{.x = 0.0F, .y = 0.0F, .z = 90.0F});
     cactus_headless_test::drive_frame(registry, kFrameDt);
@@ -1063,7 +1071,7 @@ TEST_CASE("first-person arena headless: the nearer wall stops a bullet before a 
     const auto bullet = fire_one_bullet(registry);
 
     place_wall(registry, Vector3{.x = 0.0F, .y = kSkyY, .z = 3.0F}, Vector3{.x = 2.0F, .y = 2.0F, .z = 0.2F});
-    registry.get<WorldTransform>(enemy).position = Vector3{.x = 0.0F, .y = kSkyY, .z = 3.7F};
+    registry.patch<WorldTransform>(enemy, [&](auto& written) { written.position = Vector3{.x = 0.0F, .y = kSkyY, .z = 3.7F}; });
     // Both lie inside this tick's 1.5 m of motion; the wall comes first.
     aim(registry, bullet, Vector3{.x = 0.0F, .y = kSkyY, .z = 2.5F}, Vector3{.x = 0.0F, .y = 0.0F, .z = 90.0F});
     cactus_headless_test::drive_frame(registry, kFrameDt);
@@ -1081,7 +1089,7 @@ TEST_CASE("first-person arena headless: a bullet sweeping through an enemy hits 
     const auto enemy = isolate_single_enemy(registry);
     const auto bullet = fire_one_bullet(registry);
 
-    registry.get<WorldTransform>(enemy).position = Vector3{.x = 0.0F, .y = kSkyY, .z = 3.0F};
+    registry.patch<WorldTransform>(enemy, [&](auto& written) { written.position = Vector3{.x = 0.0F, .y = kSkyY, .z = 3.0F}; });
     // The whole enemy lies between two tick positions of the bullet.
     aim(registry, bullet, Vector3{.x = 0.0F, .y = kSkyY, .z = 2.0F}, Vector3{.x = 0.0F, .y = 0.0F, .z = 120.0F});
     cactus_headless_test::drive_frame(registry, kFrameDt);
@@ -1100,15 +1108,15 @@ TEST_CASE("first-person arena headless: bullets fly through the player and dying
 
     // Kill the enemy with a first bullet.
     const auto first = fire_one_bullet(registry);
-    registry.get<WorldTransform>(enemy).position = Vector3{.x = 0.0F, .y = kSkyY, .z = 3.0F};
+    registry.patch<WorldTransform>(enemy, [&](auto& written) { written.position = Vector3{.x = 0.0F, .y = kSkyY, .z = 3.0F}; });
     aim(registry, first, Vector3{.x = 0.0F, .y = kSkyY, .z = 2.0F}, Vector3{.x = 0.0F, .y = 0.0F, .z = 60.0F});
     cactus_headless_test::drive_frame(registry, kFrameDt);
     REQUIRE(is_dying(registry, enemy));
 
     drive_frames(registry, 12);
     const auto second = fire_one_bullet(registry);
-    registry.get<WorldTransform>(enemy).position  = Vector3{.x = 0.0F, .y = kSkyY, .z = 3.0F};
-    registry.get<WorldTransform>(player).position = Vector3{.x = 0.0F, .y = kSkyY, .z = 5.0F};
+    registry.patch<WorldTransform>(enemy, [&](auto& written) { written.position = Vector3{.x = 0.0F, .y = kSkyY, .z = 3.0F}; });
+    registry.patch<WorldTransform>(player, [&](auto& written) { written.position = Vector3{.x = 0.0F, .y = kSkyY, .z = 5.0F}; });
     aim(registry, second, Vector3{.x = 0.0F, .y = kSkyY, .z = 2.0F}, Vector3{.x = 0.0F, .y = 0.0F, .z = 240.0F});
     cactus_headless_test::drive_frame(registry, kFrameDt);
 

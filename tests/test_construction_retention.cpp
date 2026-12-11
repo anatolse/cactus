@@ -9,7 +9,7 @@
 #include "backends/cpp-entt/construction_retention.hpp"
 #include "backends/cpp-entt/cpp_entt_codegen.hpp"
 #include "backends/cpp-entt/persistence_emitter.hpp"
-#include "backends/cpp-entt/trait_writers.hpp"
+#include "frontend/trait_writers.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 

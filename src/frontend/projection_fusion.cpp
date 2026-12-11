@@ -16,17 +16,17 @@
 namespace cactus {
 
 const FusionPlan* fusion_plan_of(const DecoratedProgram& program, const SymbolId& trait) {
-    const auto found = std::ranges::find(program.fusion, trait, &FusionPlan::trait);
-    return found == program.fusion.end() ? nullptr : &*found;
+    const auto found = std::ranges::find(program.fusable, trait, &FusionPlan::trait);
+    return found == program.fusable.end() ? nullptr : &*found;
 }
 
 bool is_fused_projector(const DecoratedProgram& program, const HandlerIdentity& handler) {
-    return std::ranges::contains(program.fusion, handler, &FusionPlan::projector);
+    return std::ranges::contains(program.fusable, handler, &FusionPlan::projector);
 }
 
 std::vector<const FusionPlan*> fused_reads_of(const DecoratedProgram& program, const HandlerIdentity& reader) {
     std::vector<const FusionPlan*> plans;
-    for (const auto& plan : program.fusion) {
+    for (const auto& plan : program.fusable) {
         if (std::ranges::contains(plan.readers, reader)) {
             plans.push_back(&plan);
         }
@@ -218,8 +218,8 @@ public:
                               plan.projector.canonical_id());
         });
         for (auto& plan : plans) {
-            if (program_->fusion.empty() || program_->fusion.back().trait != plan.trait) {
-                program_->fusion.push_back(std::move(plan));
+            if (program_->fusable.empty() || program_->fusable.back().trait != plan.trait) {
+                program_->fusable.push_back(std::move(plan));
             }
         }
     }
@@ -520,7 +520,7 @@ private:
 }  // namespace
 
 void plan_projection_fusion(DecoratedProgram& program) {
-    program.fusion.clear();
+    program.fusable.clear();
     FusionPlanner(program).plan();
 }
 

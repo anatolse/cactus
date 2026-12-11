@@ -10,17 +10,17 @@ A keep rule is skipped when none of its inputs changed.
 A delta or full handler is skipped when none of its inputs changed.
 
 phase std.core.tick  depth 1
-  handlers.Announce/on std.core.tick  N(Tile)  every activation: the emit of `Ping`
-  handlers.Fade/on std.core.tick  N(Glow)  every activation: the read of written field `Glow.level`
-  handlers.Limited/on std.core.tick  N(Tile)  full: `limit:`
-  handlers.Paint/on std.core.tick  Δ(Tile)  delta
-  handlers.Timed/on std.core.tick  N(Glow)  every activation: the phase payload read `tick.dt`
+  handlers.Announce/on std.core.tick  N(Tile)  every activation: the emit of `Ping`  via storage walk
+  handlers.Fade/on std.core.tick  N(Glow)  every activation: the read of written field `Glow.level`  via view
+  handlers.Limited/on std.core.tick  N(Tile)  full: `limit:`  via view, creation order
+  handlers.Paint/on std.core.tick  Δ(Tile)  delta  via view
+  handlers.Timed/on std.core.tick  N(Glow)  every activation: the phase payload read `tick.dt`  via view
 
 phase std.core.late_tick  depth 1
-  handlers.Copy/on std.core.late_tick  (Δ(Upper) + Δ(Base))·k  delta
+  handlers.Copy/on std.core.late_tick  (Δ(Upper) + Δ(Base))·k  delta  via hashed index
 
 event std.core.load  depth 1
-  handlers.Populate/on std.core.load  per event: 1
+  handlers.Populate/on std.core.load  per event: 1  via single run
 
 event std.core.unload  depth 1
-  std.core.SceneCleanup/on std.core.unload  per event: N(*)
+  std.core.SceneCleanup/on std.core.unload  per event: N(*)  via entity scan

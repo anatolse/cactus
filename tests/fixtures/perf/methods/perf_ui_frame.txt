@@ -1,0 +1,4 @@
+perf_ui_frame.Fill/on std.core.load  single run
+std.core.SceneCleanup/on std.core.unload  entity scan
+std.ui.ArrangeUi/on std.core.late_tick  single run
+std.ui.MeasureUi/on std.core.late_tick  single run

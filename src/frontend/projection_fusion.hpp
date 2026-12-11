@@ -6,7 +6,7 @@
 
 namespace cactus {
 
-// Records in `program.fusion` each projection its readers can compute from the row instead.
+// Records in `program.fusable` each projection its readers may compute from the row instead.
 void plan_projection_fusion(DecoratedProgram& program);
 
 [[nodiscard]] const FusionPlan* fusion_plan_of(const DecoratedProgram& program, const SymbolId& trait);

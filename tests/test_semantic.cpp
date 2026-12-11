@@ -6,6 +6,7 @@
 #include "frontend/parser.hpp"
 #include "frontend/semantic_analyzer.hpp"
 #include "frontend/symbol_identity.hpp"
+#include "frontend/trait_writers.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -3515,6 +3516,71 @@ TEST_CASE("Semantic: spheres_overlap across different trait sets is eligible", "
     CHECK(plan->right.kind == SpatialShapeKind::Sphere);
 }
 
+TEST_CASE("Semantic: a spatial join records who can move each binding's bounds", "[semantic][where-clause][spatial-join]") {
+    const std::string source = volume_overlap_header() +
+                               "rule Detect:\n"
+                               "    pairs:\n"
+                               "        actor:\n"
+                               "            Body\n"
+                               "        wall:\n"
+                               "            Solid\n"
+                               "    where:\n"
+                               "        sphere_box_overlap(actor[Body].position, actor[Body].radius, wall[Solid].position, "
+                               "wall[Solid].size, wall[Solid].rotation)\n"
+                               "    on tick:\n"
+                               "        let x = 1\n"
+                               "rule Move:\n"
+                               "    each: Body as body\n"
+                               "    on tick:\n"
+                               "        body.radius = 2.0\n";
+    ErrorReporter errors;
+    Lexer lexer(source, "test.cactus", errors);
+    Parser parser(lexer.tokenize(), errors);
+    auto ast = parser.parse_program();
+    SemanticAnalyzer analyzer(errors);
+    auto program = analyzer.analyze(ast);
+    for (const auto& diagnostic : errors.diagnostics()) {
+        UNSCOPED_INFO(diagnostic.location.line << ": " << diagnostic.message);
+    }
+    REQUIRE_FALSE(errors.has_errors());
+    program.ast = &ast;
+    record_member_writers(program);
+    const auto detect = std::ranges::find(program.execution_graph.handlers, "Detect", [](const HandlerNode& handler) {
+        return handler.identity.rule.local_name;
+    });
+    REQUIRE(detect != program.execution_graph.handlers.end());
+    const auto& writers = detect->contract.member_writers;
+    // The actor's bounds read Body, which Move writes on every Body.
+    REQUIRE(writers[0].has_value());
+    CHECK(writers[0]->bound_traits.size() == 1);
+    CHECK(writers[0]->writers.target_sets.size() == 1);
+    // No handler writes Solid, so every wall keeps its bounds.
+    REQUIRE(writers[1].has_value());
+    CHECK(writers[1]->bound_traits.size() == 1);
+    CHECK(writers[1]->writers.target_sets.empty());
+
+    // A bound that reads a named entity is not fixed for the member.
+    auto mixed = source;
+    mixed.replace(mixed.find("actor[Body].radius, wall"), std::string("actor[Body].radius").size(),
+                  "actor[Body].radius + Game[Tuning].margin");
+    ErrorReporter mixed_errors;
+    Lexer mixed_lexer(mixed, "test.cactus", mixed_errors);
+    Parser mixed_parser(mixed_lexer.tokenize(), mixed_errors);
+    auto mixed_ast = mixed_parser.parse_program();
+    SemanticAnalyzer mixed_analyzer(mixed_errors);
+    auto mixed_program = mixed_analyzer.analyze(mixed_ast);
+    REQUIRE_FALSE(mixed_errors.has_errors());
+    mixed_program.ast = &mixed_ast;
+    record_member_writers(mixed_program);
+    const auto mixed_detect =
+        std::ranges::find(mixed_program.execution_graph.handlers, "Detect", [](const HandlerNode& handler) {
+            return handler.identity.rule.local_name;
+        });
+    REQUIRE(mixed_detect != mixed_program.execution_graph.handlers.end());
+    CHECK_FALSE(mixed_detect->contract.member_writers[0].has_value());
+    CHECK(mixed_detect->contract.member_writers[1].has_value());
+}
+
 TEST_CASE("Semantic: single-binding expression slots are eligible", "[semantic][where-clause][spatial-join]") {
     CHECK(volume_overlap_plan("sphere_box_overlap(actor[Body].position, actor[Body].radius + PROBE, wall[Solid].position, "
                               "wall[Solid].size, wall[Solid].rotation)")
@@ -3919,8 +3985,9 @@ TEST_CASE("Semantic: equalities on let fields and the member itself form an equa
     REQUIRE(result.handler_contracts.size() == 1);
     const auto& plan = result.handler_contracts[0].equality_join;
     REQUIRE(plan.has_value());
-    CHECK(plan->indexed_binding == 1);
+    CHECK(plan->lookup_sides == std::vector<std::size_t>{1});
     REQUIRE(plan->keys.size() == 2);
+    CHECK(plan->keys[0].binding == 1);
     CHECK(plan->keys[0].member == ExprPath{0, 1, 0});
     CHECK(plan->keys[0].query == ExprPath{0, 1, 1});
     CHECK(plan->keys[1].member == ExprPath{1, 1});
@@ -3930,6 +3997,25 @@ TEST_CASE("Semantic: equalities on let fields and the member itself form an equa
     auto [identity, identity_diagnostics] = analyze_with_diagnostics(equality_join_rule("let", "cell == probe[Probe].owner"));
     REQUIRE(identity.handler_contracts[0].equality_join.has_value());
     CHECK(identity.handler_contracts[0].equality_join->keys.front().member == ExprPath{0});
+}
+
+TEST_CASE("Semantic: an equality join looks up the binding that reduce per does not group by",
+          "[semantic][where-clause][equality-join]") {
+    auto source = equality_join_rule("let", "cell[Cell].x == probe[Probe].x");
+    source.replace(source.find("    var x: int = 0"), std::string("    var x").size(), "    let x");
+    source.replace(source.find("reduce per probe:"), std::string("reduce per probe:").size(), "reduce per cell:");
+    source.replace(source.find("probe[Probe].found = matches"), std::string("probe[Probe].found = matches").size(),
+                   "let n = matches");
+    auto [result, diagnostics] = analyze_with_diagnostics(source);
+    REQUIRE_FALSE(result.handler_contracts.empty());
+    const auto& plan = result.handler_contracts[0].equality_join;
+    REQUIRE(plan.has_value());
+    CHECK(plan->lookup_sides == std::vector<std::size_t>{0});
+    REQUIRE(plan->keys.size() == 1);
+    CHECK(plan->keys[0].binding == 0);
+    CHECK(plan->keys[0].field == "x");
+    REQUIRE(plan->keys[0].trait.has_value());
+    CHECK(plan->keys[0].trait->local_name == "Probe");
 }
 
 static std::string ranged_join_rule() {
@@ -3983,41 +4069,32 @@ TEST_CASE("Semantic: each equality key part records how it can be addressed",
     const auto& plan = result.handler_contracts.at(0).equality_join;
     REQUIRE(plan.has_value());
     REQUIRE(plan->keys.size() == 6);
-    CHECK(plan->keys[0].layout == EqualityKeyLayout::Entity);
+    CHECK(plan->keys[0].domain == KeyDomain::Entity);
     CHECK(plan->keys[0].field == "volume");
-    CHECK(plan->keys[1].layout == EqualityKeyLayout::Ranged);
+    CHECK(plan->keys[1].domain == KeyDomain::RangedByContainer);
     CHECK(plan->keys[1].container == "volume");
     CHECK(plan->keys[1].field == "x");
     REQUIRE(plan->keys[1].trait.has_value());
     CHECK(plan->keys[1].trait->local_name == "Cell");
-    CHECK(plan->keys[2].layout == EqualityKeyLayout::Direct);
-    CHECK(plan->keys[3].layout == EqualityKeyLayout::Direct);
-    CHECK(plan->keys[4].layout == EqualityKeyLayout::Direct);
+    CHECK(plan->keys[2].domain == KeyDomain::Finite);
+    CHECK(plan->keys[3].domain == KeyDomain::Finite);
+    CHECK(plan->keys[4].domain == KeyDomain::Finite);
     // A range read from the member's own fields gives no shared block.
-    CHECK(plan->keys[5].layout == EqualityKeyLayout::Hashed);
-    CHECK(count_infos_containing(diagnostics, "Cell.step") == 1);
-    CHECK(count_infos_containing(diagnostics, "Cell.x") == 0);
-    CHECK(count_infos_containing(diagnostics, "Cell.level") == 0);
+    CHECK(plan->keys[5].domain == KeyDomain::Unbounded);
     CHECK(count_warnings(diagnostics) == 0);
 }
 
-TEST_CASE("Semantic: an unranged int key part is hashed and reported once",
+// Analysis states the domain; which index it asks for, and the advice about it, is the backend's.
+TEST_CASE("Semantic: an unranged int key part has an unbounded domain and no advice",
           "[semantic][where-clause][equality-join][diagnostics]") {
     auto [result, diagnostics] = analyze_with_diagnostics(
         equality_join_rule("let", "cell[Cell].x == probe[Probe].x and probe[Probe].owner == c.owner"));
     const auto& plan = result.handler_contracts.at(0).equality_join;
     REQUIRE(plan.has_value());
-    CHECK(plan->keys[0].layout == EqualityKeyLayout::Hashed);
-    CHECK(plan->keys[1].layout == EqualityKeyLayout::Entity);
-    REQUIRE(count_infos_containing(diagnostics, "Cell.x") == 1);
-    CHECK(count_infos_containing(diagnostics, "'Detect'") == 1);
-    CHECK(count_infos_containing(diagnostics, "range") == 1);
+    CHECK(plan->keys[0].domain == KeyDomain::Unbounded);
+    CHECK(plan->keys[1].domain == KeyDomain::Entity);
+    CHECK(count_infos_containing(diagnostics, "Cell.x") == 0);
     CHECK(count_warnings(diagnostics) == 0);
-
-    // An identity key keeps no index, so nothing is hashed.
-    auto [identity, identity_diagnostics] =
-        analyze_with_diagnostics(equality_join_rule("let", "cell == probe[Probe].owner and cell[Cell].x == probe[Probe].x"));
-    CHECK(count_infos_containing(identity_diagnostics, "Cell.x") == 0);
 }
 
 TEST_CASE("Semantic: var fields, cross reads and missing reductions form no equality join",
@@ -4082,7 +4159,7 @@ TEST_CASE("Semantic: every pair rule kind can be an equality join indexing the r
         REQUIRE_FALSE(result.handler_contracts.empty());
         const auto& plan = result.handler_contracts[0].equality_join;
         REQUIRE(plan.has_value());
-        CHECK(plan->indexed_binding == 1);
+        CHECK(plan->lookup_sides == std::vector<std::size_t>{1});
         CHECK(plan->branches.empty());
         REQUIRE(plan->keys.size() == 2);
         CHECK(plan->keys[0].field == "x");
@@ -4110,7 +4187,7 @@ TEST_CASE("Semantic: an or of equality chains is a disjunctive equality join",
     auto [result, diagnostics] = analyze_with_diagnostics(grid_pair_rule(neighbor_predicate(), kGridTick));
     const auto& plan = result.handler_contracts.at(0).equality_join;
     REQUIRE(plan.has_value());
-    CHECK(plan->indexed_binding == 1);
+    CHECK(plan->lookup_sides == std::vector<std::size_t>{1});
     CHECK(plan->keys.empty());
     REQUIRE(plan->branches.size() == 4);
     for (const auto& branch : plan->branches) {
@@ -4180,14 +4257,14 @@ TEST_CASE("Semantic: an or whose branches do not all key the same fields is no j
     CHECK(plan->branches.empty());
 }
 
-TEST_CASE("Semantic: a hashed key part of a disjunctive join is reported once",
+TEST_CASE("Semantic: a disjunctive join's unranged key part has an unbounded domain",
           "[semantic][where-clause][equality-join][diagnostics]") {
     auto [result, diagnostics] = analyze_with_diagnostics(grid_pair_rule(
         "        (b[Cell].depth == a[Cell].depth + 1) or (b[Cell].depth == a[Cell].depth - 1)\n", kGridTick));
     const auto& plan = result.handler_contracts.at(0).equality_join;
     REQUIRE(plan.has_value());
-    CHECK(plan->branches.at(0).at(0).layout == EqualityKeyLayout::Hashed);
-    CHECK(count_infos_containing(diagnostics, "Cell.depth") == 1);
+    CHECK(plan->branches.at(0).at(0).domain == KeyDomain::Unbounded);
+    CHECK(count_infos_containing(diagnostics, "Cell.depth") == 0);
 }
 
 TEST_CASE("Semantic: linear 2D distance-vs-radius-sum where: predicate is flagged with a warning",

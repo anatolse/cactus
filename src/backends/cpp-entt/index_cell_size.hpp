@@ -8,8 +8,6 @@
 
 namespace cactus {
 
-[[nodiscard]] std::vector<SymbolId> collider_shape_traits();
-
 // C++ for the median collider extent over `origins`, or nullopt when any extent is not a program constant.
 [[nodiscard]] std::optional<std::string> constant_collider_cell_size(const DecoratedProgram& program,
                                                                      const std::vector<std::size_t>& origins);

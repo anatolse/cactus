@@ -6,6 +6,7 @@
 #include "frontend/lexer.hpp"
 #include "frontend/parser.hpp"
 #include "frontend/semantic_analyzer.hpp"
+#include "frontend/trait_writers.hpp"
 
 #include "backends/cpp-entt/component_emitter.hpp"
 #include "backends/cpp-entt/cpp_entt_codegen.hpp"
@@ -7593,6 +7594,8 @@ static std::string emit_named_rule(const std::string& source,
     ProgramNode program;
     auto decorated             = full_pipeline(source, program);
     decorated.index_pair_joins = index_pair_joins;
+    decorated.ast              = &program;
+    record_member_writers(decorated);
     for (auto& decl : program.declarations) {
         auto* sys = std::get_if<RuleNode>(&decl);
         if (sys != nullptr && sys->name == rule_name) {
@@ -7982,6 +7985,8 @@ static std::string emit_indexed_join(const std::string& source, bool index_pair_
     ProgramNode program;
     auto decorated             = full_pipeline(source, program);
     decorated.index_pair_joins = index_pair_joins;
+    decorated.ast              = &program;
+    record_member_writers(decorated);
     for (auto& decl : program.declarations) {
         auto* sys = std::get_if<RuleNode>(&decl);
         if (sys != nullptr && sys->name == "Detect") {
@@ -12060,7 +12065,7 @@ constexpr const char* kCopyCpp = "::cactus_gen::perf_projected_read::Copy";
 TEST_CASE("Codegen EnTT: a fused projector has no function and no call in either dispatch branch",
           "[codegen-entt][projection-fusion]") {
     const auto linked = linked_projected_read();
-    REQUIRE(linked.program->fusion.size() == 1);
+    REQUIRE(linked.program->fusable.size() == 1);
     const auto code = CppEnttCodegen::generate(*linked.program);
     CHECK_FALSE(code.contains("void mirror_on("));
     CHECK_FALSE(code.contains("mirror_on(registry"));
@@ -12085,7 +12090,7 @@ TEST_CASE("Codegen EnTT: a fused reader visits stored and plain rows, and comput
 
 TEST_CASE("Codegen EnTT: without fusion the projector stores its projection", "[codegen-entt][projection-fusion]") {
     auto linked = linked_projected_read();
-    linked.program->fusion.clear();
+    linked.program->fusable.clear();
     const auto code = CppEnttCodegen::generate(*linked.program);
     CHECK(code.contains("void mirror_on("));
     CHECK(code.contains(std::string("::cactus::runtime::entt_backend::project_trait<") + kCopyCpp + ">(registry, entity)"));
@@ -12101,7 +12106,7 @@ TEST_CASE("Codegen EnTT: a drawing rule reads the plain picture from both source
     INFO(linked.describe());
     REQUIRE_FALSE(linked.has_errors());
     linked.program->module_name = "flat_renderers";
-    REQUIRE(linked.program->fusion.size() == 2);
+    REQUIRE(linked.program->fusable.size() == 2);
     const auto code    = CppEnttCodegen::generate(*linked.program);
     // The shaders inside the function end in `}` lines, so cut at the batch's end instead.
     const auto start   = code.find("void draw_sprites_draw(entt::registry& registry) {");

@@ -1,0 +1,4 @@
+perf_every_frame.Fill/on std.core.load  single run
+perf_every_frame.Move/on std.core.fixed_tick  view
+perf_every_frame.Total/on std.core.fixed_tick  nested loop
+std.core.SceneCleanup/on std.core.unload  entity scan

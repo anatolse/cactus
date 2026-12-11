@@ -10,13 +10,13 @@ A keep rule is skipped when none of its inputs changed.
 A delta or full handler is skipped when none of its inputs changed.
 
 phase std.core.tick  depth 1
-  shapes.Advance/on std.core.tick  N(Runner)·k ×3  every activation: the compound assignment to `Runner.seen`
-  shapes.Snap/on std.core.tick  live(Room: gas)  every activation: the read of written field `Room.gas`
-  shapes.Fill/on std.core.tick  cells(Room)  every activation: the compound assignment to `Room.gas`
-  shapes.Spread/on std.core.tick  live(Room: gas)·k  every activation: the compound assignment to `Room.gas`
+  shapes.Advance/on std.core.tick  N(Runner)·k ×3  every activation: the compound assignment to `Runner.seen`  via hashed index
+  shapes.Snap/on std.core.tick  live(Room: gas)  every activation: the read of written field `Room.gas`  via cells
+  shapes.Fill/on std.core.tick  cells(Room)  every activation: the compound assignment to `Room.gas`  via cells
+  shapes.Spread/on std.core.tick  live(Room: gas)·k  every activation: the compound assignment to `Room.gas`  via cells
 
 event std.core.load  depth 1
-  shapes.Start/on std.core.load  per event: 1
+  shapes.Start/on std.core.load  per event: 1  via single run
 
 event std.core.unload  depth 1
-  std.core.SceneCleanup/on std.core.unload  per event: N(*)
+  std.core.SceneCleanup/on std.core.unload  per event: N(*)  via entity scan

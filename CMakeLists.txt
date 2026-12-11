@@ -192,6 +192,7 @@ add_library(cactus_frontend STATIC
     src/frontend/rest_law.cpp
     src/frontend/parallel_batches.cpp
     src/frontend/projection_fusion.cpp
+    src/frontend/trait_writers.cpp
     src/frontend/projection_rules.cpp
 )
 target_include_directories(cactus_frontend PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -203,13 +204,13 @@ add_library(cactus_backend_cpp_entt STATIC
     src/backends/cpp-entt/accumulation_plan.cpp
     src/backends/cpp-entt/clamped_fields.cpp
     src/backends/cpp-entt/keep_slots.cpp
+    src/backends/cpp-entt/pass_plan.cpp
     src/backends/cpp-entt/component_emitter.cpp
     src/backends/cpp-entt/cell_codegen.cpp
     src/backends/cpp-entt/contract_audit_emitter.cpp
     src/backends/cpp-entt/rule_trace_emitter.cpp
     src/backends/cpp-entt/type_utils.cpp
     src/backends/cpp-entt/system_emitter.cpp
-    src/backends/cpp-entt/trait_writers.cpp
     src/backends/cpp-entt/construction_retention.cpp
     src/backends/cpp-entt/index_cell_size.cpp
     src/backends/cpp-entt/range_checks.cpp

@@ -1,0 +1,14 @@
+perf_effect_channels.Fill/on std.core.load  single run
+std.core.SceneCleanup/on std.core.unload  entity scan
+std.render.effects.DriveGlow/on std.core.late_tick  view
+std.render.effects.DriveTint/on std.core.late_tick  view
+std.render.effects.flat.DriveScale/on std.core.late_tick  view
+std.render.effects.flat.DriveShift/on std.core.late_tick  view
+std.render.effects.flat.FoldGlow/on std.core.render  relation rows
+std.render.effects.flat.FoldScale/on std.core.render  relation rows
+std.render.effects.flat.FoldShift/on std.core.render  relation rows
+std.render.effects.flat.FoldTint/on std.core.render  relation rows
+std.render.picture.ComposeColor/on std.core.render  view
+std.render.picture.ComposePose/on std.core.render  view
+std.render.shapes.DrawShapes/on std.core.render  storage walk
+std.time.ExpireGameSpan/on std.core.fixed_tick  storage walk

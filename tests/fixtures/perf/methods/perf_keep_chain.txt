@@ -1,0 +1,5 @@
+perf_keep_chain.DarkFact/on std.core.fixed_tick  view, creation order
+perf_keep_chain.Fill/on std.core.load  single run
+perf_keep_chain.LitFact/on std.core.fixed_tick  view, creation order
+perf_keep_chain.NearLinks/on std.core.fixed_tick  dense index
+std.core.SceneCleanup/on std.core.unload  entity scan

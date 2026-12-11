@@ -10,24 +10,24 @@ A keep rule is skipped when none of its inputs changed.
 A delta or full handler is skipped when none of its inputs changed.
 
 phase std.core.fixed_tick  depth 2
-  report.Stand/on std.core.fixed_tick  N(Unit)·k
-  report.Bruise/on report.Landed  per event: N(Unit)
+  report.Stand/on std.core.fixed_tick  N(Unit)·k  via hashed index
+  report.Bruise/on report.Landed  per event: N(Unit)  via view
 
 phase std.core.tick  depth 2
-  report.Award/on std.core.tick  1  every activation: the compound assignment to `Score.points`
-  report.Cull/on std.core.tick  N(Unit)
-  report.Flicker/on std.core.tick  N(Spark, never destroyed)  every activation: the compound assignment to `Spark.life`
-  report.Move/on std.core.tick  N(Unit)  every activation: the compound assignment to `Unit.x`
-  report.Crowd/on std.core.tick  N(Unit)·N(Unit)  every activation: the world scan `query.count`
-  report.Clash/on std.core.tick  N(Unit)·N(Unit)
-  report.PongSide/on report.Pong  per event: 1
-  report.Rally/on std.core.tick  N(Unit)  every activation: the compound assignment to `Unit.x`
-  report.Recruit/on std.core.tick  1
-  report.Burn/on std.core.tick  1
-  report.Serve/on std.core.tick  1
-  report.PingSide/on report.Ping  per event: 1
-  report.Taunt/on std.core.tick  N(Unit)·2
+  report.Award/on std.core.tick  1  every activation: the compound assignment to `Score.points`  via view
+  report.Cull/on std.core.tick  N(Unit)  via storage walk
+  report.Flicker/on std.core.tick  N(Spark, never destroyed)  every activation: the compound assignment to `Spark.life`  via view
+  report.Move/on std.core.tick  N(Unit)  every activation: the compound assignment to `Unit.x`  via view
+  report.Crowd/on std.core.tick  N(Unit)·N(Unit)  every activation: the world scan `query.count`  via storage walk
+  report.Clash/on std.core.tick  N(Unit)·N(Unit)  via nested loop
+  report.PongSide/on report.Pong  per event: 1  via single run
+  report.Rally/on std.core.tick  N(Unit)  every activation: the compound assignment to `Unit.x`  via view
+  report.Recruit/on std.core.tick  1  via single run
+  report.Burn/on std.core.tick  1  via single run
+  report.Serve/on std.core.tick  1  via single run
+  report.PingSide/on report.Ping  per event: 1  via single run
+  report.Taunt/on std.core.tick  N(Unit)·2  via nested loop
   delayed cycle: report.PingSide/on report.Ping, report.PongSide/on report.Pong
 
 event std.core.unload  depth 1
-  std.core.SceneCleanup/on std.core.unload  per event: N(*)
+  std.core.SceneCleanup/on std.core.unload  per event: N(*)  via entity scan

@@ -10,17 +10,17 @@ A keep rule is skipped when none of its inputs changed.
 A delta or full handler is skipped when none of its inputs changed.
 
 phase std.core.tick  depth 1
-  keeps.HasFact/on std.core.tick  k  keep delta
-  keeps.HeroLinkedFact/on std.core.tick  N(Health)  keep full: the relation test `Link`
-  keeps.HurtFact/on std.core.tick  N(Health)  keep full: the named entity read `Door[Gate]`
-  keeps.Join/on std.core.tick  N(Health)·N(Health)
-  keeps.LinkedFact/on std.core.tick  Δ(Health)  keep delta
-  keeps.LowFact/on std.core.tick  Δ(Health)  keep delta
-  keeps.NearFact/on std.core.tick  N(Health)·N(Health)  keep full: the pair plan, which can't look up rows from both bindings
-  keeps.ReachFact/on std.core.tick  N(Health)·k  keep full: the derived relation `Reach`
+  keeps.HasFact/on std.core.tick  k  keep delta  via hashed index
+  keeps.HeroLinkedFact/on std.core.tick  N(Health)  keep full: the relation test `Link`  via view, creation order
+  keeps.HurtFact/on std.core.tick  N(Health)  keep full: the named entity read `Door[Gate]`  via view, creation order
+  keeps.Join/on std.core.tick  N(Health)·N(Health)  via nested loop
+  keeps.LinkedFact/on std.core.tick  Δ(Health)  keep delta  via view, creation order
+  keeps.LowFact/on std.core.tick  Δ(Health)  keep delta  via view, creation order
+  keeps.NearFact/on std.core.tick  N(Health)·N(Health)  keep full: the pair plan, which can't look up rows from both bindings  via nested loop
+  keeps.ReachFact/on std.core.tick  N(Health)·k  keep full: the derived relation `Reach`  via relation rows
 
 event std.core.load  depth 1
-  keeps.Populate/on std.core.load  per event: 1
+  keeps.Populate/on std.core.load  per event: 1  via single run
 
 event std.core.unload  depth 1
-  std.core.SceneCleanup/on std.core.unload  per event: N(*)
+  std.core.SceneCleanup/on std.core.unload  per event: N(*)  via entity scan

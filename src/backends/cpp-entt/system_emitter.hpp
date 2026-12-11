@@ -1,6 +1,7 @@
 #pragma once
 
 #include "frontend/ast.hpp"
+#include "frontend/cost_report.hpp"
 #include "frontend/semantic_analyzer.hpp"
 
 #include <functional>
@@ -14,7 +15,8 @@ public:
     // Only funcs whose trait or event parameters match `reference_params`: those need the
     // component and event structs declared first.
     static std::string emit_func_declaration(const FuncNode& func, const DecoratedProgram& program, bool reference_params);
-    static std::string emit_system(const RuleNode& sys, const DecoratedProgram& program);
+    // With `printed`, records the method of each pass it prints, by handler canonical id.
+    static std::string emit_system(const RuleNode& sys, const DecoratedProgram& program, PassMethods* printed = nullptr);
     // The value a fused projector would project onto a row, computed from the row's components.
     static std::string emit_fused_value(const FusionPlan& plan, const DecoratedProgram& program);
     // C++ conditions and value of a fused trait at a live `entity`: whether it has one, and the value.

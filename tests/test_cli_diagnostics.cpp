@@ -89,8 +89,8 @@ fs::path cost_fixture(const std::string& name) {
     return stage_fixture(name, "cost_report");
 }
 
-// The report's line for one handler, or empty when it prints none.
-std::string handler_line(const std::string& report, const std::string& handler) {
+// The report's whole line for one handler, or empty when it prints none.
+std::string full_handler_line(const std::string& report, const std::string& handler) {
     const auto needle = "\n  " + handler + "  ";
     const auto start  = report.find(needle);
     if (start == std::string::npos) {
@@ -99,15 +99,31 @@ std::string handler_line(const std::string& report, const std::string& handler) 
     return report.substr(start + 1, report.find('\n', start + 1) - start - 1);
 }
 
-// What follows "cost: " in an explanation, up to the end of its line.
-std::string explained_cost(const std::string& text) {
-    constexpr std::string_view label = "  cost: ";
-    const auto start                 = text.find(label);
+// The report's line for one handler up to its cost term, without the access method.
+std::string handler_line(const std::string& report, const std::string& handler) {
+    auto line = full_handler_line(report, handler);
+    return line.substr(0, line.find("  via "));
+}
+
+// The access method the report prints for one handler, or empty when it prints none.
+std::string handler_method(const std::string& report, const std::string& handler) {
+    const auto line = full_handler_line(report, handler);
+    const auto via  = line.find("  via ");
+    return via == std::string::npos ? std::string{} : line.substr(via + 6);
+}
+
+// What follows `label` in an explanation, up to the end of its line.
+std::string explained(const std::string& text, std::string_view label) {
+    const auto start = text.find(label);
     if (start == std::string::npos) {
         return {};
     }
-    const auto from = start + label.size();
-    return text.substr(from, text.find('\n', from) - from);
+    return text.substr(start + label.size(), text.find('\n', start) - start - label.size());
+}
+
+// What follows "cost: " in an explanation, up to the end of its line.
+std::string explained_cost(const std::string& text) {
+    return explained(text, "  cost: ");
 }
 
 }  // namespace
@@ -420,6 +436,58 @@ TEST_CASE("CLI: --explain-rule explains an inferred edge and a run-time filter",
 TEST_CASE("CLI: --explain-rule lists an explicit after: edge", "[cli][cost-report][explain]") {
     const auto text = run_cactus(cost_fixture("report.cactus"), " --explain-rule report.Move").stdout_text;
     CHECK(text.contains("\n  after report.Cull/on std.core.tick: declared by `after:`"));
+}
+
+TEST_CASE("CLI: a spatial join over movable members runs by SAP", "[cli][cost-report][pass-plans]") {
+    const auto report = run_cactus(stage_fixture("spatial_join_tuples_runtime.cactus", "."), " --report-cost").stdout_text;
+    const auto handler = std::string("spatial_join_tuples_runtime.DetectOverlap/on std.core.tick");
+    CHECK(handler_line(report, handler).ends_with("·k"));
+    CHECK(handler_method(report, handler) == "SAP");
+}
+
+TEST_CASE("CLI: a spatial join over static members uses a shared static store", "[cli][cost-report][pass-plans]") {
+    const auto report =
+        run_cactus(stage_fixture("cross_domain_spatial_join_runtime.cactus", "."), " --report-cost").stdout_text;
+    const auto handler = std::string("cross_domain_spatial_join_runtime.DetectAccelerated/on std.core.tick");
+    CHECK(handler_line(report, handler).ends_with("  N(Actor, never destroyed)·k"));
+    CHECK(handler_method(report, handler) == "shared static store");
+}
+
+TEST_CASE("CLI: an equality join on ranged keys uses a dense index", "[cli][cost-report][pass-plans]") {
+    const auto result = run_cactus(stage_fixture("perf_static_keep.cactus", "perf"), " --report-cost");
+    CHECK(handler_method(result.stdout_text, "perf_static_keep.NeighborLinks/on std.core.fixed_tick") == "dense index");
+    CHECK(result.info_lines.empty());
+}
+
+TEST_CASE("CLI: --explain-rule prints the method --report-cost prints", "[cli][cost-report][explain][pass-plans]") {
+    const auto fixture = stage_fixture("cross_domain_spatial_join_runtime.cactus", ".");
+    const auto report  = run_cactus(fixture, " --report-cost").stdout_text;
+    for (const std::string rule : {"DetectAccelerated", "DetectPlain", "PlaceBox"}) {
+        INFO(rule);
+        const auto text =
+            run_cactus(fixture, " --explain-rule cross_domain_spatial_join_runtime." + rule).stdout_text;
+        const auto method = explained(text, "  method: ");
+        REQUIRE_FALSE(method.empty());
+        CHECK(handler_method(report, text.substr(0, text.find('\n'))) == method);
+    }
+    const auto text = run_cactus(fixture, " --explain-rule cross_domain_spatial_join_runtime.DetectAccelerated").stdout_text;
+    CHECK(text.contains("\n  join: "));
+    CHECK(text.contains(": never written\n"));
+}
+
+TEST_CASE("CLI: --explain-rule says why an index is hashed", "[cli][cost-report][explain][pass-plans]") {
+    const auto result = run_cactus(cost_fixture("handlers.cactus"), " --explain-rule handlers.Copy");
+    CHECK(explained(result.stdout_text, "  method: ") == "hashed index");
+    CHECK(result.stdout_text.contains("\n  key: Base.id (unbounded int)\n"));
+}
+
+TEST_CASE("CLI: the backend reports an unranged int key once, at the key", "[cli][diagnostics][pass-plans]") {
+    const auto result = run_cactus(cost_fixture("handlers.cactus"));
+    CHECK(result.exit_code == 0);
+    REQUIRE(result.info_lines.size() == 1);
+    CHECK(result.info_lines[0].contains("handlers.cactus:52:19: info: pair rule 'Copy' hashes its equality key on the "
+                                        "int field 'Base.id'"));
+    CHECK(result.info_lines[0].contains("a declared `in range(...)` would allow dense addressing"));
 }
 
 TEST_CASE("CLI: --explain-rule prints the cost term --report-cost prints", "[cli][cost-report][explain]") {

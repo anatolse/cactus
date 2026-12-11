@@ -16,6 +16,7 @@
 #include "frontend/single_traits.hpp"
 #include "frontend/state_transitions.hpp"
 #include "frontend/symbol_identity.hpp"
+#include "frontend/trait_writers.hpp"
 
 #include <algorithm>
 #include <format>
@@ -391,6 +392,7 @@ void run_whole_program_passes(DecoratedProgram& program,
     check_projected_storage(program, errors);
     if (!errors.has_errors()) {
         plan_projection_fusion(program);
+        record_member_writers(program);
     }
 }
 

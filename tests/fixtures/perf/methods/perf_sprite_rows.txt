@@ -1,0 +1,7 @@
+perf_sprite_rows.Churn/on std.core.tick  storage walk
+perf_sprite_rows.Feed/on std.core.tick  storage walk
+perf_sprite_rows.Fill/on std.core.load  single run
+perf_sprite_rows.Tiles/on std.core.render  storage walk
+std.core.SceneCleanup/on std.core.unload  entity scan
+std.render.shapes.DrawShapes/on std.core.render  storage walk
+std.render.sprites.DrawSprites/on std.core.render  storage walk

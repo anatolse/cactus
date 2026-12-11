@@ -5,6 +5,7 @@
 #include "frontend/hierarchy_forest.hpp"
 #include "frontend/projection_fusion.hpp"
 #include "frontend/symbol_identity.hpp"
+#include "frontend/trait_writers.hpp"
 
 #include "backends/cpp-entt/accumulation_plan.hpp"
 #include "backends/cpp-entt/clamped_fields.hpp"
@@ -13,9 +14,9 @@
 #include "backends/cpp-entt/persistence_emitter.hpp"
 #include "backends/cpp-entt/index_cell_size.hpp"
 #include "backends/cpp-entt/keep_slots.hpp"
+#include "backends/cpp-entt/pass_plan.hpp"
 #include "backends/cpp-entt/range_checks.hpp"
 #include "backends/cpp-entt/rule_trace_emitter.hpp"
-#include "backends/cpp-entt/trait_writers.hpp"
 #include "backends/cpp-entt/type_utils.hpp"
 
 #include <algorithm>
@@ -450,6 +451,7 @@ using HandlerTriggerScope = ActiveScope<const HandlerTriggerSpelling>;
 // The handler whose body is being emitted.
 struct HandlerBodyCodegen {
     const HandlerContract* contract = nullptr;
+    const PassPlan* pass            = nullptr;
     bool structure_deferred         = false;  // structural commands wait for commit
     bool uses_paint_order           = false;  // the body reads the pass's paint-order cache
     // In a parallel level, shared-structure sync runs here, once on the main thread, not in the body.
@@ -465,6 +467,11 @@ struct HandlerBodyCodegen {
     bool keep_row_witnessed  = false;  // a delta row-domain keep: `cactus_row_changes` holds its changes
     const KeepSlotPlan::Handler* handler_plan = nullptr;  // a delta or full phase handler's unit
 };
+
+// The plan of the handler whose body is being emitted.
+static const PassPlan& active_pass() {
+    return *active_scope<HandlerBodyCodegen>()->pass;
+}
 
 // The payload parameter when `expr` spells the active handler's trigger name.
 std::optional<std::string> lowered_trigger_reference(const ExprNode& expr) {
@@ -5191,17 +5198,6 @@ static void emit_pair_sort(std::ostringstream& out,
 
 // The expression a spatial plan's slots are paths into: the matched `where:`
 // predicate, or the input of the matched `reduce:` aggregate.
-static const ExprNode* spatial_join_root(const RuleNode& sys, const HandlerContract* contract) {
-    if (contract == nullptr || !contract->spatial_join.has_value()) {
-        return nullptr;
-    }
-    const auto& plan = *contract->spatial_join;
-    if (plan.source == SpatialJoinSource::Reduce) {
-        return sys.reduce.has_value() ? sys.reduce->reducers[plan.matched_predicate_index].input.get() : nullptr;
-    }
-    return sys.where_clause.has_value() ? sys.where_clause->predicates[plan.matched_predicate_index].get() : nullptr;
-}
-
 static bool is_collider_shape(SpatialShapeKind kind) {
     return kind == SpatialShapeKind::Collider || kind == SpatialShapeKind::SweptCollider;
 }
@@ -5253,8 +5249,6 @@ static ProxyExpression sap_proxy_expression(const SpatialShape& shape,
 }
 
 static bool emit_indexed_pair_activation_if_planned(std::ostringstream& out,
-                                                    const RuleNode& sys,
-                                                    const HandlerContract* contract,
                                                     const ExprNode& predicate,
                                                     const std::vector<PairBindingCodegen>& pair_binding_codegens,
                                                     const PairCodegenScope& pair_codegen_scope,
@@ -5262,21 +5256,17 @@ static bool emit_indexed_pair_activation_if_planned(std::ostringstream& out,
                                                     const std::array<std::string, 2>& keeps,
                                                     const std::string& dispatch_name);
 static bool emit_equality_pair_activation_if_planned(std::ostringstream& out,
-                                                     const RuleNode& sys,
-                                                     const HandlerContract* contract,
                                                      const std::vector<PairBindingCodegen>& pair_binding_codegens,
                                                      const PairCodegenScope& pair_codegen_scope,
                                                      const DecoratedProgram& program,
                                                      const std::string& member_keep,
                                                      const std::string& dispatch_name);
 static bool emit_grid_region_pair_activation_if_planned(std::ostringstream& out,
-                                                        const HandlerContract* contract,
                                                         const std::vector<PairBindingCodegen>& pair_binding_codegens,
                                                         const PairCodegenScope& pair_codegen_scope,
                                                         const DecoratedProgram& program,
                                                         const std::array<std::string, 2>& keeps,
                                                         const std::string& dispatch_name);
-static const GridRegionPlan* grid_region_plan(const HandlerContract* contract, const DecoratedProgram& program);
 static void emit_grid_region_setup(std::ostringstream& out,
                                    const GridRegionPlan& plan,
                                    const PairBindingCodegen& binding,
@@ -5440,12 +5430,6 @@ static std::string pair_member_test(const PairBindingCodegen& binding,
     return member_test_cpp(binding, entity) + (keep.empty() ? "" : " && " + keep + "(" + entity + ")");
 }
 
-// The plan a pass enumerates its tuples by, or null when it runs the full product.
-static const PairPlan* planned_pass(const HandlerContract* contract, const DecoratedProgram& program, PairPlanKind kind) {
-    return program.index_pair_joins && contract != nullptr && contract->pair_plan.kind == kind ? &contract->pair_plan
-                                                                                              : nullptr;
-}
-
 static const RelationTestExpr& relation_rows_test(const RuleNode& sys, const RelationRowsPlan& rows) {
     return std::get<RelationTestExpr>(
         resolve_expr_path(*sys.where_clause->predicates.at(rows.predicate_index), rows.test)->expr);
@@ -5469,15 +5453,14 @@ static void emit_relation_partners(std::ostringstream& out,
 // order: the left snapshot in order, each left entity's partners oldest first.
 static bool emit_relation_test_pair_activation_if_planned(std::ostringstream& out,
                                                           const RuleNode& sys,
-                                                          const HandlerContract* contract,
                                                           const std::vector<PairBindingCodegen>& pair_binding_codegens,
                                                           const DecoratedProgram& program,
                                                           const std::string& member_keep,
                                                           const std::string& dispatch_name) {
-    const auto* plan = planned_pass(contract, program, PairPlanKind::RelationRows);
-    if (plan == nullptr || !plan->rows.has_value()) {
+    if (active_pass().join != JoinMethod::RelationRows) {
         return false;
     }
+    const auto* plan = active_pass().pair_plan;
     const auto& left      = pair_binding_codegens[0].scope.binding_name;
     const auto& right     = pair_binding_codegens[1];
     const auto partners   = gen_temp_name("partners", sys.location);
@@ -5496,16 +5479,15 @@ static bool emit_relation_test_pair_activation_if_planned(std::ostringstream& ou
 // order: each left entity's candidates oldest first, each once.
 static bool emit_union_pair_activation_if_planned(std::ostringstream& out,
                                                   const RuleNode& sys,
-                                                  const HandlerContract* contract,
                                                   const std::vector<PairBindingCodegen>& pair_binding_codegens,
                                                   const PairCodegenScope& pair_codegen_scope,
                                                   const DecoratedProgram& program,
                                                   const std::string& member_keep,
                                                   const std::string& dispatch_name) {
-    const auto* plan = planned_pass(contract, program, PairPlanKind::Union);
-    if (plan == nullptr) {
+    if (active_pass().join != JoinMethod::Union) {
         return false;
     }
+    const auto* plan = active_pass().pair_plan;
     const auto& left      = pair_binding_codegens[0].scope.binding_name;
     const auto& right     = pair_binding_codegens[1];
     const auto candidates = gen_temp_name("candidates", sys.location);
@@ -5551,7 +5533,7 @@ static void emit_unrecipient_pair_activation(std::ostringstream& out,
     const auto* spatial_root = spatial_join_root(sys, contract);
     if (spatial_root != nullptr) {
         if (!emit_indexed_pair_activation_if_planned(
-                out, sys, contract, *spatial_root, pair_binding_codegens, pair_codegen_scope, program, keeps,
+                out, *spatial_root, pair_binding_codegens, pair_codegen_scope, program, keeps,
                 dispatch_name)) {
             emit_sap_pair_activation(out,
                                      *contract->spatial_join,
@@ -5563,13 +5545,13 @@ static void emit_unrecipient_pair_activation(std::ostringstream& out,
         }
         return;
     }
-    if (emit_equality_pair_activation_if_planned(out, sys, contract, pair_binding_codegens, pair_codegen_scope, program,
+    if (emit_equality_pair_activation_if_planned(out, pair_binding_codegens, pair_codegen_scope, program,
                                                  keeps[1], dispatch_name) ||
-        emit_relation_test_pair_activation_if_planned(out, sys, contract, pair_binding_codegens, program, keeps[1],
+        emit_relation_test_pair_activation_if_planned(out, sys, pair_binding_codegens, program, keeps[1],
                                                       dispatch_name) ||
-        emit_union_pair_activation_if_planned(out, sys, contract, pair_binding_codegens, pair_codegen_scope, program,
+        emit_union_pair_activation_if_planned(out, sys, pair_binding_codegens, pair_codegen_scope, program,
                                               keeps[1], dispatch_name) ||
-        emit_grid_region_pair_activation_if_planned(out, contract, pair_binding_codegens, pair_codegen_scope, program,
+        emit_grid_region_pair_activation_if_planned(out, pair_binding_codegens, pair_codegen_scope, program,
                                                     keeps, dispatch_name)) {
         return;
     }
@@ -5583,7 +5565,6 @@ static void emit_unrecipient_pair_activation(std::ostringstream& out,
 
 static std::optional<std::vector<const ExprNode*>> equality_residual(const RuleNode& sys,
                                                                      const HandlerContract* contract,
-                                                                     const DecoratedProgram& program,
                                                                      const std::vector<const ExprNode*>& predicates,
                                                                      bool right_indexed);
 
@@ -5712,7 +5693,7 @@ static void emit_pair_handler_body(std::ostringstream& out,
     // An equality lookup proves part of `where:`, so the tuples it yields check
     // only the rest; recipient tuples come from the snapshot and check it all.
     const auto residual =
-        buffered ? std::nullopt : equality_residual(sys, contract, program, row_predicates, true);
+        buffered ? std::nullopt : equality_residual(sys, contract, row_predicates, true);
     const bool planned      = residual.has_value() && *residual != row_predicates;
     const auto planned_name = gen_temp_name("pair_planned", handler.location);
     lambda_head(planned ? planned_name : pair_body_name);
@@ -5763,7 +5744,7 @@ static void emit_pair_handler_body(std::ostringstream& out,
     out << "        const auto " << recipient_name << " = *cactus_recipient;\n";
     out << "        if (" << pair_member_test(left, keeps[0], recipient_name) << ") {\n";
     out << "            auto " << left.scope.binding_name << " = " << recipient_name << ";\n";
-    if (const auto* region = grid_region_plan(contract, program); region != nullptr) {
+    if (const auto* region = active_pass().grid; region != nullptr) {
         emit_grid_region_setup(out, *region, right, program);
         emit_grid_region_visit(out, *region, pair_binding_codegens, pair_codegen_scope, program, keeps[1], dispatch_name,
                                "            ");
@@ -5922,12 +5903,9 @@ static std::optional<HandlerIdentity> handler_identity(const RuleNode& rule, con
     return HandlerIdentity{.rule = *rule.resolved_rule_id, .trigger = *handler.resolved_trigger};
 }
 
-static std::vector<FusedRead> fused_reads(const DecoratedProgram& program, const std::optional<HandlerIdentity>& reader) {
+static std::vector<FusedRead> fused_reads(const PassPlan& pass) {
     std::vector<FusedRead> reads;
-    if (!reader.has_value()) {
-        return reads;
-    }
-    for (const auto* plan : fused_reads_of(program, *reader)) {
+    for (const auto* plan : pass.fused) {
         auto cpp = EnttCodegenUtils::trait_cpp_name(plan->trait);
         reads.push_back(FusedRead{.plan = plan, .cpp = cpp, .local = component_local(cpp)});
     }
@@ -6317,18 +6295,14 @@ static std::string walked_component(const StorageWalk& walk, const std::string& 
     return cpp == walk.walked ? component_local(cpp) : pool_name(cpp) + ".get(entity)";
 }
 
-static std::optional<StorageWalk> storage_walk(const RuleNode& rule,
-                                               const std::optional<HandlerIdentity>& reader,
+static std::optional<StorageWalk> storage_walk(const PassPlan& pass,
                                                const HandlerDomainCodegen& domain,
                                                const std::vector<FusedRead>& fused,
                                                const DecoratedProgram& program) {
-    if (!reader.has_value()) {
+    if (pass.rows != PassRows::StorageWalk || !pass.walked.has_value()) {
         return std::nullopt;
     }
-    const auto walked = EnttCodegenUtils::walked_storage(program, rule, *reader);
-    if (!walked.has_value()) {
-        return std::nullopt;
-    }
+    const auto& walked = pass.walked;
     StorageWalk walk{.walked      = EnttCodegenUtils::trait_cpp_name(*walked),
                      .walked_data = trait_has_data(program, *walked),
                      .required    = {},
@@ -6564,13 +6538,11 @@ static bool request_walk_start(const StorageWalk& walk) {
 // A broadcast pass in creation order over a walked storage: `call` runs per row. False, emitting
 // nothing, when no storage can be walked.
 static bool emit_walked_pass(std::ostringstream& out,
-                             const RuleNode& sys,
-                             const EventHandlerNode& handler,
                              const HandlerDomainCodegen& domain,
                              const std::vector<FusedRead>& fused,
                              const DecoratedProgram& program,
                              const std::string& call) {
-    const auto walk = storage_walk(sys, handler_identity(sys, handler), domain, fused, program);
+    const auto walk = storage_walk(active_pass(), domain, fused, program);
     if (!walk.has_value() || !request_walk_start(*walk)) {
         return false;
     }
@@ -6635,8 +6607,8 @@ static void emit_filtered_handler_body(std::ostringstream& out,
                                        const EventHandlerNode& handler,
                                        const HandlerDomainCodegen& domain,
                                        const DecoratedProgram& program,
-                                       const HandlerContract* contract,
-                                       bool iterate_in_creation_order) {
+                                       const HandlerContract* contract) {
+    const auto& pass                 = active_pass();
     const auto& filter_bindings_list = domain.filter_bindings_list;
     const auto& filter_traits        = domain.filter_traits;
     const auto& filter_cpp_types     = domain.filter_cpp_types;
@@ -6718,7 +6690,7 @@ static void emit_filtered_handler_body(std::ostringstream& out,
     // recipient, and only if it satisfies this handler's selection
     // (targeted-event-delivery, "Unary target ... only if it
     // satisfies that consumer's selection").
-    const auto fused = fused_reads(program, handler_identity(sys, handler));
+    const auto fused = fused_reads(pass);
     out << "    if (cactus_recipient.has_value()) {\n";
     out << "        entt::entity entity = *cactus_recipient;\n";
     emit_recipient_match(out, domain, fused, program);
@@ -6735,23 +6707,19 @@ static void emit_filtered_handler_body(std::ostringstream& out,
     call_args(call);
     call << ");\n";
     emit_unary_delta_pass(out, domain, fused, program, call.str());
-    // A pass whose projections change its own domain fixes its rows before the first one runs.
-    const bool fixed_rows = contract != nullptr && contract->observes_own_projection();
-    if (iterate_in_creation_order && sys.order_by.empty() && !limited && !fixed_rows &&
-        emit_walked_pass(out, sys, handler, domain, fused, program, call.str())) {
+    if (emit_walked_pass(out, domain, fused, program, call.str())) {
         return;
     }
-    if (!fused.empty()) {
-        emit_fused_pass(out, sys, domain, fused, program, call.str(), iterate_in_creation_order);
+    if (pass.rows == PassRows::Fused) {
+        emit_fused_pass(out, sys, domain, fused, program, call.str(), pass.order == PassOrder::Creation);
         out << "    }\n";
         return;
     }
     const auto sorted = emit_sort_call(out, sys, filter_bindings_list, filter_traits, program, filter_cpp_overrides, 2);
     std::string rows  = "view";
-    if (iterate_in_creation_order && sorted.anchor.empty()) {
+    if (pass.rows == PassRows::CreationView) {
         rows = "cactus::runtime::entt_backend::creation_ordered(registry, view)";
-    } else if (!sorted.anchor.empty() && contract != nullptr && contract->observes_own_projection()) {
-        // A sorted pass keeps its declared order, but a projection still must not change its rows.
+    } else if (pass.rows == PassRows::SortedSnapshot) {
         rows = sorted.snapshot;
     }
     if (rows != sorted.snapshot) {
@@ -6794,17 +6762,9 @@ static void emit_filtered_handler_body(std::ostringstream& out,
     out << "    }\n";
 }
 
-static std::optional<HandlerIdentity> drawing_identity(const RuleNode& rule) {
-    if (!rule.resolved_rule_id.has_value()) {
-        return std::nullopt;
-    }
-    return HandlerIdentity{.rule = *rule.resolved_rule_id, .trigger = drawing_rule_trigger()};
-}
-
 std::string EnttSystemEmitter::emit_draw_walk_start(const RuleNode& rule, const DecoratedProgram& program) {
-    const auto identity = drawing_identity(rule);
-    const auto walk     = storage_walk(
-        rule, identity, build_handler_domain(rule.filter, rule.exclude, program), fused_reads(program, identity), program);
+    const auto pass = plan_drawn_rows(rule, program);
+    const auto walk = storage_walk(pass, build_handler_domain(rule.filter, rule.exclude, program), fused_reads(pass), program);
     return walk.has_value() ? walk->start_statement() : std::string{};
 }
 
@@ -6928,12 +6888,12 @@ std::string EnttSystemEmitter::emit_domain_rows(const RuleNode& rule,
                                                 const EnttSystemEmitter::DrawnRows& drawn) {
     std::ostringstream out;
     const auto domain      = build_handler_domain(rule.filter, rule.exclude, program);
-    const auto identity    = drawing_identity(rule);
-    const auto fused       = fused_reads(program, identity);
+    const auto pass        = plan_drawn_rows(rule, program);
+    const auto fused       = fused_reads(pass);
     const RowValue rewrite = [&](const ExprNode& expr) {
         return rewrite_expr(expr, domain.filter_traits, program, {}, domain.filter_cpp_overrides);
     };
-    if (const auto walk = storage_walk(rule, identity, domain, fused, program); walk.has_value()) {
+    if (const auto walk = storage_walk(pass, domain, fused, program); walk.has_value()) {
         return emit_walked_domain_rows(rule, *walk, domain, program, drawn, rewrite);
     }
     if (fused.empty()) {
@@ -7027,7 +6987,7 @@ static void emit_lifecycle_handler_body(std::ostringstream& out,
     if (const auto index = EnttCodegenUtils::link_index_ref(program, trigger.symbol); lost.has_value() && index) {
         domain.prelude += "        " + *index + ".await(entity);\n";
     }
-    emit_filtered_handler_body(out, sys, handler, domain, program, contract, false);
+    emit_filtered_handler_body(out, sys, handler, domain, program, contract);
 }
 
 // Defensive fallback (should not occur for a well-formed contract lookup):
@@ -8054,171 +8014,6 @@ static void emit_fold_dispatch(std::ostringstream& out,
 // Each group entity then looks up the members its bounds overlap, oldest first,
 // so every group folds the same rows in the same order as the full product.
 
-struct IndexedFoldPlan {
-    std::size_t indexed = 0;  // the binding kept in the index
-    const SpatialShape* indexed_shape = nullptr;
-    const SpatialShape* query_shape   = nullptr;
-    std::vector<SymbolId> watched;   // traits whose construction or destruction can change a member
-    std::vector<SymbolId> required;  // traits every member carries
-    TraitWriters writers;
-};
-
-// Whether `expr` depends on nothing but constants and the values `binding` reads
-// from its own entity.
-static bool fixed_for_member(const ExprNode& expr, std::size_t binding, const std::unordered_set<std::string>& names) {
-    const auto fixed = [&](const std::unique_ptr<ExprNode>& child) {
-        return child != nullptr && fixed_for_member(*child, binding, names);
-    };
-    return std::visit(
-        [&](const auto& node) -> bool {
-            using E = std::decay_t<decltype(node)>;
-            if constexpr (std::is_same_v<E, LiteralExpr>) {
-                return true;
-            } else if constexpr (std::is_same_v<E, IdentExpr>) {
-                return node.resolved_const_id.has_value() || names.contains(node.name);
-            } else if constexpr (std::is_same_v<E, MemberExpr>) {
-                if (node.resolved_const_id.has_value() || node.resolved_enum_member.has_value()) {
-                    return true;
-                }
-                return !node.resolved_entity_id.has_value() && !node.resolved_phase_dt.has_value() && fixed(node.object);
-            } else if constexpr (std::is_same_v<E, TraitAccessExpr>) {
-                return node.pair_binding_index == binding;
-            } else if constexpr (std::is_same_v<E, BinaryExpr>) {
-                return fixed(node.left) && fixed(node.right);
-            } else if constexpr (std::is_same_v<E, UnaryExpr>) {
-                return fixed(node.operand);
-            } else if constexpr (std::is_same_v<E, CallExpr>) {
-                return (node.resolved_callee_id.has_value() || node.resolved_struct_id.has_value()) &&
-                       std::ranges::all_of(node.args, fixed);
-            } else {
-                return false;
-            }
-        },
-        expr.expr);
-}
-
-static std::vector<SymbolId> collider_proxy_traits() {
-    std::vector<SymbolId> traits{
-        make_symbol_id(SymbolKind::Trait, ModuleId{.name = std::string(kTransformVolumeModule)}, "WorldTransform"),
-        make_symbol_id(SymbolKind::Trait, ModuleId{.name = std::string(kPhysicsVolumeModule)}, "Collider")};
-    std::ranges::move(collider_shape_traits(), std::back_inserter(traits));
-    return traits;
-}
-
-static void add_unique(std::vector<SymbolId>& into, const SymbolId& trait) {
-    if (!std::ranges::contains(into, trait)) {
-        into.push_back(trait);
-    }
-}
-
-// The traits a slot expression reads through `binding`, by bracket access or
-// through one of `aliases` (alias name -> trait).
-static void collect_slot_traits(const ExprNode& expr,
-                                std::size_t binding,
-                                const std::unordered_map<std::string, SymbolId>& aliases,
-                                std::vector<SymbolId>& traits) {
-    visit_expression(expr, [&](const ExprNode& node) {
-        if (const auto* access = std::get_if<TraitAccessExpr>(&node.expr);
-            access != nullptr && access->pair_binding_index == binding && access->resolved_trait_id.has_value()) {
-            add_unique(traits, *access->resolved_trait_id);
-        }
-        if (const auto* ident = std::get_if<IdentExpr>(&node.expr); ident != nullptr) {
-            if (const auto found = aliases.find(ident->name); found != aliases.end()) {
-                add_unique(traits, found->second);
-            }
-        }
-    });
-}
-
-// A spatial pair pass whose plan bounds the binding other than `group` by its
-// own fixed values can keep that binding in a SpatialBindingIndex3D.
-static std::optional<IndexedFoldPlan> indexed_join_plan(const RuleNode& sys,
-                                                        const HandlerContract* contract,
-                                                        const DecoratedProgram& program,
-                                                        std::size_t group) {
-    if (!program.index_pair_joins || contract == nullptr || !contract->spatial_join.has_value() ||
-        !sys.pairs.has_value() || contract->pair_bindings.size() != 2) {
-        return std::nullopt;
-    }
-    const auto& join = *contract->spatial_join;
-    if (join.dimension != SpatialJoinDimension::Volume3D) {
-        return std::nullopt;
-    }
-    IndexedFoldPlan plan;
-    plan.indexed       = 1 - group;
-    plan.indexed_shape = join.left.binding_index == plan.indexed ? &join.left : &join.right;
-    plan.query_shape   = join.left.binding_index == plan.indexed ? &join.right : &join.left;
-    if (plan.indexed_shape->binding_index != plan.indexed || plan.query_shape->binding_index != group ||
-        plan.indexed_shape->kind == SpatialShapeKind::SweptCollider) {
-        return std::nullopt;
-    }
-
-    const auto& binding_node = sys.pairs->bindings[plan.indexed];
-    std::unordered_set<std::string> names{binding_node.name};
-    std::unordered_map<std::string, SymbolId> aliases;
-    for (const auto& entry : binding_node.traits) {
-        if (entry.alias.has_value() && entry.resolved_trait_id.has_value()) {
-            names.insert(*entry.alias);
-            aliases.emplace(*entry.alias, *entry.resolved_trait_id);
-        }
-    }
-    std::vector<SymbolId> proxy_traits;
-    if (is_collider_shape(plan.indexed_shape->kind)) {
-        proxy_traits = collider_proxy_traits();
-    }
-    const auto* root = spatial_join_root(sys, contract);
-    for (const auto& slot : plan.indexed_shape->slots) {
-        const auto* argument = root == nullptr ? nullptr : resolve_expr_path(*root, slot);
-        if (argument == nullptr || !fixed_for_member(*argument, plan.indexed, names)) {
-            return std::nullopt;
-        }
-        collect_slot_traits(*argument, plan.indexed, aliases, proxy_traits);
-    }
-    plan.writers         = trait_writers(program, proxy_traits);
-    const auto& required = contract->pair_bindings[plan.indexed].required_traits;
-    const auto covers_all = [&](const std::vector<SymbolId>& set) {
-        return std::ranges::all_of(set, [&](const SymbolId& trait) { return std::ranges::contains(required, trait); });
-    };
-    if (std::ranges::any_of(plan.writers.target_sets, covers_all)) {
-        return std::nullopt;
-    }
-    plan.watched  = required;
-    plan.required = required;
-    for (const auto& trait : contract->pair_bindings[plan.indexed].excluded_traits) {
-        add_unique(plan.watched, trait);
-    }
-    for (const auto& trait : proxy_traits) {
-        add_unique(plan.watched, trait);
-    }
-    for (const auto& set : plan.writers.target_sets) {
-        for (const auto& trait : set) {
-            add_unique(plan.watched, trait);
-        }
-    }
-    std::ranges::sort(plan.watched, std::less{}, [](const SymbolId& trait) { return make_canonical_id(trait); });
-    return plan;
-}
-
-static std::optional<IndexedFoldPlan> indexed_fold_plan(const RuleNode& sys,
-                                                        const HandlerContract* contract,
-                                                        const DecoratedProgram& program) {
-    if (contract == nullptr || !contract->reduction.has_value() || !contract->reduction->group_binding.has_value()) {
-        return std::nullopt;
-    }
-    return indexed_join_plan(sys, contract, program, *contract->reduction->group_binding);
-}
-
-// A plain pair pass indexes its right binding, so walking the left snapshot and
-// each left member's candidates oldest first keeps the full product's order.
-static std::optional<IndexedFoldPlan> indexed_pair_plan(const RuleNode& sys,
-                                                        const HandlerContract* contract,
-                                                        const DecoratedProgram& program) {
-    if (sys.reduce.has_value()) {
-        return std::nullopt;
-    }
-    return indexed_join_plan(sys, contract, program, 0);
-}
-
 static std::string cpp_trait_list(const std::vector<SymbolId>& traits, const DecoratedProgram& program) {
     std::vector<std::string> names;
     names.reserve(traits.size());
@@ -8271,7 +8066,7 @@ static void emit_shared_index(std::ostringstream& out,
 }
 
 // The grid cell size a spatial index starts from; 0 lets the index choose it when first built.
-static std::string spatial_cell_size(const IndexedFoldPlan& plan,
+static std::string spatial_cell_size(const SpatialIndexPlan& plan,
                                      const std::vector<std::size_t>& origins,
                                      const DecoratedProgram& program) {
     if (program.grid_cell_size.has_value()) {
@@ -8369,7 +8164,7 @@ static void emit_index_refresh(std::ostringstream& out,
 }
 
 static void emit_binding_index_sync(std::ostringstream& out,
-                                    const IndexedFoldPlan& plan,
+                                    const SpatialIndexPlan& plan,
                                     const ExprNode& predicate,
                                     const PairBindingCodegen& binding,
                                     const PairCodegenScope& pair_codegen_scope,
@@ -8418,7 +8213,7 @@ static void emit_binding_index_sync(std::ostringstream& out,
 // group's, oldest first: static members from the index, dynamic members bounded
 // afresh this pass.
 static void emit_indexed_candidates(std::ostringstream& out,
-                                    const IndexedFoldPlan& plan,
+                                    const SpatialIndexPlan& plan,
                                     const ExprNode& predicate,
                                     const std::vector<PairBindingCodegen>& pair_binding_codegens,
                                     const PairCodegenScope& scope,
@@ -8463,7 +8258,7 @@ static void emit_indexed_candidates(std::ostringstream& out,
 }
 
 static void emit_indexed_fold_dispatch(std::ostringstream& out,
-                                       const IndexedFoldPlan& plan,
+                                       const SpatialIndexPlan& plan,
                                        const ExprNode& predicate,
                                        bool gated,
                                        const std::vector<PairBindingCodegen>& pair_binding_codegens,
@@ -8490,7 +8285,7 @@ static void emit_indexed_fold_dispatch(std::ostringstream& out,
 // it, every candidate is found, and the indexed binding's own filter applied,
 // before the first tuple runs.
 static void emit_indexed_pair_activation(std::ostringstream& out,
-                                         const IndexedFoldPlan& plan,
+                                         const SpatialIndexPlan& plan,
                                          const ExprNode& predicate,
                                          const std::vector<PairBindingCodegen>& pair_binding_codegens,
                                          const PairCodegenScope& pair_codegen_scope,
@@ -8514,16 +8309,14 @@ static void emit_indexed_pair_activation(std::ostringstream& out,
 
 // Emits the indexed activation when the pass has an index plan.
 static bool emit_indexed_pair_activation_if_planned(std::ostringstream& out,
-                                                    const RuleNode& sys,
-                                                    const HandlerContract* contract,
                                                     const ExprNode& predicate,
                                                     const std::vector<PairBindingCodegen>& pair_binding_codegens,
                                                     const PairCodegenScope& pair_codegen_scope,
                                                     const DecoratedProgram& program,
                                                     const std::array<std::string, 2>& keeps,
                                                     const std::string& dispatch_name) {
-    const auto plan = indexed_pair_plan(sys, contract, program);
-    if (!plan.has_value()) {
+    const auto& plan = active_pass().spatial;
+    if (active_pass().join != JoinMethod::StaticStore || !plan.has_value()) {
         return false;
     }
     emit_indexed_pair_activation(out, *plan, predicate, pair_binding_codegens, pair_codegen_scope, program,
@@ -8539,127 +8332,6 @@ static bool emit_indexed_pair_activation_if_planned(std::ostringstream& out,
 // An `or` of key chains looks up one key per branch and merges the results.
 // An identity key needs no index: the registry already finds the one member an
 // entity names.
-
-struct EqualityKeyPart {
-    const ExprNode* member     = nullptr;
-    const EqualityJoinKey* key = nullptr;
-};
-
-// One query expression per key part.
-using EqualityLookup = std::vector<const ExprNode*>;
-
-// A dense index's key: the parts addressed within a block, in key order, and
-// what names each member's block: an entity part, or the container field the
-// ranged parts read through. Neither means one block for every member.
-struct DenseKeyShape {
-    std::vector<std::size_t> values;
-    std::optional<std::size_t> block_part;
-    const EqualityJoinKey* ranged = nullptr;
-};
-
-struct EqualityFoldPlan {
-    std::size_t indexed = 0;
-    std::vector<EqualityKeyPart> parts;
-    std::vector<EqualityLookup> lookups;  // one per branch, or one without branches
-    std::optional<std::size_t> identity;  // the part naming the member itself
-    std::optional<DenseKeyShape> dense;
-};
-
-// The dense layout of a key whose parts all address known ranges with at most
-// one block entity; nullopt when the key must be hashed.
-static std::optional<DenseKeyShape> dense_key_shape(const std::vector<EqualityKeyPart>& parts,
-                                                    const DecoratedProgram& program) {
-    if (program.force_hashed_keys) {
-        return std::nullopt;
-    }
-    DenseKeyShape shape;
-    std::vector<std::size_t> entities;
-    for (std::size_t index = 0; index < parts.size(); ++index) {
-        const auto& key = *parts[index].key;
-        switch (key.layout) {
-            case EqualityKeyLayout::Hashed:
-                return std::nullopt;
-            case EqualityKeyLayout::Entity:
-                entities.push_back(index);
-                break;
-            case EqualityKeyLayout::Ranged:
-                if (shape.ranged != nullptr &&
-                    (shape.ranged->trait != key.trait || shape.ranged->container != key.container)) {
-                    return std::nullopt;
-                }
-                shape.ranged = &key;
-                shape.values.push_back(index);
-                break;
-            case EqualityKeyLayout::Direct:
-                shape.values.push_back(index);
-                break;
-        }
-    }
-    for (const auto index : entities) {
-        const auto& key            = *parts[index].key;
-        const bool names_container = shape.ranged != nullptr && key.trait == shape.ranged->trait &&
-                                     key.field == shape.ranged->container;
-        if (shape.block_part.has_value() || (shape.ranged != nullptr && !names_container)) {
-            return std::nullopt;
-        }
-        shape.block_part = index;
-    }
-    return shape;
-}
-
-static std::optional<EqualityFoldPlan> equality_fold_plan(const RuleNode& sys,
-                                                          const HandlerContract* contract,
-                                                          const DecoratedProgram& program) {
-    if (!sys.pairs.has_value() || !program.index_pair_joins || contract == nullptr || !contract->equality_join.has_value() ||
-        !sys.where_clause.has_value()) {
-        return std::nullopt;
-    }
-    const auto& join = *contract->equality_join;
-    const auto side  = [&](const EqualityJoinKey& key, const ExprPath& path) {
-        return resolve_expr_path(*sys.where_clause->predicates.at(key.predicate_index), path);
-    };
-    EqualityFoldPlan plan;
-    plan.indexed = join.indexed_binding;
-    const auto add_part = [&](const EqualityJoinKey& key) {
-        plan.parts.push_back(EqualityKeyPart{.member = side(key, key.member), .key = &key});
-    };
-    std::ranges::for_each(join.keys, add_part);
-    if (!join.branches.empty()) {
-        std::ranges::for_each(join.branches.front(), add_part);
-    }
-    const auto lookup = [&](std::span<const EqualityJoinKey> branch) {
-        EqualityLookup queries;
-        for (const auto& key : join.keys) {
-            queries.push_back(side(key, key.query));
-        }
-        for (const auto& key : branch) {
-            queries.push_back(side(key, key.query));
-        }
-        return queries;
-    };
-    if (join.branches.empty()) {
-        plan.lookups.push_back(lookup({}));
-    }
-    for (const auto& branch : join.branches) {
-        plan.lookups.push_back(lookup(branch));
-    }
-    const auto missing = [](const ExprNode* expr) { return expr == nullptr; };
-    if (std::ranges::any_of(plan.parts, missing, &EqualityKeyPart::member) ||
-        std::ranges::any_of(plan.lookups, [&](const EqualityLookup& queries) { return std::ranges::any_of(queries, missing); })) {
-        return std::nullopt;
-    }
-    const auto& indexed_name = sys.pairs->bindings.at(plan.indexed).name;
-    const auto identity      = std::ranges::find_if(plan.parts, [&](const EqualityKeyPart& part) {
-        const auto* ident = std::get_if<IdentExpr>(&part.member->expr);
-        return ident != nullptr && ident->name == indexed_name;
-    });
-    if (identity != plan.parts.end()) {
-        plan.identity = static_cast<std::size_t>(identity - plan.parts.begin());
-        return plan;
-    }
-    plan.dense = dense_key_shape(plan.parts, program);
-    return plan;
-}
 
 // The `==` comparison a key part reads its member side from.
 static ExprPath key_comparison(const EqualityJoinKey& key) {
@@ -8712,10 +8384,9 @@ static std::map<std::size_t, std::vector<ExprPath>> equality_proven_conjuncts(co
 // member itself, or of a left-indexed handler pass, proves nothing.
 static std::optional<std::vector<const ExprNode*>> equality_residual(const RuleNode& sys,
                                                                      const HandlerContract* contract,
-                                                                     const DecoratedProgram& program,
                                                                      const std::vector<const ExprNode*>& predicates,
                                                                      bool right_indexed) {
-    const auto plan = equality_fold_plan(sys, contract, program);
+    const auto& plan = active_pass().equality;
     if (!plan.has_value() || plan->identity.has_value() || (right_indexed && plan->indexed != 1)) {
         return std::nullopt;
     }
@@ -8739,7 +8410,7 @@ static std::optional<std::vector<const ExprNode*>> equality_residual(const RuleN
     return residual;
 }
 
-static std::string equality_index_type(const EqualityFoldPlan& plan) {
+static std::string equality_index_type(const EqualityIndexPlan& plan) {
     return plan.dense.has_value()
                ? "cactus::runtime::entt_backend::DenseKeyIndex<" + std::to_string(plan.dense->values.size()) + ">"
                : "cactus::runtime::entt_backend::FlatKeyIndex<" + std::to_string(plan.parts.size()) + ">";
@@ -8749,7 +8420,7 @@ static std::string key_side(const ExprNode* side, const PairCodegenScope& scope,
     return rewrite_expr(*side, {}, program, {}, {}, &scope);
 }
 
-static EqualityLookup member_sides(const EqualityFoldPlan& plan) {
+static EqualityLookup member_sides(const EqualityIndexPlan& plan) {
     EqualityLookup sides;
     for (const auto& part : plan.parts) {
         sides.push_back(part.member);
@@ -8758,7 +8429,7 @@ static EqualityLookup member_sides(const EqualityFoldPlan& plan) {
 }
 
 // The comma-separated key values of `sides`: dense parts, or every part hashed.
-static std::string equality_key_values(const EqualityFoldPlan& plan,
+static std::string equality_key_values(const EqualityIndexPlan& plan,
                                        const EqualityLookup& sides,
                                        const PairCodegenScope& scope,
                                        const DecoratedProgram& program) {
@@ -8776,12 +8447,12 @@ static std::string equality_key_values(const EqualityFoldPlan& plan,
     return join_strings(values, ", ");
 }
 
-static std::string dense_key(const EqualityFoldPlan& plan, const std::string& block, const std::string& values) {
+static std::string dense_key(const EqualityIndexPlan& plan, const std::string& block, const std::string& values) {
     return equality_index_type(plan) + "::Key{.block = " + block + ", .values = {" + values + "}}";
 }
 
 // A member's key; `member` names the member entity.
-static std::string equality_member_key(const EqualityFoldPlan& plan,
+static std::string equality_member_key(const EqualityIndexPlan& plan,
                                        const std::string& member,
                                        const PairCodegenScope& scope,
                                        const DecoratedProgram& program) {
@@ -8800,7 +8471,7 @@ static std::string equality_member_key(const EqualityFoldPlan& plan,
 }
 
 // Replaces `out` with the members whose key equals `lookup`'s.
-static std::string equality_find(const EqualityFoldPlan& plan,
+static std::string equality_find(const EqualityIndexPlan& plan,
                                  const EqualityLookup& lookup,
                                  const std::string& index,
                                  const std::string& out,
@@ -8819,7 +8490,7 @@ static std::string equality_find(const EqualityFoldPlan& plan,
 }
 
 // The [lo, hi) of each dense part, read through `block` for ranged parts.
-static ContainerExtents dense_extents(const EqualityFoldPlan& plan,
+static ContainerExtents dense_extents(const EqualityIndexPlan& plan,
                                       const DenseKeyShape& dense,
                                       const std::string& block,
                                       const std::string& indent,
@@ -8861,7 +8532,7 @@ static ContainerExtents dense_extents(const EqualityFoldPlan& plan,
 }
 
 static void emit_equality_index_sync(std::ostringstream& out,
-                                     const EqualityFoldPlan& plan,
+                                     const EqualityIndexPlan& plan,
                                      const PairBindingCodegen& binding,
                                      const PairCodegenScope& pair_codegen_scope,
                                      const DecoratedProgram& program) {
@@ -8911,7 +8582,7 @@ static void emit_equality_index_sync(std::ostringstream& out,
 }
 
 // The candidate buffers a pass's lookups reuse, declared before its loop.
-static void emit_equality_buffers(std::ostringstream& out, const EqualityFoldPlan& plan, const std::string& indent) {
+static void emit_equality_buffers(std::ostringstream& out, const EqualityIndexPlan& plan, const std::string& indent) {
     const bool merged = plan.lookups.size() > 1;
     if (!plan.identity.has_value() || merged) {
         out << indent << "std::vector<entt::entity> cactus_matches;\n";
@@ -8924,7 +8595,7 @@ static void emit_equality_buffers(std::ostringstream& out, const EqualityFoldPla
 // Opens a loop binding each member that matches the current entity of the
 // other binding, oldest first and each once; the caller closes it at `indent`.
 static void emit_equality_member_loop(std::ostringstream& out,
-                                      const EqualityFoldPlan& plan,
+                                      const EqualityIndexPlan& plan,
                                       const PairBindingCodegen& binding,
                                       const PairCodegenScope& scope,
                                       const DecoratedProgram& program,
@@ -8962,7 +8633,7 @@ static void emit_equality_member_loop(std::ostringstream& out,
 }
 
 // Every lookup value of `plan`, for hoisting the reads they share.
-static std::vector<const ExprNode*> equality_queries(const EqualityFoldPlan& plan) {
+static std::vector<const ExprNode*> equality_queries(const EqualityIndexPlan& plan) {
     std::vector<const ExprNode*> queries;
     for (const auto& lookup : plan.lookups) {
         queries.insert(queries.end(), lookup.begin(), lookup.end());
@@ -8970,8 +8641,28 @@ static std::vector<const ExprNode*> equality_queries(const EqualityFoldPlan& pla
     return queries;
 }
 
+// Emits a walk over every entity of the other binding bound by `group_loop` (which opens the
+// loop at `indent`), calling `call` for each member with its key, oldest first.
+static void emit_equality_candidates(std::ostringstream& out,
+                                     const EqualityIndexPlan& plan,
+                                     const std::vector<PairBindingCodegen>& pair_binding_codegens,
+                                     const PairCodegenScope& scope,
+                                     const DecoratedProgram& program,
+                                     const std::string& indent,
+                                     const std::string& group_loop,
+                                     const std::string& call) {
+    emit_equality_buffers(out, plan, indent);
+    out << group_loop;
+    auto key_scope = scope;
+    out << hoist_reads(key_scope, 1 - plan.indexed, equality_queries(plan), program, indent + "    ");
+    emit_equality_member_loop(out, plan, pair_binding_codegens[plan.indexed], key_scope, program, indent + "    ");
+    out << indent << "        " << call << "\n";
+    out << indent << "    }\n";
+    out << indent << "}\n";
+}
+
 static void emit_equality_fold_dispatch(std::ostringstream& out,
-                                        const EqualityFoldPlan& plan,
+                                        const EqualityIndexPlan& plan,
                                         bool gated,
                                         bool grouped,
                                         const std::vector<PairBindingCodegen>& pair_binding_codegens,
@@ -8982,20 +8673,13 @@ static void emit_equality_fold_dispatch(std::ostringstream& out,
     if (gated) {
         out << "    if (cactus_active) {\n";
     }
-    emit_equality_buffers(out, plan, "    ");
-    if (grouped) {
-        out << "    for (std::size_t cactus_i = 0; cactus_i < " << group << "_snapshot.size(); ++cactus_i) {\n";
-        out << "        if (cactus_group_live[cactus_i] == 0) { continue; }\n";
-        out << "        const auto " << group << " = " << group << "_snapshot[cactus_i];\n";
-    } else {
-        out << "    for (const auto " << group << " : " << group << "_snapshot) {\n";
-    }
-    auto key_scope = fold_scope;
-    out << hoist_reads(key_scope, 1 - plan.indexed, equality_queries(plan), program, "        ");
-    emit_equality_member_loop(out, plan, pair_binding_codegens[plan.indexed], key_scope, program, "        ");
-    out << "            cactus_fold(" << (plan.indexed == 0 ? member + ", " + group : group + ", " + member) << ");\n";
-    out << "        }\n";
-    out << "    }\n";
+    const auto group_loop =
+        grouped ? "    for (std::size_t cactus_i = 0; cactus_i < " + group + "_snapshot.size(); ++cactus_i) {\n" +
+                      "        if (cactus_group_live[cactus_i] == 0) { continue; }\n" + "        const auto " + group +
+                      " = " + group + "_snapshot[cactus_i];\n"
+                : "    for (const auto " + group + " : " + group + "_snapshot) {\n";
+    const auto call = "cactus_fold(" + (plan.indexed == 0 ? member + ", " + group : group + ", " + member) + ");";
+    emit_equality_candidates(out, plan, pair_binding_codegens, fold_scope, program, "    ", group_loop, call);
     if (gated) {
         out << "    }\n";
     }
@@ -9005,14 +8689,12 @@ static void emit_equality_fold_dispatch(std::ostringstream& out,
 // binding is equality-indexed, in (left, right) snapshot order: the left
 // snapshot in order, each left entity's members oldest first.
 static bool emit_equality_pair_activation_if_planned(std::ostringstream& out,
-                                                     const RuleNode& sys,
-                                                     const HandlerContract* contract,
                                                      const std::vector<PairBindingCodegen>& pair_binding_codegens,
                                                      const PairCodegenScope& pair_codegen_scope,
                                                      const DecoratedProgram& program,
                                                      const std::string& member_keep,
                                                      const std::string& dispatch_name) {
-    const auto plan = equality_fold_plan(sys, contract, program);
+    const auto& plan = active_pass().equality;
     if (!plan.has_value() || plan->indexed != 1) {
         return false;
     }
@@ -9020,16 +8702,10 @@ static bool emit_equality_pair_activation_if_planned(std::ostringstream& out,
     const auto& right = pair_binding_codegens[1].scope.binding_name;
     out << "        {\n";
     emit_equality_index_sync(out, *plan, pair_binding_codegens[1], pair_codegen_scope, program);
-    emit_equality_buffers(out, *plan, "        ");
-    out << "        for (const auto " << left << " : " << left << "_snapshot) {\n";
-    auto key_scope = pair_codegen_scope;
-    out << hoist_reads(key_scope, 0, equality_queries(*plan), program, "            ");
-    emit_equality_member_loop(out, *plan, pair_binding_codegens[1], key_scope, program, "            ");
     const auto call = dispatch_name + "(" + left + ", " + right + ");";
-    out << "                " << (member_keep.empty() ? call : "if (" + member_keep + "(" + right + ")) { " + call + " }")
-        << "\n";
-    out << "            }\n";
-    out << "        }\n";
+    emit_equality_candidates(out, *plan, pair_binding_codegens, pair_codegen_scope, program, "        ",
+                             "        for (const auto " + left + " : " + left + "_snapshot) {\n",
+                             member_keep.empty() ? call : "if (" + member_keep + "(" + right + ")) { " + call + " }");
     out << "        }\n";
     return true;
 }
@@ -9125,14 +8801,6 @@ static void emit_grid_bounds(std::ostringstream& out,
     }
 }
 
-static const GridRegionPlan* grid_region_plan(const HandlerContract* contract, const DecoratedProgram& program) {
-    const auto* planned = planned_pass(contract, program, PairPlanKind::GridRegion);
-    return planned == nullptr || !planned->grid.has_value() || planned->grid->region_binding != 1 ||
-                   program.force_hashed_keys
-               ? nullptr
-               : &*planned->grid;
-}
-
 // The right binding's index and the buffers every visit reuses.
 static void emit_grid_region_setup(std::ostringstream& out,
                                    const GridRegionPlan& plan,
@@ -9169,13 +8837,12 @@ static void emit_grid_region_visit(std::ostringstream& out,
 // Invokes `dispatch_name` for every right-binding member inside each left
 // entity's region, in (left, right) snapshot order.
 static bool emit_grid_region_pair_activation_if_planned(std::ostringstream& out,
-                                                        const HandlerContract* contract,
                                                         const std::vector<PairBindingCodegen>& pair_binding_codegens,
                                                         const PairCodegenScope& pair_codegen_scope,
                                                         const DecoratedProgram& program,
                                                         const std::array<std::string, 2>& keeps,
                                                         const std::string& dispatch_name) {
-    const auto* plan = grid_region_plan(contract, program);
+    const auto* plan = active_pass().grid;
     if (plan == nullptr) {
         return false;
     }
@@ -9273,7 +8940,7 @@ static void emit_pair_delta_setup(std::ostringstream& out,
         if (member == nullptr || query == nullptr) {
             throw CodegenError(predicate.location, "delta rule '" + sys.name + "' has an unresolved join key");
         }
-        const bool unit_indexed = unit == join.indexed_binding;
+        const bool unit_indexed = unit == key.binding;
         unit_keys.push_back(rewrite_expr(unit_indexed ? *member : *query, {}, program, {}, {}, &clean_scope));
         other_keys.push_back(rewrite_expr(unit_indexed ? *query : *member, {}, program, {}, {}, &clean_scope));
     }
@@ -9405,8 +9072,8 @@ static void emit_reduced_pair_handler_body(std::ostringstream& out,
     const auto& reduce  = *sys.reduce;
     const bool keeps    = sys.keep.has_value();
     const bool witness  = keeps && sys.keep->arguments.empty() && sys.keep->condition == nullptr;
-    const auto index    = indexed_fold_plan(sys, contract, program);
-    const auto equality = equality_fold_plan(sys, contract, program);
+    const auto& index    = active_pass().spatial;
+    const auto& equality = active_pass().equality;
     std::optional<std::string> indexed;
     if (index.has_value()) {
         indexed = pair_binding_codegens[index->indexed].scope.binding_name;
@@ -9449,7 +9116,7 @@ static void emit_reduced_pair_handler_body(std::ostringstream& out,
     }
     auto row_predicates = fold_row_predicates(reduce, predicates, contract, filtered);
     if (equality.has_value()) {
-        row_predicates = equality_residual(sys, contract, program, row_predicates, false).value_or(row_predicates);
+        row_predicates = equality_residual(sys, contract, row_predicates, false).value_or(row_predicates);
     }
     auto fold_exprs = row_predicates;
     for (const auto& reducer : reduce.reducers) {
@@ -10335,95 +10002,112 @@ struct HandlerBodyInputs {
     const PairCodegenScope* pair_codegen_scope                  = nullptr;
     const DecoratedProgram* program                             = nullptr;
     const HandlerContract* contract                             = nullptr;
-    bool is_pair                                                = false;
-    bool selectionless                                          = false;
     const std::string* trigger_binding                          = nullptr;
 };
 
-// One handler's body over entities or relation rows, by the rule's domain and clauses.
-static void emit_entity_handler_body(std::ostringstream& out,
-                                     const RuleNode& sys,
-                                     const EventHandlerNode& handler,
-                                     const HandlerBodyInputs& in) {
-    const auto& domain   = *in.domain;
-    const auto& program  = *in.program;
-    const auto& pairs    = *in.pair_binding_codegens;
-    const auto& scope    = *in.pair_codegen_scope;
-    const auto* contract = in.contract;
-    const bool row_pass =
-        sys.rows.has_value() || std::ranges::any_of(pairs, [](const PairBindingCodegen& binding) { return binding.scope.row; });
-    if (row_pass && !handler.has_lifecycle_trigger()) {
-        emit_activation_gate(out, sys, contract, program);
-        if (sys.keep.has_value()) {
-            emit_relation_keep_buffer(out, *sys.keep);
-        }
-        if (pairs.size() == 2 && pairs[0].scope.row && pairs[1].scope.row) {
-            emit_joined_row_pass(out, sys, handler, scope, program, contract);
-        } else {
-            emit_row_pass(out, sys, handler, pairs, scope, program, contract);
-        }
-        if (sys.keep.has_value()) {
-            emit_relation_keep_run(out);
-        }
-        return;
+// A pass over relation rows, with its keep's buffer when it keeps them.
+static void emit_relation_rows_body(std::ostringstream& out,
+                                    const RuleNode& sys,
+                                    const EventHandlerNode& handler,
+                                    const HandlerBodyInputs& in) {
+    emit_activation_gate(out, sys, in.contract, *in.program);
+    if (sys.keep.has_value()) {
+        emit_relation_keep_buffer(out, *sys.keep);
     }
-    if (sys.keep.has_value() && !sys.keep->arguments.empty() && !sys.reduce.has_value()) {
-        emit_relation_keep_handler_body(out, sys, handler, pairs, scope, program, contract);
-        return;
-    }
-    if (sys.keep.has_value() && !sys.reduce.has_value()) {
-        emit_unary_keep_handler_body(out, sys, domain, program, contract);
-        return;
-    }
-    if (sys.reduce.has_value()) {
-        if (sys.pairs.has_value()) {
-            emit_reduced_pair_handler_body(out, sys, handler, pairs, scope, program, contract);
-        } else {
-            emit_reduced_unary_handler_body(out, sys, handler, domain, program, contract);
-        }
-        return;
-    }
-    emit_activation_gate(out, sys, contract, program);
-    if (handler.has_lifecycle_trigger()) {
-        emit_lifecycle_handler_body(out, sys, handler, *in.trigger_binding, program, contract);
-    } else if (in.is_pair) {
-        emit_handler_pair_delta_setup(out, sys, contract, pairs, scope, program);
-        emit_pair_handler_body(out, sys, handler, pairs, scope, program, contract);
-    } else if (in.selectionless) {
-        emit_selectionless_handler_body(out, handler, domain.filter_traits, program, domain.filter_cpp_overrides);
-    } else if (!domain.filter_traits.empty()) {
-        emit_filtered_handler_body(out,
-                                   sys,
-                                   handler,
-                                   domain,
-                                   program,
-                                   contract,
-                                   contract != nullptr && contract->iteration_order != IterationOrder::Free);
+    if (active_pass().rows == PassRows::JoinedRows) {
+        emit_joined_row_pass(out, sys, handler, *in.pair_codegen_scope, *in.program, in.contract);
     } else {
-        emit_fallback_handler_body(out,
-                                   sys,
-                                   handler,
-                                   domain.filter_bindings_list,
-                                   domain.filter_traits,
-                                   program,
-                                   domain.filter_cpp_overrides,
-                                   contract);
+        emit_row_pass(out, sys, handler, *in.pair_binding_codegens, *in.pair_codegen_scope, *in.program, in.contract);
+    }
+    if (sys.keep.has_value()) {
+        emit_relation_keep_run(out);
     }
 }
 
-// One handler's body: a rule over cells has its own passes.
+// A pass that runs the handler body per row.
+static void emit_row_body(std::ostringstream& out,
+                          const RuleNode& sys,
+                          const EventHandlerNode& handler,
+                          const HandlerBodyInputs& in) {
+    const auto& domain   = *in.domain;
+    const auto& program  = *in.program;
+    const auto* contract = in.contract;
+    emit_activation_gate(out, sys, contract, program);
+    switch (active_pass().rows) {
+        case PassRows::Lifecycle:
+            emit_lifecycle_handler_body(out, sys, handler, *in.trigger_binding, program, contract);
+            return;
+        case PassRows::PairSnapshots:
+            emit_handler_pair_delta_setup(out, sys, contract, *in.pair_binding_codegens, *in.pair_codegen_scope, program);
+            emit_pair_handler_body(out, sys, handler, *in.pair_binding_codegens, *in.pair_codegen_scope, program, contract);
+            return;
+        case PassRows::Selectionless:
+            emit_selectionless_handler_body(out, handler, domain.filter_traits, program, domain.filter_cpp_overrides);
+            return;
+        case PassRows::EntityScan:
+            emit_fallback_handler_body(out,
+                                       sys,
+                                       handler,
+                                       domain.filter_bindings_list,
+                                       domain.filter_traits,
+                                       program,
+                                       domain.filter_cpp_overrides,
+                                       contract);
+            return;
+        case PassRows::View:
+        case PassRows::CreationView:
+        case PassRows::StorageWalk:
+        case PassRows::Sorted:
+        case PassRows::SortedSnapshot:
+        case PassRows::Fused:
+            emit_filtered_handler_body(out, sys, handler, domain, program, contract);
+            return;
+        case PassRows::RelationRows:
+        case PassRows::JoinedRows:
+        case PassRows::Cells:
+            break;
+    }
+    std::unreachable();
+}
+
+// One handler's body, as its pass plan says.
 static void emit_handler_body(std::ostringstream& out,
                               const RuleNode& sys,
                               const EventHandlerNode& handler,
                               const HandlerBodyInputs& in) {
-    if (sys.cells.has_value() && !handler.has_lifecycle_trigger()) {
+    const auto& pass = active_pass();
+    if (pass.rows == PassRows::Cells) {
         emit_cell_rule_body(out, sys, handler, *in.domain, *in.program, in.contract);
         return;
     }
-    emit_entity_handler_body(out, sys, handler, in);
+    if (pass.rows == PassRows::RelationRows || pass.rows == PassRows::JoinedRows) {
+        emit_relation_rows_body(out, sys, handler, in);
+        return;
+    }
+    switch (pass.sink) {
+        case PassSink::KeepRelation:
+            emit_relation_keep_handler_body(
+                out, sys, handler, *in.pair_binding_codegens, *in.pair_codegen_scope, *in.program, in.contract);
+            return;
+        case PassSink::Keep:
+            emit_unary_keep_handler_body(out, sys, *in.domain, *in.program, in.contract);
+            return;
+        case PassSink::Reduce:
+            if (pass.rows == PassRows::PairSnapshots) {
+                emit_reduced_pair_handler_body(
+                    out, sys, handler, *in.pair_binding_codegens, *in.pair_codegen_scope, *in.program, in.contract);
+            } else {
+                emit_reduced_unary_handler_body(out, sys, handler, *in.domain, *in.program, in.contract);
+            }
+            return;
+        case PassSink::Body:
+            emit_row_body(out, sys, handler, in);
+            return;
+    }
+    std::unreachable();
 }
 
-std::string EnttSystemEmitter::emit_system(const RuleNode& sys, const DecoratedProgram& program) {
+std::string EnttSystemEmitter::emit_system(const RuleNode& sys, const DecoratedProgram& program, PassMethods* printed) {
     std::ostringstream out;
     const auto domain = build_handler_domain(sys.filter, sys.exclude, program);
 
@@ -10459,8 +10143,10 @@ std::string EnttSystemEmitter::emit_system(const RuleNode& sys, const DecoratedP
         }
         const bool prepared = identity.has_value() && EnttCodegenUtils::in_parallel_level(program, *identity);
         std::ostringstream prepare;
-        const bool is_pair = is_pair_system && contract != nullptr && contract->domain_kind == HandlerDomainKind::Pair;
-        const bool selectionless   = !is_pair && contract != nullptr && contract->is_selectionless();
+        const auto pass            = plan_pass(sys, handler, contract, program);
+        if (printed != nullptr && identity.has_value()) {
+            printed->insert_or_assign(identity->canonical_id(), method_text(pass));
+        }
         const bool lifecycle       = handler.has_lifecycle_trigger();
         const auto trigger_binding = handler_trigger_binding(handler);
         const HandlerTriggerSpelling trigger{.spelling = lifecycle ? "" : handler.event_name,
@@ -10492,6 +10178,7 @@ std::string EnttSystemEmitter::emit_system(const RuleNode& sys, const DecoratedP
         emit_uncovered_write_touches(gates, contract, handler);
         std::ostringstream walk_start;
         HandlerBodyCodegen body_codegen{.contract           = contract,
+                                        .pass               = &pass,
                                         .structure_deferred = !program.execution_graph.phases.empty(),
                                         .prepare            = prepared ? &prepare : nullptr,
                                         .walk_start         = &walk_start};
@@ -10510,8 +10197,6 @@ std::string EnttSystemEmitter::emit_system(const RuleNode& sys, const DecoratedP
                                .pair_codegen_scope    = &pair_codegen_scope,
                                .program               = &program,
                                .contract              = contract,
-                               .is_pair               = is_pair,
-                               .selectionless         = selectionless,
                                .trigger_binding       = &trigger_binding});
         }
         out << walk_start.str() << gates.str();
@@ -10588,7 +10273,7 @@ std::string picture_trait_cpp(const ExternRuleNode& sys, std::string_view name, 
 
 // The fused projection of the picture trait `name` the renderer reads, if any.
 const FusionPlan* fused_picture(const ExternRuleNode& sys, std::string_view name, const DecoratedProgram& program) {
-    for (const auto& plan : program.fusion) {
+    for (const auto& plan : program.fusable) {
         const bool reads = plan.trait.local_name == name &&
                            std::ranges::any_of(sys.handlers, [&](const ExternHandlerNode& handler) {
                                return std::ranges::contains(handler.resolved_reads, plan.trait);

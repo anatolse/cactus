@@ -1,0 +1,6 @@
+perf_spawn_waves.EndWave/on std.core.fixed_tick  storage walk
+perf_spawn_waves.EvenMovers/on std.core.fixed_tick  view, creation order
+perf_spawn_waves.Fill/on std.core.load  single run
+perf_spawn_waves.Move/on std.core.fixed_tick  view
+perf_spawn_waves.StartWave/on std.core.fixed_tick  storage walk
+std.core.SceneCleanup/on std.core.unload  entity scan

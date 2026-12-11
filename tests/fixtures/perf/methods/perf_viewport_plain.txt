@@ -1,0 +1,4 @@
+perf_viewport_plain.Dots/on std.core.render  storage walk
+perf_viewport_plain.Fill/on std.core.load  single run
+std.core.SceneCleanup/on std.core.unload  entity scan
+std.render.shapes.DrawShapes/on std.core.render  storage walk

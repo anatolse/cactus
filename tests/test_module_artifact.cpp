@@ -941,7 +941,7 @@ TEST_CASE("ModuleArtifact: runtime declarations and handler graph round-trip", "
 }
 
 TEST_CASE("ModuleArtifact: artifact from before shape-generic spatial plans is rejected", "[artifact][spatial-join]") {
-    CHECK(ModuleArtifact::CURRENT_VERSION == 67);
+    CHECK(ModuleArtifact::CURRENT_VERSION == 68);
     auto build_dir = test_build_dir();
     std::error_code ec;
     fs::remove_all(build_dir, ec);
@@ -1009,25 +1009,25 @@ TEST_CASE("ModuleArtifact: an equality join plan round-trips", "[artifact][equal
     fs::remove_all(build_dir, ec);
 
     const ResolvedHandlerTrigger trigger{.kind = HandlerTriggerKind::Event, .symbol = test_symbol(SymbolKind::Event, "tick")};
-    const EqualityJoinPlan plan{.indexed_binding = 1,
+    const EqualityJoinPlan plan{.lookup_sides = {0, 1},
                                 .keys = {EqualityJoinKey{.predicate_index = 0,
                                                          .member          = {0, 1, 0},
                                                          .query           = {0, 1, 1},
-                                                         .layout          = EqualityKeyLayout::Ranged,
+                                                         .domain          = KeyDomain::RangedByContainer,
                                                          .trait           = test_symbol(SymbolKind::Trait, "Cell"),
                                                          .field           = "x",
                                                          .container       = "volume"},
-                                         EqualityJoinKey{.predicate_index = 2, .member = {1}, .query = {0}}},
+                                         EqualityJoinKey{.predicate_index = 2, .binding = 0, .member = {1}, .query = {0}}},
                                 .branches = {{EqualityJoinKey{.predicate_index = 1,
                                                               .member          = {0, 0},
                                                               .query           = {0, 1},
-                                                              .layout          = EqualityKeyLayout::Direct,
+                                                              .domain          = KeyDomain::Finite,
                                                               .trait           = test_symbol(SymbolKind::Trait, "Cell"),
                                                               .field           = "y"}},
                                              {EqualityJoinKey{.predicate_index = 1,
                                                               .member          = {1, 0},
                                                               .query           = {1, 1},
-                                                              .layout          = EqualityKeyLayout::Direct,
+                                                              .domain          = KeyDomain::Finite,
                                                               .trait           = test_symbol(SymbolKind::Trait, "Cell"),
                                                               .field           = "y"}}}};
     InferredHandlerContract inferred;
@@ -1074,7 +1074,7 @@ TEST_CASE("ModuleArtifact: pair plans round-trip", "[artifact][pair-plans]") {
                                           .trait          = test_symbol(SymbolKind::Trait, "Spot"),
                                           .container      = "board",
                                           .axes           = {GridRegionAxis{.field  = "x",
-                                                                            .layout = EqualityKeyLayout::Ranged,
+                                                                            .domain = KeyDomain::RangedByContainer,
                                                                             .lo     = literal("1.0"),
                                                                             .hi     = literal("3.0")},
                                                              GridRegionAxis{.field = "z", .center = literal("2.5")}},
@@ -1103,7 +1103,7 @@ TEST_CASE("ModuleArtifact: pair plans round-trip", "[artifact][pair-plans]") {
     REQUIRE(read.grid.has_value());
     CHECK(read.grid->container == "board");
     REQUIRE(read.grid->axes.size() == 2);
-    CHECK(read.grid->axes[0].layout == EqualityKeyLayout::Ranged);
+    CHECK(read.grid->axes[0].domain == KeyDomain::RangedByContainer);
     CHECK(std::get<LiteralExpr>(read.grid->axes[0].hi->expr).value == "3.0");
     CHECK(read.grid->axes[1].lo == nullptr);
     CHECK(std::get<LiteralExpr>(read.grid->axes[1].center->expr).value == "2.5");
@@ -1236,7 +1236,7 @@ TEST_CASE("ModuleArtifact: conditional expressions round-trip with their pattern
 }
 
 TEST_CASE("ModuleArtifact: ranged fields and their container traits round-trip", "[artifact][ranged-fields]") {
-    CHECK(ModuleArtifact::CURRENT_VERSION == 67);
+    CHECK(ModuleArtifact::CURRENT_VERSION == 68);
     auto build_dir = test_build_dir();
     std::error_code ec;
     fs::remove_all(build_dir, ec);
@@ -1332,7 +1332,7 @@ TEST_CASE("ModuleArtifact: clamped field bounds round-trip", "[artifact][clamped
 }
 
 TEST_CASE("ModuleArtifact: trait dimensions and cell accesses round-trip", "[artifact][trait-dimensions]") {
-    CHECK(ModuleArtifact::CURRENT_VERSION == 67);
+    CHECK(ModuleArtifact::CURRENT_VERSION == 68);
     auto build_dir = test_build_dir();
     std::error_code ec;
     fs::remove_all(build_dir, ec);
@@ -1596,7 +1596,7 @@ TEST_CASE("ModuleArtifact: set command capabilities round-trip", "[artifact][def
     CHECK(loaded->handler_contracts.front().commands == commands);
     REQUIRE(loaded->execution_graph.handlers.size() == 1);
     CHECK(loaded->execution_graph.handlers.front().contract.commands == commands);
-    CHECK(ModuleArtifact::CURRENT_VERSION == 67);
+    CHECK(ModuleArtifact::CURRENT_VERSION == 68);
 
     fs::remove_all(build_dir, ec);
 }
@@ -2088,7 +2088,7 @@ TEST_CASE("ModuleArtifact: every schedule edge reason round-trips", "[artifact][
 }
 
 TEST_CASE("ModuleArtifact: artifact from before field-level contracts is rejected", "[artifact][handler-contracts]") {
-    CHECK(ModuleArtifact::CURRENT_VERSION == 67);
+    CHECK(ModuleArtifact::CURRENT_VERSION == 68);
     auto build_dir = test_build_dir();
     std::error_code ec;
     fs::remove_all(build_dir, ec);
@@ -2315,7 +2315,7 @@ TEST_CASE("ModuleArtifact: unknown trigger kind is rejected", "[artifact][trait-
 }
 
 TEST_CASE("ModuleArtifact: artifact from before lifecycle triggers is rejected", "[artifact][trait-lifecycle]") {
-    CHECK(ModuleArtifact::CURRENT_VERSION == 67);
+    CHECK(ModuleArtifact::CURRENT_VERSION == 68);
     auto build_dir = test_build_dir();
     std::error_code ec;
     fs::remove_all(build_dir, ec);
@@ -2444,7 +2444,7 @@ TEST_CASE("ModuleArtifact: unknown group ordering direction is malformed", "[art
 }
 
 TEST_CASE("ModuleArtifact: artifact from before rule groups is rejected", "[artifact][rule-groups]") {
-    CHECK(ModuleArtifact::CURRENT_VERSION == 67);
+    CHECK(ModuleArtifact::CURRENT_VERSION == 68);
     auto build_dir = test_build_dir();
     std::error_code ec;
     fs::remove_all(build_dir, ec);
@@ -2469,7 +2469,7 @@ TEST_CASE("ModuleArtifact: artifact from before rule groups is rejected", "[arti
 }
 
 TEST_CASE("ModuleArtifact: artifact from before named-entity access is rejected", "[artifact][named-entity]") {
-    CHECK(ModuleArtifact::CURRENT_VERSION == 67);
+    CHECK(ModuleArtifact::CURRENT_VERSION == 68);
     auto build_dir = test_build_dir();
     std::error_code ec;
     fs::remove_all(build_dir, ec);
@@ -2622,7 +2622,7 @@ TEST_CASE("ModuleArtifact: state arrows and variant locations round-trip", "[art
         CHECK(mode->variants[1].exits == std::vector<StateExit>{library.states.at("Mode").variants[1].exits});
         CHECK(mode->variants[2].exits.empty());
     }
-    CHECK(ModuleArtifact::CURRENT_VERSION == 67);
+    CHECK(ModuleArtifact::CURRENT_VERSION == 68);
 
     fs::remove_all(build_dir, ec);
 }
@@ -2653,7 +2653,7 @@ TEST_CASE("ModuleArtifact: whether a trait is single round-trips", "[artifact][s
     CHECK(loaded->traits.at("Terrain").is_single);
     CHECK_FALSE(loaded->traits.at("Rock").is_single);
     CHECK(symbols->traits.at("Terrain").is_single);
-    CHECK(ModuleArtifact::CURRENT_VERSION == 67);
+    CHECK(ModuleArtifact::CURRENT_VERSION == 68);
 
     fs::remove_all(build_dir, ec);
 }
@@ -2940,7 +2940,7 @@ TEST_CASE("ModuleArtifact: a trait access expression round-trips", "[artifact][t
 }
 
 TEST_CASE("ModuleArtifact: artifact from before bracketed trait access is rejected", "[artifact][trait-access]") {
-    CHECK(ModuleArtifact::CURRENT_VERSION == 67);
+    CHECK(ModuleArtifact::CURRENT_VERSION == 68);
     auto build_dir = test_build_dir();
     std::error_code ec;
     fs::remove_all(build_dir, ec);
@@ -3253,7 +3253,7 @@ TEST_CASE("ModuleArtifact: trait parameters and their reads round-trip", "[artif
 }
 
 TEST_CASE("ModuleArtifact: an artifact from before trait parameters is rejected", "[artifact][trait-parameters]") {
-    CHECK(ModuleArtifact::CURRENT_VERSION == 67);
+    CHECK(ModuleArtifact::CURRENT_VERSION == 68);
     auto build_dir = test_build_dir();
     std::error_code ec;
     fs::remove_all(build_dir, ec);

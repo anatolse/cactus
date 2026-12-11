@@ -7,16 +7,6 @@
 
 namespace cactus {
 
-// Which entities the program may change some traits of after construction.
-// An entity that carries every trait of one of `target_sets`, or is one of
-// `named_entities`, may be written; any other entity keeps the values it was
-// constructed with. Adding or removing a trait is not a write: it constructs
-// or destroys the trait.
-struct TraitWriters {
-    std::vector<std::vector<SymbolId>> target_sets;  // sorted, unique, each sorted
-    std::vector<SymbolId> named_entities;            // sorted, unique
-};
-
 // Which writes count. By default every write of a trait does, and a projection does not.
 struct TraitWriterFilter {
     // When set, a write counts only if this accepts the fields it can touch.
@@ -27,5 +17,11 @@ struct TraitWriterFilter {
 [[nodiscard]] TraitWriters trait_writers(const DecoratedProgram& program,
                                          const std::vector<SymbolId>& traits,
                                          const TraitWriterFilter& filter = {});
+
+// The predicate or reducer input a spatial join was recognized in; null when the rule has none.
+[[nodiscard]] const ExprNode* spatial_join_root(const RuleNode& rule, const HandlerContract* contract);
+
+// Records each spatial join binding's member writers in its contract. Needs `program.ast`.
+void record_member_writers(DecoratedProgram& program);
 
 }  // namespace cactus

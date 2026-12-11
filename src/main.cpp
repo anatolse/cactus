@@ -506,16 +506,20 @@ static std::unique_ptr<cactus::ProgramNode> compile_multi_module_pipeline(const 
     return merged_codegen_prog;
 }
 
+// The switches the backend's pass plans read; set before the reports, which print those plans.
+static void apply_index_options(const CliArgs& args, cactus::DecoratedProgram& decorated) {
+    decorated.index_pair_joins    = !args.no_indexed_joins;
+    decorated.force_hashed_keys   = args.force_hashed_keys;
+    decorated.share_static_stores = !args.no_shared_stores;
+    decorated.grid_cell_size      = args.grid_cell_size;
+}
+
 static void apply_codegen_options(const CliArgs& args, cactus::DecoratedProgram& decorated) {
     if (args.force_row_stage) {
         for (auto& handler : decorated.execution_graph.handlers) {
             handler.contract.staging = {};
         }
     }
-    decorated.index_pair_joins    = !args.no_indexed_joins;
-    decorated.force_hashed_keys   = args.force_hashed_keys;
-    decorated.share_static_stores = !args.no_shared_stores;
-    decorated.grid_cell_size      = args.grid_cell_size;
     decorated.retain_all_construction = args.retain_all_construction;
     decorated.contract_audit          = args.contract_audit;
     decorated.trace_rules             = args.trace_rules;
@@ -525,10 +529,27 @@ static void apply_codegen_options(const CliArgs& args, cactus::DecoratedProgram&
     }
 }
 
+// Plans every pass and prints the plans' advice; false when a pass cannot be planned.
+static bool plan_passes(const cactus::DecoratedProgram& decorated, cactus::PlannedPasses& planned) {
+    try {
+        planned = cactus::CppEnttCodegen::plan(decorated);
+    } catch (const cactus::CodegenError& e) {
+        std::cerr << e.location() << ": error: " << e.what() << "\n";
+        return false;
+    }
+    for (const auto& advice : planned.advice) {
+        std::cerr << advice.location.filename << ":" << advice.location.line << ":" << advice.location.column
+                  << ": info: " << advice.message << "\n";
+    }
+    return true;
+}
+
 // Prints what --explain-rule or --report-cost asks for; an exit code when main() stops there.
-static std::optional<int> print_reports(const CliArgs& args, const cactus::DecoratedProgram& decorated) {
+static std::optional<int> print_reports(const CliArgs& args,
+                                        const cactus::DecoratedProgram& decorated,
+                                        const cactus::PassMethods& methods) {
     if (args.explain_rule.has_value()) {
-        const auto explanation = cactus::explain_rule(decorated, *args.explain_rule);
+        const auto explanation = cactus::explain_rule(decorated, *args.explain_rule, methods);
         if (!explanation.has_value()) {
             std::cerr << "error: " << explanation.error() << "\n";
             return 1;
@@ -537,7 +558,7 @@ static std::optional<int> print_reports(const CliArgs& args, const cactus::Decor
         return 0;
     }
     if (args.report_cost) {
-        std::cout << cactus::cost_report(decorated);
+        std::cout << cactus::cost_report(decorated, methods);
     }
     return std::nullopt;
 }
@@ -643,9 +664,14 @@ int main(int argc, char* argv[]) try {
     decorated.ast = merged_codegen_prog ? merged_codegen_prog.get() : root_prog.get();
     // A trace lists every projector's rows, and an audit checks each handler's own accesses.
     if (args.trace_rules || args.contract_audit || args.no_projection_fusion) {
-        decorated.fusion.clear();
+        decorated.fusable.clear();
     }
-    if (const auto exit_code = print_reports(args, decorated); exit_code.has_value()) {
+    apply_index_options(args, decorated);
+    cactus::PlannedPasses planned;
+    if (!plan_passes(decorated, planned)) {
+        return 1;
+    }
+    if (const auto exit_code = print_reports(args, decorated, planned.methods); exit_code.has_value()) {
         return *exit_code;
     }
     apply_codegen_options(args, decorated);

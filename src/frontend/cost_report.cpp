@@ -121,10 +121,11 @@ struct Root {
 
 class CostModel {
 public:
-    explicit CostModel(const DecoratedProgram& program)
+    CostModel(const DecoratedProgram& program, const PassMethods& methods)
         : graph_(&program.execution_graph),
           facts_(&program.reachability),
-          fusion_(&program.fusion),
+          fusion_(&program.fusable),
+          methods_(&methods),
           rules_(rules_by_id(program.ast)),
           lookups_(handler_lookups(program, [this](const SymbolId& relation) -> const ResolvedRelation* {
               const auto found = relations_.find(make_canonical_id(relation));
@@ -153,7 +154,8 @@ public:
         for (const auto& root : roots()) {
             text += "\n" + root.title + "  depth " + std::to_string(root.depth) + "\n";
             for (const auto* handler : root.handlers) {
-                text += "  " + handler->identity.canonical_id() + "  " + cost(*handler) + "\n";
+                text += "  " + handler->identity.canonical_id() + "  " + cost(*handler) + method_suffix(*handler) +
+                        "\n";
             }
             for (const auto& cycle : root.cycles) {
                 std::vector<std::string> ids;
@@ -275,8 +277,8 @@ private:
             case PairPlanKind::BoundedProduct:
                 return product({left, right});
             case PairPlanKind::Equality: {
-                const bool left_indexed =
-                    contract.equality_join.has_value() && contract.equality_join->indexed_binding == 0;
+                const bool left_indexed = contract.equality_join.has_value() &&
+                                          !std::ranges::contains(contract.equality_join->lookup_sides, std::size_t{1});
                 return product({left_indexed ? right : left, "k"});
             }
             case PairPlanKind::Spatial:
@@ -723,12 +725,97 @@ private:
         text += contract_lines(handler.contract);
         text += edges(handler);
         text += "  cost: " + cost(handler) + "\n";
+        text += method_lines(handler);
         return text;
+    }
+
+    // ── Access methods ──────────────────────────────────────────────────────
+
+    [[nodiscard]] const std::string* method(const HandlerNode& handler) const {
+        const auto found = methods_->find(handler.identity.canonical_id());
+        return found == methods_->end() ? nullptr : &found->second;
+    }
+
+    [[nodiscard]] std::string method_suffix(const HandlerNode& handler) const {
+        const auto* text = method(handler);
+        return text == nullptr ? std::string{} : "  via " + *text;
+    }
+
+    [[nodiscard]] static std::string_view shape_text(SpatialShapeKind kind) {
+        switch (kind) {
+            case SpatialShapeKind::Sphere:
+                return "sphere";
+            case SpatialShapeKind::Box:
+                return "box";
+            case SpatialShapeKind::Collider:
+                return "collider";
+            case SpatialShapeKind::SweptCollider:
+                return "swept collider";
+            case SpatialShapeKind::RaySegment:
+                return "ray segment";
+            case SpatialShapeKind::AlignedBox:
+                return "aligned box";
+        }
+        std::unreachable();
+    }
+
+    [[nodiscard]] static std::string domain_text(const EqualityJoinKey& key) {
+        switch (key.domain) {
+            case KeyDomain::Unbounded:
+                return "unbounded int";
+            case KeyDomain::Finite:
+                return "finite";
+            case KeyDomain::Entity:
+                return "entity";
+            case KeyDomain::RangedByContainer:
+                return "ranged within " + key.container;
+        }
+        std::unreachable();
+    }
+
+    // The method, then the facts that allowed it: the join's shape, each key's value domain,
+    // and whether the members a spatial index keeps can be moved.
+    [[nodiscard]] std::string method_lines(const HandlerNode& handler) const {
+        const auto* text = method(handler);
+        if (text == nullptr) {
+            return {};
+        }
+        const auto& contract = handler.contract;
+        std::string lines    = "  method: " + *text + "\n";
+        const auto binding   = [&](std::size_t index) {
+            return index < contract.pair_bindings.size() ? contract.pair_bindings[index].name : std::to_string(index);
+        };
+        if (contract.spatial_join.has_value()) {
+            const auto& join = *contract.spatial_join;
+            lines += "  join: " + binding(join.left.binding_index) + " " + std::string(shape_text(join.left.kind)) +
+                     " against " + binding(join.right.binding_index) + " " + std::string(shape_text(join.right.kind)) +
+                     "\n";
+        }
+        if (contract.equality_join.has_value()) {
+            auto keys = contract.equality_join->keys;
+            if (!contract.equality_join->branches.empty()) {
+                std::ranges::copy(contract.equality_join->branches.front(), std::back_inserter(keys));
+            }
+            for (const auto& key : keys) {
+                const auto field = key.trait.has_value() ? key.trait->local_name + "." + key.field : binding(key.binding);
+                lines += "  key: " + field + " (" + domain_text(key) + ")\n";
+            }
+        }
+        for (std::size_t index = 0; index < contract.member_writers.size(); ++index) {
+            const auto& writers = contract.member_writers.at(index);
+            if (!writers.has_value()) {
+                continue;
+            }
+            const bool moved = !writers->writers.target_sets.empty() || !writers->writers.named_entities.empty();
+            lines += "  bounds of " + binding(index) + ": " + (moved ? "written by handlers" : "never written") + "\n";
+        }
+        return lines;
     }
 
     const ExecutionGraph* graph_;
     const ReachabilityFacts* facts_;
     const std::vector<FusionPlan>* fusion_;
+    const PassMethods* methods_;
     std::unordered_map<SymbolId, const RuleNode*> rules_;
     std::unordered_map<std::string, const ResolvedRelation*> relations_;
     HandlerLookups lookups_;
@@ -740,12 +827,14 @@ private:
 
 }  // namespace
 
-std::string cost_report(const DecoratedProgram& program) {
-    return CostModel(program).report();
+std::string cost_report(const DecoratedProgram& program, const PassMethods& methods) {
+    return CostModel(program, methods).report();
 }
 
-std::expected<std::string, std::string> explain_rule(const DecoratedProgram& program, std::string_view rule) {
-    return CostModel(program).explain(rule);
+std::expected<std::string, std::string> explain_rule(const DecoratedProgram& program,
+                                                     std::string_view rule,
+                                                     const PassMethods& methods) {
+    return CostModel(program, methods).explain(rule);
 }
 
 }  // namespace cactus

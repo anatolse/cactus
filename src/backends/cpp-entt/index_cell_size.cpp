@@ -118,16 +118,6 @@ bool adds_any(const DecoratedProgram& program, const std::vector<SymbolId>& trai
 
 }  // namespace
 
-std::vector<SymbolId> collider_shape_traits() {
-    const ModuleId physics{.name = std::string(kPhysicsVolumeModule)};
-    std::vector<SymbolId> shapes;
-    shapes.reserve(kColliderShapeTraits.size());
-    for (const auto shape : kColliderShapeTraits) {
-        shapes.push_back(make_symbol_id(SymbolKind::Trait, physics, std::string(shape)));
-    }
-    return shapes;
-}
-
 std::vector<std::size_t> member_origins(const DecoratedProgram& program, const std::vector<SymbolId>& required) {
     const auto& facts = program.reachability;
     const auto carries = [&](const ReachableTraitSet& set) {

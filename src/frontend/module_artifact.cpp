@@ -615,9 +615,10 @@ void ModuleArtifact::write_expr_path(std::ostream& out, const ExprPath& path) {
 
 void ModuleArtifact::write_equality_key(std::ostream& out, const EqualityJoinKey& key) {
     write_u64(out, static_cast<uint64_t>(key.predicate_index));
+    write_u64(out, static_cast<uint64_t>(key.binding));
     write_expr_path(out, key.member);
     write_expr_path(out, key.query);
-    write_u8(out, static_cast<uint8_t>(key.layout));
+    write_u8(out, static_cast<uint8_t>(key.domain));
     write_optional_symbol_id(out, key.trait);
     write_str(out, key.field);
     write_str(out, key.container);
@@ -629,7 +630,10 @@ void ModuleArtifact::write_equality_join(std::ostream& out, const std::optional<
         return;
     }
     const auto& plan = *join;
-    write_u64(out, static_cast<uint64_t>(plan.indexed_binding));
+    write_u32(out, static_cast<uint32_t>(plan.lookup_sides.size()));
+    for (const auto side : plan.lookup_sides) {
+        write_u64(out, static_cast<uint64_t>(side));
+    }
     const auto write_keys = [&](const std::vector<EqualityJoinKey>& keys) {
         write_u32(out, static_cast<uint32_t>(keys.size()));
         for (const auto& key : keys) {
@@ -676,7 +680,7 @@ void ModuleArtifact::write_pair_plan(std::ostream& out, const PairPlan& plan) {
         write_u32(out, static_cast<uint32_t>(plan.grid->axes.size()));
         for (const auto& axis : plan.grid->axes) {
             write_str(out, axis.field);
-            write_u8(out, static_cast<uint8_t>(axis.layout));
+            write_u8(out, static_cast<uint8_t>(axis.domain));
             write_optional_expression(axis.lo);
             write_optional_expression(axis.hi);
             write_optional_expression(axis.center);
@@ -1521,9 +1525,10 @@ ExprPath ModuleArtifact::read_expr_path(std::istream& in) {
 EqualityJoinKey ModuleArtifact::read_equality_key(std::istream& in) {
     EqualityJoinKey key;
     key.predicate_index = static_cast<std::size_t>(read_u64(in));
+    key.binding         = static_cast<std::size_t>(read_u64(in));
     key.member          = read_expr_path(in);
     key.query           = read_expr_path(in);
-    key.layout          = static_cast<EqualityKeyLayout>(read_u8(in));
+    key.domain          = static_cast<KeyDomain>(read_u8(in));
     key.trait           = read_optional_symbol_id(in);
     key.field           = read_str(in);
     key.container       = read_str(in);
@@ -1535,7 +1540,10 @@ std::optional<EqualityJoinPlan> ModuleArtifact::read_equality_join(std::istream&
         return std::nullopt;
     }
     EqualityJoinPlan plan;
-    plan.indexed_binding = static_cast<std::size_t>(read_u64(in));
+    plan.lookup_sides.resize(read_u32(in));
+    for (auto& side : plan.lookup_sides) {
+        side = static_cast<std::size_t>(read_u64(in));
+    }
     const auto read_keys = [&](std::vector<EqualityJoinKey>& keys) {
         keys.resize(read_u32(in));
         for (auto& key : keys) {
@@ -1582,7 +1590,7 @@ PairPlan ModuleArtifact::read_pair_plan(std::istream& in) {
         grid.axes.resize(read_u32(in));
         for (auto& axis : grid.axes) {
             axis.field  = read_str(in);
-            axis.layout = static_cast<EqualityKeyLayout>(read_u8(in));
+            axis.domain = static_cast<KeyDomain>(read_u8(in));
             axis.lo     = read_optional_expression();
             axis.hi     = read_optional_expression();
             axis.center = read_optional_expression();

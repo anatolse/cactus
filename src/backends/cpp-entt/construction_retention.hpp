@@ -1,8 +1,7 @@
 #pragma once
 
-#include "backends/cpp-entt/trait_writers.hpp"
-
 #include "frontend/semantic_analyzer.hpp"
+#include "frontend/trait_writers.hpp"
 
 #include <cstdint>
 #include <optional>

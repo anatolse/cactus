@@ -9305,9 +9305,6 @@ void SemanticAnalyzer::collect_rule_dependency(const RuleNode& rule, std::size_t
     bool distance_warned     = false;
     const auto spatial_join =
         rule.pairs.has_value() ? recognize_spatial_join(rule, pair_scope, errors_, distance_warned) : std::nullopt;
-    if (equality_join.has_value() && !spatial_join.has_value()) {
-        report_hashed_key_parts(rule, *equality_join);
-    }
     for (std::size_t handler_index = 0; handler_index < rule.handlers.size(); ++handler_index) {
         const auto& handler = rule.handlers[handler_index];
         collect_rule_deps(handler.body, dep);
@@ -11285,6 +11282,16 @@ bool is_sweep_hit_type(const TypeInfo& type) {
            make_canonical_id(*type.symbol_id) == kSweepHitCanonical;
 }
 
+std::vector<SymbolId> collider_shape_traits() {
+    const ModuleId physics{.name = std::string(kPhysicsVolumeModule)};
+    std::vector<SymbolId> shapes;
+    shapes.reserve(kColliderShapeTraits.size());
+    for (const auto shape : kColliderShapeTraits) {
+        shapes.push_back(make_symbol_id(SymbolKind::Trait, physics, std::string(shape)));
+    }
+    return shapes;
+}
+
 std::optional<std::string_view> collider_shape_trait(const std::optional<SymbolId>& trait) {
     if (!trait.has_value() || trait->module.name != kPhysicsVolumeModule) {
         return std::nullopt;
@@ -11885,27 +11892,27 @@ bool collect_bound_containers(const ExprNode& bound, std::vector<std::string>& c
         bound.expr);
 }
 
-// How an index can address a key on `field`; sets `container` for a ranged int.
-EqualityKeyLayout key_layout(const ResolvedField& field, std::string& container) {
+// The values a key on `field` can take; sets `container` for an int ranged by one container.
+KeyDomain key_domain(const ResolvedField& field, std::string& container) {
     switch (field.type.kind) {
         case TypeKind::Bool:
         case TypeKind::Enum:
-            return EqualityKeyLayout::Direct;
+            return KeyDomain::Finite;
         case TypeKind::EntityId:
-            return EqualityKeyLayout::Entity;
+            return KeyDomain::Entity;
         default:
             break;
     }
     std::vector<std::string> containers;
     if (!field.range.has_value() || !collect_bound_containers(*field.range->lo, containers) ||
         !collect_bound_containers(*field.range->hi, containers) || containers.size() > 1) {
-        return EqualityKeyLayout::Hashed;
+        return KeyDomain::Unbounded;
     }
     if (containers.empty()) {
-        return EqualityKeyLayout::Direct;
+        return KeyDomain::Finite;
     }
     container = containers.front();
-    return EqualityKeyLayout::Ranged;
+    return KeyDomain::RangedByContainer;
 }
 
 }  // namespace
@@ -11929,40 +11936,18 @@ std::optional<EqualityJoinKey> SemanticAnalyzer::equality_key(const BinaryExpr& 
         auto query_path  = conjunct;
         member_path.push_back(side);
         query_path.push_back(static_cast<std::uint8_t>(1 - side));
-        EqualityJoinKey key{
-            .predicate_index = predicate_index, .member = std::move(member_path), .query = std::move(query_path)};
+        EqualityJoinKey key{.predicate_index = predicate_index,
+                            .binding         = indexed_binding,
+                            .member          = std::move(member_path),
+                            .query           = std::move(query_path)};
         if (field.has_value()) {
             key.trait  = field->first;
             key.field  = field->second->name;
-            key.layout = key_layout(*field->second, key.container);
+            key.domain = key_domain(*field->second, key.container);
         }
         return key;
     }
     return std::nullopt;
-}
-
-void SemanticAnalyzer::report_hashed_key_parts(const RuleNode& rule, const EqualityJoinPlan& plan) {
-    const auto identity = std::ranges::any_of(
-        plan.keys, [](const EqualityJoinKey& key) { return !key.trait.has_value(); });
-    if (identity || !rule.where_clause.has_value()) {
-        return;
-    }
-    // Every branch keys the same fields, so the first stands for all.
-    auto parts = plan.keys;
-    if (!plan.branches.empty()) {
-        std::ranges::copy(plan.branches.front(), std::back_inserter(parts));
-    }
-    for (const auto& key : parts) {
-        if (key.layout != EqualityKeyLayout::Hashed || !key.trait.has_value()) {
-            continue;
-        }
-        const auto* member = resolve_expr_path(*rule.where_clause->predicates.at(key.predicate_index), key.member);
-        errors_.info(member->location,
-                     "pair rule '" + rule.name + "' hashes its equality key on the int field '" +
-                         key.trait->local_name + "." + key.field +
-                         "': no range fixes it by constants or one container, and a declared `in range(...)` would "
-                         "allow dense addressing");
-    }
 }
 
 std::optional<EqualityJoinPlan> SemanticAnalyzer::recognize_equality_join(const RuleNode& rule,
@@ -11972,11 +11957,11 @@ std::optional<EqualityJoinPlan> SemanticAnalyzer::recognize_equality_join(const 
         return std::nullopt;
     }
     const auto reduction = reduction_plan(rule, pair_scope);
-    EqualityJoinPlan plan;
-    plan.indexed_binding = reduction.has_value() && reduction->group_binding.has_value()
-                               ? 1 - *reduction->group_binding
-                               : std::size_t{1};
-    const auto& indexed_name = rule.pairs->bindings[plan.indexed_binding].name;
+    // Looking up this side keeps the pass's order: groups, else left rows, drive it.
+    const auto indexed_binding =
+        reduction.has_value() && reduction->group_binding.has_value() ? 1 - *reduction->group_binding : std::size_t{1};
+    EqualityJoinPlan plan{.lookup_sides = {indexed_binding}, .keys = {}, .branches = {}};
+    const auto& indexed_name = rule.pairs->bindings[indexed_binding].name;
     const auto& predicates   = rule.where_clause->predicates;
     std::vector<std::vector<std::vector<EqualityJoinKey>>> disjunctions;
     for (std::size_t index = 0; index < predicates.size(); ++index) {
@@ -11984,7 +11969,7 @@ std::optional<EqualityJoinPlan> SemanticAnalyzer::recognize_equality_join(const 
         for (const auto& conjunct : chain_paths(predicate, {}, "and")) {
             if (binary_at(predicate, conjunct, "or") != nullptr) {
                 if (auto branches =
-                        branch_keys(predicate, conjunct, index, plan.indexed_binding, indexed_name, pair_scope)) {
+                        branch_keys(predicate, conjunct, index, indexed_binding, indexed_name, pair_scope)) {
                     disjunctions.push_back(std::move(*branches));
                 }
                 continue;
@@ -11993,7 +11978,7 @@ std::optional<EqualityJoinPlan> SemanticAnalyzer::recognize_equality_join(const 
             if (equality == nullptr) {
                 continue;
             }
-            if (auto key = equality_key(*equality, conjunct, index, plan.indexed_binding, indexed_name, pair_scope)) {
+            if (auto key = equality_key(*equality, conjunct, index, indexed_binding, indexed_name, pair_scope)) {
                 plan.keys.push_back(std::move(*key));
             }
         }
@@ -12400,15 +12385,15 @@ std::optional<GridRegionPlan> SemanticAnalyzer::grid_region_on(
             continue;
         }
         std::string container;
-        const auto layout = key_layout(field, container);
-        if (layout == EqualityKeyLayout::Hashed ||
+        const auto domain = key_domain(field, container);
+        if (domain == KeyDomain::Unbounded ||
             (!container.empty() && !shared_container.empty() && container != shared_container)) {
             return std::nullopt;
         }
         shared_container = container.empty() ? shared_container : container;
         auto axis        = bounds.contains(field.name) ? bounds.at(field.name) : GridRegionAxis{};
         axis.field       = field.name;
-        axis.layout      = layout;
+        axis.domain      = domain;
         plan.axes.push_back(std::move(axis));
     }
     plan.container = shared_container;

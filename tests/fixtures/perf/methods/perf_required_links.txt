@@ -1,0 +1,10 @@
+perf_required_links.Assign/on std.core.fixed_tick  hashed index
+perf_required_links.Count/on std.core.fixed_tick  view
+perf_required_links.Cull/on std.core.fixed_tick  storage walk
+perf_required_links.Fill/on std.core.load  single run
+perf_required_links.Follow/on std.core.fixed_tick  view
+perf_required_links.GiveUp/on added perf_required_links.Hunt_Chase_target_lost  trigger entity
+perf_required_links.GiveUp/on added perf_required_links.Hunt_Chase_target_lost  trigger entity
+perf_required_links.GiveUp/on added perf_required_links.Hunt_Chase_target_lost  trigger entity
+perf_required_links.Run/on std.core.fixed_tick  view
+std.core.SceneCleanup/on std.core.unload  entity scan

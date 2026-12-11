@@ -467,6 +467,14 @@ target_compile_definitions(test_projection_fusion PRIVATE
 )
 add_test(NAME ProjectionFusionTests COMMAND test_projection_fusion)
 
+add_executable(test_pass_plans test_pass_plans.cpp)
+target_link_libraries(test_pass_plans PRIVATE cactus_backend_cpp_entt Catch2::Catch2WithMain)
+target_compile_definitions(test_pass_plans PRIVATE
+    CACTUS_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    CACTUS_TEST_BINARY_DIR="${CMAKE_BINARY_DIR}"
+)
+add_test(NAME PassPlanTests COMMAND test_pass_plans)
+
 add_executable(test_projection_rules test_projection_rules.cpp)
 target_link_libraries(test_projection_rules PRIVATE cactus_frontend Catch2::Catch2WithMain)
 target_compile_definitions(test_projection_rules PRIVATE
@@ -2210,6 +2218,16 @@ if(Python3_Interpreter_FOUND)
     # Long runs rebuild this once per program; optimizing it costs more than it saves.
     if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
         target_compile_options(fuzz_schedule_slot PRIVATE -O0 -g0)
+    endif()
+    # A backend refactor must not change one byte of generated C++: record a reference with
+    # `generated_cpp_reference.py record` before it, then point this at that directory.
+    set(CACTUS_GENERATED_CPP_REFERENCE "" CACHE PATH "Recorded generated C++ to compare every program against")
+    if(CACTUS_GENERATED_CPP_REFERENCE)
+        add_test(NAME GeneratedCppReference
+                 COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/generated_cpp_reference.py" compare
+                         "${CACTUS_GENERATED_CPP_REFERENCE}" --cactus $<TARGET_FILE:cactus>
+                         --build-dir "${CMAKE_BINARY_DIR}")
+        set_tests_properties(GeneratedCppReference PROPERTIES LABELS reference TIMEOUT 3600)
     endif()
 endif()
 

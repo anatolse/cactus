@@ -646,7 +646,7 @@ static std::optional<DecoratedProgram> link_with_stdlib(const std::string& root_
 
     ErrorReporter link_errors;
     ProgramLinker linker(link_errors);
-    auto merged = linker.link(artifact_paths);
+    auto merged = linker.link(artifact_paths, &merged_ast_out);
     if (link_diagnostics != nullptr) {
         for (const auto& diag : link_errors.diagnostics()) {
             link_diagnostics->push_back(diag.message);

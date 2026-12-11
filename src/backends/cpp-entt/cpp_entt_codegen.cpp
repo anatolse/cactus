@@ -4268,8 +4268,46 @@ static void emit_headers(std::ostringstream& out, const DecoratedProgram& progra
     out << "\n";
 }
 
+PlannedPasses CppEnttCodegen::plan(const DecoratedProgram& program) {
+    std::unordered_map<HandlerIdentity, const HandlerNode*, HandlerIdentityHash> nodes;
+    for (const auto& node : program.execution_graph.handlers) {
+        nodes.emplace(node.identity, &node);
+    }
+    PlannedPasses planned;
+    const auto record = [&](const HandlerIdentity& identity, const PassPlan& plan, const RuleNode& rule) {
+        if (!is_fused_projector(program, identity)) {
+            planned.methods.emplace(identity.canonical_id(), method_text(plan));
+        }
+        std::ranges::move(pass_advice(rule, plan), std::back_inserter(planned.advice));
+    };
+    for (const auto& declaration : program.ast->declarations) {
+        const auto* rule = std::get_if<RuleNode>(&declaration);
+        if (rule == nullptr || !rule->resolved_rule_id.has_value()) {
+            continue;
+        }
+        if (is_drawing_rule(*rule)) {
+            const HandlerIdentity identity{.rule = *rule->resolved_rule_id, .trigger = drawing_rule_trigger()};
+            if (nodes.contains(identity)) {
+                record(identity, plan_drawn_rows(*rule, program), *rule);
+            }
+            continue;
+        }
+        for (const auto& handler : rule->handlers) {
+            if (!handler.resolved_trigger.has_value()) {
+                continue;
+            }
+            const HandlerIdentity identity{.rule = *rule->resolved_rule_id, .trigger = *handler.resolved_trigger};
+            const auto node = nodes.find(identity);
+            if (node != nodes.end()) {
+                record(identity, plan_pass(*rule, handler, &node->second->contract, program), *rule);
+            }
+        }
+    }
+    return planned;
+}
+
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
-std::string CppEnttCodegen::generate(const DecoratedProgram& program) {
+std::string CppEnttCodegen::generate(const DecoratedProgram& program, PassMethods* printed) {
     std::ostringstream out;
     // Before any system is emitted: it marks the statements that buffer.
     const AccumulationPlan accumulation(program);
@@ -4628,7 +4666,7 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program) {
     }
 
     // Fused projections, before the systems and renderers that compute them, and the digest.
-    for (const auto& plan : program.fusion) {
+    for (const auto& plan : program.fusable) {
         out << namespace_block(rule_function_name(*plan.rule, program, "fused").ns,
                                EnttSystemEmitter::emit_fused_value(plan, program));
     }
@@ -4641,7 +4679,7 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program) {
             if (auto* rule = std::get_if<RuleNode>(&decl)) {
                 out << namespace_block(detail_namespace_path(program.module_name),
                                        is_drawing_rule(*rule) ? emit_drawing_rule_function(*rule, program)
-                                                              : EnttSystemEmitter::emit_system(*rule, program));
+                                                              : EnttSystemEmitter::emit_system(*rule, program, printed));
             }
             if (auto* rule = std::get_if<ExternRuleNode>(&decl); rule != nullptr) {
                 if (has_compiler_owned_external_handler(program, *rule)) {

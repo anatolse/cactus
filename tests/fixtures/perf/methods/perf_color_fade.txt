@@ -1,0 +1,7 @@
+perf_color_fade.BlendAndFade/on std.core.tick  view
+perf_color_fade.DrawFlash/on std.core.render  view
+perf_color_fade.Fill/on std.core.load  single run
+std.core.SceneCleanup/on std.core.unload  entity scan
+std.render.picture.ComposeColor/on std.core.render  view
+std.render.picture.ComposePose/on std.core.render  view
+std.render.shapes.DrawShapes/on std.core.render  storage walk

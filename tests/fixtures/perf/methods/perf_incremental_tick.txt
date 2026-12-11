@@ -1,0 +1,7 @@
+perf_incremental_tick.CopyDown/on std.core.late_tick  hashed index
+perf_incremental_tick.Countdown/on std.core.tick  view
+perf_incremental_tick.Fill/on std.core.load  single run
+perf_incremental_tick.Highlight/on std.core.tick  view
+perf_incremental_tick.Paint/on std.core.tick  view
+perf_incremental_tick.Watch/on std.core.tick  nested loop
+std.core.SceneCleanup/on std.core.unload  entity scan

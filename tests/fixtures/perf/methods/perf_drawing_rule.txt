@@ -1,0 +1,6 @@
+perf_drawing_rule.DropSparks/on added perf_drawing_rule.Particle_anchor_lost  trigger entity
+perf_drawing_rule.DropSparks/on added perf_drawing_rule.Particle_anchor_lost  trigger entity
+perf_drawing_rule.Fill/on std.core.load  single run
+perf_drawing_rule.Sparks/on std.core.render  storage walk
+perf_drawing_rule.Tiles/on std.core.render  storage walk
+std.core.SceneCleanup/on std.core.unload  entity scan

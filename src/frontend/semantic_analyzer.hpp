@@ -448,6 +448,8 @@ enum class ColliderQueryKind : std::uint8_t { Sweep, Touching, PushOut };
 [[nodiscard]] bool is_sweep_hit_type(const TypeInfo& type);
 // The collider shape trait `trait` names, if it names one.
 [[nodiscard]] std::optional<std::string_view> collider_shape_trait(const std::optional<SymbolId>& trait);
+// Every collider shape trait, by canonical identity.
+[[nodiscard]] std::vector<SymbolId> collider_shape_traits();
 
 // ── Spatial join recognition (spatial-broadphase-runtime, dsl-where-clause) ──
 
@@ -490,24 +492,25 @@ struct SpatialJoinPlan {
     friend bool operator==(const SpatialJoinPlan&, const SpatialJoinPlan&) = default;
 };
 
-// How an index can address an equality key part. Serialized by numeric
-// value: append new layouts, never reorder.
-enum class EqualityKeyLayout : std::uint8_t {
-    Hashed,  // an int whose range neither constants nor one container fix
-    Direct,  // an enum or bool, or an int ranged by constants
-    Entity,  // an entity_id field, or the member itself
-    Ranged,  // an int ranged by fields read through the `container` field
+// The values an equality key part can take. A backend picks how to address the
+// key from it. Serialized by numeric value: append new domains, never reorder.
+enum class KeyDomain : std::uint8_t {
+    Unbounded,          // an int whose range neither constants nor one container fix
+    Finite,             // an enum or bool, or an int ranged by constants
+    Entity,             // an entity_id field, or the member itself
+    RangedByContainer,  // an int ranged by fields read through the `container` field
 };
 
 // One key of an equality join, as paths from `where_clause->predicates[predicate_index]`:
-// `member` is the indexed binding itself or one of its `let` fields of a type
-// compared by value, and `query` reads nothing of the indexed binding. A field
-// key names its trait and field.
+// `member` is the looked-up `binding` itself or one of its `let` fields of a type
+// compared by value, and `query` reads nothing of that binding. A field key names
+// its trait and field.
 struct EqualityJoinKey {
     std::size_t predicate_index = 0;
+    std::size_t binding         = 1;
     ExprPath member;
     ExprPath query;
-    EqualityKeyLayout layout = EqualityKeyLayout::Entity;
+    KeyDomain domain = KeyDomain::Entity;
     std::optional<SymbolId> trait;
     std::string field;
     std::string container;
@@ -516,12 +519,14 @@ struct EqualityJoinKey {
 };
 
 // Set when a pair rule equates, inside the `and` chains of its `where:`
-// predicates, values the indexed binding's members never change with values
-// of the other binding. Every key must hold for a row. `branches` come from one
-// `or` of `and` chains: a row matches `keys` plus any one branch. Every branch
-// keys the same fields, in the first branch's order, and none a field of `keys`.
+// predicates, values a binding's members never change with values of the other
+// binding. `lookup_sides` are the bindings a backend may look up that way and
+// still keep the pass's order: the one `reduce per` does not group by, else the
+// right binding. Every key must hold for a row. `branches` come from one `or` of
+// `and` chains: a row matches `keys` plus any one branch. Every branch keys the
+// same fields, in the first branch's order, and none a field of `keys`.
 struct EqualityJoinPlan {
-    std::size_t indexed_binding = 0;
+    std::vector<std::size_t> lookup_sides;
     std::vector<EqualityJoinKey> keys;
     std::vector<std::vector<EqualityJoinKey>> branches;
 
@@ -626,7 +631,7 @@ struct UnionBranch {
 // other binding.
 struct GridRegionAxis {
     std::string field;
-    EqualityKeyLayout layout = EqualityKeyLayout::Direct;  // Ranged when its range reads the container
+    KeyDomain domain = KeyDomain::Finite;  // RangedByContainer when its range reads the container
     std::shared_ptr<const ExprNode> lo;
     std::shared_ptr<const ExprNode> hi;
     std::shared_ptr<const ExprNode> center;
@@ -693,6 +698,27 @@ struct FeedNode {
     friend bool operator==(const FeedNode&, const FeedNode&) = default;
 };
 
+// Which entities the program may change some traits of after construction.
+// An entity that carries every trait of one of `target_sets`, or is one of
+// `named_entities`, may be written; any other entity keeps the values it was
+// constructed with. Adding or removing a trait is not a write: it constructs
+// or destroys the trait.
+struct TraitWriters {
+    std::vector<std::vector<SymbolId>> target_sets;  // sorted, unique, each sorted
+    std::vector<SymbolId> named_entities;            // sorted, unique
+
+    friend bool operator==(const TraitWriters&, const TraitWriters&) = default;
+};
+
+// A spatial join binding whose bounds read only its own traits and constants:
+// the traits they read, and who may change those after construction.
+struct MemberWriters {
+    std::vector<SymbolId> bound_traits;
+    TraitWriters writers;
+
+    friend bool operator==(const MemberWriters&, const MemberWriters&) = default;
+};
+
 struct HandlerContract {
     HandlerDomainKind domain_kind = HandlerDomainKind::Selectionless;
     std::vector<SymbolId> selection;             // Unary domain: positive traits
@@ -704,6 +730,8 @@ struct HandlerContract {
     // Pair domain only, and only without a spatial join.
     std::optional<EqualityJoinPlan> equality_join;
     PairPlan pair_plan;  // pair domain only
+    // Per pair binding of a spatial join; set on the whole program, never stored.
+    std::array<std::optional<MemberWriters>, 2> member_writers;
     std::optional<ReductionPlan> reduction;
     RuleStaging staging;
 
@@ -1175,7 +1203,7 @@ struct HierarchyFacts {
     friend bool operator==(const HierarchyFacts&, const HierarchyFacts&) = default;
 };
 
-// A projection the generated code computes inside its readers instead of storing it.
+// A projection whose readers may compute it from the row instead of reading it stored.
 struct FusionPlan {
     SymbolId trait;
     HandlerIdentity projector;
@@ -1183,7 +1211,7 @@ struct FusionPlan {
     const ProjectTraitStmt* statement   = nullptr;  // its one `project` statement
     std::vector<SymbolId> selection;
     std::vector<SymbolId> exclusion;
-    std::vector<HandlerIdentity> readers;  // by canonical id
+    std::vector<HandlerIdentity> readers;  // the readers that may compute it, by canonical id
 };
 
 struct DecoratedProgram {
@@ -1231,8 +1259,9 @@ struct DecoratedProgram {
     bool trace_rules = false;
     // Set by --parallel-handlers: which phase handlers run on worker threads, and in which batches.
     std::optional<ParallelPlan> parallel_handlers;
-    // Fused projections, by trait canonical id; set on the whole program, never stored.
-    std::vector<FusionPlan> fusion;
+    // Projections their readers may compute from the row instead of storing them; a backend
+    // decides which it fuses. Set on the whole program, never stored.
+    std::vector<FusionPlan> fusable;
     // The phase each projected trait's projectors run on; likewise.
     std::unordered_map<SymbolId, SymbolId> projection_phase;
     HierarchyFacts hierarchy;        // likewise
@@ -2242,8 +2271,6 @@ private:
                                                                                 const RuleStaging& staging) const;
     // The body of a local `let`-and-`return` function applied to `call`'s arguments.
     [[nodiscard]] std::unique_ptr<ExprNode> inline_pure_call(const CallExpr& call) const;
-    // An info diagnostic per key part an index can only hash.
-    void report_hashed_key_parts(const RuleNode& rule, const EqualityJoinPlan& plan);
     // The trait and `let` field of a value-compared type that `expr` reads
     // from `binding`, if it reads one.
     [[nodiscard]] std::optional<std::pair<SymbolId, const ResolvedField*>> member_key_field(

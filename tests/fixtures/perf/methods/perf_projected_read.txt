@@ -1,0 +1,4 @@
+perf_projected_read.Collect/on std.core.late_tick  fused projection
+perf_projected_read.Fill/on std.core.load  single run
+perf_projected_read.ReadSource/on std.core.late_tick  view
+std.core.SceneCleanup/on std.core.unload  entity scan

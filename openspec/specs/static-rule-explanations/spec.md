@@ -33,3 +33,14 @@ An explanation SHALL NOT print a number of matched entities, a predicate's value
 #### Scenario: The two views agree
 - **WHEN** a program is compiled once with `--report-cost` and once with `--explain-rule` for one of its rules
 - **THEN** the handler's cost term is the same text in both outputs
+
+### Requirement: Explanations name the access method
+An explanation SHALL print, for each handler of the rule, the access method of its pass with the same text `--report-cost` prints for that handler. It SHALL also print the facts that allowed the method: the join's shape, each key's value domain, and whether the indexed members can be written.
+
+#### Scenario: The two views agree on the method
+- **WHEN** a program is compiled once with `--report-cost` and once with `--explain-rule` for one of its pair rules
+- **THEN** the handler's access method is the same text in both outputs
+
+#### Scenario: Why a hashed index
+- **WHEN** the requested rule's equality key is an `int` `let` field with no declared range
+- **THEN** the explanation shows the method `hashed index` and names the key's unbounded value domain

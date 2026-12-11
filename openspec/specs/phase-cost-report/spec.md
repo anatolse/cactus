@@ -81,3 +81,22 @@ The line of a phase handler that runs on every activation and assigns a field SH
 #### Scenario: One added read changes the level
 - **WHEN** a delta handler's body gains a read of `tick.dt`
 - **THEN** the next report shows it as `every activation` and names the `dt` read
+
+### Requirement: Each pass shows the access method the backend chose
+The line of each handler SHALL show, after its cost term, the access method the backend chose for its pass: how rows are found (such as storage walk, sort, relation rows or cells), and for a pair pass the join method (such as SAP, grid, shared static store, dense index, hashed index, union or nested loop). The cost term SHALL stay the same whichever method the backend chose. The method text SHALL be the one the generated code uses.
+
+#### Scenario: A spatial join run by SAP
+- **WHEN** a pair rule joins bodies to walls by overlapping colliders, and the walls can move
+- **THEN** its line shows the term `N(Body)·k` and the method `SAP`
+
+#### Scenario: A static spatial join uses an index
+- **WHEN** a pair rule joins bodies to solid cells that no handler moves
+- **THEN** its line shows the term `N(Body)·k` and the method `shared static store`
+
+#### Scenario: An equality join on ranged keys
+- **WHEN** a pair rule equates cell coordinates that are `let` fields declared in range of their volume
+- **THEN** its line shows the method `dense index`
+
+#### Scenario: The report and the code agree
+- **WHEN** a program is compiled once with `--report-cost` and once to C++
+- **THEN** each pass's reported method is the one its generated code runs

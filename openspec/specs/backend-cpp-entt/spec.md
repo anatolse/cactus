@@ -1893,3 +1893,50 @@ When one binding of a pair handler requires a trait whose integer `let` fields a
 #### Scenario: Sight radius
 - **WHEN** a pair rule's `where:` bounds the squared distance from a unit's position to a cell's center by 36.0
 - **THEN** the pass visits only cells whose slots lie within the radius' bounding square
+
+### Requirement: Index structures are fixed at compile time
+The cpp-entt backend SHALL choose each persistent pair-binding index's structure at compile time, from the facts semantic analysis records about the pass, without author annotations. It SHALL NOT switch between structures at runtime. Runtime values SHALL only size the chosen structure.
+
+#### Scenario: Ranged coordinates get a dense index
+- **WHEN** a pair rule equates `cell[Cell].x`, `.y` and `.z` with group values, and `Cell.x`, `.y` and `.z` are `let` fields declared in range of their volume
+- **THEN** the backend indexes the cells densely within each volume and emits no diagnostic for that rule
+
+#### Scenario: A full voxel world indexes compactly
+- **WHEN** the 196,608-cell robot sandbox has built every binding index its rules use
+- **THEN** all binding indexes together occupy at most 16 MB
+
+### Requirement: Equality key parts are addressed by their value domain
+For an equality join, the cpp-entt backend SHALL address each key part by the value domain analysis records for it. An `enum` or `bool` is addressed directly over the type's values, an `entity_id` by entity index, and an `int` `let` field declared `in range(...)` against a container densely within each container. Any other `int` is hashed, and the backend SHALL then emit an informational diagnostic that names the rule and the key part and says a declared range would allow dense addressing.
+
+#### Scenario: An unranged int key is hashed and reported
+- **WHEN** a pair rule's equality key is an `int` `let` field with no declared range
+- **THEN** the backend hashes that key and emits an informational diagnostic naming the rule and the field
+
+### Requirement: Static spatial indexes share one store
+Spatial indexes over static members whose bounds come from the same code SHALL share one store when their member archetypes can overlap. Each index SHALL still offer only its own members.
+
+#### Scenario: Same-shaped spatial indexes share a store
+- **WHEN** three pair rules index solid cells, all cells and bedrock cells through the same box-collider bounds
+- **THEN** one static store holds each cell once, and each rule sees only its own members
+
+#### Scenario: Mixed collider sizes are indexed exactly
+- **WHEN** a level's static walls range from 0.5 to 29.5 units long and a body's pass queries them
+- **THEN** every wall overlapping the query is a candidate exactly as without an index
+
+### Requirement: Forced index alternatives agree
+Every index choice SHALL keep the results, candidate order and handler effects of the unindexed pass. The compiler SHALL offer test-only switches that force each alternative, so the alternatives can be compared.
+
+#### Scenario: Forced alternatives agree
+- **WHEN** the same program and inputs run with the chosen structures, with each forced alternative, and without indexes
+- **THEN** every observable result is identical
+
+### Requirement: Pass plans are made before code is printed
+The cpp-entt backend SHALL decide every access method of a pass before printing its code, from the analysis facts alone. The same decision SHALL be reported by `--report-cost` and `--explain-rule`. Changing only the order in which rules are printed SHALL NOT change any pass's method.
+
+#### Scenario: Report without code generation
+- **WHEN** the user runs `--report-cost` on a program
+- **THEN** each pass's method is reported, and no C++ is printed
+
+#### Scenario: Plans do not depend on print order
+- **WHEN** the same program is compiled twice with its rules in another file order
+- **THEN** every pass has the same method in both builds

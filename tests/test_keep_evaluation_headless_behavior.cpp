@@ -334,13 +334,15 @@ TEST_CASE("keep evaluation: batched keeps, planned folds and cached membership",
               2 * world.hearts().size());
         world.check_folds();
 
+        const auto route_before  = backend::derived_relation<game::Route>(world.registry).builds();
+        const auto repair_before = backend::derived_relation<game::Route>(world.registry).repairs();
         for (const auto& [from, to] : {std::pair{12, 13}, std::pair{13, 14}, std::pair{14, 15}, std::pair{15, 11}}) {
             backend::relation_store<game::Walk>(world.registry).add(world.tiles.at(from), world.tiles.at(to), game::Walk{});
         }
-        const auto route_before = backend::derived_relation<game::Route>(world.registry).builds();
         world.tick();
-        // One search keyed by Goal for each direction.
-        CHECK(backend::derived_relation<game::Route>(world.registry).builds() - route_before == 2);
+        // The search keyed by Goal in each direction is repaired, not searched again.
+        CHECK(backend::derived_relation<game::Route>(world.registry).builds() == route_before);
+        CHECK(backend::derived_relation<game::Route>(world.registry).repairs() - repair_before == 2);
         for (const auto& [id, entity] : world.tiles) {
             if (!world.registry.all_of<game::Tile>(entity)) {
                 continue;

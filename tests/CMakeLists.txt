@@ -2156,7 +2156,7 @@ foreach(shape IN ITEMS static_keep union_fold equality_reduce grid_region row_jo
         single_commit plain_commit sweep wide_level reduced_keep required_links keep_chain
         incremental_keep drawing_rule dimension_spread timers clamped sum_encodings color_fade
         unused_transform_kind effect_folds effect_channels sprite_rows viewport_selection viewport_plain
-        projected_read earlier_reader ui_frame
+        projected_read earlier_reader ui_frame route_repair
         incremental_tick spawn_waves every_frame relation_keep_delta)
     set(perf_target test_perf_${shape}_benchmark)
     set(perf_codegen_flags)

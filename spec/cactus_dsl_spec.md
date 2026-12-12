@@ -528,7 +528,7 @@ rule RoomSizes:
         size = n
 ```
 
-The backend computes only the rows that rules ask for and caches them until `R` or, for `closure` and `components`, the set of end-trait carriers changes: a reach set per fixed end for `closure`, a cheapest-route table per goal (for `r.to ==`) or per source for `shortest`, and one union-find for `components`.
+The backend computes only the rows that rules ask for: a reach set per fixed end for `closure`, a cheapest-route table per goal (for `r.to ==`) or per source for `shortest`, and one union-find for `components`. A `closure` or `components` cache is kept until `R` or the set of end-trait carriers changes. A `shortest` table is kept current as `R` changes, as long as passes read it: a change repairs the tables some pass read since the previous change and drops the others. Rows are the same either way.
 
 ### 3.7 Entities and Templates
 

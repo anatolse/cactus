@@ -2426,6 +2426,13 @@ TEST_CASE("Dungeon full-map AI versus AI for ten simulated minutes", "[.dungeon-
     std::vector<double> milliseconds;
     milliseconds.reserve(36000);
     int matches = 1;
+    // Full searches and repairs of both route caches so far.
+    const auto route_work = [&] {
+        auto& walk     = backend::derived_relation<territory::Route>(world.registry);
+        auto& approach = backend::derived_relation<tasks::Route>(world.registry);
+        return std::pair{walk.builds() + approach.builds(), walk.repairs() + approach.repairs()};
+    };
+    auto routes_before = route_work();
     while (milliseconds.size() < 36000) {
         const auto mode =
             world.registry.get<session::Session>(cactus_gen::detail::generated_named_slots().session.Game).mode;
@@ -2443,9 +2450,13 @@ TEST_CASE("Dungeon full-map AI versus AI for ten simulated minutes", "[.dungeon-
         if (milliseconds.size() % 3600 == 0) {
             const auto count = milliseconds.size();
             const auto sum   = std::accumulate(milliseconds.end() - 3600, milliseconds.end(), 0.0);
+            const auto routes = route_work();
             std::cout << "active_seconds=" << count / 60 << " recent_mean_ms=" << sum / 3600.0 << " matches=" << matches
+                      << " route_builds=" << routes.first - routes_before.first
+                      << " route_repairs=" << routes.second - routes_before.second
                       << " units=" << world.registry.view<units::Unit>().size()
                       << " explored=" << backend::relation_store<hud::Explored>(world.registry).size() << std::endl;
+            routes_before = routes;
         }
     }
     if (world.registry.get<session::Session>(cactus_gen::detail::generated_named_slots().session.Game).mode !=

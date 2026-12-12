@@ -6,13 +6,15 @@
 #include <entt/entt.hpp>
 
 #include <algorithm>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <limits>
 #include <numeric>
-#include <queue>
 #include <span>
+#include <string>
+#include <tuple>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -71,11 +73,17 @@ constexpr std::uint32_t kNone = std::numeric_limits<std::uint32_t>::max();
 using store_detail::at;
 using store_detail::slot;
 
+// The creation ordinal of an entry's end that is not the key.
+inline auto other_end_ordinal(const entt::registry& registry, bool key_is_from) {
+    return [&registry, key_is_from](const auto& entry) {
+        return creation_ordinal(registry, key_is_from ? entry.to : entry.from);
+    };
+}
+
 // Entries oldest-first by the end that is not the key.
 template <typename Entry>
 void sort_by_other_end(const entt::registry& registry, std::vector<Entry>& rows, bool key_is_from) {
-    std::ranges::sort(
-        rows, {}, [&](const Entry& entry) { return creation_ordinal(registry, key_is_from ? entry.to : entry.from); });
+    std::ranges::sort(rows, {}, other_end_ordinal(registry, key_is_from));
 }
 
 inline constexpr auto ends = [](const auto& entry) { return std::pair{entry.from, entry.to}; };
@@ -103,8 +111,11 @@ public:
     }
 
 protected:
-    // True when the cached rows are stale and must be dropped.
-    bool sync(entt::registry& registry) {
+    // Only a `shortest` cache over a stored source learns which rows changed; the others learn "all".
+    static constexpr bool kReadsRows = Row::kDerivation == Derivation::Shortest && !DerivedRow<typename Row::Source>;
+
+    // The source changes since the last call; empty while the cached rows are current.
+    FeedChanges sync(entt::registry& registry) {
         // Concurrent readers reach here; an unchanged value must not be written.
         if (registry_ != &registry) {
             registry_ = &registry;
@@ -115,20 +126,23 @@ protected:
             follow(registry, feeds, reader_);
             world_ = feeds.world();
         }
-        bool changed = !feeds.take(reader_).empty();
+        auto changes = feeds.take(reader_);
         // A derived source has no feed: its rows change with its cache's revision.
         if constexpr (DerivedRow<typename Row::Source>) {
             if (const auto current = source_rows<typename Row::Source>(registry).revision();
                 current != source_revision_) {
                 source_revision_ = current;
-                changed          = true;
+                changes.all      = true;
             }
         }
-        if (!changed) {
-            return false;
+        if (changes.empty()) {
+            return changes;
         }
         revision_ = next_relation_revision();
-        return true;
+        if constexpr (kReadsRows) {
+            feeds.limit(reader_, source().size());
+        }
+        return changes;
     }
 
     [[nodiscard]] const RelationStore<typename Row::Source>& source() const {
@@ -146,7 +160,9 @@ protected:
 private:
     // Closure and components also change when an end-trait carrier comes or goes.
     void follow(entt::registry& registry, ChangeFeeds& feeds, std::uint32_t reader) {
-        if constexpr (!DerivedRow<typename Row::Source>) {
+        if constexpr (kReadsRows) {
+            feeds.read(follow_relation<typename Row::Source>(registry, feeds), reader, FeedEnd::Row);
+        } else if constexpr (!DerivedRow<typename Row::Source>) {
             feeds.read_whole(follow_relation<typename Row::Source>(registry, feeds), reader);
         }
         if constexpr (Row::kDerivation != Derivation::Shortest) {
@@ -182,21 +198,37 @@ struct KeyedRows {
     }
 };
 
+struct NoLabels {};
+
 // Shared lookup surface of the reach and route caches, keyed by either end.
-template <typename Row, typename Cache>
+// A cache with `Labels` repairs the keys passes read when its source's rows
+// change, and drops the keys no pass read since the previous change.
+template <typename Row, typename Cache, typename Labels = NoLabels>
 class KeyedDerivedCache : public DerivedCacheBase<Row> {
 public:
     using Entry = DerivedEntry<Row>;
 
+    struct Kept : KeyedRows<Row> {
+        Labels labels;
+        bool read = false;
+    };
+
     void refresh(entt::registry& registry) {
-        if (this->sync(registry)) {
-            forward_.clear();
-            reverse_.clear();
+        const auto changes = this->sync(registry);
+        if (changes.empty()) {
+            check_kept_keys();
             return;
         }
-        check_kept_keys();
+        if constexpr (DerivedCacheBase<Row>::kReadsRows) {
+            if (!changes.all) {
+                repair_read_keys(changes.rows);
+                check_kept_keys();
+                return;
+            }
+        }
+        forward_.clear();
+        reverse_.clear();
     }
-
 
     // With both ends fixed the `to` end keys the lookup: games have fewer goals than walkers.
     [[nodiscard]] bool contains(entt::entity from, entt::entity to) {
@@ -224,13 +256,9 @@ public:
         if (!this->registry().valid(from) || !this->registry().valid(to)) {
             return nullptr;
         }
-        const auto& rows   = keyed(from_key ? from : to, from_key).rows;
-        const auto other   = from_key ? to : from;
-        const auto ordinal = creation_ordinal(this->registry(), other);
-        const auto found   = std::ranges::lower_bound(rows, ordinal, {}, [&](const Entry& entry) {
-            return creation_ordinal(this->registry(), from_key ? entry.to : entry.from);
-        });
-        return found != rows.end() && found->from == from && found->to == to ? &*found : nullptr;
+        const auto& rows = keyed(from_key ? from : to, from_key).rows;
+        auto* found      = row_of(rows, from_key ? to : from, from_key);
+        return found != nullptr && found->from == from && found->to == to ? found : nullptr;
     }
 
     template <typename Visit>
@@ -252,9 +280,43 @@ public:
         return forward_.size() + reverse_.size();
     }
 
+    // A kept key without counting it as read, so tests can corrupt it; null when not kept.
+    [[nodiscard]] Kept* kept_key(entt::entity key, bool forward) {
+        auto& keys       = forward ? forward_ : reverse_;
+        const auto found = keys.find(key);
+        return found == keys.end() ? nullptr : &found->second;
+    }
+
+protected:
+    // The row whose other end is `other`, or the row after where it would be; null past the end.
+    template <typename Rows>
+    [[nodiscard]] auto* row_of(Rows& rows, entt::entity other, bool key_is_from) const {
+        const auto found = std::ranges::lower_bound(rows,
+                                                    creation_ordinal(this->registry(), other),
+                                                    {},
+                                                    derived_detail::other_end_ordinal(this->registry(), key_is_from));
+        return found == rows.end() ? nullptr : &*found;
+    }
+
 private:
-    // In a check build: every kept key matches a fresh search.
-    void check_kept_keys() const {
+    void repair_read_keys(const std::vector<RowKeys::Row>& changed) {
+        for (const bool forward : {true, false}) {
+            auto& keys = forward ? forward_ : reverse_;
+            std::erase_if(keys, [&](const auto& item) {
+                return !item.second.read || !this->registry().valid(item.first);
+            });
+            for (auto& [key, kept] : keys) {
+                kept.read = false;
+                if (!static_cast<Cache*>(this)->repair(key, forward, kept, changed)) {
+                    this->count_build();
+                    build(key, forward, kept);
+                }
+            }
+        }
+    }
+
+    // In a check build: every kept key matches a full search.
+    void check_kept_keys() {
         if (!incremental_check_active()) {
             return;
         }
@@ -263,36 +325,48 @@ private:
                 if (!this->registry().valid(key)) {
                     continue;
                 }
-                std::vector<Entry> fresh;
-                static_cast<const Cache*>(this)->compute(key, forward, fresh);
-                derived_detail::sort_by_other_end(this->registry(), fresh, forward);
-                if (!std::ranges::equal(fresh, kept.rows, {}, derived_detail::ends, derived_detail::ends)) {
-                    fail_incremental_check("derived relation",
-                                           "key " + keep_row_name(key) + " differs from a fresh search");
+                Kept fresh;
+                build(key, forward, fresh);
+                const auto [ours, theirs] = std::ranges::mismatch(kept.rows, fresh.rows, &Cache::same_row);
+                if (ours == kept.rows.end() && theirs == fresh.rows.end()) {
+                    continue;
                 }
+                const auto& row = ours != kept.rows.end() ? *ours : *theirs;
+                fail_incremental_check("derived relation " + std::string(entt::type_name<Row>::value()),
+                                       std::string(forward ? "forward" : "reverse") + " key " + keep_row_name(key) +
+                                           " differs from a full search at row " + keep_row_name(row.from) +
+                                           " -> " + keep_row_name(row.to));
             }
         }
     }
 
-    const KeyedRows<Row>& keyed(entt::entity key, bool forward) {
+    void build(entt::entity key, bool forward, Kept& kept) {
+        kept.rows.clear();
+        kept.bits.clear();
+        static_cast<Cache*>(this)->compute(key, forward, kept);
+        derived_detail::sort_by_other_end(this->registry(), kept.rows, forward);
+        for (const auto& entry : kept.rows) {
+            kept.mark(forward ? entry.to : entry.from);
+        }
+    }
+
+    const Kept& keyed(entt::entity key, bool forward) {
         auto& keys = forward ? forward_ : reverse_;
         if (const auto found = keys.find(key); found != keys.end()) {
+            found->second.read = true;
             return found->second;
         }
-        auto& rows = keys[key];
+        auto& kept = keys[key];
+        kept.read  = true;
         if (this->registry().valid(key)) {
             this->count_build();
-            static_cast<Cache*>(this)->compute(key, forward, rows.rows);
-            derived_detail::sort_by_other_end(this->registry(), rows.rows, forward);
-            for (const auto& entry : rows.rows) {
-                rows.mark(forward ? entry.to : entry.from);
-            }
+            build(key, forward, kept);
         }
-        return rows;
+        return kept;
     }
 
-    std::unordered_map<entt::entity, KeyedRows<Row>> forward_;
-    std::unordered_map<entt::entity, KeyedRows<Row>> reverse_;
+    std::unordered_map<entt::entity, Kept> forward_;
+    std::unordered_map<entt::entity, Kept> reverse_;
 
     KeyedDerivedCache() = default;
     friend Cache;
@@ -303,7 +377,14 @@ private:
 template <typename Row>
 class ClosureCache : public KeyedDerivedCache<Row, ClosureCache<Row>> {
 public:
-    void compute(entt::entity key, bool forward, std::vector<DerivedEntry<Row>>& rows) const {
+    using Kept = KeyedDerivedCache<Row, ClosureCache<Row>>::Kept;
+
+    [[nodiscard]] static bool same_row(const DerivedEntry<Row>& left, const DerivedEntry<Row>& right) {
+        return left.from == right.from && left.to == right.to;
+    }
+
+    void compute(entt::entity key, bool forward, Kept& kept) const {
+        auto& rows         = kept.rows;
         const auto& source = this->source();
         std::vector<std::uint8_t> seen;
         derived_detail::slot(seen, key, std::uint8_t{0}) = 1;
@@ -332,136 +413,356 @@ public:
     }
 };
 
+// One entity's place in a route search. Labels compare by distance, then by
+// the creation ordinal of the step, so the least label is the cheapest chain
+// with the oldest step.
+struct RouteLabel {
+    static constexpr std::int64_t kUnreached = std::numeric_limits<std::int64_t>::max();
+    static constexpr std::uint64_t kNoOrder  = std::numeric_limits<std::uint64_t>::max();
+
+    std::int64_t distance = kUnreached;
+    std::uint64_t order   = kNoOrder;  // ordinal of `step`
+    entt::entity step     = entt::null;  // `next` toward a goal, or the first step from a source
+    entt::entity parent   = entt::null;  // the other end of the row this label holds by
+
+    [[nodiscard]] bool reached() const noexcept { return distance != kUnreached; }
+
+    [[nodiscard]] bool before(const RouteLabel& other) const noexcept {
+        return distance < other.distance || (distance == other.distance && order < other.order);
+    }
+};
+
 // `shortest(R, by = f)`: integer Dijkstra per key, forward from a source or
 // backward from a goal, with `next` ties broken by creation order.
+//
+// Forward, a label is (distance, first step) and the first step travels down
+// the chain. Backward, `next` is chosen per entity and does not travel; a
+// label's parent is its `next` when `next` is strictly closer, so `next`
+// witnesses the distance wherever costs are positive. When rows change, a
+// kept key is repaired from the changed rows; it is searched again in full
+// only when a row its labels hold by was removed or got more expensive.
 template <typename Row>
-class RouteCache : public KeyedDerivedCache<Row, RouteCache<Row>> {
+class RouteCache : public KeyedDerivedCache<Row, RouteCache<Row>, std::vector<RouteLabel>> {
 public:
-    static constexpr std::int64_t kUnreached = std::numeric_limits<std::int64_t>::max();
-    static constexpr std::int64_t kMaxCost   = std::numeric_limits<std::int32_t>::max();
+    using Kept   = KeyedDerivedCache<Row, RouteCache<Row>, std::vector<RouteLabel>>::Kept;
+    using Labels = std::vector<RouteLabel>;
 
-    void compute(entt::entity key, bool forward, std::vector<DerivedEntry<Row>>& rows) const {
-        const auto search   = distances(key, forward);
-        const auto distance = [&](entt::entity entity) {
-            return derived_detail::at(search.distance, entity, kUnreached);
-        };
-        const auto add = [&](entt::entity from, entt::entity to, entt::entity next, std::int64_t total) {
-            Row row{};
-            row.next     = next;
-            row.distance = static_cast<decltype(row.distance)>(total);
-            rows.push_back(DerivedEntry<Row>{from, to, row});
-        };
+    static constexpr std::int64_t kMaxCost = std::numeric_limits<std::int32_t>::max();
+
+    [[nodiscard]] static bool same_row(const DerivedEntry<Row>& left, const DerivedEntry<Row>& right) {
+        return left.from == right.from && left.to == right.to && left.row.next == right.row.next &&
+               left.row.distance == right.row.distance;
+    }
+
+    // Keys repaired without a full search.
+    [[nodiscard]] std::size_t repairs() const noexcept {
+        return repairs_;
+    }
+
+    // Entities taken from repair heaps.
+    [[nodiscard]] std::size_t repair_visits() const noexcept {
+        return repair_visits_;
+    }
+
+    void compute(entt::entity key, bool forward, Kept& kept) {
+        auto& labels = kept.labels;
+        labels.assign(labels.size(), RouteLabel{});
+        begin_search();
         if (forward) {
-            for (const auto& [to, next] : first_steps(key, search.distance)) {
-                if (to != key) {
-                    add(key, to, next, distance(to));
-                }
-            }
-            return;
-        }
-        // Each reached source's step: its lowest-ordinal link onto a cheapest chain to the goal.
-        for (const auto source : search.settled) {
-            if (source == key) {
-                continue;
-            }
-            entt::entity best = entt::null;
-            const auto total  = distance(source);
-            this->source().for_each_from(source, [&](const auto& entry) {
-                const auto rest = distance(entry.to);
-                if (rest == kUnreached || cost(entry.row) + rest != total) {
-                    return;
-                }
-                if (best == entt::null ||
-                    creation_ordinal(this->registry(), entry.to) < creation_ordinal(this->registry(), best)) {
-                    best = entry.to;
+            this->source().for_each_from(key, [&](const auto& entry) {
+                if (const auto step = cost(entry.row); step <= kMaxCost) {
+                    improve(labels, key, entry.to, seed(entry.to, step, key), true);
                 }
             });
-            add(source, key, best, total);
+        } else {
+            label(labels, key).distance = 0;
+            push(0, 0, key);
+        }
+        (void)settle(labels, key, forward);
+        for (const auto& [entity, was_reached] : changed_) {
+            if (entity != key) {
+                kept.rows.push_back(entry_of(labels, key, entity, forward));
+            }
         }
     }
 
+    // Repairs `kept` from the changed rows; false when the key needs a full search.
+    [[nodiscard]] bool repair(entt::entity key,
+                              bool forward,
+                              Kept& kept,
+                              const std::vector<RowKeys::Row>& changed) {
+        auto& labels = kept.labels;
+        // A reached entity that died leaves a row behind, and its index may already hold a newer entity.
+        const auto lost = [&](entt::entity end) { return !this->registry().valid(end) && at(labels, end).reached(); };
+        if (std::ranges::any_of(changed, [&](const auto& row) { return lost(row.first) || lost(row.second); })) {
+            return false;
+        }
+        begin_search();
+        repick_.clear();
+        for (const auto& [from, to] : changed) {
+            const auto* row = this->source().find_entry(from, to);
+            if (!(forward ? seed_forward(labels, key, from, to, row) : seed_backward(labels, key, from, to, row))) {
+                return false;
+            }
+        }
+        repair_visits_ += settle(labels, key, forward);
+        for (const auto entity : repick_) {
+            repick_next(labels, entity);
+        }
+        patch_rows(kept, key, forward);
+        ++repairs_;
+        return true;
+    }
+
 private:
-    struct Search {
-        std::vector<std::int64_t> distance;
-        std::vector<entt::entity> settled;
+    struct Queued {
+        std::int64_t distance = 0;
+        std::uint64_t order   = 0;
+        entt::entity entity   = entt::null;
+
+        friend bool operator>(const Queued& left, const Queued& right) noexcept {
+            return std::tie(left.distance, left.order) > std::tie(right.distance, right.order);
+        }
     };
 
     [[nodiscard]] static std::int64_t cost(const Row::Source& row) {
         return std::max<std::int64_t>(0, Row::source_cost(row));
     }
 
-    // Least cost from `key` (forward) or to it (backward), zero rows allowed; chains over the int range are dropped.
-    [[nodiscard]] Search distances(entt::entity key, bool forward) const {
-        Search search;
-        using Item = std::pair<std::int64_t, entt::entity>;
-        std::priority_queue<Item, std::vector<Item>, std::greater<>> queue;
-        derived_detail::slot(search.distance, key, kUnreached) = 0;
-        queue.emplace(0, key);
-        while (!queue.empty()) {
-            const auto [at_cost, at] = queue.top();
-            queue.pop();
-            // Improvements are strict, so only a stale entry carries another cost.
-            if (at_cost != derived_detail::at(search.distance, at, kUnreached)) {
-                continue;
-            }
-            search.settled.push_back(at);
-            const auto relax = [&](entt::entity next, std::int64_t step) {
-                const auto total = at_cost + step;
-                auto& best       = derived_detail::slot(search.distance, next, kUnreached);
-                if (total > kMaxCost || total >= best) {
-                    return;
-                }
-                best = total;
-                queue.emplace(total, next);
-            };
-            if (forward) {
-                this->source().for_each_from(at, [&](const auto& entry) { relax(entry.to, cost(entry.row)); });
-            } else {
-                this->source().for_each_to(at, [&](const auto& entry) { relax(entry.from, cost(entry.row)); });
-            }
-        }
-        return search;
+    [[nodiscard]] std::uint64_t ordinal(entt::entity entity) const {
+        return creation_ordinal(this->registry(), entity);
     }
 
-    // For each reached entity, the lowest-ordinal first step `w` of a cheapest
-    // chain: candidates in creation order each claim what their cheapest links still reach.
-    [[nodiscard]] std::vector<std::pair<entt::entity, entt::entity>> first_steps(
-        entt::entity key,
-        const std::vector<std::int64_t>& distance) const {
-        const auto tight = [&](entt::entity from, const auto& entry) {
-            const auto at = derived_detail::at(distance, from, kUnreached);
-            return at != kUnreached && at + cost(entry.row) == derived_detail::at(distance, entry.to, kUnreached);
-        };
-        std::vector<entt::entity> candidates;
-        this->source().for_each_from(key, [&](const auto& entry) {
-            if (tight(key, entry)) {
-                candidates.push_back(entry.to);
+    static RouteLabel& label(Labels& labels, entt::entity entity) {
+        return derived_detail::slot(labels, entity, RouteLabel{});
+    }
+
+    [[nodiscard]] static RouteLabel at(const Labels& labels, entt::entity entity) {
+        return derived_detail::at(labels, entity, RouteLabel{});
+    }
+
+    // Forward: the label a row from the key gives its head.
+    [[nodiscard]] RouteLabel seed(entt::entity head, std::int64_t step, entt::entity key) const {
+        return {.distance = step, .order = ordinal(head), .step = head, .parent = key};
+    }
+
+    void begin_search() {
+        heap_.clear();
+        changed_.clear();
+        if (++epoch_ == 0) {
+            std::ranges::fill(touched_, 0U);
+            epoch_ = 1;
+        }
+    }
+
+    void push(std::int64_t distance, std::uint64_t order, entt::entity entity) {
+        heap_.push_back({.distance = distance, .order = order, .entity = entity});
+        std::ranges::push_heap(heap_, std::greater<>{});
+    }
+
+    // Records the first change of `entity`'s label in this search, and whether it was reached before.
+    void touch(const Labels& labels, entt::entity entity) {
+        auto& seen = derived_detail::slot(touched_, entity, std::uint32_t{0});
+        if (seen != epoch_) {
+            seen = epoch_;
+            changed_.emplace_back(entity, at(labels, entity).reached());
+        }
+    }
+
+    // Takes `offer` for `head` when it is a lesser label. Backward, an equal
+    // distance with an older step changes only `next`, so it is not queued.
+    void improve(Labels& labels, entt::entity key, entt::entity head, const RouteLabel& offer, bool forward) {
+        if (offer.distance > kMaxCost || (!forward && head == key)) {
+            return;
+        }
+        const auto current = at(labels, head);
+        if (!offer.before(current)) {
+            return;
+        }
+        touch(labels, head);
+        if (forward || offer.distance < current.distance) {
+            label(labels, head) = offer;
+            push(offer.distance, forward ? offer.order : 0, head);
+            return;
+        }
+        auto& held = label(labels, head);
+        held.order = offer.order;
+        held.step  = offer.step;
+        if (at(labels, offer.step).distance < offer.distance) {
+            held.parent = offer.step;
+        }
+    }
+
+    // Runs the heap until empty; returns how many entities it took.
+    std::size_t settle(Labels& labels, entt::entity key, bool forward) {
+        std::size_t visits = 0;
+        while (!heap_.empty()) {
+            std::ranges::pop_heap(heap_, std::greater<>{});
+            const auto top = heap_.back();
+            heap_.pop_back();
+            const auto held = at(labels, top.entity);
+            if (held.distance != top.distance || (forward && held.order != top.order)) {
+                continue;
             }
-        });
-        std::ranges::sort(
-            candidates, {}, [&](entt::entity entity) { return creation_ordinal(this->registry(), entity); });
-        std::vector<entt::entity> step;
-        std::vector<std::pair<entt::entity, entt::entity>> result;
-        for (const auto candidate : candidates) {
-            std::vector<entt::entity> frontier{candidate};
-            while (!frontier.empty()) {
-                const auto at = frontier.back();
-                frontier.pop_back();
-                auto& claimed = derived_detail::slot(step, at, entt::entity{entt::null});
-                if (claimed != entt::null) {
-                    continue;
-                }
-                claimed = candidate;
-                result.emplace_back(at, candidate);
-                this->source().for_each_from(at, [&](const auto& entry) {
-                    if (tight(at, entry)) {
-                        frontier.push_back(entry.to);
-                    }
+            ++visits;
+            if (forward) {
+                this->source().for_each_from(top.entity, [&](const auto& entry) {
+                    improve(labels,
+                            key,
+                            entry.to,
+                            {.distance = held.distance + cost(entry.row),
+                             .order    = held.order,
+                             .step     = held.step,
+                             .parent   = top.entity},
+                            true);
                 });
+                continue;
+            }
+            const auto order = ordinal(top.entity);
+            this->source().for_each_to(top.entity, [&](const auto& entry) {
+                improve(labels,
+                        key,
+                        entry.from,
+                        {.distance = held.distance + cost(entry.row),
+                         .order    = order,
+                         .step     = top.entity,
+                         .parent   = top.entity},
+                        false);
+            });
+        }
+        return visits;
+    }
+
+    // A changed row `from -> to` toward the key; false when a label held by it got worse.
+    [[nodiscard]] bool seed_backward(Labels& labels,
+                                     entt::entity key,
+                                     entt::entity from,
+                                     entt::entity to,
+                                     const RelationStore<typename Row::Source>::Entry* row) {
+        if (from == key) {
+            return true;
+        }
+        const auto held = at(labels, from);
+        const auto rest = at(labels, to);
+        RouteLabel offer;
+        if (row != nullptr && rest.reached()) {
+            offer = {.distance = rest.distance + cost(row->row), .order = ordinal(to), .step = to, .parent = to};
+        }
+        if (offer.distance <= kMaxCost && offer.before(held)) {
+            improve(labels, key, from, offer, false);
+            return true;
+        }
+        const bool worse = offer.distance > kMaxCost || offer.distance > held.distance;
+        if (worse && held.parent == to) {
+            return false;
+        }
+        if (worse && held.step == to) {
+            repick_.push_back(from);
+        }
+        return true;
+    }
+
+    // A changed row `from -> to` away from the key; false when a label held by it got worse.
+    [[nodiscard]] bool seed_forward(Labels& labels,
+                                    entt::entity key,
+                                    entt::entity from,
+                                    entt::entity to,
+                                    const RelationStore<typename Row::Source>::Entry* row) {
+        const auto held = at(labels, to);
+        RouteLabel offer;
+        if (row != nullptr) {
+            const auto step = cost(row->row);
+            if (from == key && step <= kMaxCost) {
+                offer = seed(to, step, key);
+            }
+            if (const auto tail = at(labels, from); tail.reached()) {
+                const RouteLabel through{
+                    .distance = tail.distance + step, .order = tail.order, .step = tail.step, .parent = from};
+                offer = through.before(offer) ? through : offer;
             }
         }
-        return result;
+        if (offer.distance <= kMaxCost && offer.before(held)) {
+            improve(labels, key, to, offer, true);
+            return true;
+        }
+        return held.parent != from || !held.before(offer);
     }
+
+    // Backward: `entity`'s `next` lost its row or got dearer while its distance holds by another row.
+    void repick_next(Labels& labels, entt::entity entity) {
+        const auto held = at(labels, entity);
+        if (!held.reached()) {
+            return;
+        }
+        RouteLabel best = held;
+        best.order      = RouteLabel::kNoOrder;
+        this->source().for_each_from(entity, [&](const auto& entry) {
+            const auto rest = at(labels, entry.to);
+            if (!rest.reached() || rest.distance + cost(entry.row) != held.distance) {
+                return;
+            }
+            if (const auto order = ordinal(entry.to); order < best.order) {
+                best.order = order;
+                best.step  = entry.to;
+            }
+        });
+        if (best.step != held.step) {
+            touch(labels, entity);
+        }
+        if (at(labels, best.step).distance < held.distance) {
+            best.parent = best.step;
+        }
+        label(labels, entity) = best;
+    }
+
+    [[nodiscard]] DerivedEntry<Row> entry_of(const Labels& labels,
+                                             entt::entity key,
+                                             entt::entity entity,
+                                             bool forward) const {
+        const auto held = at(labels, entity);
+        Row row{};
+        row.next     = held.step;
+        row.distance = static_cast<decltype(row.distance)>(held.distance);
+        return forward ? DerivedEntry<Row>{key, entity, row} : DerivedEntry<Row>{entity, key, row};
+    }
+
+    // Rows follow the labels the repair changed: patched in place, or merged in when newly reached.
+    void patch_rows(Kept& kept, entt::entity key, bool forward) {
+        added_.clear();
+        for (const auto& [entity, was_reached] : changed_) {
+            if (entity == key) {
+                continue;
+            }
+            auto fresh = entry_of(kept.labels, key, entity, forward);
+            if (!was_reached) {
+                added_.push_back(fresh);
+                kept.mark(entity);
+                continue;
+            }
+            auto* held = this->row_of(kept.rows, entity, forward);
+            assert(held != nullptr && (forward ? held->to : held->from) == entity);
+            held->row = fresh.row;
+        }
+        if (added_.empty()) {
+            return;
+        }
+        derived_detail::sort_by_other_end(this->registry(), added_, forward);
+        const auto first_new = static_cast<std::ptrdiff_t>(kept.rows.size());
+        kept.rows.insert(kept.rows.end(), added_.begin(), added_.end());
+        std::ranges::inplace_merge(kept.rows,
+                                   kept.rows.begin() + first_new,
+                                   {},
+                                   derived_detail::other_end_ordinal(this->registry(), forward));
+    }
+
+    std::vector<Queued> heap_;
+    std::vector<std::pair<entt::entity, bool>> changed_;  // entities whose label changed, and if they were reached
+    std::vector<entt::entity> repick_;
+    std::vector<DerivedEntry<Row>> added_;
+    std::vector<std::uint32_t> touched_;
+    std::uint32_t epoch_       = 0;
+    std::size_t repairs_       = 0;
+    std::size_t repair_visits_ = 0;
 };
 
 // `components(R)`: one union-find over every entity carrying the end trait,
@@ -472,7 +773,7 @@ public:
     using Entry = DerivedEntry<Row>;
 
     void refresh(entt::registry& registry) {
-        if (this->sync(registry)) {
+        if (!this->sync(registry).empty()) {
             built_ = false;
             return;
         }

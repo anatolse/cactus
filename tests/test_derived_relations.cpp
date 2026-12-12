@@ -3,6 +3,7 @@
 #include "backends/cpp-entt/runtime.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <algorithm>
 #include <cstdint>
@@ -12,6 +13,7 @@
 #include <optional>
 #include <random>
 #include <set>
+#include <string>
 #include <tuple>
 #include <vector>
 
@@ -70,6 +72,19 @@ struct ReachAgain {
     using FromTrait                        = Tile;
     using ToTrait                          = Tile;
     using Source                           = Reach;
+};
+
+// Least hops over what reaches what.
+struct HopRoute {
+    static constexpr Derivation kDerivation = Derivation::Shortest;
+    using FromTrait                        = Tile;
+    using ToTrait                          = Tile;
+    using Source                           = Reach;
+    static std::int64_t source_cost(const Reach& /*row*/) noexcept {
+        return 1;
+    }
+    entt::entity next = entt::null;
+    int distance      = 0;
 };
 
 using Pair = std::pair<entt::entity, entt::entity>;
@@ -191,6 +206,16 @@ entt::entity reference_next(World& world, const Reference& ref, std::size_t a, s
     });
     return best;
 }
+
+// Runtime caches compare what they keep with a full computation, as in a check build.
+struct CheckBuild {
+    CheckBuild() { cactus::runtime::entt_backend::incremental_check_built() = true; }
+    ~CheckBuild() { cactus::runtime::entt_backend::incremental_check_built() = false; }
+    CheckBuild(const CheckBuild&)            = delete;
+    CheckBuild& operator=(const CheckBuild&) = delete;
+    CheckBuild(CheckBuild&&)                 = delete;
+    CheckBuild& operator=(CheckBuild&&)      = delete;
+};
 
 void random_links(World& world, std::mt19937& random, int edges) {
     std::uniform_int_distribution<std::size_t> pick(0, world.tiles.size() - 1);
@@ -474,6 +499,274 @@ TEST_CASE("Derived shortest: a chain over the int range is dropped", "[runtime][
     CHECK(from_rows(route, world.tiles[0]) == std::vector<Pair>{{world.tiles[0], world.tiles[1]}});
 }
 
+// ── Shortest repair ─────────────────────────────────────────────────────────
+
+namespace {
+
+using RouteRow = std::tuple<entt::entity, entt::entity, entt::entity, int>;
+
+template <typename Cache>
+std::vector<RouteRow> route_rows(Cache& cache, entt::entity key, bool forward) {
+    std::vector<RouteRow> rows;
+    const auto add = [&](const auto& entry) {
+        rows.emplace_back(entry.from, entry.to, entry.row.next, entry.row.distance);
+    };
+    if (forward) {
+        cache.for_each_from(key, add);
+    } else {
+        cache.for_each_to(key, add);
+    }
+    return rows;
+}
+
+// The rows a cache that never saw an earlier world gives for `key`.
+std::vector<RouteRow> fresh_rows(World& world, entt::entity key, bool forward) {
+    cactus::runtime::entt_backend::RouteCache<Route> fresh;
+    fresh.refresh(world.registry);
+    return route_rows(fresh, key, forward);
+}
+
+std::string describe(const std::vector<RouteRow>& rows) {
+    std::string text;
+    for (const auto& [from, to, next, distance] : rows) {
+        text += std::to_string(entt::to_integral(from)) + ">" + std::to_string(entt::to_integral(to)) + " n" +
+                std::to_string(entt::to_integral(next)) + " d" + std::to_string(distance) + "  ";
+    }
+    return text;
+}
+
+std::vector<RouteRow> kept_rows(World& world, entt::entity key, bool forward) {
+    return route_rows(derived_relation<Route>(world.registry), key, forward);
+}
+
+// A 4 x 4 grid of tiles, each linked both ways to its right and lower neighbour at cost 1.
+World grid_world() {
+    World world(16);
+    for (std::size_t row = 0; row < 4; ++row) {
+        for (std::size_t col = 0; col < 4; ++col) {
+            const auto at = (row * 4) + col;
+            if (col + 1 < 4) {
+                world.link(at, at + 1);
+                world.link(at + 1, at);
+            }
+            if (row + 1 < 4) {
+                world.link(at, at + 4);
+                world.link(at + 4, at);
+            }
+        }
+    }
+    world.steps().compact();
+    return world;
+}
+
+}  // namespace
+
+TEST_CASE("Derived shortest: an added row repairs cached keys without a search", "[runtime][relations][derived]") {
+    auto world        = grid_world();
+    const auto& tiles = world.tiles;
+    auto& route       = derived_relation<Route>(world.registry);
+    (void)kept_rows(world, tiles[15], false);
+    (void)kept_rows(world, tiles[0], true);
+    const auto builds = route.builds();
+    world.link(0, 15, 1);
+    world.link(5, 10, 0);
+    CHECK(kept_rows(world, tiles[15], false) == fresh_rows(world, tiles[15], false));
+    CHECK(kept_rows(world, tiles[0], true) == fresh_rows(world, tiles[0], true));
+    CHECK(route.builds() == builds);
+    CHECK(route.find_entry(tiles[0], tiles[15]) != nullptr);
+    CHECK(route.find_entry(tiles[0], tiles[15])->row.distance == 1);
+}
+
+TEST_CASE("Derived shortest: a new row that ties with an older step takes it as next", "[runtime][relations][derived]") {
+    auto world        = grid_world();
+    const auto& tiles = world.tiles;
+    auto& route       = derived_relation<Route>(world.registry);
+    (void)kept_rows(world, tiles[15], false);
+    REQUIRE(route.find_entry(tiles[5], tiles[15]) != nullptr);
+    REQUIRE(route.find_entry(tiles[5], tiles[15])->row.next == tiles[6]);
+    const auto builds = route.builds();
+    // Tile 2 is 4 steps from tile 15 like tile 6, and older.
+    world.link(5, 2, 0);
+    CHECK(kept_rows(world, tiles[15], false) == fresh_rows(world, tiles[15], false));
+    CHECK(route.find_entry(tiles[5], tiles[15])->row.next == tiles[2]);
+    CHECK(route.find_entry(tiles[5], tiles[15])->row.distance == 4);
+    CHECK(route.builds() == builds);
+}
+
+TEST_CASE("Derived shortest: a new row into a tile that reaches no goal visits nothing", "[runtime][relations][derived]") {
+    auto world        = grid_world();
+    const auto& tiles = world.tiles;
+    auto& route       = derived_relation<Route>(world.registry);
+    const auto before = kept_rows(world, tiles[15], false);
+    const auto lone   = world.registry.create();
+    world.registry.emplace<Tile>(lone);
+    world.registry.emplace<CreationOrdinal>(lone, std::uint64_t{17});
+    const auto builds = route.builds();
+    const auto repairs = route.repairs();
+    const auto visits  = route.repair_visits();
+    world.steps().add(tiles[15], lone, Step{.cost = 1});
+    CHECK(kept_rows(world, tiles[15], false) == before);
+    CHECK(route.builds() == builds);
+    CHECK(route.repairs() == repairs + 1);
+    CHECK(route.repair_visits() == visits);
+}
+
+TEST_CASE("Derived shortest: a removed row no chosen chain used changes nothing", "[runtime][relations][derived]") {
+    auto world        = grid_world();
+    const auto& tiles = world.tiles;
+    auto& route       = derived_relation<Route>(world.registry);
+    const auto before = kept_rows(world, tiles[0], false);
+    const auto builds = route.builds();
+    // Toward tile 0 nothing steps away from it: 0 -> 1 is no tile's chosen step.
+    world.steps().erase(tiles[0], tiles[1]);
+    world.steps().compact();
+    CHECK(kept_rows(world, tiles[0], false) == before);
+    CHECK(before == fresh_rows(world, tiles[0], false));
+    CHECK(route.builds() == builds);
+}
+
+TEST_CASE("Derived shortest: a removed chosen step recomputes only its key", "[runtime][relations][derived]") {
+    auto world        = grid_world();
+    const auto& tiles = world.tiles;
+    auto& route       = derived_relation<Route>(world.registry);
+    (void)kept_rows(world, tiles[3], false);
+    (void)kept_rows(world, tiles[12], false);
+    const auto builds = route.builds();
+    // 2 -> 3 is the step tile 2 takes toward tile 3; toward tile 12 it is never taken.
+    world.steps().erase(tiles[2], tiles[3]);
+    world.steps().compact();
+    CHECK(kept_rows(world, tiles[3], false) == fresh_rows(world, tiles[3], false));
+    CHECK(kept_rows(world, tiles[12], false) == fresh_rows(world, tiles[12], false));
+    CHECK(route.builds() == builds + 1);
+}
+
+TEST_CASE("Derived shortest: a key no pass read since the last change is dropped", "[runtime][relations][derived]") {
+    auto world        = grid_world();
+    const auto& tiles = world.tiles;
+    (void)kept_rows(world, tiles[3], false);
+    (void)kept_rows(world, tiles[12], false);
+    world.link(0, 5, 1);
+    CHECK(derived_relation<Route>(world.registry).cached_keys() == 2);
+    (void)kept_rows(world, tiles[3], false);
+    world.link(1, 6, 1);
+    CHECK(derived_relation<Route>(world.registry).cached_keys() == 1);
+    CHECK(kept_rows(world, tiles[3], false) == fresh_rows(world, tiles[3], false));
+}
+
+TEST_CASE("Derived shortest: a derived source searches every kept key again", "[runtime][relations][derived]") {
+    World world(4);
+    const auto& tiles = world.tiles;
+    world.link(0, 1);
+    world.link(1, 2);
+    auto& hops = derived_relation<HopRoute>(world.registry);
+    REQUIRE(hops.find_entry(tiles[0], tiles[2]) != nullptr);
+    const auto builds = hops.builds();
+    world.link(2, 3);
+    const auto* entry = derived_relation<HopRoute>(world.registry).find_entry(tiles[0], tiles[3]);
+    REQUIRE(entry != nullptr);
+    CHECK(entry->row.distance == 1);
+    CHECK(hops.find_entry(tiles[0], tiles[2]) != nullptr);
+    CHECK(hops.builds() == builds + 2);
+    CHECK(hops.repairs() == 0);
+}
+
+TEST_CASE("Derived shortest: a restored world searches every key again", "[runtime][relations][derived]") {
+    auto world        = grid_world();
+    const auto& tiles = world.tiles;
+    auto& route       = derived_relation<Route>(world.registry);
+    (void)kept_rows(world, tiles[15], false);
+    const auto builds = route.builds();
+    cactus::runtime::entt_backend::reset_world(world.registry);
+    CHECK(derived_relation<Route>(world.registry).cached_keys() == 0);
+    CHECK(kept_rows(world, tiles[15], false) == fresh_rows(world, tiles[15], false));
+    CHECK(route.builds() == builds + 1);
+}
+
+TEST_CASE("Derived shortest: the check build names a wrong repair", "[runtime][relations][derived][incremental-check]") {
+    using Catch::Matchers::ContainsSubstring;
+    using cactus::runtime::entt_backend::keep_row_name;
+    const CheckBuild check;
+    auto world        = grid_world();
+    const auto& tiles = world.tiles;
+    (void)kept_rows(world, tiles[15], false);
+    auto* kept = derived_relation<Route>(world.registry).kept_key(tiles[15], false);
+    REQUIRE(kept != nullptr);
+    // Tile 14 claims to be at the goal, so a new row into it repairs tile 0 to a wrong distance.
+    kept->labels[entt::to_entity(tiles[14])].distance = 0;
+    world.link(0, 14, 1);
+    const auto row = "reverse key " + keep_row_name(tiles[15]) + " differs from a full search at row " +
+                     keep_row_name(tiles[0]) + " -> " + keep_row_name(tiles[15]);
+    CHECK_THROWS_WITH(derived_relation<Route>(world.registry), ContainsSubstring("Route") && ContainsSubstring(row));
+}
+
+TEST_CASE("Derived shortest: repaired keys equal fresh searches under random changes",
+          "[runtime][relations][derived][fuzz]") {
+    constexpr int kBatches = 2'400;
+    const CheckBuild check;
+    std::uint64_t next_ordinal = 1'000;
+    for (const unsigned seed : {1U, 2U, 3U, 4U}) {
+        std::mt19937 random(seed);
+        std::uniform_int_distribution<std::size_t> size(2, 40);
+        World world(size(random), &random);
+        const auto pick = [&] {
+            return std::uniform_int_distribution<std::size_t>(0, world.tiles.size() - 1)(random);
+        };
+        std::uniform_int_distribution<int> cost(-2, 5);
+        std::uniform_int_distribution<int> percent(0, 99);
+        const auto edges = static_cast<int>(world.tiles.size() * 2);
+        for (int edge = 0; edge < edges; ++edge) {
+            world.link(pick(), pick(), cost(random));
+        }
+        world.steps().compact();
+        for (int batch = 0; batch < kBatches / 4; ++batch) {
+            const auto changes = 1 + (percent(random) % 4);
+            for (int change = 0; change < changes; ++change) {
+                const auto roll = percent(random);
+                const auto from = world.tiles[pick()];
+                const auto to   = world.tiles[pick()];
+                if (roll < 40) {
+                    world.steps().add(from, to, Step{.cost = cost(random)});
+                } else if (roll < 75) {
+                    std::vector<Pair> gone;
+                    world.steps().for_each_from(from, [&](const auto& entry) {
+                        if (percent(random) < 50) {
+                            gone.emplace_back(entry.from, entry.to);
+                        }
+                    });
+                    for (const auto& [a, b] : gone) {
+                        world.steps().erase(a, b);
+                    }
+                } else if (roll < 97) {
+                    world.steps().for_each_to(to, [&](const auto& entry) {
+                        world.steps().add(entry.from, entry.to, Step{.cost = cost(random)});
+                    });
+                } else {
+                    // A tile goes; its index comes back as a younger tile.
+                    const auto index = pick();
+                    world.registry.destroy(world.tiles[index]);
+                    const auto made = world.registry.create();
+                    world.registry.emplace<Tile>(made);
+                    world.registry.emplace<CreationOrdinal>(made, next_ordinal++);
+                    world.tiles[index] = made;
+                }
+            }
+            world.steps().compact();
+            // Most reads come back to a few keys, so most compared keys were repaired.
+            const auto keys = 1 + (percent(random) % 5);
+            for (int read = 0; read < keys; ++read) {
+                const auto index   = percent(random) < 80 ? pick() % 6 : pick();
+                const auto key     = world.tiles[index % world.tiles.size()];
+                const bool forward = percent(random) < 50;
+                const auto kept  = kept_rows(world, key, forward);
+                const auto fresh = fresh_rows(world, key, forward);
+                INFO("seed " << seed << ", batch " << batch << ", forward " << forward << ", key "
+                              << entt::to_integral(key) << "\nkept:  " << describe(kept) << "\nfresh: " << describe(fresh));
+                REQUIRE(kept == fresh);
+            }
+        }
+    }
+}
+
 // ── Components ──────────────────────────────────────────────────────────────
 
 TEST_CASE("Derived components: every member maps to its group's oldest", "[runtime][relations][derived]") {
@@ -598,16 +891,7 @@ TEST_CASE("Derived rows: exact component entries keep isolated members", "[runti
 TEST_CASE("Derived relations: the check build catches a cache that missed a change",
           "[runtime][relations][derived][incremental-check]") {
     using cactus::runtime::entt_backend::change_feeds;
-    using cactus::runtime::entt_backend::incremental_check_built;
     using cactus::runtime::entt_backend::IncrementalCheckFailure;
-    struct CheckBuild {
-        CheckBuild() { incremental_check_built() = true; }
-        ~CheckBuild() { incremental_check_built() = false; }
-        CheckBuild(const CheckBuild&)            = delete;
-        CheckBuild& operator=(const CheckBuild&) = delete;
-        CheckBuild(CheckBuild&&)                 = delete;
-        CheckBuild& operator=(CheckBuild&&)      = delete;
-    };
     const CheckBuild check;
     World world(4);
     world.link(0, 1);

@@ -1,0 +1,77 @@
+module perf_route_repair
+
+use std.core
+
+# Walkers read the first step of a cheapest route to their goal on every
+# tick. The test fills `Step`, `Located` and `Seeks` after load and changes
+# `Step` between frames: walls open, doors close and open, cells block.
+
+trait Board:
+    let size: int = 85
+    let walkers: int = 8
+
+trait Tile:
+    let x: int = 0
+    let z: int = 0
+
+trait Walker:
+    var next: entity_id
+    var distance: int = 0
+
+event Heading:
+    tile: entity_id
+    distance: int
+
+relation Step:
+    from: Tile
+    to: Tile
+    let cost: int = 1
+
+relation Route = shortest(Step, by = cost)
+
+relation Located:
+    from: Walker
+    to: Tile
+
+relation Seeks:
+    from: Walker
+    to: Tile
+
+entity Field:
+    Board
+
+template Place(x: int, z: int):
+    Tile:
+        x = x
+        z = z
+
+template Seeker:
+    Walker
+
+rule Fill:
+    on load:
+        for x in range(0, Field[Board].size):
+            for z in range(0, Field[Board].size):
+                spawn Place(x = x, z = z)
+        for i in range(0, Field[Board].walkers):
+            spawn Seeker
+
+rule FollowRoute:
+    pairs:
+        seek: Seeks
+        route: Route
+    where:
+        route.to == seek.to
+        Located(seek.from, route.from)
+
+    on fixed_tick:
+        emit Heading to seek.from:
+            tile = route.next
+            distance = route.distance
+
+rule RememberHeading:
+    each: Walker as walker
+
+    on Heading as heading:
+        walker.next = heading.tile
+        walker.distance = heading.distance

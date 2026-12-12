@@ -6,6 +6,13 @@ add_compile_definitions(CATCH_CONFIG_NO_EXPERIMENTAL_STATIC_ANALYSIS_SUPPORT)
 # Test fixture directory available as compile definition
 add_compile_definitions(CACTUS_TEST_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 
+# Tests behave the same at any optimization level, and -O3 with full debug info on the large
+# generated programs runs this machine out of memory. Perf benchmarks set -O3 again below.
+set(CACTUS_TEST_OPTIMIZATION "-O1;-g0" CACHE STRING "Compile options for test targets in Release builds")
+if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT CACTUS_ENABLE_COVERAGE)
+    add_compile_options(${CACTUS_TEST_OPTIMIZATION})
+endif()
+
 # ── Fake raylib support library (headless behavioral tests only) ───────────────
 # Test-only: provides the scripted input/window state and call-log recording
 # that cactus::runtime::raylib wrappers (src/backends/cpp-entt/raylib_io.hpp)
@@ -2151,6 +2158,7 @@ cactus_add_headless_behavior_test(test_perf_turing_machine_benchmark
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_perf_turing_machine_benchmark.cpp
 )
 set_tests_properties(test_perf_turing_machine_benchmark PROPERTIES LABELS perf)
+target_compile_options(test_perf_turing_machine_benchmark PRIVATE -O3)
 add_dependencies(test_generated_performance_benchmarks test_perf_turing_machine_benchmark)
 foreach(shape IN ITEMS static_keep union_fold equality_reduce grid_region row_join baseline own_projection
         single_commit plain_commit sweep wide_level reduced_keep required_links keep_chain
@@ -2173,6 +2181,7 @@ foreach(shape IN ITEMS static_keep union_fold equality_reduce grid_region row_jo
         target_compile_definitions(${perf_target} PRIVATE CACTUS_PERF_COVERAGE)
     endif()
     set_tests_properties(${perf_target} PROPERTIES LABELS perf)
+    target_compile_options(${perf_target} PRIVATE -O3)
     add_dependencies(test_generated_performance_benchmarks ${perf_target})
 endforeach()
 

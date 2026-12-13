@@ -26,6 +26,15 @@ context: |
 #     tasks:
 #       - Break tasks into chunks of max 2 hours
 rules:
+  design:
+    - >-
+      Argue the change mathematically, before the decisions, in a "Model" and a
+      "Theorems" section. Model the behavior as algebra: name the objects, the
+      operation and its structure (monoid, band, semilattice, order, ...). State the
+      properties the design relies on as theorems with short proofs, and the
+      conditions that bound them. Show what fails without them, and which existing
+      behavior is the degenerate case. The motivating program must follow as a special
+      case of the general law, not as a patch for one symptom.
   tasks:
     - >-
       When the change touches rule evaluation, pass planning, keep or fold code, or

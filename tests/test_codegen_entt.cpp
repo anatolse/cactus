@@ -12237,6 +12237,71 @@ TEST_CASE("Codegen EnTT: stdlib extern bodies compare nothing when no reader fol
     }
 }
 
+TEST_CASE("Codegen EnTT: storage changes mark no whole slot; a projection still does",
+          "[codegen-entt][storage-writes]") {
+    const auto code = linked_codegen("storage_writes",
+                                     {{"transitions",
+                                       "module transitions\n"
+                                       "use std.core\n"
+                                       "state Order:\n"
+                                       "    Held\n"
+                                       "    Attack:\n"
+                                       "        var target: entity_id\n"
+                                       "trait Unit:\n"
+                                       "    var go: bool = false\n"
+                                       "trait Ready\n"
+                                       "trait Waiting\n"
+                                       "trait Primed\n"
+                                       "trait Glow:\n"
+                                       "    var level: float = 0.0\n"
+                                       "trait Lit\n"
+                                       "entity A:\n"
+                                       "    Unit\n"
+                                       "    Order.Held\n"
+                                       "group facts:\n"
+                                       "    phase: tick\n"
+                                       "rule Apply:\n"
+                                       "    each: Unit as u, Order.Held\n"
+                                       "    on tick:\n"
+                                       "        if u.go:\n"
+                                       "            add Order.Attack:\n"
+                                       "                target = self\n"
+                                       "rule Mark:\n"
+                                       "    each: Unit as u\n"
+                                       "    on tick:\n"
+                                       "        if u.go:\n"
+                                       "            add Ready\n"
+                                       "        else:\n"
+                                       "            remove Ready\n"
+                                       "rule Shine:\n"
+                                       "    each: Unit as u\n"
+                                       "    on tick:\n"
+                                       "        project Glow:\n"
+                                       "            level = if u.go: 1.0 else: 0.0\n"
+                                       "rule Idle:\n"
+                                       "    each: Order.Held\n"
+                                       "    group: facts\n"
+                                       "    keep Waiting\n"
+                                       "rule Armed:\n"
+                                       "    each: Ready\n"
+                                       "    group: facts\n"
+                                       "    keep Primed\n"
+                                       "rule Bright:\n"
+                                       "    each: Glow as g\n"
+                                       "    group: facts\n"
+                                       "    where: g.level > 0.5\n"
+                                       "    keep Lit\n"}},
+                                     "transitions");
+    const auto handler = [&](const std::string& name) {
+        const auto body = generated_function(code, "void " + name + "_on(entt::registry& registry");
+        REQUIRE_FALSE(body.empty());
+        return body;
+    };
+    CHECK_FALSE(handler("apply").contains("KeepTouchOnExit"));
+    CHECK_FALSE(handler("mark").contains("KeepTouchOnExit"));
+    CHECK(handler("shine").contains("KeepTouchOnExit"));
+}
+
 TEST_CASE("Codegen EnTT: a user extern rule marks the whole slot of what it writes",
           "[codegen-entt][extern-writes]") {
     const auto code = linked_codegen("user_extern_writes",

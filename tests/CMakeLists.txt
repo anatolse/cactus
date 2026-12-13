@@ -1146,6 +1146,14 @@ cactus_add_headless_behavior_test(test_incremental_phase_handlers_headless_behav
 )
 target_compile_definitions(test_incremental_phase_handlers_headless_behavior PRIVATE CACTUS_INCREMENTAL_CHECK)
 
+# Every skipped or narrowed reader of a state also runs whole and is compared (CACTUS_INCREMENTAL_CHECK).
+cactus_add_headless_behavior_test(test_storage_writes_headless_behavior
+    CACTUS_SOURCE tests/fixtures/storage_writes.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_storage_writes_headless_behavior.cpp
+)
+target_compile_definitions(test_storage_writes_headless_behavior PRIVATE CACTUS_INCREMENTAL_CHECK)
+
 cactus_add_headless_behavior_test(test_reduced_relation_keep_headless_behavior
     CACTUS_SOURCE tests/fixtures/reduced_relation_keep.cactus
     BACKEND cpp-entt
@@ -2164,7 +2172,7 @@ foreach(shape IN ITEMS static_keep union_fold equality_reduce grid_region row_jo
         single_commit plain_commit sweep wide_level reduced_keep required_links keep_chain
         incremental_keep drawing_rule dimension_spread timers clamped sum_encodings color_fade
         unused_transform_kind effect_folds effect_channels sprite_rows viewport_selection viewport_plain
-        projected_read earlier_reader ui_frame route_repair still_transforms
+        projected_read earlier_reader ui_frame route_repair still_transforms state_transitions
         incremental_tick spawn_waves every_frame relation_keep_delta)
     set(perf_target test_perf_${shape}_benchmark)
     set(perf_codegen_flags)

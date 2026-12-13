@@ -413,6 +413,65 @@ TEST_CASE("Semantic: add and remove of a state write the whole state", "[semanti
     CHECK(orders("Hunt", "Calm"));
 }
 
+TEST_CASE("Semantic: a state transition is a storage write", "[semantic][exclusive-states]") {
+    const auto analysis = analyze(
+        "trait Glow:\n"
+        "    var level: float = 0.0\n"
+        "template Spark:\n"
+        "    Log\n"
+        "rule Hunt:\n"
+        "    each:\n"
+        "        Body\n"
+        "    on tick:\n"
+        "        add EnemyMode.Chasing:\n"
+        "            target = Player\n"
+        "        project Glow:\n"
+        "            level = 1.0\n"
+        "rule Calm:\n"
+        "    each:\n"
+        "        Log\n"
+        "    after:\n"
+        "        Hunt\n"
+        "    on tick:\n"
+        "        remove EnemyMode\n"
+        "rule Wind:\n"
+        "    each:\n"
+        "        EnemyMode.Attacking as a\n"
+        "    after:\n"
+        "        Hunt\n"
+        "        Calm\n"
+        "    on tick:\n"
+        "        a.windup -= 0.1\n"
+        "rule Mark:\n"
+        "    each:\n"
+        "        Body\n"
+        "    after:\n"
+        "        Wind\n"
+        "    on tick:\n"
+        "        add Hero\n"
+        "        remove Log\n"
+        "        spawn Spark\n"
+        "        destroy self\n");
+    INFO(describe(analysis));
+    REQUIRE(analysis.clean());
+    const auto mode_traits = [] {
+        std::unordered_set<SymbolId> traits;
+        for (const auto& name : kModeTraits) {
+            traits.insert(trait_id(name));
+        }
+        return traits;
+    }();
+    CHECK(analysis.contract("Hunt").storage_writes == mode_traits);
+    CHECK(analysis.contract("Hunt").writes.contains(trait_id("Glow")));
+    CHECK(analysis.contract("Calm").storage_writes == mode_traits);
+    CHECK(analysis.contract("Wind").storage_writes.empty());
+    // A plain add, remove, spawn or destroy is a command, not a write.
+    const auto& mark = analysis.contract("Mark");
+    CHECK(mark.storage_writes.empty());
+    CHECK_FALSE(mark.writes.contains(trait_id("Hero")));
+    CHECK_FALSE(mark.writes.contains(trait_id("Log")));
+}
+
 // ── State match ─────────────────────────────────────────────────────────────
 
 namespace {

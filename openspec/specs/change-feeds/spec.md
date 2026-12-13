@@ -80,3 +80,22 @@ A stdlib extern rule that writes traits SHALL report each entity whose written f
 #### Scenario: A user extern rule
 - **WHEN** a user extern rule lists `Score` under `writes:` and runs
 - **THEN** every reader of `Score` learns that everything may have changed
+
+### Requirement: Storage changes name the entities they change
+When a trait is added to, replaced on or removed from an entity, by an `add`, a `remove`, a state transition, a spawn, a destroy or a host `emplace`, `patch`, `replace` or `remove`, every reader of that trait or of any of its fields SHALL learn that entity. A handler whose writes to a trait come only from such storage changes SHALL NOT mark that trait as changed for every entity.
+
+#### Scenario: A transition handler with no row
+- **WHEN** a handler that moves units to `Order.AttackUnit` runs in every `input` phase and selects no row, and a pair rule's spatial index follows `Order.Held`
+- **THEN** the index learns no changed entity and does not rebuild
+
+#### Scenario: One unit changes state
+- **WHEN** a handler moves one unit from `Order.Held` to `Order.AttackUnit`
+- **THEN** every reader of `Order.Held`, of `Order.AttackUnit` or of their fields learns that unit and no other
+
+#### Scenario: A field reader on another entity
+- **WHEN** a full handler reads `Board[Stats].limit`, and a handler adds `Stats` to `Board` again with a new `limit`
+- **THEN** the full handler runs at its next activation, and its result equals a full evaluation
+
+#### Scenario: A projection keeps the whole mark
+- **WHEN** a handler projects a trait, which writes it in place with no signal
+- **THEN** the handler still marks that trait as changed for every entity when it returns

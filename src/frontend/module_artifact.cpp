@@ -714,6 +714,7 @@ void ModuleArtifact::write_contract(std::ostream& out, const HandlerContract& co
         write_symbol_id(out, access.trait);
     }
     write_symbol_set(out, contract.writes);
+    write_symbol_set(out, contract.storage_writes);
     write_field_table(out, contract.read_fields);
     write_field_table(out, contract.write_fields);
     write_write_kinds(out, contract.write_kinds);
@@ -1638,6 +1639,7 @@ HandlerContract ModuleArtifact::read_contract(std::istream& in) {
     }
 
     contract.writes          = read_symbol_set(in);
+    contract.storage_writes  = read_symbol_set(in);
     contract.read_fields     = read_field_table(in);
     contract.write_fields    = read_field_table(in);
     contract.write_kinds     = read_write_kinds(in);

@@ -833,10 +833,22 @@ using HostWriteCheck = void (*)(entt::registry&, HostCheckPoint);
     return check;
 }
 
+struct HostBoundaryDepth {
+    std::size_t open = 0;
+};
+
+// A boundary opened inside another, such as a drain of persistence outcomes, is no
+// host boundary: the outer one's copies are taken only at its end.
 inline void check_host_writes(entt::registry& registry, HostCheckPoint point) {
-    if (auto* check = host_write_check(); check != nullptr && incremental_check_active()) {
-        check(registry, point);
+    auto* check = host_write_check();
+    if (check == nullptr || !incremental_check_active()) {
+        return;
     }
+    auto& depth = registry.ctx().emplace<HostBoundaryDepth>().open;
+    if (point == HostCheckPoint::Start ? depth++ > 0 : --depth > 0) {
+        return;
+    }
+    check(registry, point);
 }
 
 struct HostWriteReader {

@@ -1,0 +1,8 @@
+perf_state_transitions.Asked/on perf_state_transitions.Ask  view
+perf_state_transitions.Fill/on std.core.load  single run
+perf_state_transitions.Idle/on std.core.tick  view, creation order
+perf_state_transitions.Stand/on std.core.tick  view
+perf_state_transitions.StartChase/on std.core.input  view
+perf_state_transitions.Sweep/on std.core.input  view
+perf_state_transitions.Touch/on std.core.tick  shared static store
+std.core.SceneCleanup/on std.core.unload  entity scan

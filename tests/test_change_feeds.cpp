@@ -210,4 +210,32 @@ TEST_CASE("change feeds: a keep run is whole when something else changed what it
     enabled = true;
     CHECK(keep(2).unchanged);
 }
+
+namespace {
+
+std::vector<HostCheckPoint>& host_points() {
+    static std::vector<HostCheckPoint> points;
+    return points;
+}
+
+}  // namespace
+
+// Persistence outcomes are drained inside an outer drain; its copies are taken only at its end.
+TEST_CASE("change feeds: only the outermost host boundary checks host writes", "[change-feeds]") {
+    entt::registry registry;
+    auto& built       = incremental_check_built();
+    const auto before = std::exchange(built, true);
+    const auto check  = std::exchange(host_write_check(), [](entt::registry&, HostCheckPoint point) {
+        host_points().push_back(point);
+    });
+    host_points().clear();
+    check_host_writes(registry, HostCheckPoint::Start);
+    check_host_writes(registry, HostCheckPoint::Start);
+    check_host_writes(registry, HostCheckPoint::End);
+    check_host_writes(registry, HostCheckPoint::End);
+    check_host_writes(registry, HostCheckPoint::Start);
+    CHECK(host_points() == std::vector{HostCheckPoint::Start, HostCheckPoint::End, HostCheckPoint::Start});
+    host_write_check() = check;
+    built              = before;
+}
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison,bugprone-unchecked-optional-access,readability-function-cognitive-complexity)

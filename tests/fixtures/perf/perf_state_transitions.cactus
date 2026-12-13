@@ -1,0 +1,119 @@
+module perf_state_transitions
+
+use std.core
+use std.transform.volume as tv
+use std.collision.volume as vol
+
+# A size x size floor of still cells in a spatial index, a few probes that
+# sweep over it every frame, and a few units. A rule that steps held units
+# writes WorldTransform, so the index follows Order.Held too, as the dungeon's
+# cell ray index does. A transition rule runs in every input phase and most
+# frames moves no unit; then the index should not rebuild.
+
+const:
+    SPACING = 2.0
+    BLOCK = vec3(1.0, 1.0, 1.0)
+
+trait Board:
+    let size: int = 100
+    let units: int = 4
+
+trait Cell
+
+trait Probe:
+    var hits: int = 0
+
+trait Unit
+
+# A unit asked to chase; the transition rule answers it.
+trait Request
+
+trait Waiting
+
+state Order:
+    Held
+    Chase
+
+entity Field:
+    Board
+
+group facts:
+    phase: tick
+
+# A host action: one unit is asked to chase.
+pub extern event Ask:
+    unit: entity_id
+
+template Block(position: vec3):
+    tv.WorldTransform:
+        position = position
+    Cell
+
+template Soldier(position: vec3):
+    tv.WorldTransform:
+        position = position
+    Unit
+    Order.Held
+
+template Sensor(position: vec3):
+    tv.WorldTransform:
+        position = position
+    Probe
+
+rule Fill:
+    on load:
+        let size = Field[Board].size
+        for x in range(0, size):
+            for z in range(0, size):
+                spawn Block(position = vec3(SPACING * x, 0.0, SPACING * z))
+        for u in range(0, Field[Board].units):
+            spawn Soldier(position = vec3(SPACING * u * 7.0, 0.5, SPACING * u * 3.0))
+            spawn Sensor(position = vec3(SPACING * u * 3.0, 0.5, SPACING * u * 7.0))
+
+rule Asked:
+    each: Unit
+    on Ask as ask:
+        if self == ask.unit:
+            add Request
+
+# Runs in every input phase; most frames it has no row.
+rule StartChase:
+    each: Request, Order.Held
+    on input:
+        add Order.Chase
+        remove Request
+
+# A held unit stays on the floor. It writes WorldTransform only when it is off.
+rule Stand:
+    each: Unit, Order.Held, tv.WorldTransform as w
+    on tick:
+        if w.position.y < 0.0:
+            w.position.y = 0.5
+
+# Each probe moves every frame, so the pair pass below runs every frame.
+rule Sweep:
+    each: Probe, tv.WorldTransform as w
+    on input:
+        w.position.x = w.position.x + 0.01
+
+# The spatial index over the cells.
+rule Touch:
+    pairs:
+        probe:
+            Probe
+            tv.WorldTransform
+        cell:
+            Cell
+            tv.WorldTransform
+    where:
+        vol.sphere_box_overlap(probe[tv.WorldTransform].position, 1.5, cell[tv.WorldTransform].position, BLOCK, cell[tv.WorldTransform].rotation)
+    reduce per probe:
+        hits = count()
+    on tick:
+        probe[Probe].hits = hits
+
+# A keep over the held units, as games keep facts about orders.
+rule Idle:
+    each: Unit, Order.Held
+    group: facts
+    keep Waiting

@@ -1,0 +1,79 @@
+module storage_writes
+
+use std.core
+
+# A transition rule runs every tick and most ticks moves no unit. The readers
+# of the state learn only the units it moves, and the world stays the same as
+# when every reader runs for all its rows.
+
+state Order:
+    Held
+    Chase:
+        let speed: int = 1
+
+trait Unit:
+    let id: int = 0
+    var pace: int = 0
+    var cap: int = 0
+
+# A unit asked to chase; the transition rule answers it.
+trait Request:
+    let speed: int = 1
+
+trait Stats:
+    let limit: int = 0
+
+entity Board:
+    Stats:
+        limit = 5
+
+# A host action: one unit is asked to chase.
+pub extern event Ask:
+    unit: entity_id
+    speed: int
+
+# A host action: the board's stats are replaced.
+pub extern event Raise:
+    limit: int
+
+template Soldier(id: int):
+    Unit:
+        id = id
+    Order.Held
+
+rule Fill:
+    on load:
+        for id in range(0, 6):
+            spawn Soldier(id = id)
+
+rule Asked:
+    each: Unit
+    on Ask as ask:
+        if self == ask.unit:
+            add Request:
+                speed = ask.speed
+
+rule Raised:
+    on Raise as raise:
+        add Stats to Board:
+            limit = raise.limit
+
+# Runs every tick; most ticks it has no row.
+rule StartChase:
+    each: Request as request, Order.Held
+    on tick:
+        add Order.Chase:
+            speed = request.speed
+        remove Request
+
+# Reads a variant field of its own row.
+rule Pace:
+    each: Unit as u, Order.Chase as chase
+    on tick:
+        u.pace = chase.speed * 2
+
+# Reads a field of a named entity.
+rule Cap:
+    each: Unit as u
+    on tick:
+        u.cap = Board[Stats].limit + u.id

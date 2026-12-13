@@ -7509,8 +7509,8 @@ static void emit_handler_skip_check(std::ostringstream& out,
     out << "    [[maybe_unused]] auto& cactus_dirty = run_start.dirty;\n";
 }
 
-// Writes the handler makes outside any assignment or `set` (natives, whole
-// values) change their keep inputs when the handler returns.
+// Writes that no assignment, `set` or state transition marks per entity (projections,
+// whole values) change their keep inputs when the handler returns.
 static void emit_uncovered_write_touches(std::ostringstream& out,
                                          const HandlerContract* contract,
                                          const EventHandlerNode& handler) {
@@ -7520,6 +7520,9 @@ static void emit_uncovered_write_touches(std::ostringstream& out,
     }
     auto slots = plan->contract_write_slots(*contract);
     std::vector<std::uint32_t> covered;
+    for (const auto& trait : contract->storage_writes) {
+        std::ranges::copy(plan->write_slots(trait, std::nullopt), std::back_inserter(covered));
+    }
     std::vector<const VarAssign*> assignments;
     collect_statements(handler.body, assignments);
     for (const auto* assign : assignments) {

@@ -10799,12 +10799,13 @@ void SemanticAnalyzer::record_state_writes(HandlerContract& contract,
     if (state == nullptr || !state->symbol_id.has_value()) {
         return;
     }
-    const auto slot = state_slot_trait(*state->symbol_id);
-    record_write(contract, slot, std::nullopt, find_resolved_trait(slot), FieldWriteKind{}, own_row);
+    const auto record = [&](const SymbolId& written) {
+        record_write(contract, written, std::nullopt, find_resolved_trait(written), FieldWriteKind{}, own_row);
+        contract.storage_writes.insert(written);
+    };
+    record(state_slot_trait(*state->symbol_id));
     for (const auto& variant : state->variants) {
-        const auto variant_trait = state_variant_trait(*state->symbol_id, variant.name);
-        record_write(
-            contract, variant_trait, std::nullopt, find_resolved_trait(variant_trait), FieldWriteKind{}, own_row);
+        record(state_variant_trait(*state->symbol_id, variant.name));
     }
 }
 

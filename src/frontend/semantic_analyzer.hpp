@@ -742,6 +742,8 @@ struct HandlerContract {
     std::unordered_set<SymbolId> reads;         // conservative canonical read union
     std::vector<BoundTraitAccess> bound_reads;  // precise pair binding + trait reads
     std::unordered_set<SymbolId> writes;        // durable trait writes
+    // The `writes` a state transition makes; storage signals name each changed entity.
+    std::unordered_set<SymbolId> storage_writes;
     // Keyed exactly like `reads`/`writes`; a trait with no entry counts as all fields.
     std::unordered_map<SymbolId, FieldAccess> read_fields;
     std::unordered_map<SymbolId, FieldAccess> write_fields;

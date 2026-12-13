@@ -833,7 +833,7 @@ std::string emit_graph_external_handler_abi(const DecoratedProgram& program) {
     return out.str();
 }
 
-// An extern rule's writes have no site in Cactus code: its tracked fields change after each call.
+// A user extern rule's writes have no site in Cactus code: its tracked fields change after each call.
 std::string keep_touches_after(const HandlerNode& node, const std::string& indent) {
     const auto* plan = KeepSlotScope::active();
     return plan == nullptr ? std::string{} : KeepSlotPlan::touches(plan->contract_write_slots(node.contract), indent);
@@ -1930,7 +1930,6 @@ bool emit_phase_handler_call(std::ostringstream& out,
         } else {
             out << "    " << callee << "(registry);\n";
         }
-        out << keep_touches_after(*graph_node, "    ");
         return true;
     }
     if (graph_node->implementation != HandlerImplementationKind::Cactus) {
@@ -2289,7 +2288,6 @@ void emit_event_handler_dispatch(std::ostringstream& out,
                 // filter/view extern rules use — see emit_event_renderer_body in system_emitter.cpp.
                 call << "    " << extern_rule_function_name(*rule, program, "tick").ref()
                      << "(registry, occurrence);\n";
-                call << keep_touches_after(*graph_node, "    ");
                 calls.push_back(DispatchCall{.identity = identity, .text = std::move(call).str()});
             }
             continue;

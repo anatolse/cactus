@@ -2,6 +2,7 @@
 
 #include "backends/cpp-entt/change_feeds.hpp"
 #include "backends/cpp-entt/creation_order.hpp"
+#include "backends/cpp-entt/perf_counters.hpp"
 
 #include <entt/entt.hpp>
 #include <raylib.h>
@@ -99,12 +100,14 @@ public:
             (void)feeds.take(reader);
             built_.stamp(registry);
             pending_.clear();
+            count_index_rebuild();
             return true;
         }
         feeds.limit(reader, domain);
         auto changes = feeds.take(reader);
         if (changes.all) {
             pending_.clear();
+            count_index_rebuild();
             return true;
         }
         if (pending_.empty()) {

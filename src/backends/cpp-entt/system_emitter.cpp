@@ -865,6 +865,54 @@ void emit_pair_binding_snapshot(std::ostringstream& out, const PairBindingCodege
     }
 }
 
+// Stores `value` in `target` and, when that changed it, marks `entity` in each of `slots`.
+std::string changed_write(const std::string& target,
+                          const std::string& value,
+                          const std::vector<std::uint32_t>& slots,
+                          std::string_view feeds,
+                          std::string_view entity,
+                          std::optional<std::uint32_t> writer,
+                          std::string_view field,
+                          const std::string& ind) {
+    std::string out = ind + "if (cactus::runtime::entt_backend::assign_changed(" + target + ", " + value + ")) {\n";
+    for (const auto slot : slots) {
+        out += std::format("{}    cactus::runtime::entt_backend::touch_changed_field({}, {}U, {}, {}, \"{}\");\n", ind,
+                           feeds, slot, entity,
+                           writer.has_value() ? std::to_string(*writer) + "U" : std::string{"std::nullopt"}, field);
+    }
+    return out + ind + "}\n";
+}
+
+// The feed slots of the readers that follow `field` of `trait`.
+std::vector<std::uint32_t> followed_slots(const SymbolId& trait, std::string_view field) {
+    const auto* plan = KeepSlotScope::active();
+    return plan == nullptr ? std::vector<std::uint32_t>{} : plan->write_slots(trait, std::string{field});
+}
+
+// A stdlib extern body's write of `trait`'s `field`: compared and reported when a reader follows the field.
+std::string reported_write(const SymbolId& trait,
+                           std::string_view field,
+                           const std::string& target,
+                           const std::string& value,
+                           std::string_view entity,
+                           const std::string& ind) {
+    const auto slots = followed_slots(trait, field);
+    if (slots.empty()) {
+        return ind + target + " = " + value + ";\n";
+    }
+    return changed_write(target, value, slots, "feeds", entity, std::nullopt, trait.local_name + "." + std::string{field},
+                         ind);
+}
+
+// `feeds` for reported_write, declared only when a reader follows one of `fields`.
+std::string reported_feeds(const SymbolId& trait, std::initializer_list<std::string_view> fields) {
+    const bool followed = std::ranges::any_of(fields, [&](std::string_view field) {
+        return !followed_slots(trait, field).empty();
+    });
+    return followed ? "    auto& feeds = cactus::runtime::entt_backend::generated_change_feeds(registry);\n"
+                    : std::string{};
+}
+
 bool is_propagation_of(const ExternRuleNode& sys, std::string_view module) {
     return symbol_is(sys.resolved_rule_id, SymbolKind::Rule, module, "TransformPropagation");
 }
@@ -878,14 +926,22 @@ void emit_hierarchy_propagation(std::ostringstream& out,
                                 TransformDimension dimension) {
     const bool volume     = dimension == TransformDimension::Volume;
     const std::string vec = volume ? "Vector3" : "Vector2";
-    const auto per_axis   = [&](std::string_view op, std::string_view field) {
+    const auto world      = make_symbol_id(
+        SymbolKind::Trait, volume ? "std.transform.volume" : "std.transform.flat", "WorldTransform");
+    const auto per_axis = [&](std::string_view op, std::string_view field) {
         std::ostringstream axes;
+        axes << vec << "{\n";
         for (const char axis : volume ? std::string_view{"xyz"} : std::string_view{"xy"}) {
             axes << "            ." << axis << " = parent_world." << field << "." << axis << " " << op << " local."
                  << field << "." << axis << ",\n";
         }
+        axes << "            }";
         return axes.str();
     };
+    const auto write = [&](std::string_view field, const std::string& value) {
+        return reported_write(world, field, "world." + std::string{field}, value, "entity", "            ");
+    };
+    out << reported_feeds(world, {"position", "rotation", "scale"});
     out << "    const cactus::runtime::entt_backend::HierarchyPropagation PROPAGATION{\n";
     out << "        .has_local_world = [&](entt::entity entity) {\n";
     out << "            return registry.all_of<" << lt << ", " << wt << ">(entity);\n";
@@ -894,22 +950,16 @@ void emit_hierarchy_propagation(std::ostringstream& out,
     out << "        .copy_local = [&](entt::entity entity) {\n";
     out << "            auto& local = registry.get<" << lt << ">(entity);\n";
     out << "            auto& world = registry.get<" << wt << ">(entity);\n";
-    out << "            world.position = local.position;\n";
-    out << "            world.rotation = local.rotation;\n";
-    out << "            world.scale = local.scale;\n";
+    out << write("position", "local.position") << write("rotation", "local.rotation") << write("scale", "local.scale");
     out << "        },\n";
     out << "        .accumulate_from_parent = [&](entt::entity parent_entity, entt::entity entity) {\n";
     out << "            auto& local = registry.get<" << lt << ">(entity);\n";
     out << "            auto& world = registry.get<" << wt << ">(entity);\n";
     out << "            const auto& parent_world = registry.get<" << wt << ">(parent_entity);\n";
-    out << "            world.position = " << vec << "{\n" << per_axis("+", "position") << "            };\n";
-    if (volume) {
-        out << "            world.rotation = cactus::runtime::stdlib::math::quat::compose(parent_world.rotation, "
-               "local.rotation);\n";
-    } else {
-        out << "            world.rotation = parent_world.rotation + local.rotation;\n";
-    }
-    out << "            world.scale = " << vec << "{\n" << per_axis("*", "scale") << "            };\n";
+    out << write("position", per_axis("+", "position"));
+    out << write("rotation", volume ? "cactus::runtime::stdlib::math::quat::compose(parent_world.rotation, local.rotation)"
+                                    : "parent_world.rotation + local.rotation");
+    out << write("scale", per_axis("*", "scale"));
     out << "        },\n";
     out << "    };\n";
 }
@@ -4272,16 +4322,8 @@ static std::string compared_write(const VarAssign& assign,
     if (slots.empty() || !std::ranges::any_of(slots, [&](std::uint32_t slot) { return plan->watched_by_handlers(slot); })) {
         return {};
     }
-    const auto writer = writing_unit();
-    const auto field  = assign.field_write->trait.local_name + "." + *assign.field_write->field;
-    std::string out   = ind + "if (cactus::runtime::entt_backend::assign_changed(" + lhs + ", " + value + ")) {\n";
-    for (const auto slot : slots) {
-        out += ind + "    cactus::runtime::entt_backend::touch_changed_field(cactus::runtime::entt_backend::"
-                     "generated_change_feeds(registry), " +
-               std::to_string(slot) + "U, " + entity + ", " +
-               (writer.has_value() ? std::to_string(*writer) + "U" : "std::nullopt") + ", \"" + field + "\");\n";
-    }
-    return out + ind + "}\n";
+    return changed_write(lhs, value, slots, "cactus::runtime::entt_backend::generated_change_feeds(registry)", entity,
+                         writing_unit(), assign.field_write->trait.local_name + "." + *assign.field_write->field, ind);
 }
 
 // A pure patch: no attach, no projection cancel, no construction baseline.
@@ -10525,7 +10567,9 @@ EnttSystemEmitter::emit_extern_system(  // NOLINT(readability-function-cognitive
         const auto manim_var    = component_local(manim);
         out << tick_signature;
         // Playback emits events, so owners are visited oldest first, not in storage order.
-        const bool emits = EnttCodegenUtils::find_trait(program, "std.render.models.ModelPlayback") != nullptr;
+        const bool emits    = EnttCodegenUtils::find_trait(program, "std.render.models.ModelPlayback") != nullptr;
+        const auto animator = make_symbol_id(SymbolKind::Trait, "std.render.models", "ModelAnimator");
+        out << (emits ? reported_feeds(animator, {"time", "playing"}) : reported_feeds(animator, {"time"}));
         out << "    auto view = registry.view<" << mr << ", " << manim << ">();\n";
         out << "    const auto tick_owner = [&](entt::entity entity, const " << mr << "& " << mr_var << ", " << manim
             << "& " << manim_var << ") {\n";
@@ -10559,8 +10603,9 @@ EnttSystemEmitter::emit_extern_system(  // NOLINT(readability-function-cognitive
                 << "playback->revision, " << manim_var << ".time,\n";
             out << "                kFixedDt * " << manim_var << ".speed, " << manim_var
                 << ".playing, playback->mode == " << mode_cpp << "::Once);\n";
-            out << "            " << manim_var << ".time    = result.new_time;\n";
-            out << "            " << manim_var << ".playing = result.new_playing;\n";
+            out << reported_write(animator, "time", manim_var + ".time", "result.new_time", "entity", "            ");
+            out << reported_write(
+                animator, "playing", manim_var + ".playing", "result.new_playing", "entity", "            ");
             out << "            for (const auto& crossed_name : result.crossed_cue_names) {\n";
             out << "                " << ns << "generated_emit_targeted_event(\n";
             out << "                    " << marker_evt << "{.clip = " << manim_var
@@ -10577,15 +10622,16 @@ EnttSystemEmitter::emit_extern_system(  // NOLINT(readability-function-cognitive
         out << "        if (!" << manim_var << ".playing) {\n";
         out << "            return;\n";
         out << "        }\n";
-        out << "        " << manim_var << ".time += kFixedDt * " << manim_var << ".speed;\n";
+        out << "        float time = " << manim_var << ".time + (kFixedDt * " << manim_var << ".speed);\n";
         out << "        const float duration = cactus::runtime::entt_backend::model_animation_duration(" << mr_var
             << ".model, " << manim_var << ".clip);\n";
         out << "        if (duration > 0.0F) {\n";
-        out << "            " << manim_var << ".time = std::fmod(" << manim_var << ".time, duration);\n";
-        out << "            if (" << manim_var << ".time < 0.0F) {\n";
-        out << "                " << manim_var << ".time += duration;\n";
+        out << "            time = std::fmod(time, duration);\n";
+        out << "            if (time < 0.0F) {\n";
+        out << "                time += duration;\n";
         out << "            }\n";
         out << "        }\n";
+        out << reported_write(animator, "time", manim_var + ".time", "time", "entity", "        ");
         out << "    };\n";
         if (emits) {
             out << "    for (const auto entity : cactus::runtime::entt_backend::creation_ordered(registry, view)) {\n";
@@ -10774,10 +10820,12 @@ EnttSystemEmitter::emit_extern_system(  // NOLINT(readability-function-cognitive
 
     if (is_measure_screen(sys)) {
         const std::string screen = filter_trait_cpp(sys, "ScreenSize", program);
+        const auto screen_size   = make_symbol_id(SymbolKind::Trait, "std.camera.viewport", "ScreenSize");
         out << tick_signature;
+        out << reported_feeds(screen_size, {"size"});
         out << "    const Vector2 size = cactus::runtime::entt_backend::editor_screen_size();\n";
         out << "    for (const auto entity : registry.view<" << screen << ">()) {\n";
-        out << "        registry.get<" << screen << ">(entity).size = size;\n";
+        out << reported_write(screen_size, "size", "registry.get<" + screen + ">(entity).size", "size", "entity", "        ");
         out << "    }\n";
         out << "}\n\n";
         return out.str();
@@ -10800,33 +10848,38 @@ EnttSystemEmitter::emit_extern_system(  // NOLINT(readability-function-cognitive
         const std::string press_evt   = pointer_event("PointerPress");
         const std::string release_evt = pointer_event("PointerRelease");
         const std::string click_evt   = pointer_event("Click");
+        const auto pointer_state      = make_symbol_id(SymbolKind::Trait, "std.pointer", "PointerState");
+        const auto set_state = [&](std::string_view field, std::string_view value, const std::string& target,
+                                   const std::string& ind) {
+            return ind + "if (auto* cactus_gen_ps = registry.try_get<" + pstate_cpp + ">(" + target + ")) {\n" +
+                   reported_write(pointer_state, field, "cactus_gen_ps->" + std::string{field}, std::string{value},
+                                  target, ind + "    ") +
+                   ind + "}\n";
+        };
 
         out << tick_signature;
+        out << reported_feeds(pointer_state, {"hovered", "pressed"});
         out << "    const auto cactus_gen_t = cactus::runtime::entt_backend::compute_pointer_frame_transitions(registry);\n";
         out << "    const Vector2 cactus_gen_pos = cactus::runtime::entt_backend::mouse_position();\n";
         out << "    if (cactus_gen_t.hover_changed) {\n";
         out << "        if (registry.valid(cactus_gen_t.leave_target)) {\n";
-        out << "            if (auto* cactus_gen_ps = registry.try_get<" << pstate_cpp
-            << ">(cactus_gen_t.leave_target)) { cactus_gen_ps->hovered = false; }\n";
+        out << set_state("hovered", "false", "cactus_gen_t.leave_target", "            ");
         out << "            cactus::runtime::entt_backend::generated_emit_targeted_event(\n";
         out << "                " << leave_evt << "{.position = cactus_gen_pos}, cactus_gen_t.leave_target);\n";
         out << "        }\n";
         out << "        if (registry.valid(cactus_gen_t.enter_target)) {\n";
-        out << "            if (auto* cactus_gen_ps = registry.try_get<" << pstate_cpp
-            << ">(cactus_gen_t.enter_target)) { cactus_gen_ps->hovered = true; }\n";
+        out << set_state("hovered", "true", "cactus_gen_t.enter_target", "            ");
         out << "            cactus::runtime::entt_backend::generated_emit_targeted_event(\n";
         out << "                " << enter_evt << "{.position = cactus_gen_pos}, cactus_gen_t.enter_target);\n";
         out << "        }\n";
         out << "    }\n";
         out << "    if (cactus_gen_t.press_occurred && registry.valid(cactus_gen_t.press_target)) {\n";
-        out << "        if (auto* cactus_gen_ps = registry.try_get<" << pstate_cpp
-            << ">(cactus_gen_t.press_target)) { cactus_gen_ps->pressed = true; }\n";
+        out << set_state("pressed", "true", "cactus_gen_t.press_target", "        ");
         out << "        cactus::runtime::entt_backend::generated_emit_targeted_event(\n";
         out << "            " << press_evt << "{.position = cactus_gen_pos}, cactus_gen_t.press_target);\n";
         out << "    }\n";
         out << "    if (cactus_gen_t.release_occurred && registry.valid(cactus_gen_t.release_target)) {\n";
-        out << "        if (auto* cactus_gen_ps = registry.try_get<" << pstate_cpp
-            << ">(cactus_gen_t.release_target)) { cactus_gen_ps->pressed = false; }\n";
+        out << set_state("pressed", "false", "cactus_gen_t.release_target", "        ");
         out << "        cactus::runtime::entt_backend::generated_emit_targeted_event(\n";
         out << "            " << release_evt << "{.position = cactus_gen_pos}, cactus_gen_t.release_target);\n";
         out << "        if (cactus_gen_t.release_is_click) {\n";
@@ -10844,6 +10897,11 @@ EnttSystemEmitter::emit_extern_system(  // NOLINT(readability-function-cognitive
     throw std::runtime_error("cpp-entt has no compiler-owned implementation for external rule '" +
                              (sys.resolved_rule_id.has_value() ? make_canonical_id(*sys.resolved_rule_id) : sys.name) +
                              "'; user external handlers must be lowered through their per-handler callback ABI");
+}
+
+bool EnttSystemEmitter::reports_own_writes(const ExternRuleNode& sys) {
+    return is_propagation_of(sys, "std.transform.flat") || is_propagation_of(sys, "std.transform.volume") ||
+           is_follow_bodies(sys) || is_model_animation(sys) || is_measure_screen(sys) || is_pointer_router(sys);
 }
 
 bool EnttSystemEmitter::requires_entt_hierarchy_helpers(const DecoratedProgram& program) {

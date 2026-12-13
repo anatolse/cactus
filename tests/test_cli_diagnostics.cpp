@@ -401,6 +401,14 @@ TEST_CASE("CLI: --report-cost shows phase handler levels and their reasons", "[c
     CHECK(handler_line(report, "handlers.Populate/on std.core.load").ends_with("  per event: 1"));
 }
 
+TEST_CASE("CLI: --report-cost names user extern rules only", "[cli][cost-report][phase-handlers]") {
+    const auto report = run_cactus(cost_fixture("extern_writes.cactus"), " --report-cost").stdout_text;
+    CHECK(handler_line(report, "extern_writes.Lift/on std.core.tick").contains("  delta"));
+    CHECK(handler_line(report, "extern_writes.Show/on std.core.tick")
+              .ends_with("  every activation: the read of `Score`, which extern rule `AddScore` writes"));
+    CHECK_FALSE(report.contains("which extern rule `TransformPropagation`"));
+}
+
 TEST_CASE("CLI: one added read changes a phase handler's level", "[cli][cost-report][phase-handlers]") {
     const auto before = run_cactus(cost_fixture("level_before/levels.cactus"), " --report-cost").stdout_text;
     const auto after  = run_cactus(cost_fixture("level_after/levels.cactus"), " --report-cost").stdout_text;

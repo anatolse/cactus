@@ -563,6 +563,29 @@ TEST_CASE("a rule after physics.solve sees a body's subtree at this tick's pose"
     }
 }
 
+TEST_CASE("a reader of a body's child runs only when FollowBodies turned the child",
+          "[runtime][codegen-entt][stdlib-character-body][change-feeds]") {
+    World world;
+    const auto saddle = slots().character_body.Saddle;
+    const auto rider  = world.child_of(saddle);
+    world.tick(2);
+    const auto rows = [&] {
+        const auto before = cactus::runtime::entt_backend::perf_counters().handler_rows;
+        world.tick();
+        return cactus::runtime::entt_backend::perf_counters().handler_rows - before;
+    };
+    const auto still = rows();
+    CHECK(rows() == still);
+    const Quaternion turn{.x = 0.0F, .y = 0.70710677F, .z = 0.0F, .w = 0.70710677F};
+    world.registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(saddle, [&](auto& pose) { pose.rotation = turn; });
+    // FollowBodies turns the rider in solve; Track reads it after solve, in the same tick.
+    CHECK(rows() == still + 1);
+    const auto& tracked = world.registry.get<cactus_gen::character_body::Tracked>(rider).rotation;
+    CHECK(tracked.y == near(turn.y, 1e-6));
+    CHECK(tracked.w == near(turn.w, 1e-6));
+    CHECK(rows() == still);
+}
+
 TEST_CASE("a non-body pose root's subtree waits for late_tick", "[runtime][codegen-entt][stdlib-character-body]") {
     World world;
     const auto cart = slots().character_body.Cart;

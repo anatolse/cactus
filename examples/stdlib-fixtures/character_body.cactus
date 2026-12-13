@@ -43,6 +43,10 @@ trait Ticks:
 trait SeenAt:
     var position: vec3 = vec3(0.0, 0.0, 0.0)
 
+# Records WorldTransform.rotation, which no solve rule writes.
+trait Tracked:
+    var rotation: quat = quat(0.0, 0.0, 0.0, 1.0)
+
 # A game rule moves this pose root in fixed_tick; it is not a body.
 trait Pushed
 
@@ -316,6 +320,18 @@ entity Cart:
                 position = vec3(0.0, 1.0, 0.0)
             tv.WorldTransform
 
+# Floats still on its own row, z = 24, until a test turns it.
+entity Saddle:
+    use Body(position = vec3(0.0, 10.0, 24.0))
+    physics.CharacterBody:
+        gravity = 0.0
+    children:
+        entity Rider:
+            Tracked
+            tv.LocalTransform:
+                position = vec3(0.0, 1.0, 0.0)
+            tv.WorldTransform
+
 # Paused bodies sit on their own row, z = 12, clear of the scenarios above.
 template PausedBody(position: vec3, velocity: vec3 = vec3(0.0, 0.0, 0.0)):
     use Body(position = position, velocity = velocity)
@@ -418,3 +434,14 @@ rule WatchPose:
 
     on fixed_tick:
         seen.position = world.position
+
+# Delta: it runs for a rider only when FollowBodies turned it.
+rule Track:
+    each:
+        Tracked as tracked
+        tv.WorldTransform as world
+    after:
+        physics.solve
+
+    on fixed_tick:
+        tracked.rotation = world.rotation

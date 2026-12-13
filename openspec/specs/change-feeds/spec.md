@@ -61,3 +61,22 @@ The repository SHALL provide one check build in which every incremental reader a
 #### Scenario: A direct host write
 - **WHEN** a test writes `registry.get<Ball>(e).velocity` directly between two frames in the check build
 - **THEN** the next frame fails and names `Ball.velocity` and the entity
+
+### Requirement: Stdlib extern rules report the entities they change
+A stdlib extern rule that writes traits SHALL report each entity whose written field took a different value, once per field, as Cactus code does. It SHALL NOT report an entity whose value it wrote again unchanged, and SHALL NOT report the whole trait as changed. A user extern rule SHALL report every trait it writes as possibly changed for every entity after each call.
+
+#### Scenario: A still world
+- **WHEN** a volume of 20,000 static cells is indexed by a pair rule's spatial index, the cells have `LocalTransform` and `WorldTransform`, and transform propagation runs every frame with no transform changing
+- **THEN** the index learns no changed entity and does not rebuild
+
+#### Scenario: One body moves
+- **WHEN** `FollowBodies` moves one character body and its two children
+- **THEN** every reader of `WorldTransform` learns those three entities and no other
+
+#### Scenario: The screen keeps its size
+- **WHEN** `MeasureScreen` runs and the window size did not change
+- **THEN** no reader of `ScreenSize` learns a change
+
+#### Scenario: A user extern rule
+- **WHEN** a user extern rule lists `Score` under `writes:` and runs
+- **THEN** every reader of `Score` learns that everything may have changed

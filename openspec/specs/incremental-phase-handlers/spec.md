@@ -20,8 +20,8 @@ The backend MAY run a phase-activated handler for fewer entities than its select
 A handler SHALL be evaluated by changes (delta) when all of these hold:
 - A frame phase (`input`, `fixed_tick`, `tick`, `late_tick`) activates it.
 - Its body changes the world only by assigning fields of the rows its rule selects.
-- It reads no phase payload (such as `dt` or `delta`), clock, randomness, world scan or function that is not pure.
-- It reads no field that it writes, and no trait that an extern rule writes.
+- It reads no phase payload (such as `dt` or `delta`), input state (such as `input.down(...)`), clock, randomness, world scan or function that is not pure.
+- It reads no field that it writes, and no trait that a user extern rule writes. A trait that only stdlib extern rules write is read like any other.
 - It reads only its own rows: no named entity, single trait, link, relation end, relation test or `exists`.
 - Its pass can find the rows of one entity: a unary pass over entities, or a pair pass that writes one binding and whose bindings are joined by equalities that can be looked up from both ends.
 - It has no `order by:`, and no `limit:` other than `limit: 1 per` the one binding it writes.
@@ -33,6 +33,14 @@ A handler SHALL be evaluated by changes (delta) when all of these hold:
 #### Scenario: A rule that reads what it writes is not delta
 - **WHEN** a `tick` rule sets `glow.level = glow.level * 0.9`
 - **THEN** it is not evaluated by changes
+
+#### Scenario: A reader of stdlib transforms is delta
+- **WHEN** a `tick` rule over `each: Marker, WorldTransform` only sets `marker.height` from `WorldTransform.position.y`, and `FollowBodies` and `TransformPropagation` write `WorldTransform`
+- **THEN** it is evaluated by changes, and an activation in which no transform changed runs it for no entity
+
+#### Scenario: A reader of a user extern write is not delta
+- **WHEN** a `tick` rule only sets `label.value` from `Score.points`, and a user extern rule writes `Score`
+- **THEN** it runs on every activation
 
 ### Requirement: A delta handler runs for changed entities only
 A delta handler SHALL run, in an activation, only for the entities with one of these since its last run:
@@ -68,11 +76,15 @@ A handler that meets every delta condition except the pass shape or the reads of
 - **THEN** the activation runs it for no row
 
 ### Requirement: Other phase handlers run on every activation
-A phase-activated handler that emits, spawns, destroys, adds or removes a trait or a relation row, writes a field outside its own rows, reads a phase payload or a clock, draws randomness, runs a world scan, calls a function that is not pure, reads a field it writes, or reads a trait an extern rule writes SHALL run on every activation, as before this change.
+A phase-activated handler that emits, spawns, destroys, adds or removes a trait or a relation row, writes a field outside its own rows, reads a phase payload, input state or a clock, draws randomness, runs a world scan, calls a function that is not pure, reads a field it writes, or reads a trait a user extern rule writes SHALL run on every activation, as before this change.
 
 #### Scenario: A timer
 - **WHEN** a `fixed_tick` rule sets `timer.left = timer.left - fixed_tick.delta`
 - **THEN** it runs for its whole selection on every activation
+
+#### Scenario: A walk read from held keys
+- **WHEN** a `fixed_tick` rule sets `body.velocity.x` when `input.down(MoveForward)` holds
+- **THEN** it runs on every activation, and `--report-cost` names the input read
 
 #### Scenario: A per-tick event
 - **WHEN** a `tick` rule emits an event to every owned floor tile

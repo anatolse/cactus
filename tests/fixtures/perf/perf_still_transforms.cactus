@@ -1,0 +1,87 @@
+module perf_still_transforms
+
+use std.core
+use std.transform.volume as tv
+use std.collision.volume as vol
+
+# A size x size floor of props under transform propagation, a few probes that
+# count the props they touch through a spatial index, and a reader of every
+# prop's world height. Propagation rewrites every prop each frame; when no
+# transform changed, neither the index nor the reader should do any work.
+
+const:
+    SPACING = 2.0
+    BLOCK = vec3(1.0, 1.0, 1.0)
+
+trait Board:
+    let size: int = 100
+    let probes: int = 4
+
+trait Prop
+
+trait Level:
+    var height: float = 0.0
+
+trait Probe:
+    var hits: int = 0
+
+trait Raised
+
+entity Field:
+    Board
+
+group facts:
+    phase: tick
+
+template Block(position: vec3):
+    tv.LocalTransform:
+        position = position
+    tv.WorldTransform
+    Prop
+    Level
+
+template Sensor(position: vec3):
+    tv.WorldTransform:
+        position = position
+    Probe
+
+rule Fill:
+    on load:
+        let size = Field[Board].size
+        for x in range(0, size):
+            for z in range(0, size):
+                spawn Block(position = vec3(SPACING * x, 0.0, SPACING * z))
+        for p in range(0, Field[Board].probes):
+            spawn Sensor(position = vec3(SPACING * p * 7.0, 0.5, SPACING * p * 3.0))
+
+# Spatial index over the props: it follows their WorldTransform.
+rule Touch:
+    pairs:
+        probe:
+            Probe
+            tv.WorldTransform
+        prop:
+            Prop
+            tv.WorldTransform
+    where:
+        vol.sphere_box_overlap(probe[tv.WorldTransform].position, 1.5, prop[tv.WorldTransform].position, BLOCK, prop[tv.WorldTransform].rotation)
+    reduce per probe:
+        hits = count()
+    on tick:
+        probe[Probe].hits = hits
+
+# Delta: a height from the prop's own world transform.
+rule Measure:
+    each: Level as l, tv.WorldTransform as w
+    on tick:
+        l.height = w.position.y
+
+# A keep over the props' transforms, as games keep facts about where things are.
+rule RaisedFact:
+    each:
+        Prop
+        tv.WorldTransform as w
+    group: facts
+    where:
+        w.position.y > 1.0
+    keep Raised

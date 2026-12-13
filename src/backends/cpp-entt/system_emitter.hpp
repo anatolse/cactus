@@ -58,6 +58,8 @@ public:
     // Lowers an expression that reads no row, such as a named entity's field.
     static std::string emit_world_value(const ExprNode& expr, const DecoratedProgram& program);
     static std::string emit_extern_system(const ExternRuleNode& sys, const DecoratedProgram& program);
+    // Whether a stdlib extern rule's generated body reports each entity whose written field changed.
+    static bool reports_own_writes(const ExternRuleNode& sys);
     static bool requires_entt_hierarchy_helpers(const DecoratedProgram& program);
     static std::string emit_entt_hierarchy_helpers(const DecoratedProgram& program);
     // Names each spatial index's static store; same bounds code and overlapping archetypes share one.

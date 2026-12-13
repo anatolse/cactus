@@ -1,0 +1,43 @@
+module extern_writes
+
+use std.core
+use std.transform.volume as tv
+
+trait Marker:
+    var height: float = 0.0
+
+trait Score:
+    var points: int = 0
+
+trait Label:
+    var value: int = 0
+
+entity Prop:
+    tv.LocalTransform
+    tv.WorldTransform
+    Marker
+
+entity Board:
+    Score
+    Label
+
+# Nothing reports which scores it changed.
+extern rule AddScore:
+    each:
+        Score
+    on tick:
+        reads:
+            Score
+        writes:
+            Score
+
+# Only stdlib extern rules write WorldTransform, and they report what they change.
+rule Lift:
+    each: Marker as m, tv.WorldTransform as w
+    on tick:
+        m.height = w.position.y
+
+rule Show:
+    each: Score as s, Label as l
+    on tick:
+        l.value = s.points

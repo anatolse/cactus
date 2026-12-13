@@ -72,7 +72,7 @@ The line of a handler that a frame phase activates and that is not a keep rule S
 - **THEN** its line shows `delta` and the term `Δ(Tile)`
 
 ### Requirement: Phase handlers that run every activation show why
-The line of a phase handler that runs on every activation and assigns a field SHALL show `every activation` and the first construct that forces it: an emit, a spawn, a destroy, a trait or relation change, a write outside its own rows, a phase payload read, a clock, randomness, a world scan, a call that is not pure, a read of a field it writes, or a read of a trait an extern rule writes.
+The line of a phase handler that runs on every activation and assigns a field SHALL show `every activation` and the first construct that forces it: an emit, a spawn, a destroy, a trait or relation change, a write outside its own rows, a phase payload read, an input read, a clock, randomness, a world scan, a call that is not pure, a read of a field it writes, or a read of a trait a user extern rule writes.
 
 #### Scenario: A handler that emits
 - **WHEN** a `tick` rule assigns a field and emits an event to each of its rows
@@ -81,6 +81,10 @@ The line of a phase handler that runs on every activation and assigns a field SH
 #### Scenario: One added read changes the level
 - **WHEN** a delta handler's body gains a read of `tick.dt`
 - **THEN** the next report shows it as `every activation` and names the `dt` read
+
+#### Scenario: A read of a stdlib extern write is no reason
+- **WHEN** a `tick` rule sets `camera.target` from the `WorldTransform` of its own rows, and only stdlib extern rules write `WorldTransform`
+- **THEN** its line does not name an extern rule, and shows `delta` or `full` unless another construct forces every activation
 
 ### Requirement: Each pass shows the access method the backend chose
 The line of each handler SHALL show, after its cost term, the access method the backend chose for its pass: how rows are found (such as storage walk, sort, relation rows or cells), and for a pair pass the join method (such as SAP, grid, shared static store, dense index, hashed index, union or nested loop). The cost term SHALL stay the same whichever method the backend chose. The method text SHALL be the one the generated code uses.

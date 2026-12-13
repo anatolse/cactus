@@ -1554,9 +1554,10 @@ TEST_CASE("Codegen EnTT: model animation extern adapter advances time without in
     const auto tick = generated_function(code, "void model_animation_tick");
     CHECK(tick.contains("registry.view<::cactus_gen::ModelRenderer, ::cactus_gen::ModelAnimator>()"));
     CHECK(tick.contains("if (!model_animator_comp.playing)"));
-    CHECK(tick.contains("model_animator_comp.time += kFixedDt * model_animator_comp.speed;"));
+    CHECK(tick.contains("float time = model_animator_comp.time + (kFixedDt * model_animator_comp.speed);"));
     CHECK(tick.contains("cactus::runtime::entt_backend::model_animation_duration("));
-    CHECK(tick.contains("std::fmod(model_animator_comp.time, duration)"));
+    CHECK(tick.contains("time = std::fmod(time, duration);"));
+    CHECK(tick.contains("model_animator_comp.time = time;"));
 
     // The adapter owns time advancement, but a generic event name no longer
     // causes the backend to infer update or render scheduling.
@@ -12120,6 +12121,174 @@ TEST_CASE("Codegen EnTT: a drawing rule reads the plain picture from both source
     CHECK(sprites.contains("plain_pose_fused(cactus_pool_flat_world_transform_comp.get(entity))"));
     CHECK_FALSE(code.contains("void plain_pose_on("));
     CHECK_FALSE(code.contains("void plain_color_on("));
+}
+
+namespace {
+
+// Every stdlib extern rule that writes, and a delta reader of each written field when `readers` is set.
+std::string stdlib_extern_writes_source(bool readers) {
+    std::string source = "module extern_writes\n"
+                         "use std.core\n"
+                         "use std.transform.volume as tv\n"
+                         "use std.physics.volume as phys\n"
+                         "use std.render.models as models\n"
+                         "use std.camera.viewport as vp\n"
+                         "use std.pointer as pointer\n"
+                         "use std.ui as ui\n"
+                         "trait Seen:\n"
+                         "    var height: float = 0.0\n"
+                         "    var time: float = 0.0\n"
+                         "    var playing: bool = false\n"
+                         "    var width: float = 0.0\n"
+                         "    var hovered: bool = false\n"
+                         "    var pressed: bool = false\n"
+                         "asset Box: model = \"box.glb\"\n"
+                         "entity Prop:\n"
+                         "    tv.LocalTransform\n"
+                         "    tv.WorldTransform\n"
+                         "    Seen\n"
+                         "entity Puppet:\n"
+                         "    tv.WorldTransform\n"
+                         "    models.ModelRenderer:\n"
+                         "        model = Box\n"
+                         "    models.ModelAnimator\n"
+                         "    Seen\n"
+                         "entity Gauge:\n"
+                         "    vp.ScreenSize\n"
+                         "    Seen\n"
+                         "entity Spot:\n"
+                         "    pointer.PointerState\n"
+                         "    Seen\n";
+    if (!readers) {
+        return source;
+    }
+    return source + "rule Lift:\n"
+                    "    each: Seen as s, tv.WorldTransform as w\n"
+                    "    on tick:\n"
+                    "        s.height = w.position.y + w.scale.x + w.rotation.x\n"
+                    "rule Watch:\n"
+                    "    each: Seen as s, models.ModelAnimator as a\n"
+                    "    on tick:\n"
+                    "        s.time = a.time\n"
+                    "        s.playing = a.playing\n"
+                    "rule Measure:\n"
+                    "    each: Seen as s, vp.ScreenSize as screen\n"
+                    "    on tick:\n"
+                    "        s.width = screen.size.x\n"
+                    "rule Point:\n"
+                    "    each: Seen as s, pointer.PointerState as p\n"
+                    "    on tick:\n"
+                    "        s.hovered = p.hovered\n"
+                    "        s.pressed = p.pressed\n";
+}
+
+// True when a call of `callee` is followed by a touch of a whole feed slot.
+bool touches_slot_after(const std::string& code, const std::string& callee) {
+    static const std::regex whole_touch(R"(\(registry\);\n\s*cactus::runtime::entt_backend::generated_change_feeds\(registry\)\.touch\(\d+U?\);)");
+    for (auto at = code.find(callee + "(registry);"); at != std::string::npos;
+         at = code.find(callee + "(registry);", at + 1)) {
+        if (std::regex_search(code.begin() + static_cast<std::ptrdiff_t>(at + callee.size()), code.end(), whole_touch,
+                              std::regex_constants::match_continuous)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("Codegen EnTT: stdlib extern rules report each entity whose written field changed",
+          "[codegen-entt][stdlib][extern-writes]") {
+    const auto code = linked_codegen("stdlib_extern_writes", {{"extern_writes", stdlib_extern_writes_source(true)}},
+                                     "extern_writes");
+    const std::vector<std::pair<std::string, std::vector<std::string>>> bodies{
+        {"transform_propagation_tick", {"WorldTransform.position", "WorldTransform.rotation", "WorldTransform.scale"}},
+        {"follow_bodies_tick", {"WorldTransform.position", "WorldTransform.rotation", "WorldTransform.scale"}},
+        {"model_animation_tick", {"ModelAnimator.time", "ModelAnimator.playing"}},
+        {"measure_screen_tick", {"ScreenSize.size"}},
+        {"route_pointer_tick", {"PointerState.hovered", "PointerState.pressed"}},
+    };
+    for (const auto& [callee, fields] : bodies) {
+        CAPTURE(callee);
+        // The program links flat transforms too; only volume ones are read.
+        const auto prefix = callee == "transform_propagation_tick" ? "transform::volume {\n" : "";
+        const auto body   = generated_function(code, prefix + ("void " + callee + "(entt::registry& registry)"));
+        REQUIRE_FALSE(body.empty());
+        for (const auto& field : fields) {
+            CAPTURE(field);
+            CHECK(body.contains("touch_changed_field("));
+            CHECK(body.contains("\"" + field + "\""));
+        }
+        CHECK_FALSE(touches_slot_after(code, callee));
+    }
+}
+
+TEST_CASE("Codegen EnTT: stdlib extern bodies compare nothing when no reader follows their fields",
+          "[codegen-entt][stdlib][extern-writes]") {
+    const auto code = linked_codegen("stdlib_extern_writes_unread",
+                                     {{"extern_writes", stdlib_extern_writes_source(false)}}, "extern_writes");
+    for (const auto* callee : {"transform_propagation_tick", "follow_bodies_tick", "model_animation_tick",
+                               "measure_screen_tick", "route_pointer_tick"}) {
+        CAPTURE(callee);
+        const auto body = generated_function(code, std::string("void ") + callee + "(entt::registry& registry)");
+        REQUIRE_FALSE(body.empty());
+        CHECK_FALSE(body.contains("assign_changed("));
+        CHECK_FALSE(body.contains("touch"));
+    }
+}
+
+TEST_CASE("Codegen EnTT: a user extern rule marks the whole slot of what it writes",
+          "[codegen-entt][extern-writes]") {
+    const auto code = linked_codegen("user_extern_writes",
+                                     {{"user_writes",
+                                       "module user_writes\n"
+                                       "use std.core\n"
+                                       "trait Score:\n"
+                                       "    var points: int = 0\n"
+                                       "trait Winning\n"
+                                       "entity Board:\n"
+                                       "    Score\n"
+                                       "group facts:\n"
+                                       "    phase: tick\n"
+                                       "extern rule AddScore:\n"
+                                       "    each:\n"
+                                       "        Score\n"
+                                       "    on tick:\n"
+                                       "        reads:\n"
+                                       "            Score\n"
+                                       "        writes:\n"
+                                       "            Score\n"
+                                       "rule Win:\n"
+                                       "    each:\n"
+                                       "        Score as s\n"
+                                       "    group: facts\n"
+                                       "    where:\n"
+                                       "        s.points > 10\n"
+                                       "    keep Winning\n"}},
+                                     "user_writes");
+    CHECK(std::regex_search(code, std::regex(R"(\);\n\s*cactus::runtime::entt_backend::generated_change_feeds\(registry\)\.touch\(\d+U?\);)")));
+}
+
+TEST_CASE("Codegen EnTT: every stdlib extern rule that writes has a body that reports its writes",
+          "[codegen-entt][stdlib][extern-writes]") {
+    const auto dir  = std::filesystem::path(CACTUS_TEST_BINARY_DIR) / "codegen_entt_linked" / "all_stdlib_writes";
+    const auto root = cactus_test::write_all_stdlib_program(dir);
+    cactus_test::ProgramPipeline pipeline(dir / "build");
+    const auto linked = pipeline.link(root);
+    INFO(linked.describe());
+    REQUIRE_FALSE(linked.has_errors());
+    std::size_t writing = 0;
+    for (const auto& declaration : linked.program->ast->declarations) {
+        const auto* rule = std::get_if<ExternRuleNode>(&declaration);
+        if (rule == nullptr || !rule->is_stdlib ||
+            std::ranges::none_of(rule->handlers, [](const auto& handler) { return !handler.writes.empty(); })) {
+            continue;
+        }
+        ++writing;
+        CAPTURE(rule->name);
+        CHECK(EnttSystemEmitter::reports_own_writes(*rule));
+    }
+    CHECK(writing == 6);
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison,readability-function-cognitive-complexity,bugprone-unchecked-optional-access)

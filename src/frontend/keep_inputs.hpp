@@ -77,7 +77,7 @@ using FuncLookup = std::function<const ResolvedFunc*(const SymbolId&)>;
 struct HandlerLookups {
     RelationLookup find_relation;
     FuncLookup find_func;
-    // Traits extern rules write without reporting the change, by canonical id: the first such rule.
+    // Traits user extern rules write without reporting the change, by canonical id: the first such rule.
     std::map<std::string, std::string> external_writers;
 };
 

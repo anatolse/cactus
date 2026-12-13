@@ -118,10 +118,14 @@ struct World {
         return registry.get<cactus_gen::world::Generation>(cactus_gen::detail::generated_named_slots().world.Generator);
     }
 
-    cactus_gen::robot::StrategyView& overview() {
+    entt::entity strategy_view() {
         const auto view = registry.view<cactus_gen::robot::StrategyView>();
         REQUIRE(view.size() == 1);
-        return registry.get<cactus_gen::robot::StrategyView>(*view.begin());
+        return *view.begin();
+    }
+
+    const cactus_gen::robot::StrategyView& overview() {
+        return registry.get<cactus_gen::robot::StrategyView>(strategy_view());
     }
 
     void press(int button) {
@@ -167,17 +171,19 @@ struct World {
     // Points the strategy camera so the screen centre lands on cell (x, z)
     // just above layer -1, then waits a frame for the camera to follow.
     void aim_strategy_at(int x, int z) {
-        overview().target = Vector3{.x = x + 0.5F, .y = 0.0F, .z = z + 0.5F};
+        registry.patch<cactus_gen::robot::StrategyView>(
+            strategy_view(), [&](auto& overview) { overview.target = Vector3{.x = x + 0.5F, .y = 0.0F, .z = z + 0.5F}; });
         frame();
     }
 
     // Edits the inclusive region x0..x1 / z0..z1 of the current layer range.
     void commit_region(int x0, int z0, int x1, int z1) {
-        auto& editor   = registry.get<Editor>(robot());
-        editor.start_x = x0;
-        editor.start_z = z0;
-        editor.end_x   = x1;
-        editor.end_z   = z1;
+        registry.patch<Editor>(robot(), [&](Editor& editor) {
+            editor.start_x = x0;
+            editor.start_z = z0;
+            editor.end_x   = x1;
+            editor.end_z   = z1;
+        });
         script().commit_region = true;
         frame(2);
     }

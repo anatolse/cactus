@@ -86,7 +86,8 @@ template <typename Step>
             .projections        = after.projections - before.projections,
             .key_sorts          = after.key_sorts - before.key_sorts,
             .handler_rows       = after.handler_rows - before.handler_rows,
-            .change_keys        = after.change_keys - before.change_keys};
+            .change_keys        = after.change_keys - before.change_keys,
+            .index_rebuilds     = after.index_rebuilds - before.index_rebuilds};
 }
 
 // Rows unary passes visited: a keep counts each as a candidate, a handler as a domain row.

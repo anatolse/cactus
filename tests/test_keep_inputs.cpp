@@ -478,6 +478,7 @@ const std::string kHandlerTraits =
     "    var shade: int = 0\n"
     "event Ping\n"
     "extern func roll() int\n"
+    "input Fire: button\n"
     "template Blank:\n"
     "    Seen\n";
 
@@ -547,6 +548,7 @@ TEST_CASE("phase handler levels: each construct that runs a handler every activa
         {"        l.glow = fixed_tick.dt\n", "the phase payload read `fixed_tick.dt`"},
         {"        u.y = query.count[Marked]()\n", "the world scan `query.count`"},
         {"        u.y = roll()\n", "the call to `roll`, which is not pure"},
+        {"        if input.down(Fire):\n            u.y = u.x\n", "the input read `input.down`"},
         {"        l.glow = l.glow * 0.9\n", "the read of written field `Look.glow`"},
         {"        u.y += 1\n", "the compound assignment to `Unit.y`"},
         {"        Board[Stats].limit = u.x\n", "the write to `Board[Stats].limit`, outside its own rows"},

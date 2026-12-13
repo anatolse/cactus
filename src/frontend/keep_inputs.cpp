@@ -347,8 +347,8 @@ std::optional<HandlerEvaluation> statement_blocker(const StmtNode& stmt) {
         stmt.stmt);
 }
 
-// The first read that differs between activations with the same world: the phase payload, a world scan,
-// or a function that is not pure.
+// The first read that differs between activations with the same world: the phase payload, input state,
+// a world scan, or a function that is not pure.
 std::optional<HandlerEvaluation> varying_read(const ExprNode& expression,
                                               const std::string& payload,
                                               const FuncLookup& find_func) {
@@ -362,6 +362,8 @@ std::optional<HandlerEvaluation> varying_read(const ExprNode& expression,
             if (member->resolved_phase_dt.has_value() || (object != nullptr && object->name == payload)) {
                 found = every_activation("the phase payload read `" + expression_spelling(node, payload) + "`",
                                          member->location);
+            } else if (object != nullptr && object->name == "input") {
+                found = every_activation("the input read `" + expression_spelling(node, payload) + "`", member->location);
             }
         } else if (const auto* ident = std::get_if<IdentExpr>(&node.expr); ident != nullptr && ident->name == payload) {
             found = every_activation("the phase payload read `" + payload + "`", ident->location);
@@ -481,7 +483,7 @@ std::vector<const ExprNode*> activation_expressions(const RuleNode& rule, std::v
     return rows;
 }
 
-// A read of a trait an extern rule writes: nothing reports those writes.
+// A read of a trait a user extern rule writes: nothing reports those writes.
 std::optional<HandlerEvaluation> external_read(const HandlerContract& contract,
                                                const std::map<std::string, std::string>& writers,
                                                const SourceLocation& location) {
@@ -568,7 +570,9 @@ HandlerEvaluation pair_written_binding(const std::vector<const VarAssign*>& assi
 std::map<std::string, std::string> external_writers(const ExecutionGraph& graph) {
     std::map<std::string, std::string> writers;
     for (const auto& handler : graph.handlers) {
-        if (handler.implementation != HandlerImplementationKind::External) {
+        // A stdlib extern body reports each entity it changes.
+        if (handler.implementation != HandlerImplementationKind::External ||
+            module_name_is_stdlib(handler.identity.rule.module.name)) {
             continue;
         }
         for (const auto& trait : handler.contract.writes) {

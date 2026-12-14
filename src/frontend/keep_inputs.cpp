@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <unordered_set>
 
 namespace cactus {
@@ -95,6 +96,10 @@ std::vector<TraitFieldRef> written_fields(const HandlerContract& contract, const
         add_var_fields(fields, trait, field_access(contract.write_fields, trait), find_trait);
     }
     return fields;
+}
+
+std::string field_spelling(const SymbolId& trait, const std::optional<std::string>& field) {
+    return trait.local_name + (field.has_value() ? "." + *field : std::string{});
 }
 
 std::pair<std::string, std::string> keep_field_key(const TraitFieldRef& ref) {
@@ -259,10 +264,6 @@ HandlerEvaluation every_activation(std::string reason, SourceLocation location) 
     return handler_level(HandlerLevel::EveryActivation, std::move(reason), std::move(location));
 }
 
-std::string field_spelling(const SymbolId& trait, const std::optional<std::string>& field) {
-    return trait.local_name + (field.has_value() ? "." + *field : std::string{});
-}
-
 // What one field assignment of a phase handler changes, and whether it keeps the handler incremental.
 struct FieldWrite {
     std::optional<std::size_t> binding;  // a pair binding; unset for the unary row
@@ -299,7 +300,10 @@ FieldWrite classify_field_write(const VarAssign& assign,
                     "the write to `" + assign.name + "." + written.field.value_or("") + "`, outside its own rows",
                     assign.location)};
     }
-    if (!written.field.has_value() || write_kind(contract, written.trait, *written.field).kind != WriteKind::Assign) {
+    // A join's read of its own field is no input: the written field is one already.
+    const auto kind = written.field.has_value() ? write_kind(contract, written.trait, *written.field).kind
+                                                : WriteKind::General;
+    if (kind != WriteKind::Assign && kind != WriteKind::Join) {
         return {.blocker = every_activation("the read of written field `" + spelling + "`", assign.location)};
     }
     const auto target = assign.target == nullptr ? std::nullopt : trait_field_path(std::as_const(*assign.target));
@@ -448,6 +452,42 @@ const ResolvedFunc* find_program_func(const DecoratedProgram& program, const Sym
         }
     }
     return nullptr;
+}
+
+const ResolvedTrait* find_program_trait(const DecoratedProgram& program, const std::string& name) {
+    auto it = program.traits.find(name);
+    if (it != program.traits.end()) {
+        return &it->second;
+    }
+    // Canonical-id request: exact canonical match wins; otherwise fall through
+    // to the simple-name scan so metadata-less single-module programs resolve.
+    std::string simple = name;
+    if (const auto dot = name.rfind('.'); dot != std::string::npos) {
+        for (const auto& [_, t] : program.traits) {
+            if (t.canonical_id == name) {
+                return &t;
+            }
+        }
+        simple = name.substr(dot + 1U);
+    }
+    const ResolvedTrait* match = nullptr;
+    for (const auto& [_, t] : program.traits) {
+        if (t.name != simple) {
+            continue;
+        }
+        if (match != nullptr && match->canonical_id != t.canonical_id) {
+            // Picking either variant would depend on map iteration order; the
+            // silent wrong pick is exactly what disabled the editor glue.
+            throw std::runtime_error(
+                "internal error: trait lookup '" + name + "' is ambiguous in the merged program (candidates include '" +
+                (match->canonical_id.empty() ? match->name : match->canonical_id) + "' and '" +
+                (t.canonical_id.empty() ? t.name : t.canonical_id) + "'); codegen must look it up by canonical id");
+        }
+        if (match == nullptr) {
+            match = &t;
+        }
+    }
+    return match;
 }
 
 const EventHandlerNode* rule_handler(const RuleNode& rule, const ResolvedHandlerTrigger& trigger) {
@@ -627,10 +667,11 @@ std::optional<HandlerEvaluation> classify_phase_handler(const RuleNode& rule,
     if (auto blocker = every_activation_blocker(rule, handler, contract, writes, rows, lookups)) {
         return blocker;
     }
+    auto evaluation = rule.pairs.has_value() ? pair_written_binding(assignments, writes) : HandlerEvaluation{};
     if (auto blocker = full_blocker(rule, contract, rows, lookups.find_relation)) {
+        blocker->written_binding = evaluation.written_binding;
         return blocker;
     }
-    auto evaluation = rule.pairs.has_value() ? pair_written_binding(assignments, writes) : HandlerEvaluation{};
     if (evaluation.level == HandlerLevel::Delta && !limits_each_written_entity(rule, evaluation.written_binding)) {
         return handler_level(HandlerLevel::Full, "`limit:`", rule.limit->location);
     }

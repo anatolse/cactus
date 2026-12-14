@@ -82,7 +82,7 @@ rule Paint:
         t.texture = shade(t.kind)
 
 # Delta: the overwrite chain. It writes the field Paint writes, after it, so
-# both run for the marked tiles on every frame.
+# the two form one field fold and run only for changed tiles.
 rule Highlight:
     each: Tile as t, Marked
     after: Paint

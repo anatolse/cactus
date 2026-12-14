@@ -2,6 +2,7 @@
 
 #include "common/ast_expressions.hpp"
 #include "common/codegen_error.hpp"
+#include "common/joined.hpp"
 #include "frontend/delivery_cycles.hpp"
 #include "frontend/hierarchy_forest.hpp"
 #include "frontend/native_result_ordering.hpp"
@@ -358,6 +359,187 @@ std::optional<std::string> cactus_handler_callee(const DecoratedProgram& program
         }
     }
     return std::nullopt;
+}
+
+// ── Field folds ─────────────────────────────────────────────────────────────
+
+struct FoldFieldCpp {
+    std::string trait;  // the C++ type
+    std::string field;  // the C++ member
+    std::string spelling;
+};
+
+std::vector<FoldFieldCpp> fold_fields_cpp(const KeepSlotPlan::Fold& fold, const DecoratedProgram& program) {
+    std::vector<FoldFieldCpp> fields;
+    fields.reserve(fold.fields.size());
+    for (const auto& ref : fold.fields) {
+        fields.push_back({.trait    = EnttCodegenUtils::trait_cpp_name(ref.trait, ref.trait.local_name, program),
+                          .field    = cpp_escaped(*ref.field),
+                          .spelling = field_spelling(ref.trait, ref.field)});
+    }
+    return fields;
+}
+
+std::string fold_phase_cpp(const KeepSlotPlan::Fold& fold, const DecoratedProgram& program) {
+    return handler_trigger_cpp_type(program, fold.members.front().trigger);
+}
+
+std::string emit_field_fold_declarations(const KeepSlotPlan& plan, const DecoratedProgram& program) {
+    std::string out;
+    for (std::size_t index = 0; index < plan.folds().size(); ++index) {
+        const auto& fold  = plan.folds()[index];
+        const auto name   = "fold_" + std::to_string(index);
+        const auto phase  = fold_phase_cpp(fold, program);
+        out += "cactus::runtime::entt_backend::FoldRun& " + name + "_run(entt::registry& registry);\n";
+        out += std::format("void {}_enter(entt::registry& registry, const {}& phase);\n", name, phase);
+        out += std::format("void {}_leave(entt::registry& registry, const {}& phase, std::size_t member);\n", name, phase);
+    }
+    return out.empty() ? out : namespace_block("cactus_gen::detail", out);
+}
+
+// Copies of the fold fields' values: the values before the fold ran, or before a check run.
+// `arguments` leads each copy's arguments and ends with the copies' owner.
+std::string fold_copies(const std::vector<FoldFieldCpp>& fields, std::string_view copy, std::string_view arguments) {
+    std::string out;
+    for (std::size_t index = 0; index < fields.size(); ++index) {
+        const auto& field = fields[index];
+        out += std::format("    cactus::runtime::entt_backend::{}<{}>(registry, {}field_{}, [](const {}& value) {{ "
+                           "return value.{}; }});\n",
+                           copy, field.trait, arguments, index, field.trait, field.field);
+    }
+    return out;
+}
+
+// Calls `action(entity)`, in a lambda body, for each copied entity whose field is not `same` as its copy.
+std::string fold_changes(const FoldFieldCpp& field,
+                         std::size_t index,
+                         std::string_view copies,
+                         std::string_view same,
+                         std::string_view action) {
+    return std::format(
+        "    cactus::runtime::entt_backend::each_changed_fold_field<{0}>(registry, {1}field_{2}, [](const {0}& value) {{ "
+        "return value.{3}; }}, [](const auto& left, const auto& right) {{ return "
+        "cactus::runtime::entt_backend::{4}(left, right); }}, [&](entt::entity entity) {{\n"
+        "        {5}\n"
+        "    }});\n",
+        field.trait, copies, index, field.field, same, action);
+}
+
+std::string emit_field_fold(const KeepSlotPlan& plan, std::size_t index, const DecoratedProgram& program) {
+    const auto& fold   = plan.folds()[index];
+    const auto name    = "fold_" + std::to_string(index);
+    const auto phase   = fold_phase_cpp(fold, program);
+    const auto fields  = fold_fields_cpp(fold, program);
+    const auto state   = name + "_state";
+    std::vector<std::string> callees;
+    callees.reserve(fold.members.size());
+    for (const auto& member : fold.members) {
+        const auto callee = cactus_handler_callee(program, member);
+        if (!callee.has_value()) {
+            throw std::logic_error("cpp-entt backend: fold member '" + member.canonical_id() + "' has no rule handler");
+        }
+        callees.push_back(*callee);
+    }
+    std::vector<std::size_t> writers(fields.size(), 0);
+    for (const auto& written : fold.member_fields) {
+        for (const auto field : written) {
+            ++writers[field];
+        }
+    }
+    std::string out = "struct " + state + " {\n";
+    std::vector<std::string> counts;
+    std::ranges::transform(writers, std::back_inserter(counts), [](std::size_t count) { return std::to_string(count); });
+    out += "    cactus::runtime::entt_backend::FoldRun run{std::vector<std::size_t>{" + joined(counts, ", ") + "}, " +
+           std::to_string(fold.members.size()) + "};\n";
+    for (std::size_t field = 0; field < fields.size(); ++field) {
+        out += "    cactus::runtime::entt_backend::FoldCopies<decltype(" + fields[field].trait + "::" + fields[field].field +
+               ")> field_" + std::to_string(field) + ";\n";
+    }
+    out += "};\n\n";
+    out += "cactus::runtime::entt_backend::FoldRun& " + name + "_run(entt::registry& registry) {\n";
+    out += "    return registry.ctx().emplace<" + state + ">().run;\n";
+    out += "}\n\n";
+    const auto calls = [&](const std::string& indent) {
+        std::string text;
+        for (const auto& callee : callees) {
+            text += indent + callee + "(registry, phase);\n";
+        }
+        return text;
+    };
+    const auto mode = std::string{"cactus::runtime::entt_backend::FoldRun::Mode::"};
+    out += "void " + name + "_enter(entt::registry& registry, const " + phase + "& phase) {\n";
+    out += "    auto& state = registry.ctx().emplace<" + state + ">();\n";
+    out += "    if (!state.run.begin()) {\n";
+    out += "        return;\n";
+    out += "    }\n";
+    out += "    auto& feeds = cactus::runtime::entt_backend::generated_change_feeds(registry);\n";
+    out += "    const auto domain = registry.storage<" + fields.front().trait + ">().size();\n";
+    for (const auto& member : fold.members) {
+        out += "    feeds.limit(" + std::to_string(plan.handler(member)->index) + ", domain);\n";
+    }
+    out += "    feeds.limit(" + std::to_string(fold.index) + ", domain);\n";
+    out += "    state.run.set_mode(" + mode + "Collect);\n";
+    out += calls("    ");
+    out += "    state.run.set_mode(" + mode + "Step);\n";
+    out += "    state.run.add_outside(feeds.take(" + std::to_string(fold.index) + "));\n";
+    out += "    if (!cactus::runtime::entt_backend::incremental_runs_enabled()) {\n";
+    out += "        state.run.run_whole();\n";
+    out += "    }\n";
+    out += "    state.run.settle(registry, domain);\n";
+    out += fold_copies(fields, "copy_fold_field", "state.run, state.");
+    out += "}\n\n";
+    out += "void " + name + "_leave(entt::registry& registry, [[maybe_unused]] const " + phase +
+           "& phase, std::size_t member) {\n";
+    out += "    auto& state = registry.ctx().emplace<" + state + ">();\n";
+    out += "    auto& feeds = cactus::runtime::entt_backend::generated_change_feeds(registry);\n";
+    out += "    switch (member) {\n";
+    for (std::size_t member = 0; member < fold.members.size(); ++member) {
+        out += "        case " + std::to_string(member) + ":\n";
+        for (const auto field : fold.member_fields[member]) {
+            out += "            if (state.run.leave_field(" + std::to_string(field) + ")) {\n";
+            out += fold_changes(fields[field], field, "state.", "same_kept_value",
+                                std::format("cactus::runtime::entt_backend::touch_changed_field(feeds, {}U, entity, {}U, "
+                                            "\"{}\");",
+                                            fold.field_slots[field], fold.index, fields[field].spelling));
+            out += "            }\n";
+        }
+        out += "            break;\n";
+    }
+    out += "        default:\n";
+    out += "            break;\n";
+    out += "    }\n";
+    out += "    if (!state.run.leave()) {\n";
+    out += "        return;\n";
+    out += "    }\n";
+    out += "#ifdef CACTUS_INCREMENTAL_CHECK\n";
+    out += "    if (!cactus::runtime::entt_backend::incremental_check_enabled()) {\n";
+    out += "        return;\n";
+    out += "    }\n";
+    out += "    " + state + " before{};\n";
+    out += fold_copies(fields, "copy_whole_fold_field", "before.");
+    const auto first = make_canonical_id(fold.members.front().rule);
+    out += "    {\n";
+    out += "        const cactus::runtime::entt_backend::HandlerCheckRun check(\"" + first + "\");\n";
+    out += "        state.run.set_mode(" + mode + "Check);\n";
+    out += calls("        ");
+    out += "        state.run.set_mode(" + mode + "Step);\n";
+    out += "    }\n";
+    for (std::size_t field = 0; field < fields.size(); ++field) {
+        out += fold_changes(fields[field], field, "before.", "same_host_value",
+                            "cactus::runtime::entt_backend::fail_fold_check(\"" + first + "\", \"" +
+                                fields[field].spelling + "\", entity);");
+    }
+    out += "#endif\n";
+    out += "}\n\n";
+    return out;
+}
+
+std::string emit_field_folds(const KeepSlotPlan& plan, const DecoratedProgram& program) {
+    std::string out;
+    for (std::size_t index = 0; index < plan.folds().size(); ++index) {
+        out += emit_field_fold(plan, index, program);
+    }
+    return out.empty() ? out : namespace_block("cactus_gen::detail", out);
 }
 
 bool has_added_trigger(const DecoratedProgram& program) {
@@ -4670,6 +4852,8 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program, PassMethod
     }
     out << emit_world_digest(program);
 
+    out << emit_field_fold_declarations(keep_slots, program);
+
     // System functions
     if (program.ast != nullptr) {
         out << "// ── Systems ─────────────────────────────────────────────────────────\n\n";
@@ -4692,6 +4876,7 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program, PassMethod
         }
     }
 
+    out << emit_field_folds(keep_slots, program);
     out << emit_graph_handler_dispatch(program, accumulation, delivery);
 
     // Dispatcher setup

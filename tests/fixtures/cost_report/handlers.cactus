@@ -1,6 +1,7 @@
 module handlers
 
 use std.core
+use std.math as math
 
 trait Tile:
     var kind: int = 0
@@ -13,6 +14,8 @@ trait Cell:
 trait Glow:
     var level: float = 1.0
     var rate: float = 0.0
+    var peak: float = 0.0
+    var lit: bool = false
 
 trait Base:
     let id: int = 0
@@ -66,6 +69,13 @@ rule Fade:
     each: Glow as g
     on tick:
         g.level = g.level * 0.9
+
+# Joins into the fields it writes: no read of them.
+rule Light:
+    each: Glow as g
+    on tick:
+        g.lit = true
+        g.peak = math.max(g.peak, g.rate)
 
 # Reads the phase payload.
 rule Timed:

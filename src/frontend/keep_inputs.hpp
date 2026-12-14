@@ -40,6 +40,9 @@ using RelationLookup = std::function<const ResolvedRelation*(const SymbolId&)>;
 // Orders and identifies a field input: canonical trait id, field name.
 [[nodiscard]] std::pair<std::string, std::string> keep_field_key(const TraitFieldRef& ref);
 
+// `Trait.field` for a message, or `Trait` without a field.
+[[nodiscard]] std::string field_spelling(const SymbolId& trait, const std::optional<std::string>& field);
+
 // How a backend may evaluate a keep rule; either level skips a run whose inputs did not change.
 // Delta: rows read only their own bindings, and the pair plan can look up from both ends,
 // so a run evaluates only the rows of changed entities. Full: any input change evaluates every row.
@@ -114,6 +117,9 @@ struct RelationEnds {
 [[nodiscard]] std::optional<HandlerEvaluation> classify_phase_handler(const HandlerNode& handler,
                                                                       const RuleNode* rule,
                                                                       const HandlerLookups& lookups);
+
+// A trait of `program` by canonical id or, in a program without module metadata, by its name.
+[[nodiscard]] const ResolvedTrait* find_program_trait(const DecoratedProgram& program, const std::string& name);
 
 // A function of `program` by its identity.
 [[nodiscard]] const ResolvedFunc* find_program_func(const DecoratedProgram& program, const SymbolId& symbol);

@@ -20,11 +20,10 @@ constexpr int kSize       = 85;
 constexpr int kDoubleSize = 120;  // about twice the tiles of kSize
 
 // At kSize: tiles whose index is a multiple of 900 are marked; four markers; a hundred timers.
-constexpr std::uint64_t kMarked  = 9;
 constexpr std::uint64_t kMarkers = 4;
 constexpr std::uint64_t kTimers  = 100;
-// Every frame: the timers, and the overwrite chain's marked tiles in Paint, Highlight and CopyDown.
-constexpr std::uint64_t kSteadyRows = kTimers + (3 * kMarked);
+// Every frame: the timers. Paint and Highlight form one field fold, so the overwrite chain is quiet.
+constexpr std::uint64_t kSteadyRows = kTimers;
 
 // Times are O3 measurements x 1.5.
 constexpr cactus_perf::TimeLimits kTimes{.base_ms = 0.5, .growth = 2.0};

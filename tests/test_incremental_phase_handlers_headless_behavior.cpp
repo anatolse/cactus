@@ -34,9 +34,6 @@ struct Picture {
     friend bool operator==(const Picture&, const Picture&) = default;
 };
 
-// Paint and Highlight on the marked tile, and ShowColumn on its column.
-constexpr std::uint64_t kChainRows = 3;
-
 struct World {
     entt::registry registry;
     bool incremental = true;
@@ -109,10 +106,10 @@ void patch_kind(World& world, int x, int y, int kind) {
 
 }  // namespace
 
-TEST_CASE("incremental phase handlers: nothing changed runs only the overwrite chain", "[incremental-phase-handlers]") {
+TEST_CASE("incremental phase handlers: nothing changed runs no handler", "[incremental-phase-handlers]") {
     Twins twins;
     twins.tick();
-    CHECK(twins.tick() == kChainRows);
+    CHECK(twins.tick() == 0);
     CHECK(twins.incremental.picture().tiles.at({1, 1}) == std::tuple{99, 0});
     CHECK(twins.incremental.picture().columns.at(1) == 1);
 }
@@ -121,7 +118,7 @@ TEST_CASE("incremental phase handlers: a host patch runs the patched tile", "[in
     Twins twins;
     twins.tick();
     // Paint, Brighten and ShowColumn's column 2.
-    CHECK(twins.step([](World& world) { patch_kind(world, 2, 0, 4); }) == kChainRows + 3);
+    CHECK(twins.step([](World& world) { patch_kind(world, 2, 0, 4); }) == 3);
     CHECK(twins.incremental.picture().tiles.at({2, 0}) == std::tuple{41, 8});
     CHECK(twins.incremental.picture().columns.at(2) == 41);
 }
@@ -134,7 +131,7 @@ TEST_CASE("incremental phase handlers: a new tile runs once it exists", "[increm
         backend::generated_inject_external_event(game::PlantEvent{.x = 0, .y = 4});
     });
     // Paint, Brighten and ShowColumn's column 0.
-    CHECK(rows == kChainRows + 3);
+    CHECK(rows == 3);
     CHECK(twins.incremental.picture().tiles.at({0, 4}) == std::tuple{1, 0});
 }
 
@@ -144,7 +141,7 @@ TEST_CASE("incremental phase handlers: an event handler's write runs the written
     const auto rows = twins.step([](World& world) {
         backend::generated_inject_external_event(game::BumpEvent{.tile = world.tile(3, 2), .kind = 7});
     });
-    CHECK(rows == kChainRows + 3);
+    CHECK(rows == 3);
     CHECK(twins.incremental.picture().tiles.at({3, 2}) == std::tuple{71, 14});
 }
 
@@ -155,7 +152,7 @@ TEST_CASE("incremental phase handlers: a write through a trait match runs the wr
     const auto rows = twins.step([](World& world) {
         backend::generated_inject_external_event(game::KickEvent{.tile = world.tile(5, 1), .kind = 3});
     });
-    CHECK(rows == kChainRows + 3);
+    CHECK(rows == 3);
     CHECK(twins.incremental.picture().tiles.at({5, 1}) == std::tuple{31, 6});
 }
 
@@ -171,10 +168,10 @@ TEST_CASE("incremental phase handlers: a closed when: gate keeps changes for its
     };
     twins.step(set_gate(false));
     // Paint and ShowColumn run; Brighten is closed.
-    CHECK(twins.step([](World& world) { patch_kind(world, 0, 3, 2); }) == kChainRows + 2);
+    CHECK(twins.step([](World& world) { patch_kind(world, 0, 3, 2); }) == 2);
     CHECK(std::get<1>(twins.incremental.picture().tiles.at({0, 3})) == 0);
     // Brighten runs the tile that changed while it was closed.
-    CHECK(twins.step(set_gate(true)) == kChainRows + 1);
+    CHECK(twins.step(set_gate(true)) == 1);
     CHECK(std::get<1>(twins.incremental.picture().tiles.at({0, 3})) == 4);
 }
 
@@ -187,7 +184,7 @@ TEST_CASE("incremental phase handlers: tiles leaving a selection", "[incremental
         backend::generated_inject_external_event(game::ClearEvent{.tile = world.tile(2, 0)});
     });
     CHECK_FALSE(twins.incremental.registry.valid(first_of_column));
-    CHECK(rows == kChainRows + 1);
+    CHECK(rows == 1);
     twins.step([](World& world) { patch_kind(world, 2, 1, 6); });
     CHECK(twins.incremental.picture().columns.at(2) == 61);
     // Paint repaints the unmarked tile once, and ShowColumn its column.
@@ -202,10 +199,10 @@ TEST_CASE("incremental phase handlers: a tile joining a selection by a trait the
           "[incremental-phase-handlers]") {
     Twins twins;
     twins.tick();
-    // Highlight runs the new member, then ShowColumn its column.
+    // Paint and Highlight run the new member, then ShowColumn its column.
     CHECK(twins.step([](World& world) {
         backend::generated_inject_external_event(game::MarkEvent{.tile = world.tile(5, 2)});
-    }) == kChainRows + 2);
+    }) == 3);
     CHECK(twins.incremental.picture().tiles.at({5, 2}) == std::tuple{99, 0});
 }
 
@@ -226,13 +223,13 @@ TEST_CASE("incremental phase handlers: check mode names a write that bypassed th
           "[incremental-phase-handlers]") {
     World world(true);
     world.tick();
-    // A host write without `registry.patch` reports no change, so Paint skips the tile.
+    // A host write without `registry.patch` reports no change, so Brighten skips the tile.
     // Without the host-write check, the write reaches the handler check.
     const auto host_check = std::exchange(backend::host_write_check(), nullptr);
     world.registry.get<game::Tile>(world.tile(2, 2)).kind = 3;
     CHECK_THROWS_WITH(world.tick(),
-                      Catch::Matchers::ContainsSubstring("rule incremental_phase_handlers.Paint") &&
-                          Catch::Matchers::ContainsSubstring("field Tile.texture"));
+                      Catch::Matchers::ContainsSubstring("rule incremental_phase_handlers.Brighten") &&
+                          Catch::Matchers::ContainsSubstring("field Glow.level"));
     backend::host_write_check() = host_check;
 }
 

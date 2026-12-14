@@ -12356,4 +12356,54 @@ TEST_CASE("Codegen EnTT: every stdlib extern rule that writes has a body that re
     CHECK(writing == 6);
 }
 
+TEST_CASE("Codegen EnTT: a field fold starts at its members and reports net changes at the end",
+          "[codegen-entt][field-folds]") {
+    const auto code = linked_codegen("field_fold_members",
+                                     {{"folds",
+                                       "module folds\n"
+                                       "use std.core\n"
+                                       "trait Mark:\n"
+                                       "    var color: int = 0\n"
+                                       "trait Red\n"
+                                       "template Pin:\n"
+                                       "    Mark\n"
+                                       "    Red\n"
+                                       "rule Fill:\n"
+                                       "    on load:\n"
+                                       "        spawn Pin()\n"
+                                       "rule Base:\n"
+                                       "    each: Mark as m\n"
+                                       "    on tick:\n"
+                                       "        m.color = 1\n"
+                                       "rule Top:\n"
+                                       "    each: Mark as m, Red\n"
+                                       "    after: Base\n"
+                                       "    on tick:\n"
+                                       "        m.color = 2\n"}},
+                                     "folds");
+    for (const auto& [member, position] : std::vector<std::pair<std::string, std::string>>{{"base_on", "0"}, {"top_on", "1"}}) {
+        CAPTURE(member);
+        const auto body = generated_function(code, "void " + member + "(entt::registry& registry");
+        CHECK(body.contains("::cactus_gen::detail::fold_0_enter(registry, tick);"));
+        CHECK(body.contains("::cactus_gen::detail::fold_0_leave(registry, tick, " + position + ");"));
+        CHECK(body.contains("cactus_fold.add(*run_start.dirty);"));
+        CHECK_FALSE(body.contains("touch_changed_field("));
+        CHECK_FALSE(body.contains("assign_changed("));
+    }
+    const auto leave = generated_function(code, "void fold_0_leave(entt::registry& registry");
+    std::smatch touch;
+    REQUIRE(std::regex_search(leave, touch, std::regex(R"(touch_changed_field\(feeds, (\d+)U, entity, (\d+)U, "Mark\.color"\))")));
+    // Only the fold's own reader follows the fold field.
+    const auto reads = std::regex(R"(feeds\.read\()" + touch[1].str() + R"(, (\d+)\);)");
+    std::vector<std::string> readers;
+    for (auto it = std::sregex_iterator(code.begin(), code.end(), reads); it != std::sregex_iterator(); ++it) {
+        readers.push_back((*it)[1].str());
+    }
+    CHECK(readers == std::vector<std::string>{touch[2].str()});
+    const auto enter = generated_function(code, "void fold_0_enter(entt::registry& registry");
+    CHECK(enter.contains("::cactus_gen::detail::folds::base_on(registry, phase);"));
+    CHECK(enter.contains("::cactus_gen::detail::folds::top_on(registry, phase);"));
+    CHECK(enter.contains("state.run.add_outside(feeds.take(" + touch[2].str() + "));"));
+}
+
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison,readability-function-cognitive-complexity,bugprone-unchecked-optional-access)

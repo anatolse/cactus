@@ -548,6 +548,36 @@ exact_duration.cactus examples exact_duration.Regrow/on std.core.fixed_tick
     named_writes:
     named_requirements:
     iteration_order: free
+field_folds.cactus fixtures field_folds.OwnerColors/on std.core.tick
+    reads: field_folds.Mark field_folds.Player field_folds.Shows
+    read_fields: field_folds.Mark{color} field_folds.Player{color} field_folds.Shows{}
+    write_fields: field_folds.Mark{color}
+    write_kinds: field_folds.Mark.color=0/0
+    bound_reads: 0:field_folds.Mark 1:field_folds.Player
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+field_folds.cactus fixtures field_folds.RoomColors/on std.core.tick
+    reads: field_folds.Mark field_folds.Switch std.core.Parent
+    read_fields: field_folds.Mark{color,visible} field_folds.Switch{rooms} std.core.Parent{parent}
+    write_fields: field_folds.Mark{color,visible}
+    write_kinds: field_folds.Mark.color=0/0 field_folds.Mark.visible=2/2
+    bound_reads: 0:field_folds.Mark 0:std.core.Parent
+    named_reads: [field_folds.Panel: field_folds.Switch{rooms}]
+    named_writes:
+    named_requirements: field_folds.Panel/field_folds.Switch
+    iteration_order: free
+field_folds.cactus fixtures field_folds.TileColors/on std.core.tick
+    reads: field_folds.Mark field_folds.Tile std.core.Parent
+    read_fields: field_folds.Mark{color} field_folds.Tile{kind} std.core.Parent{parent}
+    write_fields: field_folds.Mark{color}
+    write_kinds: field_folds.Mark.color=0/0
+    bound_reads: 0:field_folds.Mark 0:std.core.Parent 1:field_folds.Tile
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
 generalized_keep.cactus examples generalized_keep.CaughtFact/on std.core.fixed_tick
     reads: generalized_keep.Hurtbox generalized_keep.Runner
     read_fields: generalized_keep.Hurtbox{radius,x} generalized_keep.Runner{x}

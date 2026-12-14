@@ -72,7 +72,7 @@ The line of a handler that a frame phase activates and that is not a keep rule S
 - **THEN** its line shows `delta` and the term `Δ(Tile)`
 
 ### Requirement: Phase handlers that run every activation show why
-The line of a phase handler that runs on every activation and assigns a field SHALL show `every activation` and the first construct that forces it: an emit, a spawn, a destroy, a trait or relation change, a write outside its own rows, a phase payload read, an input read, a clock, randomness, a world scan, a call that is not pure, a read of a field it writes, or a read of a trait a user extern rule writes.
+The line of a phase handler that runs on every activation and assigns a field SHALL show `every activation` and the first construct that forces it. That construct is one of these: an emit, a spawn, a destroy, a trait or relation change, a write outside its own rows, a phase payload read, an input read, a clock, randomness, a world scan, a call that is not pure, a read of a field it writes other than by a join write, or a read of a trait a user extern rule writes.
 
 #### Scenario: A handler that emits
 - **WHEN** a `tick` rule assigns a field and emits an event to each of its rows
@@ -85,6 +85,10 @@ The line of a phase handler that runs on every activation and assigns a field SH
 #### Scenario: A read of a stdlib extern write is no reason
 - **WHEN** a `tick` rule sets `camera.target` from the `WorldTransform` of its own rows, and only stdlib extern rules write `WorldTransform`
 - **THEN** its line does not name an extern rule, and shows `delta` or `full` unless another construct forces every activation
+
+#### Scenario: A join write is no reason
+- **WHEN** a `tick` rule only sets `draw.visible = false` on its own rows
+- **THEN** its line shows `delta`, not `every activation`
 
 ### Requirement: Each pass shows the access method the backend chose
 The line of each handler SHALL show, after its cost term, the access method the backend chose for its pass: how rows are found (such as storage walk, sort, relation rows or cells), and for a pair pass the join method (such as SAP, grid, shared static store, dense index, hashed index, union or nested loop). The cost term SHALL stay the same whichever method the backend chose. The method text SHALL be the one the generated code uses.
@@ -104,3 +108,14 @@ The line of each handler SHALL show, after its cost term, the access method the 
 #### Scenario: The report and the code agree
 - **WHEN** a program is compiled once with `--report-cost` and once to C++
 - **THEN** each pass's reported method is the one its generated code runs
+
+### Requirement: Phase handlers show their field fold
+The line of a phase handler in a fold of several members SHALL show the fold's fields and the handler's position among the members, as `fold ModelRenderer.color 2/4`. A handler whose write would join a fold but cannot SHALL show the first reason on its line: a read of the field between two writers, an accumulation, or a construct that makes it run on every activation.
+
+#### Scenario: Layered marker colors
+- **WHEN** four `tick` rules set `draw.color` of map markers, ordered by `after:`
+- **THEN** each of their lines shows `fold ModelRenderer.color` and its position from `1/4` to `4/4`
+
+#### Scenario: A reader cuts the fold
+- **WHEN** rule A sets `draw.color`, rule B reads it, and rule C sets it after B
+- **THEN** the lines of A and C name B's read of `ModelRenderer.color` as the reason they are in no fold

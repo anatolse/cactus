@@ -1,0 +1,113 @@
+module perf_field_folds
+
+use std.core
+
+# A size x size grid of tiles, each with a map marker. Three rules set the
+# marker color in layers, as map markers do: from the tile, then from the
+# owner, then from the room. After the first frame their work should follow
+# what changed, not the size of the grid.
+
+trait Board:
+    let size: int = 85
+    let owned_every: int = 2
+    let room_every: int = 50
+
+trait Tile:
+    let x: int = 0
+    let y: int = 0
+    var kind: int = 0
+
+trait Room
+
+trait Player:
+    let color: color = #C03030FF
+
+entity Red:
+    Player
+
+trait Mark:
+    var color: color = #000000FF
+
+# Reads the marker color after the layers.
+trait Glow:
+    var level: float = 0.0
+
+relation Shows:
+    from: Mark
+    to: Player
+
+template Square(x: int, y: int):
+    Tile:
+        x = x
+        y = y
+
+template Pin(tile: entity_id):
+    Parent:
+        parent = tile
+    Mark
+    Glow
+
+func shade(kind: int) color:
+    return color(0.1 * kind, 0.5, 0.2, 1.0)
+
+rule Fill:
+    on load:
+        let size = Field[Board].size
+        for x in range(0, size):
+            for y in range(0, size):
+                let tile = spawn Square(x = x, y = y)
+                let pin = spawn Pin(tile = tile)
+                let index = x * size + y
+                if index % Field[Board].owned_every == 0:
+                    add Shows(pin, Red)
+                if index % Field[Board].room_every == 0:
+                    add Room to tile
+
+entity Field:
+    Board
+
+# Delta: the base layer, from the tile below.
+rule TileColors:
+    pairs:
+        marker:
+            Mark as mark
+            Parent as link
+        tile: Tile as data
+    where: link.parent == tile
+    limit: 1 per marker
+
+    on tick:
+        mark.color = shade(data.kind)
+
+# Full: a relation test finds the owner.
+rule OwnerColors:
+    pairs:
+        marker: Mark as mark
+        owner: Player as player
+    after: TileColors
+    where: Shows(marker, owner)
+    limit: 1 per marker
+
+    on tick:
+        mark.color = player.color
+
+# Delta: the room layer, over both.
+rule RoomColors:
+    pairs:
+        marker:
+            Mark as mark
+            Parent as link
+        room: Room
+    after: OwnerColors
+    where: link.parent == room
+    limit: 1 per marker
+
+    on tick:
+        mark.color = #405060FF
+
+# Delta: a reader of the final color.
+rule Brightness:
+    each: Mark as mark, Glow as glow
+
+    on late_tick:
+        glow.level = mark.color.r + mark.color.g + mark.color.b

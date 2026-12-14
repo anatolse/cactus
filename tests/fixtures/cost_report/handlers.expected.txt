@@ -15,6 +15,7 @@ phase std.core.tick  depth 1
   handlers.Limited/on std.core.tick  N(Tile)  full: `limit:`  via view, creation order
   handlers.Paint/on std.core.tick  Δ(Tile)  delta  via view
   handlers.Timed/on std.core.tick  N(Glow)  every activation: the phase payload read `tick.dt`  via view
+  handlers.Light/on std.core.tick  Δ(Glow)  delta  via view
 
 phase std.core.late_tick  depth 1
   handlers.Copy/on std.core.late_tick  (Δ(Upper) + Δ(Base))·k  delta  via hashed index

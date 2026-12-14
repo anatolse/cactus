@@ -1,0 +1,266 @@
+module field_folds
+
+use std.core
+
+# Rules that write one field in layers. The backend runs them only for the
+# markers whose inputs changed, and the world stays the same as when every
+# rule runs for all its rows.
+
+trait Tile:
+    let id: int = 0
+    var kind: int = 0
+
+trait Room
+
+trait Player:
+    let color: color = #C03030FF
+
+entity Red:
+    Player
+
+trait Switch:
+    var rooms: bool = true
+
+entity Panel:
+    Switch
+
+trait Mark:
+    let id: int = 0
+    var color: color = #000000FF
+    var visible: bool = true
+
+# Marks a marker that ShowKnown shows.
+trait Known
+
+# Reads the marker color after the layers.
+trait Glow:
+    var level: float = 0.0
+
+relation Shows:
+    from: Mark
+    to: Player
+
+# A lamp whose level a reader reads between two writers.
+trait Lamp:
+    let id: int = 0
+    var level: int = 0
+    var seen: int = 0
+
+trait Bright
+
+# A flag is a mark with no tile; its own rules color it, in a fold of their own.
+trait Beacon
+
+trait Lit
+
+# Host actions.
+pub extern event SetKind:
+    tile: entity_id
+    kind: int
+
+pub extern event Own:
+    mark: entity_id
+
+pub extern event Disown:
+    mark: entity_id
+
+pub extern event AddRoom:
+    tile: entity_id
+
+pub extern event RemoveRoom:
+    tile: entity_id
+
+pub extern event Learn:
+    mark: entity_id
+
+pub extern event Forget:
+    mark: entity_id
+
+pub extern event ToggleRooms
+
+pub extern event Brighten:
+    lamp: entity_id
+
+pub extern event Light:
+    flag: entity_id
+
+template Square(id: int):
+    Tile:
+        id = id
+
+template Pin(id: int, tile: entity_id):
+    Parent:
+        parent = tile
+    Mark:
+        id = id
+    Glow
+
+template Flag(id: int):
+    Mark:
+        id = id
+    Beacon
+
+template Bulb(id: int):
+    Lamp:
+        id = id
+
+rule Fill:
+    on load:
+        for id in range(0, 6):
+            let tile = spawn Square(id = id)
+            let pin = spawn Pin(id = id, tile = tile)
+            if id % 2 == 0:
+                add Shows(pin, Red)
+            if id == 0:
+                add Room to tile
+            if id < 3:
+                add Known to pin
+        for id in range(0, 3):
+            spawn Bulb(id = id)
+        for id in range(10, 12):
+            spawn Flag(id = id)
+
+func shade(kind: int) color:
+    return color(0.1 * kind, 0.5, 0.2, 1.0)
+
+# The color fold: tile, then owner, then room.
+rule TileColors:
+    pairs:
+        marker:
+            Mark as mark
+            Parent as link
+        tile: Tile as data
+    where: link.parent == tile
+    limit: 1 per marker
+
+    on tick:
+        mark.color = shade(data.kind)
+
+rule OwnerColors:
+    pairs:
+        marker:
+            Mark as mark
+            Parent
+        owner: Player as player
+    after: TileColors
+    where: Shows(marker, owner)
+    limit: 1 per marker
+
+    on tick:
+        mark.color = player.color
+
+# Writes both fields, so the color fold and the visibility fold are one.
+rule RoomColors:
+    pairs:
+        marker:
+            Mark as mark
+            Parent as link
+        room: Room
+    after: LitFlags, ShowKnown
+    where: link.parent == room
+    limit: 1 per marker
+    when: Panel[Switch].rooms
+
+    on tick:
+        mark.color = #405060FF
+        mark.visible = true
+
+# The visibility fold: hide every marker, then show the known ones.
+rule HideAll:
+    each: Mark as mark
+
+    on tick:
+        mark.visible = false
+
+rule ShowKnown:
+    each: Mark as mark, Known
+    after: HideAll
+
+    on tick:
+        mark.visible = true
+
+# The flag fold writes the marker color too, on entities the marker rules never select.
+rule FlagColors:
+    each: Mark as mark, Beacon
+    after: OwnerColors
+
+    on tick:
+        mark.color = #102030FF
+
+rule LitFlags:
+    each: Mark as mark, Beacon, Lit
+    after: FlagColors
+
+    on tick:
+        mark.color = #F0E0D0FF
+
+# A reader of the final color.
+rule Brightness:
+    each: Mark as mark, Glow as glow
+
+    on late_tick:
+        glow.level = mark.color.r + mark.color.g + mark.color.b
+
+# Two writers of the lamp level with a reader between them: no single fold.
+rule LampBase:
+    each: Lamp as lamp
+
+    on tick:
+        lamp.level = 1
+
+rule LampRead:
+    each: Lamp as lamp
+    after: LampBase
+
+    on tick:
+        lamp.seen = lamp.level * 10
+
+rule LampTop:
+    each: Lamp as lamp, Bright
+    after: LampRead
+
+    on tick:
+        lamp.level = 5
+
+rule SetKinds:
+    each: Tile as tile
+
+    on SetKind as change:
+        if change.tile == self:
+            tile.kind = change.kind
+
+rule Owning:
+    on Own as change:
+        add Shows(change.mark, Red)
+
+rule Disowning:
+    on Disown as change:
+        remove Shows(change.mark, Red)
+
+rule AddingRooms:
+    on AddRoom as change:
+        add Room to change.tile
+
+rule RemovingRooms:
+    on RemoveRoom as change:
+        remove Room from change.tile
+
+rule Learning:
+    on Learn as change:
+        add Known to change.mark
+
+rule Forgetting:
+    on Forget as change:
+        remove Known from change.mark
+
+rule Toggling:
+    on ToggleRooms:
+        Panel[Switch].rooms = not Panel[Switch].rooms
+
+rule Lighting:
+    on Light as change:
+        add Lit to change.flag
+
+rule Brightening:
+    on Brighten as change:
+        add Bright to change.lamp

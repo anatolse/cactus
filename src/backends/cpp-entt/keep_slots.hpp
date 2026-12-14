@@ -1,5 +1,6 @@
 #pragma once
 
+#include "frontend/field_folds.hpp"
 #include "frontend/keep_inputs.hpp"
 #include "frontend/semantic_analyzer.hpp"
 
@@ -43,15 +44,27 @@ public:
         std::vector<std::uint32_t> slots;  // what it reads and writes, sorted
         std::vector<RelationInput> relations;
         HandlerEvaluation evaluation;
+        std::optional<std::size_t> fold;  // its field fold, in folds()
+        std::size_t fold_position = 0;    // among the fold's members
+    };
+
+    // A field fold; its reader, which learns outside writes of its fields, follows the handlers'.
+    struct Fold {
+        std::uint32_t index = 0;
+        std::vector<HandlerIdentity> members;
+        std::vector<TraitFieldRef> fields;
+        std::vector<std::vector<std::size_t>> member_fields;  // per member, the fields it writes
+        std::vector<std::uint32_t> field_slots;               // one per field
     };
 
     explicit KeepSlotPlan(const DecoratedProgram& program);
 
     [[nodiscard]] bool empty() const {
-        return keeps_.empty() && handlers_.empty();
+        return keeps_.empty() && handlers_.empty() && folds_.empty();
     }
     [[nodiscard]] const Keep* keep(const HandlerIdentity& handler) const;
     [[nodiscard]] const Handler* handler(const HandlerIdentity& handler) const;
+    [[nodiscard]] const std::vector<Fold>& folds() const { return folds_; }
     // Whether a handler reads or writes `slot`: a write there compares before it touches.
     [[nodiscard]] bool watched_by_handlers(std::uint32_t slot) const;
     [[nodiscard]] std::optional<std::uint32_t> trait_slot(const SymbolId& trait) const;
@@ -75,6 +88,7 @@ public:
 private:
     [[nodiscard]] std::string emit_host_write_check(const DecoratedProgram& program) const;
     void add_input_slots(const KeepInputs& read);
+    void add_folds(const FieldFolds& folds);
     void add_slots(const KeepInputs& read, const SymbolId& kept);
     [[nodiscard]] std::vector<std::uint32_t> input_slots(const KeepInputs& read) const;
     [[nodiscard]] std::vector<RelationInput> relation_inputs(const KeepInputs& read,
@@ -84,6 +98,7 @@ private:
 
     std::unordered_map<HandlerIdentity, Keep, HandlerIdentityHash> keeps_;
     std::unordered_map<HandlerIdentity, Handler, HandlerIdentityHash> handlers_;
+    std::vector<Fold> folds_;
     std::vector<std::uint32_t> watched_;  // sorted
     std::map<std::string, std::pair<SymbolId, std::uint32_t>> traits_;  // by canonical id
     std::map<std::pair<std::string, std::string>, std::uint32_t> fields_;

@@ -4,6 +4,7 @@
 #include "frontend/archetype_reachability.hpp"
 #include "frontend/delivery_cycles.hpp"
 #include "frontend/execution_graph_scheduler.hpp"
+#include "frontend/field_folds.hpp"
 #include "frontend/keep_inputs.hpp"
 
 #include <algorithm>
@@ -147,6 +148,10 @@ public:
         for (const auto& edge : graph_->lifecycle_flows) {
             consumers_[edge.producer].push_back(edge.consumer);
         }
+        folds_ = field_folds(
+            program,
+            [&program](const SymbolId& trait) { return find_program_trait(program, make_canonical_id(trait)); },
+            lookups_);
     }
 
     [[nodiscard]] std::string report() const {
@@ -243,6 +248,16 @@ private:
                 return "  every activation: " + evaluation.reason;
         }
         std::unreachable();
+    }
+
+    [[nodiscard]] std::string fold_text(const HandlerIdentity& handler) const {
+        if (const auto* fold = folds_.find(handler)) {
+            const auto position = std::ranges::find(fold->members, handler) - fold->members.begin() + 1;
+            return "  fold " + fold_fields_spelling(*fold) + " " + std::to_string(position) + "/" +
+                   std::to_string(fold->members.size());
+        }
+        const auto left_out = folds_.left_out.find(handler);
+        return left_out == folds_.left_out.end() ? std::string{} : "  no fold: " + left_out->second;
     }
 
     [[nodiscard]] std::string cell_rows(const HandlerContract& contract, const CellDomainNode& cells) const {
@@ -361,7 +376,7 @@ private:
             text += keep->level == KeepLevel::Delta ? "  keep delta" : "  keep full: " + keep->reason;
         }
         if (level.has_value()) {
-            text += level_text(*level);
+            text += level_text(*level) + fold_text(handler.identity);
         }
         return text;
     }
@@ -819,6 +834,7 @@ private:
     std::unordered_map<SymbolId, const RuleNode*> rules_;
     std::unordered_map<std::string, const ResolvedRelation*> relations_;
     HandlerLookups lookups_;
+    FieldFolds folds_;
     std::unordered_map<std::string, std::set<std::string>> names_;
     std::unordered_map<HandlerIdentity, const HandlerNode*, HandlerIdentityHash> nodes_;
     std::unordered_map<HandlerIdentity, std::vector<HandlerIdentity>, HandlerIdentityHash> consumers_;

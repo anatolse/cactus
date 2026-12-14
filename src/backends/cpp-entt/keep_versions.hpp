@@ -2,6 +2,7 @@
 
 #include "backends/cpp-entt/change_feeds.hpp"
 #include "backends/cpp-entt/creation_order.hpp"
+#include "backends/cpp-entt/field_fold_runs.hpp"
 #include "backends/cpp-entt/perf_counters.hpp"
 #include "backends/cpp-entt/relation_store.hpp"
 

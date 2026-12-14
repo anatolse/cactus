@@ -466,6 +466,8 @@ struct HandlerBodyCodegen {
     bool keep_units_from_end = true;   // a delta relation keep's units are its rows' `from` ends
     bool keep_row_witnessed  = false;  // a delta row-domain keep: `cactus_row_changes` holds its changes
     const KeepSlotPlan::Handler* handler_plan = nullptr;  // a delta or full phase handler's unit
+    const KeepSlotPlan::Fold* fold            = nullptr;  // the field fold the handler is a member of
+    std::string fold_target;  // a full member: the entity each row writes, which must be in the fold's run
 };
 
 // The plan of the handler whose body is being emitted.
@@ -4287,6 +4289,13 @@ static std::optional<std::uint32_t> writing_unit() {
     return body == nullptr || body->handler_plan == nullptr ? std::nullopt : std::optional{body->handler_plan->index};
 }
 
+// A fold member's write: the fold reports the net change once the field's last writer ran.
+static bool folded_write(const VarAssign& assign) {
+    const auto* body = active_scope<HandlerBodyCodegen>();
+    return body != nullptr && body->fold != nullptr && assign.field_write.has_value() &&
+           std::ranges::contains(body->fold->fields, *assign.field_write);
+}
+
 // Right after a field assignment: the keep inputs it changed.
 static std::string keep_write_touches(const StmtNode& stmt,
                                       const std::string& ind,
@@ -4295,7 +4304,7 @@ static std::string keep_write_touches(const StmtNode& stmt,
                                       const PairCodegenScope* pair_scope) {
     const auto* plan   = KeepSlotScope::active();
     const auto* assign = std::get_if<VarAssign>(&stmt.stmt);
-    if (plan == nullptr || assign == nullptr) {
+    if (plan == nullptr || assign == nullptr || folded_write(*assign)) {
         return {};
     }
     const auto slots = assignment_keep_slots(*plan, *assign);
@@ -4312,6 +4321,9 @@ static std::string compared_write(const VarAssign& assign,
                                   const std::string& value,
                                   const std::string& entity,
                                   const std::string& ind) {
+    if (folded_write(assign)) {
+        return ind + lhs + " = " + value + ";\n";
+    }
     const auto* plan = KeepSlotScope::active();
     if (plan == nullptr || active_scope<HandlerBodyCodegen>() == nullptr || assign.op != "=" ||
         !assign.field_write.has_value() ||
@@ -5653,9 +5665,18 @@ static std::string hoist_pair_reads(PairCodegenScope& scope,
 }
 
 // Counted in headless builds: the rows a phase handler's pass runs its body for.
+// A full fold member runs its whole pass, but only the rows whose written entity is in the fold's run.
 static std::string handler_row_count(const EventHandlerNode& handler, const std::string& indent) {
     const bool phase = handler.resolved_trigger.has_value() && handler.resolved_trigger->kind == HandlerTriggerKind::Phase;
-    return phase ? indent + "cactus::runtime::entt_backend::count_handler_row();\n" : std::string{};
+    if (!phase) {
+        return {};
+    }
+    const auto* body = active_scope<HandlerBodyCodegen>();
+    const auto filter =
+        body == nullptr || body->fold_target.empty()
+            ? std::string{}
+            : indent + "if (cactus_dirty.has_value() && !cactus_fold.contains(" + body->fold_target + ")) {\n" + indent + "    return;\n" + indent + "}\n";
+    return filter + indent + "cactus::runtime::entt_backend::count_handler_row();\n";
 }
 
 // A pair handler snapshots both bindings' live memberships up
@@ -6625,7 +6646,8 @@ static void emit_unary_delta_pass(std::ostringstream& out,
     std::ranges::copy_if(domain.filter_cpp_types, std::back_inserter(stored), [&](const std::string& cpp) {
         return !std::ranges::contains(fused, cpp, &FusedRead::cpp);
     });
-    if (!stored.empty()) {
+    // A fold member runs for the fold's entities, all or none; the fold already chose.
+    if (!stored.empty() && delta_handler_body()->fold == nullptr) {
         out << "        if (cactus_dirty.has_value() && !"
             << delta_fits_cpp("cactus_dirty->size()", "cactus::runtime::entt_backend::view_size_hint(registry.view<" +
                                                           join_strings(stored, ", ") + ">())")
@@ -7101,15 +7123,31 @@ static void emit_named_requirements(std::ostringstream& out,
     }
 }
 
-static void emit_when_gate(std::ostringstream& out, const RuleNode& sys, const DecoratedProgram& program) {
+// The C++ test that the rule's `when:` gate is closed; none without a gate.
+static std::optional<std::string> when_rejects(const RuleNode& sys, const DecoratedProgram& program) {
     if (!sys.when_clause.has_value() || sys.when_clause->predicates.empty()) {
-        return;
+        return std::nullopt;
     }
     std::vector<const ExprNode*> predicates;
     for (const auto& predicate : sys.when_clause->predicates) {
         predicates.push_back(predicate.get());
     }
-    out << "    if (" << rejects(unbound_conjunction(predicates, program)) << ") {\n";
+    return rejects(unbound_conjunction(predicates, program));
+}
+
+// A fold member's gate is a value: collecting notes it, and a closed gate still lets the fold end.
+static void emit_when_value(std::ostringstream& out, const RuleNode& sys, const DecoratedProgram& program) {
+    const auto closed = when_rejects(sys, program);
+    out << "    [[maybe_unused]] const bool cactus_gate_open = "
+        << (closed.has_value() ? "!(" + *closed + ")" : std::string{"true"}) << ";\n";
+}
+
+static void emit_when_gate(std::ostringstream& out, const RuleNode& sys, const DecoratedProgram& program) {
+    const auto closed = when_rejects(sys, program);
+    if (!closed.has_value()) {
+        return;
+    }
+    out << "    if (" << *closed << ") {\n";
     out << "        return;\n";
     out << "    }\n";
 }
@@ -7400,6 +7438,20 @@ static void emit_keep_slot_array(std::ostringstream& out, std::string_view name,
 
 // Starts a keep or phase handler run as `run_start`. `check_active` names the runtime
 // function that says a check run is under way; `output` is a keep's version of what it keeps.
+static void emit_full_check_flag(std::ostringstream& out, std::string_view check_active) {
+    out << "#ifdef CACTUS_INCREMENTAL_CHECK\n";
+    out << "    [[maybe_unused]] const bool cactus_full_check = cactus::runtime::entt_backend::" << check_active
+        << "();\n";
+    out << "#else\n";
+    out << "    [[maybe_unused]] constexpr bool cactus_full_check = false;\n";
+    out << "#endif\n";
+}
+
+static std::string handler_level_comment(const KeepSlotPlan::Handler& handler) {
+    return "handler level: " + (handler.evaluation.level == HandlerLevel::Delta ? std::string("delta")
+                                                                                : "full, " + handler.evaluation.reason);
+}
+
 static void emit_unit_run_start(std::ostringstream& out,
                                 const std::string& level,
                                 std::uint32_t index,
@@ -7407,12 +7459,7 @@ static void emit_unit_run_start(std::ostringstream& out,
                                 std::string_view check_active,
                                 const std::string& output) {
     out << "    // " << level << "\n";
-    out << "#ifdef CACTUS_INCREMENTAL_CHECK\n";
-    out << "    [[maybe_unused]] const bool cactus_full_check = cactus::runtime::entt_backend::" << check_active
-        << "();\n";
-    out << "#else\n";
-    out << "    [[maybe_unused]] constexpr bool cactus_full_check = false;\n";
-    out << "#endif\n";
+    emit_full_check_flag(out, check_active);
     out << "    auto run_start = cactus::runtime::entt_backend::start_unit_run(\n";
     out << "        cactus::runtime::entt_backend::generated_change_feeds(registry), " << index
         << ", {.delta = " << (delta ? "true" : "false") << ", .full_check = cactus_full_check"
@@ -7497,7 +7544,7 @@ static void emit_handler_skip_check(std::ostringstream& out,
     const bool delta  = handler->evaluation.level == HandlerLevel::Delta;
     body.handler_plan = handler;
     emit_unit_run_start(out,
-                        "handler level: " + (delta ? std::string("delta") : "full, " + handler->evaluation.reason),
+                        handler_level_comment(*handler),
                         handler->index,
                         delta,
                         "handler_check_active",
@@ -7507,6 +7554,121 @@ static void emit_handler_skip_check(std::ostringstream& out,
     out << "        return;\n";
     out << "    }\n";
     out << "    [[maybe_unused]] auto& cactus_dirty = run_start.dirty;\n";
+}
+
+static std::string fold_function(std::size_t fold, std::string_view part) {
+    return "::cactus_gen::detail::fold_" + std::to_string(fold) + "_" + std::string(part);
+}
+
+// A fold member collects its changed targets for the fold, or runs for the fold's entities.
+static void emit_fold_member_start(std::ostringstream& out,
+                                   const KeepSlotPlan::Handler& unit,
+                                   const KeepSlotPlan::Fold& fold,
+                                   HandlerBodyCodegen& body,
+                                   const std::string& written) {
+    const bool delta  = unit.evaluation.level == HandlerLevel::Delta;
+    body.handler_plan = &unit;
+    body.fold         = &fold;
+    body.fold_target  = delta ? std::string{} : written;
+    out << "    // " << handler_level_comment(unit) << ", in a field fold\n";
+    emit_full_check_flag(out, "handler_check_active");
+    out << "    std::optional<std::vector<entt::entity>> cactus_dirty;\n";
+    out << "    if (cactus_fold.mode() == cactus::runtime::entt_backend::FoldRun::Mode::Collect) {\n";
+    out << "        cactus_fold.note_gate(" << unit.fold_position << ", cactus_gate_open);\n";
+    out << "        auto run_start = cactus::runtime::entt_backend::start_unit_run(\n";
+    out << "            cactus::runtime::entt_backend::generated_change_feeds(registry), " << unit.index
+        << ", {.delta = " << (delta ? "true" : "false") << "});\n";
+    out << "        if (run_start.unchanged) {\n";
+    out << "            return;\n";
+    out << "        }\n";
+    out << "        if (!run_start.dirty.has_value()) {\n";
+    out << "            cactus_fold.run_whole();\n";
+    out << "            return;\n";
+    out << "        }\n";
+    if (!unit.evaluation.written_binding.has_value()) {
+        out << "        cactus_fold.add(*run_start.dirty);\n";
+        out << "        return;\n";
+    } else {
+        out << "        cactus_dirty = std::move(run_start.dirty);\n";
+    }
+    // Outside collection the mode is Step unless the fold called the member for its check.
+    out << "    } else {\n";
+    out << "        if (!cactus_gate_open || (cactus_fold_step && cactus_fold.idle())) {\n";
+    out << "            return;\n";
+    out << "        }\n";
+    out << "        if (cactus_fold_step) {\n";
+    out << "            cactus_dirty = cactus_fold.dirty();\n";
+    out << "        }\n";
+    out << "    }\n";
+}
+
+static const KeepSlotPlan::Handler* fold_member(const std::optional<HandlerIdentity>& identity) {
+    const auto* plan = KeepSlotScope::active();
+    if (plan == nullptr || !identity.has_value()) {
+        return nullptr;
+    }
+    const auto* unit = plan->handler(*identity);
+    return unit != nullptr && unit->fold.has_value() ? unit : nullptr;
+}
+
+// A fold member's step run enters the fold before its body; the body runs in a lambda.
+static void emit_fold_open(std::ostringstream& out, const KeepSlotPlan::Handler* member, const std::string& trigger) {
+    if (member == nullptr) {
+        return;
+    }
+    out << "    auto& cactus_fold = " << fold_function(*member->fold, "run") << "(registry);\n";
+    out << "    const bool cactus_fold_step = cactus_fold.mode() == "
+           "cactus::runtime::entt_backend::FoldRun::Mode::Step;\n";
+    out << "    if (cactus_fold_step) {\n";
+    out << "        " << fold_function(*member->fold, "enter") << "(registry, " << trigger << ");\n";
+    out << "    }\n";
+    out << "    [&] {\n";
+}
+
+static void emit_fold_close(std::ostringstream& out, const KeepSlotPlan::Handler* member, const std::string& trigger) {
+    if (member == nullptr) {
+        return;
+    }
+    out << "    }();\n";
+    out << "    if (cactus_fold_step) {\n";
+    out << "        " << fold_function(*member->fold, "leave") << "(registry, " << trigger << ", "
+        << member->fold_position << ");\n";
+    out << "    }\n";
+}
+
+static void emit_unit_body(std::ostringstream& out,
+                           const RuleNode& sys,
+                           const HandlerBodyCodegen& codegen,
+                           const std::string& body,
+                           const std::string& self_call) {
+    if (codegen.handler_plan == nullptr) {
+        out << body;
+        return;
+    }
+    // The pass runs in a lambda, so an early return still reaches the check below.
+    out << "    [&] {\n" << body << "    }();\n";
+    if (codegen.fold == nullptr) {
+        emit_handler_check(out, sys, self_call, "cactus_dirty.has_value() && ", "    ");
+    }
+}
+
+static void emit_unit_start(std::ostringstream& out,
+                            const RuleNode& sys,
+                            const std::optional<HandlerIdentity>& identity,
+                            const KeepSlotPlan::Handler* member,
+                            HandlerBodyCodegen& body,
+                            const std::string& self_call,
+                            const std::vector<PairBindingCodegen>& pair_bindings) {
+    if (member == nullptr) {
+        emit_handler_skip_check(out, sys, identity, body, self_call);
+        return;
+    }
+    const auto& written = member->evaluation.written_binding;
+    emit_fold_member_start(out,
+                           *member,
+                           KeepSlotScope::active()->folds()[*member->fold],
+                           body,
+                           written.has_value() ? pair_bindings[*written].scope.binding_name : "entity");
 }
 
 // Writes that no assignment, `set` or state transition marks per entity (projections,
@@ -9020,6 +9182,13 @@ static void emit_pair_delta_setup(std::ostringstream& out,
     // Keys follow every run with few changes; a run with many leaves them stale
     // until a run with few changes rebuilds them, so a world that moves whole pays no upkeep.
     out << "    const auto cactus_unit_domain = " << unit_members << ".size();\n";
+    const auto rebuild = "cactus::runtime::entt_backend::rebuild_keep_pair_indexes(cactus_keep_keys, " + unit_members +
+                         ", " + other_members + ", cactus_unit_key, cactus_other_key);\n";
+    // A fold member first finds its changed units for the fold, then runs for the fold's units.
+    const bool folded = body.fold != nullptr;
+    if (folded) {
+        out << "    if (cactus_fold.mode() == cactus::runtime::entt_backend::FoldRun::Mode::Collect) {\n";
+    }
     out << "    const bool cactus_few_changes =\n";
     out << "        cactus_dirty.has_value() && " << delta_fits_cpp("cactus_dirty->size()", "cactus_unit_domain") << ";\n";
     out << "    if (cactus_few_changes && cactus_keep_keys.built) {\n";
@@ -9042,6 +9211,27 @@ static void emit_pair_delta_setup(std::ostringstream& out,
     out << "            cactus_unit_key, cactus_other_key);\n";
     out << "    } else if (!cactus_full_check" << (shape.idle.empty() ? "" : " && !(" + shape.idle + ")") << ") {\n";
     out << "        cactus_keep_keys.built = false;\n";
+    out << "    }\n";
+    if (!folded) {
+        return;
+    }
+    out << "    if (cactus_restrict_" << unit_name << ".has_value()) {\n";
+    out << "        cactus_fold.add(*cactus_restrict_" << unit_name << ");\n";
+    out << "    } else {\n";
+    out << "        cactus_fold.run_whole();\n";
+    out << "    }\n";
+    out << "    return;\n";
+    out << "    }\n";
+    out << "    if (cactus_dirty.has_value()) {\n";
+    out << "        if (!cactus_keep_keys.built) {\n";
+    out << "            " << rebuild;
+    out << "        }\n";
+    out << "        cactus_restrict_" << unit_name
+        << " = cactus::runtime::entt_backend::keep_units_where(*cactus_dirty, cactus_in_unit);\n";
+    out << "        cactus_restrict_" << other_name << " = cactus::runtime::entt_backend::keep_pair_partners(\n";
+    out << "            registry, cactus_keep_keys, *cactus_restrict_" << unit_name << ", cactus_unit_key);\n";
+    out << "    } else if (!cactus_full_check) {\n";
+    out << "        " << rebuild;
     out << "    }\n";
 }
 
@@ -10210,6 +10400,8 @@ std::string EnttSystemEmitter::emit_system(const RuleNode& sys, const DecoratedP
         if (program.contract_audit && identity.has_value()) {
             out << contract_audit::emit_handler_scope(*identity);
         }
+        const auto* member = fold_member(identity);
+        emit_fold_open(out, member, trigger_binding);
         // Each pass is the whole handler run, so an early return ends only that pass.
         const bool repeats = sys.repeat.has_value();
         if (repeats) {
@@ -10219,7 +10411,7 @@ std::string EnttSystemEmitter::emit_system(const RuleNode& sys, const DecoratedP
         }
         std::ostringstream gates;
         emit_named_requirements(gates, contract, program);
-        emit_when_gate(gates, sys, program);
+        (member != nullptr ? emit_when_value : emit_when_gate)(gates, sys, program);
         emit_uncovered_write_touches(gates, contract, handler);
         std::ostringstream walk_start;
         HandlerBodyCodegen body_codegen{.contract           = contract,
@@ -10230,7 +10422,7 @@ std::string EnttSystemEmitter::emit_system(const RuleNode& sys, const DecoratedP
         const auto self_call =
             rule_function_name(sys, program, "on").name + "(registry, " + trigger_binding + ", cactus_recipient)";
         emit_keep_skip_check(gates, sys, identity, body_codegen, self_call);
-        emit_handler_skip_check(gates, sys, identity, body_codegen, self_call);
+        emit_unit_start(gates, sys, identity, member, body_codegen, self_call, pair_binding_codegens);
         std::ostringstream body;
         {
             const ActiveScope<HandlerBodyCodegen> body_scope(body_codegen);
@@ -10249,17 +10441,12 @@ std::string EnttSystemEmitter::emit_system(const RuleNode& sys, const DecoratedP
             out << "    static thread_local cactus::runtime::entt_backend::HierarchyPaintOrder cactus_paint_order;\n";
             out << "    const auto cactus_paint_pass = cactus_paint_order.pass();\n";
         }
-        if (body_codegen.handler_plan != nullptr) {
-            // The pass runs in a lambda, so an early return still reaches the check below.
-            out << "    [&] {\n" << body.str() << "    }();\n";
-            emit_handler_check(out, sys, self_call, "cactus_dirty.has_value() && ", "    ");
-        } else {
-            out << body.str();
-        }
+        emit_unit_body(out, sys, body_codegen, body.str(), self_call);
         if (repeats) {
             out << "    }();\n";
             out << "    }\n";
         }
+        emit_fold_close(out, member, trigger_binding);
         out << "}\n\n";
         if (prepared) {
             emit_prepare_function(out, sys, handler, contract, prepare, program);

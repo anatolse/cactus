@@ -286,7 +286,7 @@ std::vector<PassAdvice> advice_of(const std::string& file, const std::string& ru
 TEST_CASE("Pass plans: a hashed key part is reported once, at the key", "[pass-plans][diagnostics]") {
     const auto advice = advice_of("tests/fixtures/cost_report/handlers.cactus", "Copy");
     REQUIRE(advice.size() == 1);
-    CHECK(advice[0].location.line == 52);
+    CHECK(advice[0].location.line == 55);
     CHECK(advice[0].location.column == 19);
     CHECK(advice[0].message ==
           "pair rule 'Copy' hashes its equality key on the int field 'Base.id': no range fixes it by constants or one "

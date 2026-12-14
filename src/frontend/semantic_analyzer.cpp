@@ -9848,7 +9848,42 @@ void record_assignment(HandlerContract& contract,
     }
 }
 
+namespace {
+
+// A write whose value reads no old value of its field: a plain assignment, or a bool literal, which
+// is a join step and an overwrite at once.
+bool overwrites(const VarAssign& assign) {
+    const auto form = classify_assignment(assign);
+    return form.walked == assign.value.get() &&
+           (form.kind.kind == WriteKind::Assign || form.kind.kind == WriteKind::Join);
+}
+
+// Overwrites of one field that differ in kind are still overwrites.
+void merge_overwrites(HandlerContract& contract) {
+    std::map<FieldWriteKind*, bool> all_overwrite;
+    for (const auto& [assign, target] : contract.assignment_sites) {
+        const auto fields = contract.write_kinds.find(target.trait);
+        if (fields == contract.write_kinds.end()) {
+            continue;
+        }
+        const auto kind = fields->second.find(target.field);
+        if (kind == fields->second.end() || kind->second.kind != WriteKind::General) {
+            continue;
+        }
+        auto& overwriting = all_overwrite.try_emplace(&kind->second, true).first->second;
+        overwriting       = overwriting && overwrites(*assign);
+    }
+    for (const auto& [kind, overwriting] : all_overwrite) {
+        if (overwriting) {
+            *kind = FieldWriteKind{.kind = WriteKind::Assign};
+        }
+    }
+}
+
+}  // namespace
+
 void finalize_write_kinds(HandlerContract& contract) {
+    merge_overwrites(contract);
     for (auto& [trait, fields] : contract.write_kinds) {
         const auto observed = contract.observed_reads.find(trait);
         if (observed == contract.observed_reads.end()) {

@@ -426,6 +426,10 @@ add_executable(test_keep_inputs test_keep_inputs.cpp)
 target_link_libraries(test_keep_inputs PRIVATE cactus_frontend Catch2::Catch2WithMain)
 add_test(NAME KeepInputsTests COMMAND test_keep_inputs)
 
+add_executable(test_field_folds test_field_folds.cpp)
+target_link_libraries(test_field_folds PRIVATE cactus_frontend Catch2::Catch2WithMain)
+add_test(NAME FieldFoldsTests COMMAND test_field_folds)
+
 add_executable(test_hierarchy_forest test_hierarchy_forest.cpp)
 target_link_libraries(test_hierarchy_forest PRIVATE cactus_frontend Catch2::Catch2WithMain)
 target_compile_definitions(test_hierarchy_forest PRIVATE
@@ -1153,6 +1157,13 @@ cactus_add_headless_behavior_test(test_storage_writes_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_storage_writes_headless_behavior.cpp
 )
 target_compile_definitions(test_storage_writes_headless_behavior PRIVATE CACTUS_INCREMENTAL_CHECK)
+
+cactus_add_headless_behavior_test(test_field_folds_headless_behavior
+    CACTUS_SOURCE tests/fixtures/field_folds.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_field_folds_headless_behavior.cpp
+)
+target_compile_definitions(test_field_folds_headless_behavior PRIVATE CACTUS_INCREMENTAL_CHECK)
 
 cactus_add_headless_behavior_test(test_reduced_relation_keep_headless_behavior
     CACTUS_SOURCE tests/fixtures/reduced_relation_keep.cactus
@@ -2172,7 +2183,7 @@ foreach(shape IN ITEMS static_keep union_fold equality_reduce grid_region row_jo
         single_commit plain_commit sweep wide_level reduced_keep required_links keep_chain
         incremental_keep drawing_rule dimension_spread timers clamped sum_encodings color_fade
         unused_transform_kind effect_folds effect_channels sprite_rows viewport_selection viewport_plain
-        projected_read earlier_reader ui_frame route_repair still_transforms state_transitions
+        projected_read earlier_reader ui_frame route_repair still_transforms state_transitions field_folds
         incremental_tick spawn_waves every_frame relation_keep_delta)
     set(perf_target test_perf_${shape}_benchmark)
     set(perf_codegen_flags)

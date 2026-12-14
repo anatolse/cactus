@@ -72,10 +72,12 @@ struct IncrementalHandler {
 };
 
 // Phase handlers that run only for what changed, in canonical order, with what they read and write.
+// A fold member's fold fields are its fold's to follow, not its own.
 std::vector<IncrementalHandler> incremental_handlers(const DecoratedProgram& program,
                                                      const std::unordered_map<SymbolId, const RuleNode*>& rules,
                                                      const TraitLookup& find_trait,
-                                                     const HandlerLookups& lookups) {
+                                                     const HandlerLookups& lookups,
+                                                     const FieldFolds& folds) {
     std::vector<IncrementalHandler> found;
     for (const auto& handler : program.execution_graph.handlers) {
         const auto rule  = rules.find(handler.identity.rule);
@@ -85,6 +87,9 @@ std::vector<IncrementalHandler> incremental_handlers(const DecoratedProgram& pro
         }
         auto inputs = keep_inputs(handler.contract, find_trait, lookups.find_relation);
         std::ranges::copy(written_fields(handler.contract, find_trait), std::back_inserter(inputs.fields));
+        if (const auto* fold = folds.find(handler.identity)) {
+            std::erase_if(inputs.fields, [&](const TraitFieldRef& field) { return std::ranges::contains(fold->fields, field); });
+        }
         const auto* node = level->level == HandlerLevel::Delta ? rule_handler(*rule->second, handler.identity.trigger)
                                                                : nullptr;
         auto ends        = node == nullptr ? std::vector<RelationEnds>{}
@@ -113,9 +118,13 @@ KeepSlotPlan::KeepSlotPlan(const DecoratedProgram& program) {
         inputs.emplace_back(keeper, std::move(read));
     }
     const auto rules = rules_by_id(program.ast);
-    auto handlers    = incremental_handlers(program, rules, find_trait, lookups);
+    const auto folds = field_folds(program, find_trait, lookups);
+    auto handlers    = incremental_handlers(program, rules, find_trait, lookups, folds);
     for (const auto& entry : handlers) {
         add_input_slots(entry.inputs);
+    }
+    for (const auto& fold : folds.folds) {
+        add_input_slots({.fields = fold.fields});
     }
     for (auto& [canonical, entry] : traits_) {
         entry.second = static_cast<std::uint32_t>(slot_count_++);
@@ -149,7 +158,27 @@ KeepSlotPlan::KeepSlotPlan(const DecoratedProgram& program) {
         std::ranges::copy(handler.slots, std::back_inserter(watched_));
         handlers_.emplace(entry.handler->identity, std::move(handler));
     }
+    add_folds(folds);
     sort_unique(watched_);
+}
+
+void KeepSlotPlan::add_folds(const FieldFolds& folds) {
+    for (const auto& fold : folds.folds) {
+        Fold planned{.index         = static_cast<std::uint32_t>(keeps_.size() + handlers_.size() + folds_.size()),
+                     .members       = fold.members,
+                     .fields        = fold.fields,
+                     .member_fields = fold.member_fields};
+        for (const auto& field : fold.fields) {
+            planned.field_slots.push_back(fields_.at(keep_field_key(field)));
+        }
+        std::ranges::copy(planned.field_slots, std::back_inserter(watched_));
+        for (std::size_t position = 0; position < fold.members.size(); ++position) {
+            auto& handler         = handlers_.at(fold.members[position]);
+            handler.fold          = folds_.size();
+            handler.fold_position = position;
+        }
+        folds_.push_back(std::move(planned));
+    }
 }
 
 void KeepSlotPlan::add_input_slots(const KeepInputs& read) {
@@ -338,8 +367,8 @@ std::string KeepSlotPlan::emit_setup(const DecoratedProgram& program) const {
     out += "    if (feeds.planned()) {\n";
     out += "        return feeds;\n";
     out += "    }\n";
-    out += "    feeds.plan(" + std::to_string(slot_count_) + ", " + std::to_string(keeps_.size() + handlers_.size()) +
-           ");\n";
+    out += "    feeds.plan(" + std::to_string(slot_count_) + ", " +
+           std::to_string(keeps_.size() + handlers_.size() + folds_.size()) + ");\n";
     // An index that follows one of these traits reads its planned slot.
     for (const auto& [canonical, entry] : traits_) {
         out += "    feeds.name_trait(entt::type_hash<" +
@@ -379,6 +408,9 @@ std::string KeepSlotPlan::emit_setup(const DecoratedProgram& program) const {
     std::ranges::sort(handlers, {}, &Handler::index);
     for (const auto* handler : handlers) {
         emit_reads(handler->index, handler->slots, handler->relations, handler->evaluation.level == HandlerLevel::Full);
+    }
+    for (const auto& fold : folds_) {
+        emit_reads(fold.index, fold.field_slots, {}, false);
     }
     out += "    generated_attach_relations(registry, feeds);\n";
     out += "    return feeds;\n";

@@ -998,39 +998,7 @@ std::string EnttCodegenUtils::enum_cpp_name(const std::string& source_name, cons
 }
 
 const ResolvedTrait* EnttCodegenUtils::find_trait(const DecoratedProgram& program, const std::string& name) {
-    auto it = program.traits.find(name);
-    if (it != program.traits.end()) {
-        return &it->second;
-    }
-    // Canonical-id request: exact canonical match wins; otherwise fall through
-    // to the simple-name scan so metadata-less single-module programs resolve.
-    std::string simple = name;
-    if (const auto dot = name.rfind('.'); dot != std::string::npos) {
-        for (const auto& [_, t] : program.traits) {
-            if (t.canonical_id == name) {
-                return &t;
-            }
-        }
-        simple = name.substr(dot + 1U);
-    }
-    const ResolvedTrait* match = nullptr;
-    for (const auto& [_, t] : program.traits) {
-        if (t.name != simple) {
-            continue;
-        }
-        if (match != nullptr && match->canonical_id != t.canonical_id) {
-            // Picking either variant would depend on map iteration order; the
-            // silent wrong pick is exactly what disabled the editor glue.
-            throw std::runtime_error(
-                "internal error: trait lookup '" + name + "' is ambiguous in the merged program (candidates include '" +
-                (match->canonical_id.empty() ? match->name : match->canonical_id) + "' and '" +
-                (t.canonical_id.empty() ? t.name : t.canonical_id) + "'); codegen must look it up by canonical id");
-        }
-        if (match == nullptr) {
-            match = &t;
-        }
-    }
-    return match;
+    return find_program_trait(program, name);
 }
 
 const ResolvedTrait* EnttCodegenUtils::find_trait(const DecoratedProgram& program,

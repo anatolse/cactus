@@ -176,6 +176,7 @@ add_library(cactus_frontend STATIC
     src/frontend/encoding_diagnostics.cpp
     src/frontend/hierarchy_forest.cpp
     src/frontend/keep_inputs.cpp
+    src/frontend/field_folds.cpp
     src/frontend/cost_report.cpp
     src/frontend/delivery_cycles.cpp
     src/frontend/native_result_ordering.cpp

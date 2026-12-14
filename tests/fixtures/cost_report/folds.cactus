@@ -1,0 +1,71 @@
+module folds
+
+use std.core
+
+trait Marker:
+    var color: int = 0
+
+trait Owned
+trait Roomed
+trait Bridged
+
+trait Lamp:
+    var level: int = 0
+    var seen: int = 0
+
+trait Bright
+
+template Pin:
+    Marker
+    Owned
+    Roomed
+    Bridged
+
+template Bulb:
+    Lamp
+    Bright
+
+rule Populate:
+    on load:
+        spawn Pin()
+        spawn Bulb()
+
+rule TerrainColors:
+    each: Marker as m
+    on tick:
+        m.color = 1
+
+rule OwnerColors:
+    each: Marker as m, Owned
+    after: TerrainColors
+    on tick:
+        m.color = 2
+
+rule RoomColors:
+    each: Marker as m, Roomed
+    after: OwnerColors
+    on tick:
+        m.color = 3
+
+rule BridgeColors:
+    each: Marker as m, Bridged
+    after: RoomColors
+    on tick:
+        m.color = 4
+
+rule LampBase:
+    each: Lamp as l
+    on tick:
+        l.level = 1
+
+rule LampRead:
+    each: Lamp as l
+    after: LampBase
+    on tick:
+        l.seen = l.level * 10
+
+rule LampTop:
+    each: Lamp as l, Bright
+    after: LampRead
+    on tick:
+        l.level = 5

@@ -5452,7 +5452,10 @@ TEST_CASE("Write kinds: mixed kinds in one handler are General", "[semantic][han
                              "            t.total += 1.0\n"),
                   "Tally",
                   "total") == kGeneral);
-    CHECK(kind_of(tally_rule("        t.flag = true\n        t.flag = false\n"), "Tally", "flag") == kGeneral);
+}
+
+TEST_CASE("Write kinds: bool literal writes are overwrites", "[semantic][handler-contracts][write-kinds]") {
+    CHECK(kind_of(tally_rule("        t.flag = true\n        t.flag = false\n"), "Tally", "flag") == kAssign);
 }
 
 TEST_CASE("Write kinds: a delta that reads its own field is General", "[semantic][handler-contracts][write-kinds]") {

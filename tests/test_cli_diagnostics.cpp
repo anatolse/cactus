@@ -395,10 +395,25 @@ TEST_CASE("CLI: --report-cost shows phase handler levels and their reasons", "[c
               .ends_with("  N(Tile)  every activation: the emit of `Ping`"));
     CHECK(handler_line(report, "handlers.Fade/on std.core.tick")
               .ends_with("  every activation: the read of written field `Glow.level`"));
+    CHECK(handler_line(report, "handlers.Light/on std.core.tick").ends_with("  Δ(Glow)  delta"));
     CHECK(handler_line(report, "handlers.Timed/on std.core.tick")
               .ends_with("  every activation: the phase payload read `tick.dt`"));
     CHECK(handler_line(report, "handlers.Limited/on std.core.tick").ends_with("  N(Tile)  full: `limit:`"));
     CHECK(handler_line(report, "handlers.Populate/on std.core.load").ends_with("  per event: 1"));
+}
+
+TEST_CASE("CLI: --report-cost shows field folds and what cuts them", "[cli][cost-report][field-folds]") {
+    const auto report = run_cactus(cost_fixture("folds.cactus"), " --report-cost").stdout_text;
+    const std::vector<std::string> layers{"TerrainColors", "OwnerColors", "RoomColors", "BridgeColors"};
+    for (std::size_t at = 0; at < layers.size(); ++at) {
+        CAPTURE(layers[at]);
+        CHECK(handler_line(report, "folds." + layers[at] + "/on std.core.tick")
+                  .ends_with("  delta  fold Marker.color " + std::to_string(at + 1) + "/4"));
+    }
+    const auto cut = std::string("  no fold: `LampRead` reads `Lamp.level` between two of its writers");
+    CHECK(handler_line(report, "folds.LampBase/on std.core.tick").ends_with(cut));
+    CHECK(handler_line(report, "folds.LampTop/on std.core.tick").ends_with(cut));
+    CHECK(handler_line(report, "folds.LampRead/on std.core.tick").ends_with("  Δ(Lamp)  delta"));
 }
 
 TEST_CASE("CLI: --report-cost names user extern rules only", "[cli][cost-report][phase-handlers]") {
@@ -493,7 +508,7 @@ TEST_CASE("CLI: the backend reports an unranged int key once, at the key", "[cli
     const auto result = run_cactus(cost_fixture("handlers.cactus"));
     CHECK(result.exit_code == 0);
     REQUIRE(result.info_lines.size() == 1);
-    CHECK(result.info_lines[0].contains("handlers.cactus:52:19: info: pair rule 'Copy' hashes its equality key on the "
+    CHECK(result.info_lines[0].contains("handlers.cactus:55:19: info: pair rule 'Copy' hashes its equality key on the "
                                         "int field 'Base.id'"));
     CHECK(result.info_lines[0].contains("a declared `in range(...)` would allow dense addressing"));
 }

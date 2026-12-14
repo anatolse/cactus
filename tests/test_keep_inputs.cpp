@@ -473,6 +473,7 @@ const std::string kHandlerTraits =
     "trait Look:\n"
     "    var shade: int = 0\n"
     "    var glow: float = 0.0\n"
+    "    var visible: bool = true\n"
     "trait Shadow:\n"
     "    let id: int = 0\n"
     "    var shade: int = 0\n"
@@ -522,6 +523,31 @@ TEST_CASE("phase handler levels: own-row field writes are delta", "[phase-handle
     REQUIRE(copy.has_value());
     CHECK(copy->level == HandlerLevel::Delta);
     CHECK(copy->written_binding == std::optional<std::size_t>{1});
+}
+
+TEST_CASE("phase handler levels: a join write of an own-row field is delta", "[phase-handler-levels]") {
+    for (const auto* body : {"        l.visible = false\n", "        l.visible = u.x > 3 and l.visible\n",
+                             "        l.visible = l.visible or u.x > 3\n"}) {
+        CAPTURE(body);
+        const auto level = phase_level_of(unary_rule(body));
+        REQUIRE(level.has_value());
+        CHECK(level->level == HandlerLevel::Delta);
+    }
+    CHECK(handler_reason(unary_rule("        l.shade += u.x\n"), HandlerLevel::EveryActivation) ==
+          "the compound assignment to `Look.shade`");
+}
+
+TEST_CASE("phase handler levels: overwrites mixed with bool literals are delta", "[phase-handler-levels]") {
+    for (const auto* body : {"        if u.x > 3:\n            l.visible = true\n        else:\n            l.visible = u.x > 1\n",
+                             "        if u.x > 3:\n            l.visible = true\n        else:\n            l.visible = false\n"}) {
+        CAPTURE(body);
+        const auto level = phase_level_of(unary_rule(body));
+        REQUIRE(level.has_value());
+        CHECK(level->level == HandlerLevel::Delta);
+    }
+    CHECK(handler_reason(unary_rule("        if u.x > 3:\n            l.visible = u.x > 5\n        else:\n"
+                                    "            l.visible = l.visible or u.x > 1\n"),
+                         HandlerLevel::EveryActivation) == "the read of written field `Look.visible`");
 }
 
 TEST_CASE("phase handler levels: only field-assigning phase handlers are classified", "[phase-handler-levels]") {

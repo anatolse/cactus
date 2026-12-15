@@ -371,9 +371,9 @@ std::vector<std::vector<std::string>> reachable_sets(const DecoratedProgram& pro
         if (origin.node != node) {
             continue;
         }
-        for (const auto& traits : origin.trait_sets) {
+        for (const auto& set : origin.trait_sets) {
             std::vector<std::string> names;
-            for (const auto& trait : traits) {
+            for (const auto& trait : set.traits) {
                 auto name = make_canonical_id(trait);
                 if (!std::ranges::binary_search(unchecked, name)) {
                     names.push_back(std::move(name));

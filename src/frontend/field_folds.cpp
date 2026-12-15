@@ -41,14 +41,14 @@ struct PhaseHandler {
 bool may_share(const ReachabilityFacts& facts, const Domain& left, const Domain& right) {
     const auto matches = [&](const Domain& domain) {
         return std::ranges::any_of(facts.trait_sets, [&](const ReachableTraitSet& set) {
-            return facts.may_match(set, domain.required, domain.excluded);
+            return set.may_match(domain.required, domain.excluded);
         });
     };
     if (!facts.derived || !matches(left) || !matches(right)) {
         return true;
     }
     return std::ranges::any_of(facts.trait_sets, [&](const ReachableTraitSet& set) {
-        return facts.may_match(set, left.required, left.excluded) && facts.may_match(set, right.required, right.excluded);
+        return set.may_match(left.required, left.excluded) && set.may_match(right.required, right.excluded);
     });
 }
 

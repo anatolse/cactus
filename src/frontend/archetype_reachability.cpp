@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <set>
@@ -24,14 +25,11 @@ std::optional<std::size_t> named_bound(const ReachabilityFacts& facts, std::span
                             [&](const SymbolId& trait) { return std::ranges::contains(facts.single_traits, trait); })) {
         return 1;
     }
-    std::vector<SymbolId> required;
-    std::ranges::copy_if(required_traits, std::back_inserter(required), [&](const SymbolId& trait) {
-        return !std::ranges::contains(facts.free_traits, trait);
-    });
     std::size_t bound = 0;
     for (const auto& origin : facts.origins) {
-        const bool holds = std::ranges::any_of(origin.trait_sets, [&](const ReachableTraitSet& traits) {
-            return std::ranges::all_of(required, [&](const SymbolId& trait) { return std::ranges::contains(traits, trait); });
+        const bool holds = std::ranges::any_of(origin.trait_sets, [&](const ReachableTraitSet& set) {
+            return std::ranges::all_of(required_traits,
+                                       [&](const SymbolId& trait) { return set.may_carry(trait); });
         });
         if (!holds) {
             continue;
@@ -226,9 +224,9 @@ struct HandlerModel {
 
 class ReachabilityAnalysis {
 public:
-    ReachabilityAnalysis(const DecoratedProgram& program, const ReachabilityOptions& options)
+    ReachabilityAnalysis(const DecoratedProgram& program, ReachabilityOptions options)
         : program_(&program)
-        , options_(options) {
+        , options_(std::move(options)) {
         for (const auto& [_, event] : program.events) {
             if (event.is_external) {
                 external_events_.insert(declaration_identity(event));
@@ -252,11 +250,15 @@ public:
     }
 
     void run() {
-        std::vector<bool> initially_free(traits_.size(), false);
-        while (const auto split = fixpoint(initially_free)) {
-            initially_free[*split] = true;
-            widened_.push_back(*split);
+        free_.assign(origins_.size(), Bits(traits_.words(), 0));
+        for (const auto& widened : options_.initially_free) {
+            const auto origin = std::ranges::find(origins_, widened.origin, &Origin::node);
+            const auto trait  = traits_.find(widened.trait);
+            if (origin != origins_.end() && trait.has_value() && !traits_.is_state(*trait)) {
+                set_bit(free_[static_cast<std::size_t>(origin - origins_.begin())], *trait);
+            }
         }
+        fixpoint();
     }
 
     // One error per mistake: a self-contradictory domain anywhere, then, in user
@@ -411,7 +413,7 @@ public:
             return true;
         }
         const bool hangs = parent_.has_value() && std::ranges::any_of(entities_, [&](const AbstractEntity& entity) {
-                               return own(entity.origin) && may_carry(entity.traits, *parent_);
+                               return own(entity.origin) && may_carry(entity, *parent_);
                            });
         return hangs && !std::ranges::all_of(destroyed, own);
     }
@@ -433,7 +435,7 @@ public:
                 continue;
             }
             for (TraitIndexValue trait = 0; trait < traits_.size(); ++trait) {
-                delivered[trait] = delivered[trait] || may_carry(entity.traits, trait);
+                delivered[trait] = delivered[trait] || may_carry(entity, trait);
             }
         }
         return delivered;
@@ -556,7 +558,7 @@ public:
 
     [[nodiscard]] bool domain_meets(const Domain& domain, const std::vector<std::uint32_t>& origins) const {
         return std::ranges::any_of(entities_, [&](const AbstractEntity& entity) {
-            return std::ranges::contains(origins, entity.origin) && matches(entity.traits, domain);
+            return std::ranges::contains(origins, entity.origin) && matches(entity, domain);
         });
     }
 
@@ -632,16 +634,24 @@ public:
     }
 
     [[nodiscard]] ReachabilityFacts facts() const {
-        ReachabilityFacts facts{.derived = true};
-        std::set<std::vector<TraitIndexValue>> all_sets;
-        std::vector<std::set<std::vector<TraitIndexValue>>> per_origin(origins_.size());
+        ReachabilityFacts facts{.peak_entities = peak_, .derived = true};
+        using Members = std::pair<std::vector<TraitIndexValue>, std::vector<TraitIndexValue>>;
+        std::set<Members> all_sets;
+        std::vector<std::set<Members>> per_origin(origins_.size());
+        std::vector<std::vector<TraitIndexValue>> free_members;
+        free_members.reserve(free_.size());
+        Bits any_free(traits_.words(), 0);
+        for (const auto& bits : free_) {
+            free_members.push_back(members_of(bits));
+            std::ranges::transform(any_free, bits, any_free.begin(), std::bit_or{});
+        }
         for (const auto& entity : entities_) {
-            auto members = members_of(entity.traits);
+            Members members{members_of(entity.traits), free_members[entity.origin]};
             all_sets.insert(members);
             per_origin[entity.origin].insert(std::move(members));
         }
         for (const auto& members : all_sets) {
-            facts.trait_sets.push_back(symbols_of(members));
+            facts.trait_sets.push_back(trait_set_of(members.first, members.second));
         }
         for (std::size_t origin = 0; origin < origins_.size(); ++origin) {
             if (per_origin[origin].empty()) {
@@ -649,19 +659,13 @@ public:
             }
             OriginReachability reach{.node = origins_[origin].node};
             for (const auto& members : per_origin[origin]) {
-                reach.trait_sets.push_back(symbols_of(members));
+                reach.trait_sets.push_back(trait_set_of(members.first, members.second));
             }
             facts.origins.push_back(std::move(reach));
         }
-        for (TraitIndexValue trait = 0; trait < traits_.size(); ++trait) {
-            if (free_[trait]) {
-                facts.free_traits.push_back(traits_.symbol(trait));
-            }
-        }
-        auto widened = widened_;
-        std::ranges::sort(widened);
-        for (const auto trait : widened) {
-            facts.widened_traits.push_back(traits_.symbol(trait));
+        facts.free_traits = symbols_of(members_of(any_free));
+        for (const auto& [origin, trait] : widened_) {
+            facts.widened_traits.push_back(WidenedTrait{.origin = origins_[origin].node, .trait = traits_.symbol(trait)});
         }
         facts.single_traits = single_trait_ids(*program_);
         for (std::size_t handler = 0; handler < handlers_.size(); ++handler) {
@@ -1028,7 +1032,7 @@ private:
                 continue;
             }
             const auto carried = std::ranges::any_of(entities_, [&](const AbstractEntity& entity) {
-                return matches(entity.traits, selected) && may_carry(entity.traits, trait);
+                return matches(entity, selected) && may_carry(entity, trait);
             });
             if (!carried) {
                 dead.push_back(trait);
@@ -1039,18 +1043,23 @@ private:
 
     // ── Matching ────────────────────────────────────────────────────────────
 
-    [[nodiscard]] bool may_carry(const Bits& bits, TraitIndexValue trait) const {
-        return test_bit(bits, trait) || free_[trait];
+    [[nodiscard]] bool is_free(std::uint32_t origin, TraitIndexValue trait) const {
+        return test_bit(free_[origin], trait);
     }
 
-    [[nodiscard]] bool matches(const Bits& bits, const Domain& domain) const {
-        return std::ranges::all_of(domain.required, [&](TraitIndexValue trait) { return may_carry(bits, trait); }) &&
-               std::ranges::none_of(domain.excluded, [&](TraitIndexValue trait) { return test_bit(bits, trait); });
+    [[nodiscard]] bool may_carry(const AbstractEntity& entity, TraitIndexValue trait) const {
+        return test_bit(entity.traits, trait) || is_free(entity.origin, trait);
+    }
+
+    [[nodiscard]] bool matches(const AbstractEntity& entity, const Domain& domain) const {
+        return std::ranges::all_of(domain.required, [&](TraitIndexValue trait) { return may_carry(entity, trait); }) &&
+               std::ranges::none_of(domain.excluded,
+                                    [&](TraitIndexValue trait) { return test_bit(entity.traits, trait); });
     }
 
     [[nodiscard]] bool any_matches(const Domain& domain) const {
         return std::ranges::any_of(entities_,
-                                   [&](const AbstractEntity& entity) { return matches(entity.traits, domain); });
+                                   [&](const AbstractEntity& entity) { return matches(entity, domain); });
     }
 
     [[nodiscard]] bool domain_matches(const HandlerModel& handler) const {
@@ -1074,7 +1083,7 @@ private:
 
     [[nodiscard]] bool named_need_met(const NamedNeed& need) const {
         return std::ranges::any_of(entities_, [&](const AbstractEntity& entity) {
-            return std::ranges::contains(need.origins, entity.origin) && may_carry(entity.traits, need.trait);
+            return std::ranges::contains(need.origins, entity.origin) && may_carry(entity, need.trait);
         });
     }
 
@@ -1113,9 +1122,9 @@ private:
 
     // ── Fixpoint ────────────────────────────────────────────────────────────
 
-    [[nodiscard]] Bits normalized(Bits bits) const {
+    [[nodiscard]] Bits normalized(std::uint32_t origin, Bits bits) const {
         for (TraitIndexValue trait = 0; trait < traits_.size(); ++trait) {
-            if (free_[trait]) {
+            if (is_free(origin, trait)) {
                 clear_bit(bits, trait);
             } else if (const auto slot = traits_.slot_of(trait); slot.has_value() && test_bit(bits, trait)) {
                 set_bit(bits, *slot);
@@ -1133,7 +1142,10 @@ private:
     }
 
     bool insert_entity(std::uint32_t origin, Bits bits) {
-        return entities_.insert(AbstractEntity{.origin = origin, .traits = normalized(std::move(bits))}).second;
+        const bool inserted =
+            entities_.insert(AbstractEntity{.origin = origin, .traits = normalized(origin, std::move(bits))}).second;
+        peak_ = std::max(peak_, entities_.size());
+        return inserted;
     }
 
     bool seed_origin(std::uint32_t origin) {
@@ -1150,19 +1162,30 @@ private:
         return true;
     }
 
-    // A free trait leaves every bitset, so entities that differed only in it merge.
-    bool make_free(TraitIndexValue trait) {
-        if (free_[trait]) {
+    // A free trait leaves the bitsets of its origin, so entities there that differed only in it merge.
+    bool make_free_in(std::uint32_t origin, TraitIndexValue trait) {
+        if (is_free(origin, trait)) {
             return false;
         }
-        free_[trait] = true;
-        std::set<AbstractEntity> merged;
-        for (auto entity : entities_) {
-            clear_bit(entity.traits, trait);
-            merged.insert(std::move(entity));
+        set_bit(free_[origin], trait);
+        std::vector<decltype(entities_)::node_type> nodes;
+        auto entity = entities_.lower_bound(AbstractEntity{.origin = origin});
+        while (entity != entities_.end() && entity->origin == origin) {
+            nodes.push_back(entities_.extract(entity++));
         }
-        entities_ = std::move(merged);
+        for (auto& node : nodes) {
+            clear_bit(node.value().traits, trait);
+            entities_.insert(std::move(node));
+        }
         return true;
+    }
+
+    bool make_free(TraitIndexValue trait) {
+        bool changed = false;
+        for (std::uint32_t origin = 0; origin < origins_.size(); ++origin) {
+            changed |= make_free_in(origin, trait);
+        }
+        return changed;
     }
 
     [[nodiscard]] std::vector<const AbstractEntity*> select(const HandlerModel& handler,
@@ -1182,10 +1205,10 @@ private:
         switch (target.kind) {
             case EntityTargetKind::Self:
                 return handler.node->contract.domain_kind != HandlerDomainKind::Unary ||
-                       matches(entity.traits, handler.unary);
+                       matches(entity, handler.unary);
             case EntityTargetKind::PairBinding:
                 return target.binding_index >= handler.bindings.size() ||
-                       matches(entity.traits, handler.bindings[target.binding_index]);
+                       matches(entity, handler.bindings[target.binding_index]);
             case EntityTargetKind::Named:
             case EntityTargetKind::Spawned:
                 return std::ranges::contains(target.origins, entity.origin);
@@ -1288,13 +1311,12 @@ private:
                 changed |= apply_unknown(change, trait);
                 continue;
             }
-            const auto selected = select(handler, target);
-            if (!selected.empty() && free_[trait]) {
-                changed |= mark_change(change, trait);
-                continue;
-            }
-            for (const auto* entity : selected) {
-                fresh.push_back(changed_entity(*entity, change, trait, changed));
+            for (const auto* entity : select(handler, target)) {
+                if (is_free(entity->origin, trait)) {
+                    changed |= mark_change(change, trait);
+                } else {
+                    fresh.push_back(changed_entity(*entity, change, trait, changed));
+                }
             }
         }
         return insert_entities(fresh) || changed;
@@ -1314,40 +1336,71 @@ private:
         return true;
     }
 
-    // The non-state trait whose removal merges the most entities; ties go to the lowest canonical id.
-    [[nodiscard]] std::optional<TraitIndexValue> splitting_trait() const {
-        std::optional<TraitIndexValue> best;
-        std::size_t best_score = 0;
-        for (TraitIndexValue trait = 0; trait < traits_.size(); ++trait) {
-            if (free_[trait] || traits_.is_state(trait)) {
-                continue;
-            }
-            std::size_t score = 0;
-            for (const auto& entity : entities_) {
-                if (!test_bit(entity.traits, trait)) {
+    struct Split {
+        std::uint32_t origin  = 0;
+        TraitIndexValue trait = 0;
+    };
+
+    // The (origin, trait) whose release merges the most entities of that origin. With no merge, a trait
+    // that some but not all entities of the origin carry, the most carried. Ties go to the lowest origin
+    // then the lowest trait, both in canonical order.
+    [[nodiscard]] std::optional<Split> splitting_trait() const {
+        const auto origin_count = origins_.size();
+        const auto trait_count  = traits_.size();
+        std::vector<std::size_t> merges(origin_count * trait_count, 0);
+        std::vector<std::size_t> carriers(origin_count * trait_count, 0);
+        std::vector<std::size_t> members(origin_count, 0);
+        for (const auto& entity : entities_) {
+            ++members[entity.origin];
+            auto without = entity;
+            for (const auto trait : members_of(entity.traits)) {
+                if (traits_.is_state(trait)) {
                     continue;
                 }
-                auto without = entity;
+                const auto slot = (entity.origin * trait_count) + trait;
+                ++carriers[slot];
                 clear_bit(without.traits, trait);
-                score += entities_.contains(without) ? 2 : 1;
+                merges[slot] += entities_.contains(without) ? 1 : 0;
+                set_bit(without.traits, trait);
             }
-            if (score > best_score) {
-                best       = trait;
-                best_score = score;
+        }
+        std::optional<Split> best;
+        std::pair<std::size_t, std::size_t> best_score{0, 0};
+        for (std::uint32_t origin = 0; origin < origin_count; ++origin) {
+            for (TraitIndexValue trait = 0; trait < trait_count; ++trait) {
+                const auto slot   = (origin * trait_count) + trait;
+                const auto splits = carriers[slot] < members[origin] ? carriers[slot] : 0;
+                const std::pair score{merges[slot], splits};
+                if (score > best_score) {
+                    best       = Split{.origin = origin, .trait = trait};
+                    best_score = score;
+                }
             }
         }
         return best;
     }
 
-    // Returns a trait to make free when the entity count passes the bound.
-    std::optional<TraitIndexValue> fixpoint(const std::vector<bool>& initially_free) {
-        free_      = initially_free;
+    // Frees traits until the entities fit the bound again, or no release can split them.
+    bool widen() {
+        bool widened = false;
+        while (entities_.size() > options_.widening_bound && entities_.size() > unsplittable_) {
+            const auto split = splitting_trait();
+            if (!split.has_value()) {
+                unsplittable_ = entities_.size();
+                break;
+            }
+            make_free_in(split->origin, split->trait);
+            widened_.push_back(*split);
+            widened = true;
+        }
+        return widened;
+    }
+
+    void fixpoint() {
         gained_    = std::vector<bool>(traits_.size(), false);
         lost_      = std::vector<bool>(traits_.size(), false);
         seeded_    = std::vector<bool>(origins_.size(), false);
         reachable_ = std::vector<bool>(handlers_.size(), false);
-        entities_.clear();
-        events_.clear();
         for (std::uint32_t origin = 0; origin < origins_.size(); ++origin) {
             if (origins_[origin].node.archetype.kind == SymbolKind::Entity) {
                 seed_origin(origin);
@@ -1359,6 +1412,7 @@ private:
             for (std::size_t handler = 0; handler < handlers_.size(); ++handler) {
                 changed |= activate(handler);
             }
+            changed |= widen();
             for (std::size_t handler = 0; handler < handlers_.size(); ++handler) {
                 if (!reachable_[handler]) {
                     continue;
@@ -1366,14 +1420,9 @@ private:
                 for (const auto& change : handlers_[handler].changes) {
                     changed |= apply_change(handlers_[handler], change);
                 }
-            }
-            if (entities_.size() > options_.widening_bound) {
-                if (const auto split = splitting_trait(); split.has_value()) {
-                    return split;
-                }
+                changed |= widen();
             }
         }
-        return std::nullopt;
     }
 
     [[nodiscard]] std::vector<TraitIndexValue> members_of(const Bits& bits) const {
@@ -1386,13 +1435,18 @@ private:
         return members;
     }
 
-    [[nodiscard]] ReachableTraitSet symbols_of(const std::vector<TraitIndexValue>& members) const {
-        ReachableTraitSet symbols;
+    [[nodiscard]] std::vector<SymbolId> symbols_of(const std::vector<TraitIndexValue>& members) const {
+        std::vector<SymbolId> symbols;
         symbols.reserve(members.size());
         for (const auto trait : members) {
             symbols.push_back(traits_.symbol(trait));
         }
         return symbols;
+    }
+
+    [[nodiscard]] ReachableTraitSet trait_set_of(const std::vector<TraitIndexValue>& members,
+                                                 const std::vector<TraitIndexValue>& free) const {
+        return ReachableTraitSet{.traits = symbols_of(members), .free = symbols_of(free)};
     }
 
     const DecoratedProgram* program_;
@@ -1405,7 +1459,9 @@ private:
     std::vector<HandlerModel> handlers_;
 
     std::set<AbstractEntity> entities_;
-    std::vector<bool> free_;
+    std::vector<Bits> free_;  // per origin
+    std::size_t peak_         = 0;
+    std::size_t unsplittable_ = 0;  // an entity count no single release could reduce
     std::vector<bool> gained_;
     std::vector<bool> lost_;
     std::vector<bool> seeded_;
@@ -1414,7 +1470,7 @@ private:
     std::set<std::string> external_events_;
     std::map<std::string, std::string> boundary_roots_;  // canonical id of a `load`/`unload` event to its name
     std::vector<bool> single_;
-    std::vector<TraitIndexValue> widened_;
+    std::vector<Split> widened_;
 };
 
 }  // namespace

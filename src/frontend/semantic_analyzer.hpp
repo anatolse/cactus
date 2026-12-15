@@ -1144,8 +1144,24 @@ struct ImportedEntity {
     friend bool operator==(const ImportedEntity&, const ImportedEntity&) = default;
 };
 
-// Trait sets are sorted by canonical id and leave out free traits.
-using ReachableTraitSet = std::vector<SymbolId>;
+// The traits an entity class carries, and the free traits it may carry or lack. Both are
+// sorted by canonical id; `traits` leaves out the free ones.
+struct ReachableTraitSet {
+    std::vector<SymbolId> traits;
+    std::vector<SymbolId> free;
+
+    // An entity of this set may carry `trait`: the set has it, or the trait is free in it.
+    [[nodiscard]] bool may_carry(const SymbolId& trait) const {
+        return std::ranges::contains(traits, trait) || std::ranges::contains(free, trait);
+    }
+    // An entity of this set may match a domain that requires `required` and excludes `excluded`.
+    [[nodiscard]] bool may_match(std::span<const SymbolId> required, std::span<const SymbolId> excluded) const {
+        return std::ranges::all_of(required, [&](const SymbolId& trait) { return may_carry(trait); }) &&
+               std::ranges::none_of(excluded, [&](const SymbolId& trait) { return std::ranges::contains(traits, trait); });
+    }
+
+    friend bool operator==(const ReachableTraitSet&, const ReachableTraitSet&) = default;
+};
 
 struct OriginReachability {
     ArchetypeNodeId node;
@@ -1154,31 +1170,27 @@ struct OriginReachability {
     friend bool operator==(const OriginReachability&, const OriginReachability&) = default;
 };
 
+// A trait made free in one origin only to bound the analysis.
+struct WidenedTrait {
+    ArchetypeNodeId origin;
+    SymbolId trait;
+
+    friend bool operator==(const WidenedTrait&, const WidenedTrait&) = default;
+};
+
 // What the linked program can create: every trait set an entity can carry.
 struct ReachabilityFacts {
     std::vector<ReachableTraitSet> trait_sets;  // union over origins, sorted
     std::vector<OriginReachability> origins;    // sorted by canonical node string
-    // Traits that may be present or absent on any entity; `widened` is the
-    // subset made free only to bound the analysis.
+    // Traits free in some origin: some entity may carry or lack them.
     std::vector<SymbolId> free_traits;
-    std::vector<SymbolId> widened_traits;
+    std::vector<WidenedTrait> widened_traits;           // in the order the analysis freed them
+    std::size_t peak_entities = 0;                      // the most entity classes the analysis held at once
     std::vector<SymbolId> single_traits;                // at most one live entity carries each
     std::vector<HandlerIdentity> unreachable_handlers;  // sorted by canonical id
     // Traits an entity of a template warned as never destroyed may carry, sorted by canonical id.
     std::vector<SymbolId> never_destroyed_traits;
     bool derived = false;                               // the pass ran on this program
-
-    // An entity with trait set `set` may carry `trait`: the set has it, or the trait is free.
-    [[nodiscard]] bool may_carry(const ReachableTraitSet& set, const SymbolId& trait) const {
-        return std::ranges::contains(set, trait) || std::ranges::contains(free_traits, trait);
-    }
-    // An entity with trait set `set` may match a domain that requires `required` and excludes `excluded`.
-    [[nodiscard]] bool may_match(const ReachableTraitSet& set,
-                                 std::span<const SymbolId> required,
-                                 std::span<const SymbolId> excluded) const {
-        return std::ranges::all_of(required, [&](const SymbolId& trait) { return may_carry(set, trait); }) &&
-               std::ranges::none_of(excluded, [&](const SymbolId& trait) { return std::ranges::contains(set, trait); });
-    }
 
     friend bool operator==(const ReachabilityFacts&, const ReachabilityFacts&) = default;
 };

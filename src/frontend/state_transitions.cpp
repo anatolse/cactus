@@ -103,7 +103,7 @@ void report_unentered_variants(const DecoratedProgram& program,
     }
     std::unordered_set<SymbolId> entered(facts.free_traits.begin(), facts.free_traits.end());
     for (const auto& trait_set : facts.trait_sets) {
-        entered.insert(trait_set.begin(), trait_set.end());
+        entered.insert(trait_set.traits.begin(), trait_set.traits.end());
     }
     for (const auto* state : user_states) {
         for (const auto& variant : state->variants) {

@@ -121,7 +121,7 @@ bool adds_any(const DecoratedProgram& program, const std::vector<SymbolId>& trai
 std::vector<std::size_t> member_origins(const DecoratedProgram& program, const std::vector<SymbolId>& required) {
     const auto& facts = program.reachability;
     const auto carries = [&](const ReachableTraitSet& set) {
-        return std::ranges::all_of(required, [&](const SymbolId& trait) { return facts.may_carry(set, trait); });
+        return std::ranges::all_of(required, [&](const SymbolId& trait) { return set.may_carry(trait); });
     };
     std::vector<std::size_t> origins;
     for (std::size_t index = 0; index < facts.origins.size(); ++index) {

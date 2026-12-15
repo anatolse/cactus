@@ -128,22 +128,12 @@ class ReachableSets {
 public:
     explicit ReachableSets(const ReachabilityFacts& facts) : facts_(&facts) {}
 
-    [[nodiscard]] bool may_have(const ReachableTraitSet& set, const SymbolId& trait) const {
-        return facts_->may_carry(set, trait);
-    }
-
-    [[nodiscard]] bool matches(const ReachableTraitSet& set,
-                               const std::vector<SymbolId>& required,
-                               const std::vector<SymbolId>& excluded) const {
-        return facts_->may_match(set, required, excluded);
-    }
-
     // Some reachable set matching the domain may carry `trait`.
     [[nodiscard]] bool domain_may_carry(const std::vector<SymbolId>& required,
                                         const std::vector<SymbolId>& excluded,
                                         const SymbolId& trait) const {
         return std::ranges::any_of(facts_->trait_sets, [&](const ReachableTraitSet& set) {
-            return matches(set, required, excluded) && may_have(set, trait);
+            return set.may_match(required, excluded) && set.may_carry(trait);
         });
     }
 
@@ -151,7 +141,7 @@ public:
         return std::ranges::any_of(facts_->origins, [&](const OriginReachability& origin) {
             return origin.node.archetype == entity && origin.node.role_path.empty() &&
                    std::ranges::any_of(origin.trait_sets,
-                                       [&](const ReachableTraitSet& set) { return may_have(set, trait); });
+                                       [&](const ReachableTraitSet& set) { return set.may_carry(trait); });
         });
     }
 
@@ -236,14 +226,14 @@ public:
         }
         for (const auto& set : sets_.sets()) {
             const auto covered = [&](const auto& resolver) {
-                return sets_.matches(set, resolver.first, resolver.second->contract.exclusion);
+                return set.may_match(resolver.first, resolver.second->contract.exclusion);
             };
-            if (!sets_.may_have(set, link.holder) || std::ranges::any_of(resolvers, covered)) {
+            if (!set.may_carry(link.holder) || std::ranges::any_of(resolvers, covered)) {
                 continue;
             }
             auto message = lost_by + ", but no `on lost " + link_spelling(link) + "` handler covers holders carrying {";
-            for (std::size_t index = 0; index < set.size(); ++index) {
-                message.append(index == 0 ? "" : ", ").append(set[index].local_name);
+            for (std::size_t index = 0; index < set.traits.size(); ++index) {
+                message.append(index == 0 ? "" : ", ").append(set.traits[index].local_name);
             }
             errors_->error(resolvers.front().second->location, message + "}");
             return;
@@ -254,7 +244,7 @@ private:
     // A destroyed owner takes its children with it, so any destroy loses a target that can be a child.
     [[nodiscard]] bool target_on_child(const SymbolId& target) const {
         return parent_.has_value() && std::ranges::any_of(sets_.sets(), [&](const ReachableTraitSet& set) {
-                   return sets_.may_have(set, target) && sets_.may_have(set, *parent_);
+                   return set.may_carry(target) && set.may_carry(*parent_);
                });
     }
 

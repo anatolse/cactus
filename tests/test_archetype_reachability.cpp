@@ -51,6 +51,14 @@ const std::string kPrelude =
 
 using TraitNames = std::set<std::string>;
 
+TraitNames names_of(const std::vector<SymbolId>& traits) {
+    TraitNames names;
+    for (const auto& trait : traits) {
+        names.insert(trait.local_name);
+    }
+    return names;
+}
+
 struct Analysis {
     std::unique_ptr<ProgramNode> ast;
     DecoratedProgram program;
@@ -75,11 +83,35 @@ struct Analysis {
     [[nodiscard]] std::set<TraitNames> sets() const {
         std::set<TraitNames> result;
         for (const auto& set : program.reachability.trait_sets) {
-            TraitNames names;
-            for (const auto& trait : set) {
-                names.insert(trait.local_name);
+            result.insert(names_of(set.traits));
+        }
+        return result;
+    }
+    // The free traits of every exported trait set that carries `trait`.
+    [[nodiscard]] std::set<TraitNames> free_where(const std::string& trait) const {
+        std::set<TraitNames> result;
+        for (const auto& set : program.reachability.trait_sets) {
+            if (names_of(set.traits).contains(trait)) {
+                result.insert(names_of(set.free));
             }
-            result.insert(std::move(names));
+        }
+        return result;
+    }
+    // Origins, by canonical node string, whose trait sets carry `trait`.
+    [[nodiscard]] std::set<std::string> origins_with(const std::string& trait) const {
+        std::set<std::string> result;
+        for (const auto& origin : program.reachability.origins) {
+            if (std::ranges::any_of(origin.trait_sets,
+                                    [&](const ReachableTraitSet& set) { return names_of(set.traits).contains(trait); })) {
+                result.insert(canonical_node_string(origin.node));
+            }
+        }
+        return result;
+    }
+    [[nodiscard]] std::set<std::string> widened_origins() const {
+        std::set<std::string> result;
+        for (const auto& widened : program.reachability.widened_traits) {
+            result.insert(canonical_node_string(widened.origin));
         }
         return result;
     }
@@ -101,11 +133,7 @@ struct Analysis {
                 continue;
             }
             for (const auto& set : origin.trait_sets) {
-                TraitNames names;
-                for (const auto& trait : set) {
-                    names.insert(trait.local_name);
-                }
-                result.insert(std::move(names));
+                result.insert(names_of(set.traits));
             }
         }
         return result;
@@ -120,7 +148,7 @@ struct Analysis {
 };
 
 // Analyzes one module and runs the pass on it, as a single-module build does.
-Analysis analyze(const std::string& body, const std::string& module = "game", ReachabilityOptions options = {}) {
+Analysis analyze(const std::string& body, const std::string& module = "game", const ReachabilityOptions& options = {}) {
     Analysis analysis;
     ErrorReporter errors;
     Lexer lexer("module " + module + "\n" + kPrelude + body, module + ".cactus", errors);
@@ -568,10 +596,129 @@ TEST_CASE("Reachability: past the bound the most splitting trait becomes free, d
     REQUIRE_FALSE(widened.program.reachability.widened_traits.empty());
     CHECK(widened.program.reachability.trait_sets.size() <= 4);
     for (const auto& trait : widened.program.reachability.widened_traits) {
-        CHECK(std::ranges::contains(widened.program.reachability.free_traits, trait));
+        CHECK(std::ranges::contains(widened.program.reachability.free_traits, trait.trait));
     }
     const auto again = analyze(source, "game", ReachabilityOptions{.widening_bound = 4});
     CHECK(widened.program.reachability == again.program.reachability);
+}
+
+// Rules that each add one trait to every `Health` entity, so `Hero`'s origin reaches 2^n trait sets.
+std::string independent_adds(const std::vector<std::string>& traits) {
+    std::string rules;
+    for (const auto& trait : traits) {
+        rules.append("rule Add").append(trait).append(":\n    each:\n        Health\n    on tick:\n        add ").append(trait).append("\n");
+    }
+    return rules;
+}
+
+const std::string kHeroAndBox =
+    "entity Hero:\n"
+    "    Health\n"
+    "entity Box:\n"
+    "    Crate\n";
+
+TEST_CASE("Reachability: widening frees a trait only in the origin that passes the bound",
+          "[archetype-reachability][widening]") {
+    const auto analysis =
+        analyze(kHeroAndBox + independent_adds({"Dying", "Broken", "Frozen"}), "game", ReachabilityOptions{.widening_bound = 2});
+    INFO(analysis.describe());
+    REQUIRE_FALSE(analysis.program.reachability.widened_traits.empty());
+    CHECK(analysis.widened_origins() == analysis.origins_with("Health"));
+    CHECK(analysis.free_where("Crate") == std::set<TraitNames>{{}});
+    CHECK(analysis.free_where("Health") == std::set<TraitNames>{{"Broken", "Dying", "Frozen"}});
+    CHECK(analysis.sets() == std::set<TraitNames>{{"Health"}, {"Crate"}});
+}
+
+TEST_CASE("Reachability: a trait widened in one origin does not match another origin's domain",
+          "[archetype-reachability][widening]") {
+    const auto analysis = analyze(kHeroAndBox + independent_adds({"Dying", "Broken", "Frozen"}) +
+                                      "rule Crush:\n"
+                                      "    each:\n"
+                                      "        Crate\n"
+                                      "        Dying\n"
+                                      "    on tick:\n"
+                                      "        add Flash\n",
+                                  "game",
+                                  ReachabilityOptions{.widening_bound = 2});
+    CHECK(analysis.has("no reachable archetype carries"));
+    CHECK_FALSE(analysis.reachable("Crush"));
+}
+
+TEST_CASE("Reachability: a trait added to an unknown target stays free in every origin",
+          "[archetype-reachability][widening]") {
+    const auto analysis = analyze(kHeroAndBox +
+                                  "entity Pointer:\n"
+                                  "    Link\n"
+                                  "rule Freeze:\n"
+                                  "    each:\n"
+                                  "        Link as l\n"
+                                  "    on tick:\n"
+                                  "        add Frozen to l.target\n");
+    CHECK(analysis.free_where("Health") == std::set<TraitNames>{{"Frozen"}});
+    CHECK(analysis.free_where("Crate") == std::set<TraitNames>{{"Frozen"}});
+    CHECK(analysis.free_where("Link") == std::set<TraitNames>{{"Frozen"}});
+}
+
+TEST_CASE("Reachability: widening during the fixpoint gives a fresh run's result",
+          "[archetype-reachability][widening]") {
+    const auto source  = kHeroAndBox + independent_adds({"Dying", "Broken", "Frozen", "Flash"});
+    const auto widened = analyze(source, "game", ReachabilityOptions{.widening_bound = 4});
+    REQUIRE_FALSE(widened.program.reachability.widened_traits.empty());
+    const auto fresh = analyze(source,
+                               "game",
+                               ReachabilityOptions{.widening_bound  = 1U << 20U,
+                                                   .initially_free = widened.program.reachability.widened_traits});
+    CHECK(fresh.program.reachability.widened_traits.empty());
+    CHECK(fresh.program.reachability.trait_sets == widened.program.reachability.trait_sets);
+    CHECK(fresh.program.reachability.origins == widened.program.reachability.origins);
+    CHECK(fresh.program.reachability.free_traits == widened.program.reachability.free_traits);
+    CHECK(fresh.program.reachability.unreachable_handlers == widened.program.reachability.unreachable_handlers);
+}
+
+TEST_CASE("Reachability: the bound is checked after each handler", "[archetype-reachability][widening]") {
+    const auto source = kHeroAndBox + independent_adds({"Dying", "Broken", "Frozen", "Flash", "Selected", "Body"});
+    const auto unbounded = analyze(source);
+    CHECK(unbounded.program.reachability.peak_entities == 65);
+    const auto bounded = analyze(source, "game", ReachabilityOptions{.widening_bound = 8});
+    CHECK(bounded.program.reachability.peak_entities <= 16);
+}
+
+TEST_CASE("Reachability: widening is the same for any declaration order", "[archetype-reachability][widening]") {
+    const auto adds     = independent_adds({"Dying", "Broken", "Frozen", "Flash"});
+    const auto forward  = analyze(kHeroAndBox + adds, "game", ReachabilityOptions{.widening_bound = 4});
+    const auto backward = analyze(adds + kHeroAndBox, "game", ReachabilityOptions{.widening_bound = 4});
+    CHECK(forward.program.reachability == backward.program.reachability);
+}
+
+TEST_CASE("Reachability: widening is the same for any module link order",
+          "[archetype-reachability][widening][linker]") {
+    ModuleSet modules(reachability_build_dir("widening_link_order"));
+    std::string core =
+        "module std.core\n"
+        "extern event frame:\n"
+        "    dt: float\n"
+        "pub phase tick:\n"
+        "    from:\n"
+        "        frame\n"
+        "pub trait Health:\n"
+        "    var hp: int = 10\n"
+        "pub trait Crate\n";
+    std::vector<std::string> names;
+    for (int index = 0; index < 13; ++index) {
+        names.push_back("T" + std::to_string(index));
+        core += "pub trait " + names.back() + "\n";
+    }
+    modules.compile("std.core", {}, core);
+    modules.compile("cells", {"std.core"}, "module cells\nuse std.core\nentity Hero:\n    Health\n" + independent_adds(names));
+    modules.compile("boxes", {"std.core"}, "module boxes\nuse std.core\nentity Box:\n    Crate\n");
+    ErrorReporter forward_errors;
+    const auto forward = modules.link({"std.core", "cells", "boxes"}, forward_errors);
+    ErrorReporter backward_errors;
+    const auto backward = modules.link({"std.core", "boxes", "cells"}, backward_errors);
+    REQUIRE(forward.has_value());
+    REQUIRE(backward.has_value());
+    REQUIRE_FALSE(forward->reachability.widened_traits.empty());
+    CHECK(forward->reachability == backward->reachability);
 }
 
 // ── Trigger producers ────────────────────────────────────────────────────────

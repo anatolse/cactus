@@ -116,3 +116,41 @@ The linked program SHALL record the reachable archetypes and the set of unreacha
 - **WHEN** a stdlib rule is recorded as unreachable
 - **THEN** the backend may omit it, and the program behaves the same as if it were emitted
 
+### Requirement: Widening loses precision within one origin only
+When the abstract entities pass the bound, the analysis SHALL make a non-state trait free only within one origin: one named entity, load-time entity, template root or descendant, or native creation. Entities of other origins SHALL keep their exact trait sets. A trait added or removed through an unknown target SHALL stay free in every origin.
+
+#### Scenario: A widened cell trait does not reach markers
+- **GIVEN** cells from one origin gain so many independent traits that the bound is passed, and `Heart` is made free among them
+- **WHEN** a template `Marker` never matches a domain that adds `Heart`
+- **THEN** no reachable trait set of `Marker` may carry `Heart`, and a writer over `{Heart, Model}` may not share a target with a writer over `{Marker, Model}`
+
+#### Scenario: Unknown targets stay global
+- **WHEN** a handler runs `add Frozen to f.target` and `f.target` is an `entity_id` field
+- **THEN** `Frozen` may be carried by every reachable trait set of every origin
+
+#### Scenario: The choice is deterministic
+- **WHEN** the same program is analyzed twice, or linked with its modules in another order
+- **THEN** the same traits are made free in the same origins, and the reachable trait sets are identical
+
+### Requirement: Widening needs no restart
+Making a trait free during the fixpoint SHALL give the same reachable trait sets, reachable handlers and gained or lost traits as an analysis that starts with the same traits free in the same origins. The analysis SHALL check the bound after each handler's changes, so the abstract entities never pass the bound by more than one handler's changes before a trait is made free.
+
+#### Scenario: Same result as a fresh run
+- **GIVEN** a program whose analysis makes `B` free in origin `O` during the fixpoint
+- **WHEN** the same program is analyzed with `B` free in `O` from the start and no bound
+- **THEN** both give the same reachable trait sets and the same reachable handlers
+
+#### Scenario: One handler cannot run far past the bound
+- **WHEN** one sweep of handlers would grow the abstract entities from below the bound to many times the bound
+- **THEN** a trait is made free right after the handler that passed the bound, before the next handler runs
+
+### Requirement: Each reachable trait set records its free traits
+The linked program SHALL record, for every reachable trait set, the traits that its entities may carry or lack because they are free in its origin or free everywhere. A trait set SHALL match a domain when it carries or may carry every required trait and carries no excluded trait.
+
+#### Scenario: A backend reads free traits per set
+- **WHEN** a program widens `Tile` in the cell origin only
+- **THEN** the recorded trait sets of that origin list `Tile` as free, and the trait sets of other origins do not
+
+#### Scenario: Matching uses the set's own free traits
+- **WHEN** a rule requires `{Tile, Marker}`, `Tile` is free only in the cell origin, and only the `Marker` template carries `Marker`
+- **THEN** no reachable trait set matches the rule, and the rule is reported as unreached

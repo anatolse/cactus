@@ -1,0 +1,164 @@
+module perf_origin_widening
+
+use std.core
+
+# A size x size grid of cells. Each cell gets some of thirteen independent
+# traits, so the cells alone pass the reachability bound and some cell traits
+# must be widened. Markers and bars come from their own templates and never
+# carry a cell trait. Their color layers should fold, and a quiet frame should
+# run no rows.
+
+trait Board:
+    let size: int = 85
+    let bar_every: int = 10
+
+trait Model:
+    var color: color = #000000FF
+
+trait Tile:
+    let x: int = 0
+    let y: int = 0
+    var kind: int = 0
+
+trait Alarm
+trait Bright
+trait Cold
+trait Dry
+trait Empty
+trait Fertile
+trait Glassy
+trait Hollow
+trait Icy
+trait Jagged
+trait Lit
+trait Muddy
+trait Room
+
+trait Mark
+trait BarMark
+
+trait Spin:
+    var angle: float = 0.0
+
+trait View:
+    var angle: float = 0.0
+
+entity Eye:
+    View
+
+entity Field:
+    Board
+
+template Square(x: int, y: int):
+    Tile:
+        x = x
+        y = y
+    Model
+
+template Pin(tile: entity_id):
+    Parent:
+        parent = tile
+    Mark
+    Model
+
+template Gauge(tile: entity_id):
+    Parent:
+        parent = tile
+    BarMark
+    Model
+    Spin
+
+rule Fill:
+    on load:
+        let size = Field[Board].size
+        for x in range(0, size):
+            for y in range(0, size):
+                let cell = spawn Square(x = x, y = y)
+                spawn Pin(tile = cell)
+                let index = x * size + y
+                if index % Field[Board].bar_every == 0:
+                    spawn Gauge(tile = cell)
+                if index % 2 == 0:
+                    add Alarm to cell
+                if index % 3 == 0:
+                    add Bright to cell
+                if index % 5 == 0:
+                    add Cold to cell
+                if index % 7 == 0:
+                    add Dry to cell
+                if index % 11 == 0:
+                    add Empty to cell
+                if index % 13 == 0:
+                    add Fertile to cell
+                if index % 17 == 0:
+                    add Glassy to cell
+                if index % 19 == 0:
+                    add Hollow to cell
+                if index % 23 == 0:
+                    add Icy to cell
+                if index % 29 == 0:
+                    add Jagged to cell
+                if index % 31 == 0:
+                    add Lit to cell
+                if index % 37 == 0:
+                    add Muddy to cell
+                if index % 50 == 0:
+                    add Room to cell
+
+# The camera: a bar input written in the tick phase.
+rule Look:
+    each: View as lens
+
+    on tick:
+        lens.angle = 0.5
+
+# Delta: alarmed cells show red.
+rule AlarmColors:
+    each:
+        Alarm
+        Model as model
+
+    on tick:
+        model.color = #FF2020FF
+
+# Delta: the marker's base layer, from its cell.
+rule MarkerColors:
+    pairs:
+        marker:
+            Mark
+            Parent as link
+            Model as model
+        tile: Tile as data
+    after: AlarmColors
+    where: link.parent == tile
+    limit: 1 per marker
+
+    on tick:
+        model.color = color(0.1 * data.kind, 0.5, 0.2, 1.0)
+
+# Delta: the room layer over the base.
+rule RoomMarkerColors:
+    pairs:
+        marker:
+            Mark
+            Parent as link
+            Model as model
+        room: Room
+    after: MarkerColors
+    where: link.parent == room
+    limit: 1 per marker
+
+    on tick:
+        model.color = #405060FF
+
+# Full: reads the camera, a named entity.
+rule BarValues:
+    each:
+        BarMark
+        Model as model
+        Spin as spin
+    after: RoomMarkerColors
+
+    on tick:
+        spin.angle = Eye[View].angle
+        model.color = #67D58BFF

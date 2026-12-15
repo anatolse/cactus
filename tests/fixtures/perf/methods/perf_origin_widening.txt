@@ -1,0 +1,7 @@
+perf_origin_widening.AlarmColors/on std.core.tick  view
+perf_origin_widening.BarValues/on std.core.tick  view
+perf_origin_widening.Fill/on std.core.load  single run
+perf_origin_widening.Look/on std.core.tick  view
+perf_origin_widening.MarkerColors/on std.core.tick  entity lookup
+perf_origin_widening.RoomMarkerColors/on std.core.tick  entity lookup
+std.core.SceneCleanup/on std.core.unload  entity scan

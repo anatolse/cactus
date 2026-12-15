@@ -152,17 +152,14 @@ bool domains_exclude(const HandlerContract& left, const HandlerContract& right) 
     return excludes(left, right) || excludes(right, left) || other_variant;
 }
 
-bool matches_both(const ReachabilityFacts& facts,
-                  const ReachableTraitSet& set,
-                  const HandlerContract& left,
-                  const HandlerContract& right) {
-    return facts.may_match(set, left.selection, left.exclusion) && facts.may_match(set, right.selection, right.exclusion);
+bool matches_both(const ReachableTraitSet& set, const HandlerContract& left, const HandlerContract& right) {
+    return set.may_match(left.selection, left.exclusion) && set.may_match(right.selection, right.exclusion);
 }
 
 // Some reachable entity can match the domain, so its rule can run.
 bool live_domain(const ReachabilityFacts& facts, const HandlerContract& domain) {
     return std::ranges::any_of(facts.trait_sets, [&](const ReachableTraitSet& set) {
-        return facts.may_match(set, domain.selection, domain.exclusion);
+        return set.may_match(domain.selection, domain.exclusion);
     });
 }
 
@@ -197,7 +194,7 @@ bool domains_disjoint(const ReachabilityFacts* facts,
         return true;
     }
     return facts->derived && live && std::ranges::none_of(facts->trait_sets, [&](const ReachableTraitSet& set) {
-               return matches_both(*facts, set, left, right);
+               return matches_both(set, left, right);
            });
 }
 
@@ -801,7 +798,7 @@ std::string joining_archetype(const ReachabilityFacts& facts, const HandlerContr
     }
     const ReachableTraitSet* joint = nullptr;
     for (const auto& set : facts.trait_sets) {
-        if (!matches_both(facts, set, left, right)) {
+        if (!matches_both(set, left, right)) {
             continue;
         }
         if (joint != nullptr) {
@@ -814,7 +811,7 @@ std::string joining_archetype(const ReachabilityFacts& facts, const HandlerContr
     }
     const auto& set = *joint;
     std::vector<std::string> traits;
-    std::ranges::transform(set, std::back_inserter(traits), [](const SymbolId& trait) { return make_canonical_id(trait); });
+    std::ranges::transform(set.traits, std::back_inserter(traits), [](const SymbolId& trait) { return make_canonical_id(trait); });
     std::vector<std::string> origins;
     for (const auto& origin : facts.origins) {
         if (std::ranges::contains(origin.trait_sets, set)) {

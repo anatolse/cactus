@@ -33,8 +33,11 @@ struct NativeCreation {
 [[nodiscard]] std::optional<std::size_t> named_bound(const ReachabilityFacts& facts, const RelationBinding& binding);
 
 struct ReachabilityOptions {
-    // Past this many abstract entities, the trait that splits the most is made free.
+    // Past this many abstract entities, the trait whose release merges the most entities of one origin
+    // is made free in that origin.
     std::size_t widening_bound = 4096;
+    // Traits free from the start, as an earlier run's `widened_traits` name them.
+    std::vector<WidenedTrait> initially_free;
 };
 
 // The trait sets derive_archetype_reachability finds, with no reports and

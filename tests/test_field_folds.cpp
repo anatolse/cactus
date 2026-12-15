@@ -65,7 +65,7 @@ struct Analysis {
     }
 };
 
-Analysis analyze(const std::string& body, bool parallel = false) {
+Analysis analyze(const std::string& body, bool parallel = false, const ReachabilityOptions& options = {}) {
     Analysis analysis;
     ErrorReporter errors;
     Lexer lexer("module game\n" + kPrelude + body, "game.cactus", errors);
@@ -80,7 +80,7 @@ Analysis analyze(const std::string& body, bool parallel = false) {
     }
     // Programs with no spawn reach no entity; their domains prove nothing.
     ErrorReporter reach_errors;
-    derive_archetype_reachability(analysis.program, reach_errors);
+    derive_archetype_reachability(analysis.program, reach_errors, options);
     if (parallel) {
         analysis.program.parallel_handlers = plan_parallel_handlers(analysis.program);
     }
@@ -200,6 +200,26 @@ TEST_CASE("field folds: writers whose targets share no entity form separate fold
     REQUIRE(analysis.program.reachability.derived);
     CHECK(analysis.members() == std::vector<std::vector<std::string>>{{"RedBase", "RedTop"}});
     CHECK(analysis.left_out("KnownTop") == "`Peek` reads `Mark.color` between two of its writers");
+}
+
+TEST_CASE("field folds: a trait widened in one origin does not join another origin's fold", "[field-folds]") {
+    // Blobs pass the bound through independent self-added traits, so some of them are widened there.
+    const auto source =
+        "trait Wet\ntrait Hot\n"
+        "template Blob:\n    Mark\n    Unit\n"
+        "template KnownPin:\n    Mark\n    Known\n"
+        "rule Fill:\n    on frame:\n        spawn Blob()\n        spawn KnownPin()\n" +
+        rule("AddRed", "Unit", "", "        add Red\n") + rule("AddWet", "Unit", "", "        add Wet\n") +
+        rule("AddHot", "Unit", "", "        add Hot\n") +
+        rule("RedBase", "Mark as m, Red", "", "        m.color = 1\n") +
+        rule("KnownBase", "Mark as m, Known", "RedBase", "        m.color = 2\n") +
+        rule("Move", "Unit as u", "KnownBase", "        u.x = u.id\n") +
+        rule("KnownTop", "Mark as m, Known", "Move", "        m.color = 3\n") +
+        rule("RedTop", "Mark as m, Red, Unit as u", "KnownTop", "        m.color = u.x\n");
+    const auto analysis = analyze(source, false, ReachabilityOptions{.widening_bound = 4});
+    REQUIRE_FALSE(analysis.program.reachability.widened_traits.empty());
+    CHECK(analysis.members() == std::vector<std::vector<std::string>>{{"KnownBase", "KnownTop"}});
+    CHECK(analysis.left_out("RedTop") == "`Move` writes `Unit.x`, which `RedTop` reads, after the fold starts");
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison,bugprone-unchecked-optional-access)

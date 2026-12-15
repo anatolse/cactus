@@ -1546,7 +1546,7 @@ TEST_CASE("program_linker: link records reachable archetypes across modules", "[
     const auto score = make_symbol_id(SymbolKind::Trait, "std.core", "Score");
     const auto seen  = make_symbol_id(SymbolKind::Trait, "std.core", "Seen");
     CHECK(linked->reachability.trait_sets ==
-          std::vector<ReachableTraitSet>{{score}, {score, seen}});
+          std::vector<ReachableTraitSet>{{.traits = {score}}, {.traits = {score, seen}}});
     REQUIRE(linked->reachability.origins.size() == 2);
     CHECK(canonical_node_string(linked->reachability.origins[0].node) == "game.Board");
     CHECK(canonical_node_string(linked->reachability.origins[1].node) == "spawner.Counter");

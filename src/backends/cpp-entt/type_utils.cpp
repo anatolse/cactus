@@ -1025,7 +1025,7 @@ bool EnttCodegenUtils::may_be_present(const DecoratedProgram& program, const Sym
     }
     const auto& facts = program.reachability;
     return !facts.derived || std::ranges::contains(facts.free_traits, trait) ||
-           std::ranges::any_of(facts.trait_sets, [&](const auto& set) { return std::ranges::contains(set, trait); });
+           std::ranges::any_of(facts.trait_sets, [&](const auto& set) { return std::ranges::contains(set.traits, trait); });
 }
 
 const ResolvedState* EnttCodegenUtils::find_state(const DecoratedProgram& program, const SymbolId& state) {

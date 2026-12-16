@@ -107,6 +107,15 @@ public:
         }
     }
 
+    // How many live rows have `from` (or `to`) at that end.
+    [[nodiscard]] std::size_t count_from(entt::entity from) const noexcept {
+        return store_detail::at(from_ends_, from, Ends{}).count;
+    }
+
+    [[nodiscard]] std::size_t count_to(entt::entity to) const noexcept {
+        return store_detail::at(to_ends_, to, Ends{}).count;
+    }
+
     template <typename Visit>
     void for_each_from(entt::entity from, const Visit& visit) const {
         for (auto slot = head_of(from_ends_, from); slot != kNone; slot = links_[slot].next_from) {
@@ -259,8 +268,9 @@ private:
     };
 
     struct Ends {
-        std::uint32_t head = kNone;
-        std::uint32_t tail = kNone;
+        std::uint32_t head  = kNone;
+        std::uint32_t tail  = kNone;
+        std::uint32_t count = 0;
     };
 
     [[nodiscard]] static std::uint32_t head_of(const std::vector<Ends>& ends, entt::entity entity) noexcept {
@@ -302,10 +312,12 @@ private:
         links.prev_from                                                = from.tail;
         (from.tail == kNone ? from.head : links_[from.tail].next_from) = slot;
         from.tail                                                      = slot;
+        ++from.count;
         auto& to                                                       = ends_of(to_ends_, entry.to);
         links.prev_to                                                  = to.tail;
         (to.tail == kNone ? to.head : links_[to.tail].next_to)         = slot;
         to.tail                                                        = slot;
+        ++to.count;
         pairs_.insert(entry.from, entry.to, slot);
     }
 
@@ -322,9 +334,11 @@ private:
         auto& from        = from_ends_[static_cast<std::size_t>(entt::to_entity(entry.from))];
         (links.prev_from == kNone ? from.head : links_[links.prev_from].next_from) = links.next_from;
         (links.next_from == kNone ? from.tail : links_[links.next_from].prev_from) = links.prev_from;
+        --from.count;
         auto& to = to_ends_[static_cast<std::size_t>(entt::to_entity(entry.to))];
         (links.prev_to == kNone ? to.head : links_[links.prev_to].next_to) = links.next_to;
         (links.next_to == kNone ? to.tail : links_[links.next_to].prev_to) = links.prev_to;
+        --to.count;
         links                                                              = Links{};
         pairs_.erase(entry.from, entry.to);
         if (stamps_[slot] == run_ && stamped_ > 0) {
@@ -454,24 +468,6 @@ void apply_relation_keep_partial(entt::registry& registry,
                                  std::span<const entt::entity> ends,
                                  bool from_end) {
     stamp_relation_keep_rows(registry, rows).drop_unstamped_of(ends, from_end);
-}
-
-// A row-domain keep's changes: rows that lost their last witness, then rows
-// that gained their first, in the order a whole run would add them.
-template <typename Entry>
-void apply_relation_keep_changes(entt::registry& registry,
-                                 const std::vector<Entry>& added,
-                                 const std::vector<std::pair<entt::entity, entt::entity>>& removed) {
-    using Row   = decltype(Entry::row);
-    auto& store = uncompacted_relation_store<Row>(registry);
-    for (const auto& [from, to] : removed) {
-        store.erase(from, to);
-    }
-    for (const auto& kept : added) {
-        if (valid_relation_ends<Row>(registry, kept.from, kept.to)) {
-            store.add(kept.from, kept.to, kept.row);
-        }
-    }
 }
 
 // A row lives while both ends carry their end traits: EnTT signals the

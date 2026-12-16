@@ -1618,6 +1618,126 @@ relation_endpoint_limits.cactus examples relation_endpoint_limits.Witnesses/on s
     named_writes: [relation_endpoint_limits.Settings: relation_endpoint_limits.Control{trace}]
     named_requirements: relation_endpoint_limits.Settings/relation_endpoint_limits.Control
     iteration_order: free
+relation_keeps_runtime.cactus fixtures relation_keeps_runtime.ApproachLinks/on std.core.fixed_tick
+    reads: relation_keeps_runtime.Job relation_keeps_runtime.Neighbor relation_keeps_runtime.Walk
+    read_fields: relation_keeps_runtime.Job{} relation_keeps_runtime.Neighbor{} relation_keeps_runtime.Walk{}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+relation_keeps_runtime.cactus fixtures relation_keeps_runtime.BorderCells/on std.core.fixed_tick
+    reads: relation_keeps_runtime.Neighbor relation_keeps_runtime.OwnedBy
+    read_fields: relation_keeps_runtime.Neighbor{} relation_keeps_runtime.OwnedBy{}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+relation_keeps_runtime.cactus fixtures relation_keeps_runtime.ClaimableFloor/on std.core.fixed_tick
+    reads: relation_keeps_runtime.OwnedBy relation_keeps_runtime.Walk
+    read_fields: relation_keeps_runtime.OwnedBy{} relation_keeps_runtime.Walk{}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+relation_keeps_runtime.cactus fixtures relation_keeps_runtime.DigJobs/on std.core.fixed_tick
+    reads: relation_keeps_runtime.DigMark relation_keeps_runtime.Frontier relation_keeps_runtime.Tile
+    read_fields: relation_keeps_runtime.DigMark{} relation_keeps_runtime.Frontier{} relation_keeps_runtime.Tile{kind}
+    write_fields:
+    write_kinds:
+    bound_reads: 1:relation_keeps_runtime.Tile
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+relation_keeps_runtime.cactus fixtures relation_keeps_runtime.DigTasks/on std.core.fixed_tick
+    reads: relation_keeps_runtime.Job
+    read_fields: relation_keeps_runtime.Job{}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+relation_keeps_runtime.cactus fixtures relation_keeps_runtime.HeatLinks/on std.core.fixed_tick
+    reads: relation_keeps_runtime.Neighbor relation_keeps_runtime.Tile
+    read_fields: relation_keeps_runtime.Neighbor{} relation_keeps_runtime.Tile{heat}
+    write_fields:
+    write_kinds:
+    bound_reads: 1:relation_keeps_runtime.Tile
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+relation_keeps_runtime.cactus fixtures relation_keeps_runtime.MapOwners/on std.core.fixed_tick
+    reads: relation_keeps_runtime.OwnedBy relation_keeps_runtime.Player
+    read_fields: relation_keeps_runtime.OwnedBy{} relation_keeps_runtime.Player{color}
+    write_fields:
+    write_kinds:
+    bound_reads: 1:relation_keeps_runtime.Player
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+relation_keeps_runtime.cactus fixtures relation_keeps_runtime.ReachableTiles/on std.core.fixed_tick
+    reads: relation_keeps_runtime.OwnedBy relation_keeps_runtime.Walk
+    read_fields: relation_keeps_runtime.OwnedBy{} relation_keeps_runtime.Walk{}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+relation_keeps_runtime.cactus fixtures relation_keeps_runtime.ReachedTiles/on std.core.fixed_tick
+    reads: relation_keeps_runtime.Reach relation_keeps_runtime.Territory
+    read_fields: relation_keeps_runtime.Reach{} relation_keeps_runtime.Territory{}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+relation_keeps_runtime.cactus fixtures relation_keeps_runtime.TerritoryLinks/on std.core.fixed_tick
+    reads: relation_keeps_runtime.OwnedBy relation_keeps_runtime.Walk
+    read_fields: relation_keeps_runtime.OwnedBy{} relation_keeps_runtime.Walk{}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+relation_keeps_runtime.cactus fixtures relation_keeps_runtime.WalkLinks/on std.core.fixed_tick
+    reads: relation_keeps_runtime.Neighbor
+    read_fields: relation_keeps_runtime.Neighbor{}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+relation_keeps_runtime.cactus fixtures relation_keeps_runtime.WalkableTiles/on std.core.fixed_tick
+    reads: relation_keeps_runtime.Tile
+    read_fields: relation_keeps_runtime.Tile{kind}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: creation
 relation_row_joins.cactus examples relation_row_joins.BothEnds/on std.core.fixed_tick
     reads: relation_row_joins.Control relation_row_joins.Walk
     read_fields: relation_row_joins.Control{active,query} relation_row_joins.Walk{cost}

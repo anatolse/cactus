@@ -1,0 +1,226 @@
+module perf_relation_keeps
+
+use std.core
+
+# A line of `size` tiles, one keep per join shape the dungeon uses. The test
+# fills `Neighbor`, `OwnedBy`, `DigMark` and `Watches` after load: Red owns the first
+# half of the line, the last quarter is rock. Each test step adds or removes
+# one row, digs one tile or recolors one player; every keep but the one over
+# `Reach` should then check work bounded by that change, not by `size`.
+
+trait Board:
+    let size: int = 4000
+
+trait Tile:
+    let id: int = 0
+    var kind: int = 0
+
+trait Player:
+    var color: int = 0
+
+trait Walkable
+
+trait Heart
+
+trait MapOwner:
+    var color: int = 0
+
+trait Task
+
+trait Connected
+
+relation Neighbor:
+    from: Tile
+    to: Tile
+
+relation OwnedBy:
+    from: Tile
+    to: Player
+
+relation DigMark:
+    from: Player
+    to: Tile
+
+relation Walk:
+    from: Tile
+    to: Tile
+
+relation Frontier:
+    from: Player
+    to: Tile
+
+relation Edge:
+    from: Player
+    to: Tile
+
+relation Job:
+    from: Player
+    to: Tile
+
+relation Territory:
+    from: Tile
+    to: Tile
+
+relation Approach:
+    from: Tile
+    to: Tile
+
+relation Watches:
+    from: Tile
+    to: Player
+
+relation Friendly:
+    from: Tile
+    to: Tile
+
+relation Reach = closure(Territory)
+
+group links:
+    phase: fixed_tick
+
+entity Field:
+    Board
+
+entity Red:
+    Player:
+        color = 1
+
+entity Blue:
+    Player:
+        color = 2
+
+template Place(id: int, kind: int):
+    Tile:
+        id = id
+        kind = kind
+
+template HeartPlace:
+    Tile
+    Heart
+
+rule Fill:
+    on load:
+        spawn HeartPlace()
+        for id in range(1, Field[Board].size):
+            spawn Place(id = id, kind = if id * 4 >= Field[Board].size * 3: 1 else: 0)
+
+rule WalkableTiles:
+    each: Tile as t
+    group: links
+    where:
+        t.kind == 0
+    keep Walkable
+
+# An entity pair joined by a relation, reduced per tile.
+rule MapOwners:
+    pairs:
+        tile: Tile
+        owner: Player as player
+    group: links
+    where: OwnedBy(tile, owner)
+    reduce per tile:
+        owner_color = sum(player.color)
+    keep MapOwner on tile:
+        color = owner_color
+
+# An entity pair joined by a relation, keeping rows.
+rule WalkLinks:
+    pairs:
+        a:
+            Tile
+            Walkable
+        b:
+            Tile
+            Walkable
+    group: links
+    where:
+        Neighbor(a, b)
+    keep Walk(a, b)
+
+# Two row bindings joined on an end, with a negative test.
+rule ClaimableFloor:
+    pairs:
+        owner: OwnedBy
+        step: Walk
+    group: links
+    where:
+        owner.from == step.from
+        not OwnedBy(step.to, _)
+    keep Frontier(owner.to, step.to)
+
+rule BorderCells:
+    pairs:
+        owner: OwnedBy
+        step: Neighbor
+    group: links
+    where:
+        owner.from == step.from
+        not OwnedBy(step.to, _)
+    keep Edge(owner.to, step.to)
+
+# A union join: each branch links the pair by a relation.
+rule DigJobs:
+    pairs:
+        player: Player
+        tile: Tile
+    group: links
+    where:
+        (DigMark(player, tile) and tile[Tile].kind == 1) or (Frontier(player, tile) and tile[Tile].kind == 0)
+    keep Job(player, tile)
+
+rule DigTasks:
+    pairs:
+        tile: Tile
+        player: Player
+    group: links
+    where:
+        Job(player, tile)
+    reduce per tile:
+        marks = count()
+    keep Task on tile if marks > 0
+
+# Row bindings with a relation test on row ends.
+rule TerritoryLinks:
+    pairs:
+        step: Walk
+        owner: OwnedBy
+    group: links
+    where:
+        step.to == owner.from
+        OwnedBy(step.from, owner.to)
+    keep Territory(step.from, step.to)
+
+# An entity and a row binding.
+rule ApproachLinks:
+    pairs:
+        a:
+            Tile
+            Walkable
+        neighbor: Neighbor
+    group: links
+    where:
+        neighbor.from == a
+        Walk(a, neighbor.to) or Job(_, neighbor.to)
+    keep Approach(a, neighbor.to)
+
+# Row bindings joined on a player: a claimed tile's row must not reach the
+# player's other tiles through the binding it is not in.
+rule FriendlyTiles:
+    pairs:
+        watch: Watches
+        owner: OwnedBy
+    group: links
+    where: watch.to == owner.to
+    keep Friendly(watch.from, owner.from)
+
+# A derived relation: still evaluated in full.
+rule ConnectedTiles:
+    pairs:
+        heart:
+            Tile
+            Heart
+        tile: Tile
+    group: links
+    where:
+        Reach(heart, tile)
+    keep Connected on tile

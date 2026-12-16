@@ -465,6 +465,7 @@ struct HandlerBodyCodegen {
     bool keep_restricted     = false;  // pair snapshots read `cactus_restrict_<binding>` when it is set
     bool keep_units_from_end = true;   // a delta relation keep's units are its rows' `from` ends
     bool keep_row_witnessed  = false;  // a delta row-domain keep: `cactus_row_changes` holds its changes
+    bool keep_tuple_witnessed = false;  // a delta pair keep of rows: its full run records each tuple's witness
     const KeepSlotPlan::Handler* handler_plan = nullptr;  // a delta or full phase handler's unit
     const KeepSlotPlan::Fold* fold            = nullptr;  // the field fold the handler is a member of
     std::string fold_target;  // a full member: the entity each row writes, which must be in the fold's run
@@ -7539,6 +7540,8 @@ static void emit_keep_skip_check(std::ostringstream& out,
     body.keep_check_rule    = make_canonical_id(*sys.resolved_rule_id);
     body.keep_output_record = "cactus::runtime::entt_backend::generated_change_feeds(registry).record_output(" + index +
                               ", " + output + ");";
+    out << "    [[maybe_unused]] const cactus::runtime::entt_backend::KeepWorkScope cactus_keep_work(\""
+        << body.keep_check_rule << "\");\n";
     emit_unit_run_start(out,
                         "keep level: " + (delta ? std::string("delta") : "full, " + keep->evaluation.reason),
                         keep->index,
@@ -7991,8 +7994,7 @@ static void emit_relation_keep_run(std::ostringstream& out) {
             out << "        cactus::runtime::entt_backend::generated_queue_structural_command(\n";
             out << "            cactus::runtime::entt_backend::StructuralCommand::Kind::Add,\n";
             out << "            [cactus_changes = std::move(*cactus_row_changes)](entt::registry& registry) {\n";
-            out << "                cactus::runtime::entt_backend::apply_relation_keep_changes(registry, "
-                   "cactus_changes.added, cactus_changes.removed);\n";
+            out << "                cactus::runtime::entt_backend::apply_relation_keep_changes(registry, cactus_changes);\n";
             out << "                " << record << "\n";
             out << "            });\n";
             out << "        return;\n";
@@ -8020,7 +8022,8 @@ static void emit_relation_keep_run(std::ostringstream& out) {
 
 static std::string relation_keep_tuple_body(const KeepClause& keep,
                                             const PairCodegenScope& scope,
-                                            const DecoratedProgram& program) {
+                                            const DecoratedProgram& program,
+                                            bool witnessed = true) {
     const auto row = EnttCodegenUtils::relation_cpp_name(*keep.resolved_target);
     std::ostringstream body;
     body << "        " << row << " cactus_row_value{};\n";
@@ -8037,6 +8040,19 @@ static std::string relation_keep_tuple_body(const KeepClause& keep,
     };
     body << "        cactus_kept_rows.push_back({.from = " << key(0) << ", .to = " << key(1)
          << ", .row = cactus_row_value});\n";
+    const auto* active = active_scope<HandlerBodyCodegen>();
+    if (witnessed && active != nullptr && active->keep_tuple_witnessed) {
+        const auto element = [&](const PairCodegenBinding& binding) {
+            return "cactus::runtime::entt_backend::KeepWitnesses::key(" + binding.binding_name +
+                   (binding.row ? ".from, " + binding.binding_name + ".to)" : ", entt::null)");
+        };
+        body << "        if (cactus_record_witnesses) {\n";
+        body << "            cactus_witnesses.add({.first = " << element(scope.bindings.at(0))
+             << ", .second = " << element(scope.bindings.at(1)) << "},\n";
+        body << "                cactus::runtime::entt_backend::KeepWitnesses::key(cactus_kept_rows.back().from, "
+                "cactus_kept_rows.back().to));\n";
+        body << "        }\n";
+    }
     return body.str();
 }
 
@@ -9281,6 +9297,369 @@ static void emit_pair_delta_setup(std::ostringstream& out,
     out << "    }\n";
 }
 
+// A delta pair keep that relations join or relation rows bind: its plan from classification.
+static std::optional<KeepJoinPlan> delta_join_plan(const RuleNode& sys,
+                                                   const HandlerContract* contract,
+                                                   const DecoratedProgram& program) {
+    if (delta_keep_body() == nullptr || contract == nullptr) {
+        return std::nullopt;
+    }
+    return keep_join_plan(
+        sys, *contract, [&](const SymbolId& relation) { return EnttCodegenUtils::find_relation(program, relation); });
+}
+
+// The code a join plan's delta run shares: each element's partners through the plan's links,
+// and the seeds a run's changes give each binding.
+class JoinDeltaCode {
+public:
+    // A unit run seeds a test through the unit's end: its partners in the new world may miss a removed row.
+    JoinDeltaCode(const KeepJoinPlan& plan,
+                  const std::vector<PairBindingCodegen>& bindings,
+                  const DecoratedProgram& program,
+                  std::optional<std::size_t> unit = std::nullopt)
+        : plan_(&plan), bindings_(&bindings), program_(&program), unit_(unit) {
+        for (const auto& binding : bindings) {
+            if (binding.scope.row) {
+                add_store(*binding.scope.relation);
+            }
+        }
+        for (const auto& link : plan.branches) {
+            if (link.relation.has_value()) {
+                add_store(*link.relation);
+            }
+        }
+    }
+
+    void declare_stores(std::ostringstream& out) const {
+        for (const auto& [canonical, entry] : stores_) {
+            out << "    auto& " << entry.second << " = " << EnttCodegenUtils::relation_reader_cpp(*program_, entry.first)
+                << ";\n";
+        }
+    }
+
+    // How many elements of both bindings a whole run starts from.
+    [[nodiscard]] std::string domain() const {
+        std::vector<std::string> sizes;
+        sizes.reserve(bindings_->size());
+        for (const auto& binding : *bindings_) {
+            sizes.push_back((binding.scope.row ? row_store(binding) : membership_cpp(binding)) + ".size()");
+        }
+        return join_strings(sizes, " + ");
+    }
+
+    // `cactus_partners(side, element, visit)`: the other binding's elements the links join to `element`.
+    void declare_partners(std::ostringstream& out) const {
+        out << "    auto cactus_partners = [&](std::size_t cactus_side, const cactus::runtime::entt_backend::KeepElement& "
+               "cactus_element, const auto& cactus_visit) {\n";
+        for (std::size_t side = 0; side < 2; ++side) {
+            out << (side == 0 ? "        if (cactus_side == 0) {\n" : "        } else {\n");
+            for (const auto& link : plan_->branches) {
+                emit_link_partners(out, link, side);
+            }
+        }
+        out << "        }\n";
+        out << "    };\n";
+    }
+
+    // Fills `cactus_seeds`: the elements whose tuples this run's changes may have moved.
+    void emit_seeds(std::ostringstream& out) const {
+        out << "        std::array<std::vector<cactus::runtime::entt_backend::KeepElement>, 2> cactus_seeds;\n";
+        out << "        for (const auto cactus_changed : *cactus_dirty) {\n";
+        for (std::size_t side = 0; side < 2; ++side) {
+            const auto& binding = (*bindings_)[side];
+            if (!binding.scope.row) {
+                out << "            cactus_seeds[" << side << "].push_back({.from = cactus_changed});\n";
+                continue;
+            }
+            for (const auto end : {RelationEndpoint::From, RelationEndpoint::To}) {
+                out << "            " << seed(side, end, "cactus_changed") << "\n";
+            }
+        }
+        out << "        }\n";
+        out << "        for (const auto& [cactus_from, cactus_to] : run_start.rows) {\n";
+        for (std::size_t side = 0; side < 2; ++side) {
+            if ((*bindings_)[side].scope.row) {
+                out << "            cactus_seeds[" << side << "].push_back({.from = cactus_from, .to = cactus_to});\n";
+            }
+        }
+        for (const auto& test : plan_->tests) {
+            emit_test_seeds(out, test);
+        }
+        out << "        }\n";
+    }
+
+    [[nodiscard]] const std::string& row_store(const PairBindingCodegen& binding) const {
+        return store_of(*binding.scope.relation);
+    }
+
+private:
+    void add_store(const SymbolId& relation) {
+        const auto canonical = make_canonical_id(relation);
+        if (!stores_.contains(canonical)) {
+            stores_.emplace(canonical, std::pair{relation, "cactus_join_store_" + std::to_string(stores_.size())});
+        }
+    }
+
+    [[nodiscard]] const std::string& store_of(const SymbolId& relation) const {
+        return stores_.at(make_canonical_id(relation)).second;
+    }
+
+    static std::string end_of(const std::string& element, const std::optional<RelationEndpoint>& end) {
+        return element + (end == RelationEndpoint::To ? ".to" : ".from");
+    }
+
+    static const char* lookup(RelationEndpoint end) {
+        return end == RelationEndpoint::From ? "for_each_from" : "for_each_to";
+    }
+
+    static const char* count(RelationEndpoint end) {
+        return end == RelationEndpoint::From ? "count_from" : "count_to";
+    }
+
+    // Visits the elements of `side` whose `end` is `value`.
+    [[nodiscard]] std::string elements_at(std::size_t side,
+                                          const std::optional<RelationEndpoint>& end,
+                                          const std::string& value,
+                                          const std::string& visit) const {
+        const auto& binding = (*bindings_)[side];
+        if (!binding.scope.row) {
+            return visit + "(cactus::runtime::entt_backend::KeepElement{.from = " + value + "});";
+        }
+        return row_store(binding) + "." + lookup(end.value_or(RelationEndpoint::From)) + "(" + value +
+               ", [&](const auto& cactus_partner) { " + visit +
+               "(cactus::runtime::entt_backend::KeepElement{.from = cactus_partner.from, .to = cactus_partner.to}); });";
+    }
+
+    [[nodiscard]] std::string seed(std::size_t side, const std::optional<RelationEndpoint>& end, const std::string& value) const {
+        return elements_at(side, end, value, "cactus_seeds[" + std::to_string(side) + "].push_back");
+    }
+
+    // About how many tuples seeding through `end` of `side` at `value` re-evaluates.
+    [[nodiscard]] std::string cost(std::size_t side, const std::optional<RelationEndpoint>& end, const std::string& value) const {
+        const auto& binding = (*bindings_)[side];
+        if (binding.scope.row) {
+            return row_store(binding) + "." + count(end.value_or(RelationEndpoint::From)) + "(" + value + ")";
+        }
+        std::vector<std::string> degrees;
+        for (const auto& link : plan_->branches) {
+            const bool forward = link.from.binding == side;
+            const auto& theirs = forward ? link.to : link.from;
+            if (link.relation.has_value()) {
+                degrees.push_back(store_of(*link.relation) + "." +
+                                  count(forward ? RelationEndpoint::From : RelationEndpoint::To) + "(" + value + ")");
+            } else if ((*bindings_)[theirs.binding].scope.row) {
+                degrees.push_back(row_store((*bindings_)[theirs.binding]) + "." +
+                                  count(theirs.end.value_or(RelationEndpoint::From)) + "(" + value + ")");
+            } else {
+                degrees.emplace_back("std::size_t{1}");
+            }
+        }
+        return "(" + join_strings(degrees, " + ") + ")";
+    }
+
+    void emit_link_partners(std::ostringstream& out, const KeepJoinLink& link, std::size_t side) const {
+        const bool forward = link.from.binding == side;
+        const auto& mine   = forward ? link.from : link.to;
+        const auto& theirs = forward ? link.to : link.from;
+        const auto value   = end_of("cactus_element", mine.end);
+        if (!link.relation.has_value()) {
+            out << "            " << elements_at(theirs.binding, theirs.end, value, "cactus_visit") << "\n";
+            return;
+        }
+        const auto* const target = forward ? "cactus_link.to" : "cactus_link.from";
+        out << "            " << store_of(*link.relation) << "."
+            << lookup(forward ? RelationEndpoint::From : RelationEndpoint::To) << "(" << value
+            << ", [&](const auto& cactus_link) {\n";
+        out << "                " << elements_at(theirs.binding, theirs.end, target, "cactus_visit") << "\n";
+        out << "            });\n";
+    }
+
+    // A changed row of a tested relation reaches the elements bound at its ends; a test bound at both
+    // ends reaches every tuple it changes through either, so it seeds through the cheaper one.
+    void emit_test_seeds(std::ostringstream& out, const KeepTestEnds& test) const {
+        const bool both = test.from.has_value() && test.to.has_value();
+        if (both && unit_.has_value() && (test.from->binding == *unit_ || test.to->binding == *unit_)) {
+            const bool from_unit = test.from->binding == *unit_;
+            const auto& end      = from_unit ? *test.from : *test.to;
+            out << "            " << seed(end.binding, end.end, from_unit ? "cactus_from" : "cactus_to") << "\n";
+            return;
+        }
+        if (both) {
+            out << "            if (" << cost(test.from->binding, test.from->end, "cactus_from")
+                << " <= " << cost(test.to->binding, test.to->end, "cactus_to") << ") {\n";
+            out << "                " << seed(test.from->binding, test.from->end, "cactus_from") << "\n";
+            out << "            } else {\n";
+            out << "                " << seed(test.to->binding, test.to->end, "cactus_to") << "\n";
+            out << "            }\n";
+            return;
+        }
+        if (test.from.has_value()) {
+            out << "            " << seed(test.from->binding, test.from->end, "cactus_from") << "\n";
+        }
+        if (test.to.has_value()) {
+            out << "            " << seed(test.to->binding, test.to->end, "cactus_to") << "\n";
+        }
+    }
+
+    const KeepJoinPlan* plan_;
+    const std::vector<PairBindingCodegen>* bindings_;
+    const DecoratedProgram* program_;
+    std::optional<std::size_t> unit_;
+    std::map<std::string, std::pair<SymbolId, std::string>> stores_;
+};
+
+// The gate of a join plan's delta run: a run with changes it can follow, few enough for the domain.
+static std::string join_delta_gate(const std::string& domain) {
+    return "!cactus_full_check && !cactus_keep_unchanged && cactus_dirty.has_value() &&\n        " +
+           delta_fits_cpp("cactus_dirty->size() + run_start.rows.size()", domain);
+}
+
+// A delta keep with `reduce per` or a kept trait over entities that relations join: the units are the
+// changed units and the units the links join to changed partners; both snapshots shrink to them.
+static void emit_join_unit_delta_setup(std::ostringstream& out,
+                                       const RuleNode& sys,
+                                       const KeepJoinPlan& plan,
+                                       const std::vector<PairBindingCodegen>& bindings,
+                                       const DecoratedProgram& program,
+                                       HandlerBodyCodegen& body,
+                                       std::size_t unit) {
+    if (std::ranges::any_of(bindings, [](const PairBindingCodegen& binding) { return binding.scope.row; })) {
+        throw CodegenError(sys.location, "delta rule '" + sys.name + "' groups relation rows by a unit");
+    }
+    const auto other         = 1 - unit;
+    const auto& unit_name    = bindings[unit].scope.binding_name;
+    const auto& other_name   = bindings[other].scope.binding_name;
+    const JoinDeltaCode code(plan, bindings, program, unit);
+    body.keep_restricted = true;
+    out << "    std::optional<std::vector<entt::entity>> cactus_restrict_" << unit_name << ";\n";
+    out << "    std::optional<std::vector<entt::entity>> cactus_restrict_" << other_name << ";\n";
+    out << "    const auto cactus_unit_domain = " << membership_cpp(bindings[unit]) << ".size();\n";
+    out << "    if (" << join_delta_gate("cactus_unit_domain") << ") {\n";
+    code.declare_stores(out);
+    code.declare_partners(out);
+    code.emit_seeds(out);
+    out << "        std::vector<entt::entity> cactus_found;\n";
+    out << "        for (const auto& cactus_seed : cactus_seeds[" << unit << "]) {\n";
+    out << "            cactus_found.push_back(cactus_seed.from);\n";
+    out << "        }\n";
+    out << "        for (const auto& cactus_seed : cactus_seeds[" << other << "]) {\n";
+    out << "            cactus_partners(" << other << ", cactus_seed, [&](const auto& cactus_unit) { "
+           "cactus_found.push_back(cactus_unit.from); });\n";
+    out << "        }\n";
+    out << "        cactus_found = cactus::runtime::entt_backend::live_oldest_first(registry, std::move(cactus_found));\n";
+    out << "        if (!cactus::runtime::entt_backend::keep_delta_too_large(cactus_found.size(), cactus_unit_domain)) {\n";
+    out << "            cactus_restrict_" << unit_name
+        << " = cactus::runtime::entt_backend::keep_units_where(cactus_found, [&](entt::entity cactus_entity) { return "
+        << member_test_cpp(bindings[unit], "cactus_entity") << "; });\n";
+    out << "            std::vector<entt::entity> cactus_joined;\n";
+    out << "            for (const auto cactus_unit : *cactus_restrict_" << unit_name << ") {\n";
+    out << "                cactus_partners(" << unit << ", cactus::runtime::entt_backend::KeepElement{.from = cactus_unit}, "
+           "[&](const auto& cactus_partner) { cactus_joined.push_back(cactus_partner.from); });\n";
+    out << "            }\n";
+    out << "            cactus_restrict_" << other_name
+        << " = cactus::runtime::entt_backend::keep_units_where(\n";
+    out << "                cactus::runtime::entt_backend::live_oldest_first(registry, std::move(cactus_joined)), "
+           "[&](entt::entity cactus_entity) { return "
+        << member_test_cpp(bindings[other], "cactus_entity") << "; });\n";
+    out << "            cactus_units = std::move(cactus_found);\n";
+    out << "        }\n";
+    out << "    }\n";
+    out << "    if (!cactus_restrict_" << unit_name
+        << ".has_value() && !cactus_full_check && !cactus_keep_whole && !cactus_keep_unchanged) {\n";
+    out << "        cactus::runtime::entt_backend::count_whole_keep_run();\n";
+    out << "    }\n";
+}
+
+// A delta pair keep of relation rows without `reduce:` re-evaluates the tuples its changes reach and
+// counts each kept row's witnesses; a whole run records them. Close the full pass with `}`.
+static void emit_join_tuple_delta_open(std::ostringstream& out,
+                                       const RuleNode& sys,
+                                       const KeepJoinPlan& plan,
+                                       const std::vector<PairBindingCodegen>& bindings,
+                                       const PairCodegenScope& scope,
+                                       const DecoratedProgram& program,
+                                       HandlerBodyCodegen& body) {
+    if (!sys.keep.has_value() || bindings.size() != 2) {
+        throw CodegenError(sys.location, "delta rule '" + sys.name + "' has no pair of elements to witness");
+    }
+    body.keep_row_witnessed   = true;
+    body.keep_tuple_witnessed = true;
+    const JoinDeltaCode code(plan, bindings, program);
+    auto clean_scope = scope;
+    for (auto& binding : clean_scope.bindings) {
+        binding.hoisted.clear();
+    }
+    out << "    auto& cactus_row_state = cactus::runtime::entt_backend::keep_state<" << body.keep_plan->index
+        << ", cactus::runtime::entt_backend::KeepRowState>(registry);\n";
+    out << "    auto& cactus_witnesses = cactus_row_state.witnesses;\n";
+    out << "    std::optional<cactus::runtime::entt_backend::KeepRowChanges<"
+           "std::ranges::range_value_t<decltype(cactus_kept_rows)>>> cactus_row_changes;\n";
+    out << "    bool cactus_record_witnesses = false;\n";
+    code.declare_stores(out);
+    out << "    const auto cactus_tuple_domain = " << code.domain() << ";\n";
+    out << "    if (cactus_row_state.built && " << join_delta_gate("cactus_tuple_domain") << ") {\n";
+    code.declare_partners(out);
+    code.emit_seeds(out);
+    out << "        auto cactus_position = [&](std::size_t cactus_side, const cactus::runtime::entt_backend::KeepElement& "
+           "cactus_element) -> std::optional<std::uint64_t> {\n";
+    std::array<std::string, 2> arguments;
+    for (std::size_t side = 0; side < 2; ++side) {
+        const auto& binding = bindings[side];
+        const auto element  = side == 0 ? "cactus_first" : "cactus_second";
+        out << "            if (cactus_side == " << side << ") {\n";
+        if (binding.scope.row) {
+            const auto& rows = code.row_store(binding);
+            out << "                const auto* cactus_entry = " << rows
+                << ".find_entry(cactus_element.from, cactus_element.to);\n";
+            out << "                return cactus_entry == nullptr ? std::nullopt : std::optional<std::uint64_t>{" << rows
+                << ".order_of(*cactus_entry)};\n";
+            arguments.at(side) = "const auto& " + binding.scope.binding_name + " = *" + rows + ".find_entry(" + element +
+                                 ".from, " + element + ".to);";
+        } else {
+            out << "                if (!registry.valid(cactus_element.from) || !("
+                << member_test_cpp(binding, "cactus_element.from") << ")) { return std::nullopt; }\n";
+            out << "                return cactus::runtime::entt_backend::creation_ordinal(registry, cactus_element.from);\n";
+            arguments.at(side) = "const auto " + binding.scope.binding_name + " = " + element + ".from;";
+        }
+        out << "            }\n";
+    }
+    out << "            return std::nullopt;\n";
+    out << "        };\n";
+    out << "        auto cactus_evaluate = [&](const cactus::runtime::entt_backend::KeepElement& cactus_first, "
+           "const cactus::runtime::entt_backend::KeepElement& cactus_second) {\n";
+    for (const auto& argument : arguments) {
+        out << "            [[maybe_unused]] " << argument << "\n";
+    }
+    out << "            cactus::runtime::entt_backend::count_candidate();\n";
+    if (sys.where_clause.has_value()) {
+        for (const auto& predicate : sys.where_clause->predicates) {
+            out << "            if (" << rejects(rewrite_expr(*predicate, {}, program, {}, {}, &clean_scope))
+                << ") { return; }\n";
+        }
+    }
+    out << relation_keep_tuple_body(*sys.keep, clean_scope, program, false);
+    out << "        };\n";
+    out << "        cactus_row_changes = cactus::runtime::entt_backend::keep_tuple_delta(cactus_witnesses, "
+           "std::move(cactus_seeds), cactus_tuple_domain / 4, cactus_partners, cactus_position, cactus_evaluate, "
+           "cactus_kept_rows);\n";
+    out << "    }\n";
+    out << "    if (!cactus_row_changes.has_value() && !cactus_full_check) {\n";
+    out << "        if (!cactus_keep_whole && !cactus_keep_unchanged) {\n";
+    out << "            cactus::runtime::entt_backend::count_whole_keep_run();\n";
+    out << "        }\n";
+    out << "        cactus_witnesses.clear();\n";
+    out << "        cactus_row_state.built  = true;\n";
+    out << "        cactus_record_witnesses = true;\n";
+    out << "    }\n";
+    out << "    if (!cactus_row_changes.has_value()) {\n";
+    out << "    [&] {\n";
+}
+
+static void emit_join_tuple_delta_close(std::ostringstream& out) {
+    out << "    }();\n";
+    out << "    }\n";
+}
+
 static void emit_keep_pair_delta_setup(std::ostringstream& out,
                                        const RuleNode& sys,
                                        const HandlerContract* contract,
@@ -9297,6 +9676,10 @@ static void emit_keep_pair_delta_setup(std::ostringstream& out,
         throw CodegenError(sys.location, "delta keep rule '" + sys.name + "' has no equality join on its units");
     }
     body->keep_units_from_end = from_end;
+    if (const auto plan = delta_join_plan(sys, contract, program); plan.has_value()) {
+        emit_join_unit_delta_setup(out, sys, *plan, bindings, program, *body, *unit);
+        return;
+    }
     emit_pair_delta_setup(out,
                           sys,
                           contract,
@@ -9535,11 +9918,20 @@ static void emit_relation_keep_handler_body(std::ostringstream& out,
                                             const PairCodegenScope& pair_codegen_scope,
                                             const DecoratedProgram& program,
                                             const HandlerContract* contract) {
-    const auto& keep  = *sys.keep;
-    emit_keep_pair_delta_setup(out, sys, contract, pair_binding_codegens, pair_codegen_scope, program);
+    const auto& keep = *sys.keep;
+    const auto plan  = delta_join_plan(sys, contract, program);
+    if (!plan.has_value()) {
+        emit_keep_pair_delta_setup(out, sys, contract, pair_binding_codegens, pair_codegen_scope, program);
+    }
     emit_relation_keep_buffer(out, keep);
+    if (plan.has_value()) {
+        emit_join_tuple_delta_open(out, sys, *plan, pair_binding_codegens, pair_codegen_scope, program, *delta_keep_body());
+    }
     const auto tuple_body = relation_keep_tuple_body(keep, pair_codegen_scope, program);
     emit_pair_handler_body(out, sys, handler, pair_binding_codegens, pair_codegen_scope, program, contract, &tuple_body);
+    if (plan.has_value()) {
+        emit_join_tuple_delta_close(out);
+    }
     emit_relation_keep_run(out);
 }
 
@@ -10325,10 +10717,18 @@ static void emit_relation_rows_body(std::ostringstream& out,
     if (sys.keep.has_value()) {
         emit_relation_keep_buffer(out, *sys.keep);
     }
+    const auto plan = sys.keep.has_value() ? delta_join_plan(sys, in.contract, *in.program) : std::nullopt;
+    if (plan.has_value()) {
+        emit_join_tuple_delta_open(
+            out, sys, *plan, *in.pair_binding_codegens, *in.pair_codegen_scope, *in.program, *delta_keep_body());
+    }
     if (active_pass().rows == PassRows::JoinedRows) {
         emit_joined_row_pass(out, sys, handler, *in.pair_codegen_scope, *in.program, in.contract);
     } else {
         emit_row_pass(out, sys, handler, *in.pair_binding_codegens, *in.pair_codegen_scope, *in.program, in.contract);
+    }
+    if (plan.has_value()) {
+        emit_join_tuple_delta_close(out);
     }
     if (sys.keep.has_value()) {
         emit_relation_keep_run(out);

@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <any>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <concepts>
@@ -64,13 +65,37 @@ template <typename View>
     }
 }
 
-// Which source rows witness which kept rows of a row-domain relation keep.
+// An element of a keep's tuple: an entity, as {entity, null}, or a relation row {from, to}.
+struct KeepElement {
+    entt::entity from = entt::null;
+    entt::entity to   = entt::null;
+
+    friend bool operator==(const KeepElement&, const KeepElement&) = default;
+};
+
+// Which tuples witness which kept rows of a relation keep. A tuple holds one element per
+// binding; a keep over one binding's rows leaves the second empty. Each element of a pair
+// finds the tuples it witnesses through, even after its partners changed.
 class KeepWitnesses {
 public:
     using Key = std::uint64_t;
 
+    static constexpr Key kNone = ~Key{0};
+
+    struct Tuple {
+        Key first  = kNone;
+        Key second = kNone;
+
+        friend bool operator==(const Tuple&, const Tuple&) = default;
+        friend auto operator<=>(const Tuple&, const Tuple&) = default;
+    };
+
     [[nodiscard]] static Key key(entt::entity from, entt::entity to) noexcept {
         return (Key{entt::to_integral(from)} << 32U) | Key{entt::to_integral(to)};
+    }
+
+    [[nodiscard]] static Key key(const KeepElement& element) noexcept {
+        return key(element.from, element.to);
     }
 
     [[nodiscard]] static std::pair<entt::entity, entt::entity> ends(Key key) noexcept {
@@ -78,8 +103,13 @@ public:
                 entt::entity{static_cast<entt::id_type>(key & 0xFFFFFFFFU)}};
     }
 
-    // Source row `source` now witnesses `kept`, or nothing.
-    void move(Key source, std::optional<Key> kept) {
+    [[nodiscard]] static KeepElement element(Key key) noexcept {
+        const auto [from, to] = ends(key);
+        return {.from = from, .to = to};
+    }
+
+    // Tuple `source` now witnesses `kept`, or nothing.
+    void move(const Tuple& source, std::optional<Key> kept) {
         const auto found = produced_.find(source);
         const auto old   = found == produced_.end() ? std::nullopt : std::optional<Key>{found->second};
         if (old == kept) {
@@ -87,26 +117,50 @@ public:
         }
         if (old.has_value()) {
             note(*old);
-            if (--counts_[*old] == 0) {
-                counts_.erase(*old);
-            }
-            produced_.erase(found);
+            release(*old);
         }
-        if (kept.has_value()) {
-            note(*kept);
-            ++counts_[*kept];
-            produced_[source] = *kept;
+        if (!kept.has_value()) {
+            produced_.erase(found);
+            unindex(source);
+            return;
+        }
+        note(*kept);
+        ++counts_[*kept];
+        if (old.has_value()) {
+            found->second = *kept;
+        } else {
+            produced_.emplace(source, *kept);
+            index(source);
         }
     }
 
     // A full run's witness after `clear`: unlike `move`, it reports no change.
-    void add(Key source, Key kept) {
+    void add(const Tuple& source, Key kept) {
+        const auto [found, made] = produced_.try_emplace(source, kept);
+        if (!made) {
+            if (found->second == kept) {
+                return;
+            }
+            release(found->second);
+            found->second = kept;
+        } else {
+            index(source);
+        }
         ++counts_[kept];
-        produced_[source] = kept;
     }
 
     [[nodiscard]] bool witnessed(Key kept) const {
         return counts_.contains(kept);
+    }
+
+    // The tuples with `element` on `side` that witness a row.
+    template <typename Visit>
+    void for_each_tuple_of(std::size_t side, Key element, const Visit& visit) const {
+        const auto [first, last] = partners_[side].equal_range(element);
+        for (auto found = first; found != last; ++found) {
+            visit(side == 0 ? Tuple{.first = element, .second = found->second}
+                            : Tuple{.first = found->second, .second = element});
+        }
     }
 
     // Kept rows whose witnessed state the moves since the last call changed, with their state before them.
@@ -120,17 +174,55 @@ public:
         counts_.clear();
         touched_.clear();
         touched_order_.clear();
+        for (auto& partners : partners_) {
+            partners.clear();
+        }
     }
 
 private:
+    struct TupleHash {
+        [[nodiscard]] std::size_t operator()(const Tuple& tuple) const noexcept {
+            return std::hash<Key>{}(tuple.first ^ (tuple.second * 0x9E3779B97F4A7C15ULL));
+        }
+    };
+
     void note(Key kept) {
         if (touched_order_.insert(kept).second) {
             touched_.emplace_back(kept, counts_.contains(kept));
         }
     }
 
-    std::unordered_map<Key, Key> produced_;
+    void release(Key kept) {
+        if (--counts_[kept] == 0) {
+            counts_.erase(kept);
+        }
+    }
+
+    void index(const Tuple& tuple) {
+        if (tuple.second != kNone) {
+            partners_[0].emplace(tuple.first, tuple.second);
+            partners_[1].emplace(tuple.second, tuple.first);
+        }
+    }
+
+    static void unlink(std::unordered_multimap<Key, Key>& partners, Key element, Key partner) {
+        const auto [first, last] = partners.equal_range(element);
+        const auto found = std::find_if(first, last, [&](const auto& entry) { return entry.second == partner; });
+        if (found != last) {
+            partners.erase(found);
+        }
+    }
+
+    void unindex(const Tuple& tuple) {
+        if (tuple.second != kNone) {
+            unlink(partners_[0], tuple.first, tuple.second);
+            unlink(partners_[1], tuple.second, tuple.first);
+        }
+    }
+
+    std::unordered_map<Tuple, Key, TupleHash> produced_;
     std::unordered_map<Key, std::uint32_t> counts_;
+    std::array<std::unordered_multimap<Key, Key>, 2> partners_;
     std::vector<std::pair<Key, bool>> touched_;
     std::unordered_set<Key> touched_order_;
 };
@@ -139,22 +231,77 @@ private:
 template <typename Source, typename Entry>
 void witness_kept_row(KeepWitnesses& witnesses, const Source& source, const std::vector<Entry>& kept, std::size_t before) {
     if (kept.size() > before) {
-        witnesses.add(KeepWitnesses::key(source.from, source.to), KeepWitnesses::key(kept.back().from, kept.back().to));
+        witnesses.add({.first = KeepWitnesses::key(source.from, source.to)},
+                      KeepWitnesses::key(kept.back().from, kept.back().to));
     }
 }
 
-// A row-domain keep's state between runs.
+// A relation keep's witnesses between runs.
 struct KeepRowState {
     KeepWitnesses witnesses;
     bool built = false;
 };
 
-// What a row-domain keep's delta run changes.
+// What a witnessed keep's delta run changes. `updated` holds rows still kept whose values a
+// re-evaluated tuple may have changed; it stays empty for rows without fields.
 template <typename Entry>
 struct KeepRowChanges {
     std::vector<Entry> added;
     std::vector<std::pair<entt::entity, entt::entity>> removed;
+    std::vector<Entry> updated;
 };
+
+namespace keep_detail {
+
+// The rows re-evaluated tuples keep, in walk order: each row's first and last values.
+template <typename Entry>
+struct KeptInOrder {
+    std::unordered_map<KeepWitnesses::Key, std::pair<Entry, Entry>> values;
+    std::vector<KeepWitnesses::Key> order;
+
+    // The key of the row `body` appended to `kept`, if it appended one.
+    template <typename Body>
+    std::optional<KeepWitnesses::Key> run(std::vector<Entry>& kept, const Body& body) {
+        const auto before = kept.size();
+        body();
+        if (kept.size() == before) {
+            return std::nullopt;
+        }
+        const auto& row = kept.back();
+        const auto key  = KeepWitnesses::key(row.from, row.to);
+        const auto [found, made] = values.try_emplace(key, row, row);
+        if (made) {
+            order.push_back(key);
+        } else {
+            found->second.second = row;
+        }
+        return key;
+    }
+
+    [[nodiscard]] KeepRowChanges<Entry> changes(KeepWitnesses& witnesses) const {
+        KeepRowChanges<Entry> changes;
+        std::unordered_set<KeepWitnesses::Key> gained;
+        for (const auto& [row, before] : witnesses.take_touched()) {
+            const bool now = witnesses.witnessed(row);
+            if (before && !now) {
+                changes.removed.push_back(KeepWitnesses::ends(row));
+            }
+            if (!before && now) {
+                gained.insert(row);
+            }
+        }
+        for (const auto row : order) {
+            if (gained.contains(row)) {
+                changes.added.push_back(values.at(row).first);
+            } else if constexpr (!std::is_empty_v<decltype(Entry::row)>) {
+                changes.updated.push_back(values.at(row).second);
+            }
+        }
+        return changes;
+    }
+};
+
+}  // namespace keep_detail
 
 // Re-evaluates the source rows in `changed`, oldest row first, through
 // `passes` and `body` (which appends to `kept`), and moves their witnesses.
@@ -185,40 +332,102 @@ template <typename Entry, typename Store, typename Passes, typename Body>
                            .entry    = entry});
     }
     std::ranges::stable_sort(ordered, {}, &Changed::position);
-    std::unordered_map<KeepWitnesses::Key, Entry> first_kept;
-    std::vector<KeepWitnesses::Key> kept_order;
+    keep_detail::KeptInOrder<Entry> rows_kept;
     for (const auto& [position, from, to, entry] : ordered) {
         std::optional<KeepWitnesses::Key> witnessed;
         if (entry != nullptr && passes(*entry)) {
-            const auto before = kept.size();
-            body(*entry);
-            if (kept.size() > before) {
-                const auto& row = kept.back();
-                witnessed       = KeepWitnesses::key(row.from, row.to);
-                if (first_kept.emplace(*witnessed, row).second) {
-                    kept_order.push_back(*witnessed);
-                }
+            witnessed = rows_kept.run(kept, [&] { body(*entry); });
+        }
+        witnesses.move({.first = KeepWitnesses::key(from, to)}, witnessed);
+    }
+    return rows_kept.changes(witnesses);
+}
+
+// A witnessed keep's changes: rows that lost their last witness, then rows that gained their
+// first, in the order a whole run would add them, then new values of rows still kept.
+template <typename Entry>
+void apply_relation_keep_changes(entt::registry& registry, const KeepRowChanges<Entry>& changes) {
+    using Row   = decltype(Entry::row);
+    auto& store = uncompacted_relation_store<Row>(registry);
+    for (const auto& [from, to] : changes.removed) {
+        store.erase(from, to);
+    }
+    for (const auto& kept : changes.added) {
+        if (valid_relation_ends<Row>(registry, kept.from, kept.to)) {
+            store.add(kept.from, kept.to, kept.row);
+        }
+    }
+    for (const auto& kept : changes.updated) {
+        if (store.contains(kept.from, kept.to)) {
+            store.add(kept.from, kept.to, kept.row);
+        }
+    }
+}
+
+// Re-evaluates the tuples a change may have moved: each seed still in its binding with its current
+// partners, and the tuples that witnessed a row through it. `partners(side, element, visit)` visits the
+// elements the join links to `element` on the other side; `position(side, element)` is the
+// element's walk position, or nullopt when it left its binding; `evaluate(first, second)`
+// appends the tuple's kept row when `where:` holds. Tuples run in the full run's order: by the
+// first element's position, then the second's. Nullopt when more than `limit` tuples would run.
+template <typename Entry, typename Partners, typename Position, typename Evaluate>
+[[nodiscard]] std::optional<KeepRowChanges<Entry>> keep_tuple_delta(KeepWitnesses& witnesses,
+                                                                    std::array<std::vector<KeepElement>, 2> seeds,
+                                                                    std::size_t limit,
+                                                                    const Partners& partners,
+                                                                    const Position& position,
+                                                                    const Evaluate& evaluate,
+                                                                    std::vector<Entry>& kept) {
+    using Tuple = KeepWitnesses::Tuple;
+    std::vector<Tuple> tuples;
+    for (std::size_t side = 0; side < seeds.size(); ++side) {
+        auto& elements = seeds.at(side);
+        std::ranges::sort(elements, {}, [](const KeepElement& element) { return KeepWitnesses::key(element); });
+        const auto repeats = std::ranges::unique(elements);
+        elements.erase(repeats.begin(), repeats.end());
+        for (const auto& seed : elements) {
+            const auto key = KeepWitnesses::key(seed);
+            witnesses.for_each_tuple_of(side, key, [&](const Tuple& tuple) { tuples.push_back(tuple); });
+            if (position(side, seed).has_value()) {
+                partners(side, seed, [&](const KeepElement& partner) {
+                    const auto other = KeepWitnesses::key(partner);
+                    tuples.push_back(side == 0 ? Tuple{.first = key, .second = other}
+                                               : Tuple{.first = other, .second = key});
+                });
+            }
+            if (tuples.size() > limit) {
+                return std::nullopt;
             }
         }
-        witnesses.move(KeepWitnesses::key(from, to), witnessed);
     }
-    KeepRowChanges<Entry> changes;
-    std::unordered_set<KeepWitnesses::Key> gained;
-    for (const auto& [row, before] : witnesses.take_touched()) {
-        const bool now = witnesses.witnessed(row);
-        if (before && !now) {
-            changes.removed.push_back(KeepWitnesses::ends(row));
-        }
-        if (!before && now) {
-            gained.insert(row);
-        }
+    std::ranges::sort(tuples);
+    const auto repeats = std::ranges::unique(tuples);
+    tuples.erase(repeats.begin(), repeats.end());
+    struct Ordered {
+        std::uint64_t first  = 0;  // 0 for a tuple with an element that left its binding
+        std::uint64_t second = 0;
+        Tuple tuple;
+    };
+    std::vector<Ordered> ordered;
+    ordered.reserve(tuples.size());
+    for (const auto& tuple : tuples) {
+        const auto first  = position(std::size_t{0}, KeepWitnesses::element(tuple.first));
+        const auto second = position(std::size_t{1}, KeepWitnesses::element(tuple.second));
+        const bool live   = first.has_value() && second.has_value();
+        ordered.push_back({.first = live ? *first + 1 : 0, .second = live ? *second + 1 : 0, .tuple = tuple});
     }
-    for (const auto row : kept_order) {
-        if (gained.contains(row)) {
-            changes.added.push_back(first_kept.at(row));
+    std::ranges::stable_sort(ordered, {}, [](const Ordered& entry) { return std::pair{entry.first, entry.second}; });
+    keep_detail::KeptInOrder<Entry> rows_kept;
+    for (const auto& [first, second, tuple] : ordered) {
+        std::optional<KeepWitnesses::Key> witnessed;
+        if (first != 0) {
+            witnessed = rows_kept.run(kept, [&] {
+                evaluate(KeepWitnesses::element(tuple.first), KeepWitnesses::element(tuple.second));
+            });
         }
+        witnesses.move(tuple, witnessed);
     }
-    return changes;
+    return rows_kept.changes(witnesses);
 }
 
 // The equality key of one binding of a pair keep, per entity.
@@ -540,6 +749,9 @@ struct UnitRunStart {
     }
     if (run.output.has_value()) {
         count_keep_run();
+        if (!run.delta || start.whole) {
+            count_whole_keep_run();
+        }
     }
     if (run.delta && !start.whole) {
         start.dirty = std::move(changes.entities);
@@ -790,6 +1002,11 @@ void check_relation_changes(entt::registry& registry,
     std::ranges::copy_if(changes.added, std::back_inserter(added), valid);
     for (const auto& entry : added) {
         predicted.insert_or_assign(KeepWitnesses::key(entry.from, entry.to), entry.row);
+    }
+    for (const auto& entry : changes.updated) {
+        if (const auto found = predicted.find(KeepWitnesses::key(entry.from, entry.to)); found != predicted.end()) {
+            found->second = entry.row;
+        }
     }
     std::vector<Entry> full_new;
     std::unordered_set<KeepWitnesses::Key> selected;

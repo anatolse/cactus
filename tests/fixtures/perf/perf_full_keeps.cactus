@@ -1,0 +1,106 @@
+module perf_full_keeps
+
+use std.core
+
+# One keep per construct that still makes a keep run over its whole selection.
+# The test changes one entity each keep reads and records the work of the next
+# run: these keeps re-check their whole selection, so the work grows with `size`.
+
+trait Board:
+    let size: int = 2000
+    var limit: int = 0
+
+trait Tile:
+    let board: entity_id
+    let x: int in range(0, board[Board].size)
+    let z: int in range(0, 1)
+    var shade: int = 0
+
+trait Open
+
+trait Post:
+    var x: int = 0
+
+trait Scout:
+    var x: float = 0.0
+    var z: float = 0.0
+
+trait Low
+
+trait Behind
+
+relation Near:
+    from: Tile
+    to: Tile
+
+relation Seen:
+    from: Scout
+    to: Tile
+
+group facts:
+    phase: fixed_tick
+
+entity Field:
+    Board
+
+template Place(x: int):
+    Tile:
+        board = Field
+        x = x
+    Open
+
+template Pole(x: int):
+    Post:
+        x = x
+
+template Watcher(x: float):
+    Scout:
+        x = x
+
+rule Fill:
+    on load:
+        for id in range(0, Field[Board].size):
+            spawn Place(x = id)
+        for i in range(0, Field[Board].size / 50):
+            spawn Pole(x = i * 50)
+            spawn Watcher(x = 50.0 * float(i) + 0.5)
+
+# A grid plan: a spatial join.
+rule SeenTiles:
+    pairs:
+        scout: Scout as pose
+        tile: Tile as cell
+    group: facts
+    where:
+        (pose.x - cell.x - 0.5) * (pose.x - cell.x - 0.5) + (pose.z - cell.z - 0.5) * (pose.z - cell.z - 0.5) <= 9.0
+    keep Seen(scout, tile)
+
+# A dense-index plan: an equality join with `or` branches.
+rule NearTiles:
+    pairs:
+        a: Tile
+        b:
+            Tile
+            Open
+    group: facts
+    where:
+        b[Tile].x == a[Tile].x + 1 or b[Tile].x == a[Tile].x - 1
+    keep Near(a, b)
+
+# A nested-loop plan: no join.
+rule BehindPosts:
+    pairs:
+        a: Post
+        b: Post
+    group: facts
+    where:
+        b[Post].x < a[Post].x
+    keep Behind on a
+
+# A read of a named entity.
+rule LowTiles:
+    each: Tile as t
+    group: facts
+    where:
+        t.shade < Field[Board].limit
+    keep Low

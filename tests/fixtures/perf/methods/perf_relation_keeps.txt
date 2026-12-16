@@ -1,0 +1,13 @@
+perf_relation_keeps.ApproachLinks/on std.core.fixed_tick  relation rows, end lookup
+perf_relation_keeps.BorderCells/on std.core.fixed_tick  relation rows, joined
+perf_relation_keeps.ClaimableFloor/on std.core.fixed_tick  relation rows, joined
+perf_relation_keeps.ConnectedTiles/on std.core.fixed_tick  relation rows
+perf_relation_keeps.DigJobs/on std.core.fixed_tick  union
+perf_relation_keeps.DigTasks/on std.core.fixed_tick  relation rows
+perf_relation_keeps.Fill/on std.core.load  single run
+perf_relation_keeps.FriendlyTiles/on std.core.fixed_tick  relation rows, joined
+perf_relation_keeps.MapOwners/on std.core.fixed_tick  relation rows
+perf_relation_keeps.TerritoryLinks/on std.core.fixed_tick  relation rows, joined
+perf_relation_keeps.WalkLinks/on std.core.fixed_tick  relation rows
+perf_relation_keeps.WalkableTiles/on std.core.fixed_tick  view, creation order
+std.core.SceneCleanup/on std.core.unload  entity scan

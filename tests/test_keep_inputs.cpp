@@ -111,6 +111,47 @@ struct Analysis {
         return result;
     }
 
+    // The keep's relation join plan, as "links ; tests": one link per `or` branch, then each bound test.
+    [[nodiscard]] std::string join(const std::string& rule) const {
+        const auto contract = std::ranges::find_if(
+            program.handler_contracts, [&](const auto& candidate) { return candidate.rule.local_name == rule; });
+        REQUIRE(contract != program.handler_contracts.end());
+        const auto node = std::ranges::find_if(ast->declarations, [&](const auto& decl) {
+            const auto* candidate = std::get_if<RuleNode>(&decl);
+            return candidate != nullptr && candidate->name == rule;
+        });
+        REQUIRE(node != ast->declarations.end());
+        const auto relation = [&](const SymbolId& symbol) -> const ResolvedRelation* {
+            const auto it = program.relations.find(symbol.local_name);
+            return it == program.relations.end() ? nullptr : &it->second;
+        };
+        const auto plan = keep_join_plan(std::get<RuleNode>(*node), *contract, relation);
+        if (!plan.has_value()) {
+            return "none";
+        }
+        const auto end = [](const std::optional<KeepElementEnd>& at) {
+            if (!at.has_value()) {
+                return std::string("_");
+            }
+            const auto suffix = !at->end.has_value()                  ? ""
+                                : *at->end == RelationEndpoint::From ? ".from"
+                                                                     : ".to";
+            return std::to_string(at->binding) + suffix;
+        };
+        std::string text;
+        for (const auto& link : plan->branches) {
+            text += text.empty() ? "" : " | ";
+            text += link.relation.has_value()
+                        ? link.relation->local_name + "(" + end(link.from) + "," + end(link.to) + ")"
+                        : end(link.from) + "==" + end(link.to);
+        }
+        text += " ;";
+        for (const auto& test : plan->tests) {
+            text += " " + test.relation.local_name + "(" + end(test.from) + "," + end(test.to) + ")";
+        }
+        return text;
+    }
+
     [[nodiscard]] std::optional<HandlerEvaluation> phase_level(const std::string& rule) const {
         const auto contract = std::ranges::find_if(
             program.handler_contracts, [&](const auto& candidate) { return candidate.rule.local_name == rule; });
@@ -461,8 +502,122 @@ TEST_CASE("keep levels: derived row domains, row bindings and products are full"
         "        b[Unit].x < a[Unit].x\n"
         "    keep After(a, b)\n");
     CHECK(full_reason(analysis, "Rows") == "the row domain over the derived relation `Reach`");
-    CHECK(full_reason(analysis, "Mixed") == "the row binding `l`");
+    CHECK(analysis.evaluation("Mixed").level == KeepLevel::Delta);
     CHECK(full_reason(analysis, "Behind") == "the pair plan, which can't look up rows from both bindings");
+}
+
+TEST_CASE("keep levels: a relation test that links a pair's entities is a join", "[keep-levels][relation-joins]") {
+    const auto analysis = analyze(
+        "relation Out1:\n"
+        "    from: Unit\n"
+        "    to: Unit\n"
+        "relation Out2:\n"
+        "    from: Unit\n"
+        "    to: Unit\n"
+        "relation Out3:\n"
+        "    from: Unit\n"
+        "    to: Unit\n"
+        "rule Linked:\n"
+        "    pairs:\n"
+        "        a: Unit\n"
+        "        b: Unit\n"
+        "    group: keeps\n"
+        "    where: Link(a, b)\n"
+        "    reduce per a:\n"
+        "        total = count()\n"
+        "    keep Marked on a if total > 0\n"
+        "rule Either:\n"
+        "    pairs:\n"
+        "        a: Unit\n"
+        "        b: Unit\n"
+        "    group: keeps\n"
+        "    where:\n"
+        "        (Echo(a, b) and b[Unit].x == 1) or (After(b, a) and b[Unit].y == 0)\n"
+        "    keep Out1(a, b)\n"
+        "rule Loose:\n"
+        "    pairs:\n"
+        "        a: Unit\n"
+        "        b: Unit\n"
+        "    group: keeps\n"
+        "    where:\n"
+        "        Echo(a, b) or b[Unit].x > a[Unit].x\n"
+        "    keep Out2(a, b)\n"
+        "rule Closed:\n"
+        "    pairs:\n"
+        "        a: Unit\n"
+        "        b: Unit\n"
+        "    group: keeps\n"
+        "    where: Reach(a, b)\n"
+        "    keep Out3(a, b)\n");
+    CHECK(analysis.evaluation("Linked").level == KeepLevel::Delta);
+    CHECK(analysis.join("Linked") == "Link(0,1) ; Link(0,1)");
+    CHECK(analysis.evaluation("Either").level == KeepLevel::Delta);
+    CHECK(analysis.join("Either") == "Echo(0,1) | After(1,0) ; After(1,0) Echo(0,1)");
+    CHECK(full_reason(analysis, "Loose") == "the pair plan, which can't look up rows from both bindings");
+    CHECK(analysis.join("Loose") == "none");
+    CHECK(full_reason(analysis, "Closed") == "the derived relation `Reach`");
+    CHECK(analysis.join("Closed") == "none");
+}
+
+TEST_CASE("keep levels: relation rows bind a keep through their ends", "[keep-levels][relation-joins]") {
+    const auto analysis = analyze(
+        "relation Out1:\n"
+        "    from: Unit\n"
+        "    to: Unit\n"
+        "relation Out2:\n"
+        "    from: Unit\n"
+        "    to: Unit\n"
+        "relation Out3:\n"
+        "    from: Unit\n"
+        "    to: Unit\n"
+        "rule Front:\n"
+        "    pairs:\n"
+        "        owner: Link\n"
+        "        step: Echo\n"
+        "    group: keeps\n"
+        "    where:\n"
+        "        owner.from == step.from\n"
+        "        not Link(step.to, _)\n"
+        "    keep Out1(owner.to, step.to)\n"
+        "rule Approach:\n"
+        "    pairs:\n"
+        "        a: Unit\n"
+        "        step: Echo\n"
+        "    group: keeps\n"
+        "    where:\n"
+        "        step.from == a\n"
+        "        Link(a, step.to) or Kept(_, step.to)\n"
+        "    keep Out2(a, step.to)\n"
+        "rule Back:\n"
+        "    pairs:\n"
+        "        a: Unit\n"
+        "        step: Echo\n"
+        "    group: keeps\n"
+        "    where: Link(step.to, a)\n"
+        "    keep Out3(a, step.from)\n");
+    CHECK(analysis.evaluation("Front").level == KeepLevel::Delta);
+    CHECK(analysis.join("Front") == "0.from==1.from ; Link(1.to,_)");
+    CHECK(analysis.keep_ends("Front") == std::vector<std::string>{"Link:1,0"});
+    CHECK(analysis.evaluation("Approach").level == KeepLevel::Delta);
+    CHECK(analysis.join("Approach") == "1.from==0 ; Kept(_,1.to) Link(0,1.to)");
+    CHECK(analysis.keep_ends("Approach") == std::vector<std::string>{"Kept:0,1", "Link:1,1"});
+    CHECK(analysis.evaluation("Back").level == KeepLevel::Delta);
+    CHECK(analysis.join("Back") == "Link(1.to,0) ; Link(1.to,0)");
+}
+
+TEST_CASE("keep levels: an equality join of entities keeps its own plan", "[keep-levels][relation-joins]") {
+    const auto analysis = analyze(
+        "rule Pairs:\n"
+        "    pairs:\n"
+        "        a: Unit\n"
+        "        b: Unit\n"
+        "    group: keeps\n"
+        "    where:\n"
+        "        b[Unit].id == a[Unit].id + 1\n"
+        "        Link(a, b)\n"
+        "    keep Kept(a, b)\n");
+    CHECK(analysis.evaluation("Pairs").level == KeepLevel::Delta);
+    CHECK(analysis.join("Pairs") == "none");
 }
 
 // ── Phase handler levels ────────────────────────────────────────────────────
@@ -690,4 +845,18 @@ TEST_CASE("phase handler levels: a when: clause leaves the level", "[phase-handl
     CHECK(level->level == HandlerLevel::Delta);
 }
 
+TEST_CASE("phase handler levels: a relation join does not make a pair handler delta", "[phase-handler-levels]") {
+    CHECK(handler_reason("relation Cast:\n"
+                         "    from: Unit\n"
+                         "    to: Shadow\n"
+                         "rule R:\n"
+                         "    pairs:\n"
+                         "        a: Unit\n"
+                         "        b: Shadow\n"
+                         "    where: Cast(a, b)\n"
+                         "    limit: 1 per b\n"
+                         "    on fixed_tick:\n"
+                         "        b[Shadow].shade = a[Unit].x\n",
+                         HandlerLevel::Full) == "the pair plan, which can't look up rows from both bindings");
+}
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison,bugprone-unchecked-optional-access)

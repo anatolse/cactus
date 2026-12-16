@@ -378,6 +378,27 @@ TEST_CASE("CLI: --report-cost shows keep levels and their reasons", "[cli][cost-
               .ends_with("  keep full: the pair plan, which can't look up rows from both bindings"));
 }
 
+// The keeps the relation-keep benchmark covers run by changes; the one over a closure does not.
+TEST_CASE("CLI: --report-cost shows the relation joins of the benchmark as delta", "[cli][cost-report][keep]") {
+    const auto fixture = fs::path{CACTUS_TEST_SOURCE_DIR} / "tests" / "fixtures" / "perf" / "perf_relation_keeps.cactus";
+    const auto report  = run_cactus(fixture, " --report-cost").stdout_text;
+    for (const std::string rule : {"MapOwners", "WalkLinks", "ClaimableFloor", "BorderCells", "DigJobs", "DigTasks",
+                                   "TerritoryLinks", "ApproachLinks"}) {
+        CAPTURE(rule);
+        CHECK(handler_line(report, "perf_relation_keeps." + rule + "/on std.core.fixed_tick").ends_with("  keep delta"));
+    }
+    CHECK(handler_line(report, "perf_relation_keeps.ConnectedTiles/on std.core.fixed_tick")
+              .ends_with("  keep full: the derived relation `Reach`"));
+}
+
+TEST_CASE("CLI: --report-cost keeps a row binding over a derived relation full", "[cli][cost-report][keep]") {
+    const auto fixture = fs::path{CACTUS_TEST_SOURCE_DIR} / "tests" / "fixtures" / "relation_keeps_runtime.cactus";
+    const auto report  = run_cactus(fixture, " --report-cost").stdout_text;
+    CHECK(handler_line(report, "relation_keeps_runtime.ReachedTiles/on std.core.fixed_tick")
+              .ends_with("  keep full: the derived relation `Reach`"));
+    CHECK(handler_line(report, "relation_keeps_runtime.ReachableTiles/on std.core.fixed_tick").ends_with("  keep delta"));
+}
+
 TEST_CASE("CLI: one added where: term changes a keep's level", "[cli][cost-report][keep]") {
     const auto before = run_cactus(cost_fixture("level_before/levels.cactus"), " --report-cost").stdout_text;
     const auto after  = run_cactus(cost_fixture("level_after/levels.cactus"), " --report-cost").stdout_text;

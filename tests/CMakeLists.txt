@@ -661,6 +661,10 @@ add_executable(test_change_feeds test_change_feeds.cpp)
 target_link_libraries(test_change_feeds PRIVATE cactus_runtime_common cactus_runtime_cpp_entt Catch2::Catch2WithMain)
 add_test(NAME ChangeFeedsTests COMMAND test_change_feeds)
 
+add_executable(test_keep_witnesses test_keep_witnesses.cpp)
+target_link_libraries(test_keep_witnesses PRIVATE cactus_runtime_common cactus_runtime_cpp_entt Catch2::Catch2WithMain)
+add_test(NAME KeepWitnessesTests COMMAND test_keep_witnesses)
+
 add_executable(test_held_rows test_held_rows.cpp)
 target_link_libraries(test_held_rows PRIVATE cactus_runtime_common cactus_runtime_cpp_entt Catch2::Catch2WithMain)
 add_test(NAME HeldRowsTests COMMAND test_held_rows)
@@ -1145,6 +1149,14 @@ cactus_add_headless_behavior_test(test_incremental_keep_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_incremental_keep_headless_behavior.cpp
 )
 target_compile_definitions(test_incremental_keep_headless_behavior PRIVATE CACTUS_INCREMENTAL_CHECK)
+
+# Every keep that relations join runs by changes and is compared with a full run (CACTUS_INCREMENTAL_CHECK).
+cactus_add_headless_behavior_test(test_relation_keeps_headless_behavior
+    CACTUS_SOURCE tests/fixtures/relation_keeps_runtime.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_relation_keeps_headless_behavior.cpp
+)
+target_compile_definitions(test_relation_keeps_headless_behavior PRIVATE CACTUS_INCREMENTAL_CHECK)
 
 # Every skipped or narrowed phase handler also runs whole and is compared (CACTUS_INCREMENTAL_CHECK).
 cactus_add_headless_behavior_test(test_incremental_phase_handlers_headless_behavior
@@ -2196,7 +2208,7 @@ foreach(shape IN ITEMS static_keep union_fold equality_reduce grid_region row_jo
         incremental_keep drawing_rule dimension_spread timers clamped sum_encodings color_fade
         unused_transform_kind effect_folds effect_channels sprite_rows viewport_selection viewport_plain
         projected_read earlier_reader ui_frame semi_join route_repair still_transforms state_transitions field_folds origin_widening
-        incremental_tick spawn_waves every_frame relation_keep_delta maintained_rows)
+        incremental_tick spawn_waves every_frame relation_keep_delta maintained_rows relation_keeps full_keeps)
     set(perf_target test_perf_${shape}_benchmark)
     set(perf_codegen_flags)
     if(shape STREQUAL "wide_level")

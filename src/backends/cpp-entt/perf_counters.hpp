@@ -2,6 +2,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <map>
+#include <string_view>
+#include <utility>
 
 namespace cactus::runtime::entt_backend {
 
@@ -17,6 +21,7 @@ struct PerfCounters {
     std::uint64_t link_updates     = 0;  // holders a link index added or dropped
     std::uint64_t lost_links       = 0;  // holders marked because their link target was lost
     std::uint64_t keep_runs        = 0;  // keep rule passes run
+    std::uint64_t whole_keep_runs  = 0;  // keep rule passes that evaluated their whole selection
     std::uint64_t commit_rounds    = 0;  // commit rounds that applied commands or ran keep rules
     std::uint64_t drawing_rows     = 0;  // domain rows a drawing rule's draw loop visited
     std::uint64_t drawing_quads    = 0;  // quads a drawing rule drew
@@ -50,6 +55,7 @@ struct PerfCounters {
         link_updates += other.link_updates;
         lost_links += other.lost_links;
         keep_runs += other.keep_runs;
+        whole_keep_runs += other.whole_keep_runs;
         commit_rounds += other.commit_rounds;
         drawing_rows += other.drawing_rows;
         drawing_quads += other.drawing_quads;
@@ -130,6 +136,10 @@ inline void count_keep_run() noexcept {
     ++counting_target().keep_runs;
 }
 
+inline void count_whole_keep_run() noexcept {
+    ++counting_target().whole_keep_runs;
+}
+
 inline void count_commit_round() noexcept {
     ++counting_target().commit_rounds;
 }
@@ -207,6 +217,77 @@ inline void count_index_rebuild() noexcept {
 inline void count_maintained_row_updates(std::size_t entities) noexcept {
     counting_target().maintained_row_updates += entities;
 }
+
+// What one keep rule's runs checked, for tests that pin the cost of one keep among many.
+struct KeepWork {
+    std::uint64_t candidates = 0;
+    std::uint64_t runs       = 0;
+    std::uint64_t whole_runs = 0;
+
+    KeepWork& operator+=(const KeepWork& other) noexcept {
+        candidates += other.candidates;
+        runs += other.runs;
+        whole_runs += other.whole_runs;
+        return *this;
+    }
+
+    friend KeepWork operator-(const KeepWork& left, const KeepWork& right) noexcept {
+        return {.candidates = left.candidates - right.candidates,
+                .runs       = left.runs - right.runs,
+                .whole_runs = left.whole_runs - right.whole_runs};
+    }
+};
+
+// By rule name; tests clear it before the step they measure.
+inline std::map<std::string_view, KeepWork, std::less<>>& keep_work() noexcept {
+    static std::map<std::string_view, KeepWork, std::less<>> work;
+    return work;
+}
+
+// Adds what a keep run counts while it lives to `keep_work()`. What only a check build
+// evaluates counts toward nothing: its nested full run, and a run it would skip.
+class KeepWorkScope {
+public:
+    explicit KeepWorkScope(std::string_view rule) noexcept
+        : rule_(rule), start_(now()), parent_(std::exchange(active(), this)) {}
+    KeepWorkScope(const KeepWorkScope&)            = delete;
+    KeepWorkScope& operator=(const KeepWorkScope&) = delete;
+    KeepWorkScope(KeepWorkScope&&)                 = delete;
+    KeepWorkScope& operator=(KeepWorkScope&&)      = delete;
+    ~KeepWorkScope() {
+        active()         = parent_;
+        const auto total = now() - start_;
+        if (parent_ != nullptr && parent_->rule_ == rule_) {
+            parent_->checked_ += total;
+            return;
+        }
+        // A run that started no keep run was skipped; a check build evaluates it anyway.
+        if (total.runs == checked_.runs) {
+            return;
+        }
+        try {
+            keep_work()[rule_] += total - checked_;
+        } catch (...) {
+            return;
+        }
+    }
+
+private:
+    static KeepWork now() noexcept {
+        const auto& counters = counting_target();
+        return {.candidates = counters.candidates, .runs = counters.keep_runs, .whole_runs = counters.whole_keep_runs};
+    }
+
+    static KeepWorkScope*& active() noexcept {
+        thread_local KeepWorkScope* scope = nullptr;
+        return scope;
+    }
+
+    std::string_view rule_;
+    KeepWork start_;
+    KeepWork checked_;
+    KeepWorkScope* parent_;
+};
 #else
 inline void count_commands(std::size_t /*count*/) noexcept {}
 inline void count_ordering() noexcept {}
@@ -217,6 +298,7 @@ inline void count_parallel_batch(std::size_t /*tasks*/) noexcept {}
 inline void count_link_update() noexcept {}
 inline void count_lost_link() noexcept {}
 inline void count_keep_run() noexcept {}
+inline void count_whole_keep_run() noexcept {}
 inline void count_commit_round() noexcept {}
 inline void count_drawing_row() noexcept {}
 inline void count_cell_row() noexcept {}
@@ -236,6 +318,11 @@ inline void count_handler_row() noexcept {}
 inline void count_change_key() noexcept {}
 inline void count_index_rebuild() noexcept {}
 inline void count_maintained_row_updates(std::size_t /*entities*/) noexcept {}
+
+class KeepWorkScope {
+public:
+    explicit KeepWorkScope(std::string_view /*rule*/) noexcept {}
+};
 #endif
 
 }  // namespace cactus::runtime::entt_backend

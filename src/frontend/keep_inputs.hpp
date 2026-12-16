@@ -107,6 +107,42 @@ struct RelationEnds {
                                                            const HandlerContract& contract,
                                                            const RelationLookup& find_relation);
 
+// An end of a pair keep's element: the entity of an entity binding, or an end of a row binding's row.
+struct KeepElementEnd {
+    std::size_t binding = 0;
+    std::optional<RelationEndpoint> end;
+
+    friend auto operator<=>(const KeepElementEnd&, const KeepElementEnd&) = default;
+};
+
+// A `where:` conjunct that links the two bindings: `R(from, to)` of a stored or kept relation, or `from == to`.
+struct KeepJoinLink {
+    std::optional<SymbolId> relation;
+    KeepElementEnd from;
+    KeepElementEnd to;
+};
+
+// A test of a stored or kept relation with at least one end bound to an element.
+struct KeepTestEnds {
+    SymbolId relation;
+    std::optional<KeepElementEnd> from;
+    std::optional<KeepElementEnd> to;
+};
+
+// How a pair keep evaluated by changes finds the partners of an element through relations:
+// one link per `or` branch of `where:`, or one link of its `and` parts; and the tests whose
+// row changes reach an element. Sorted tests, each once.
+struct KeepJoinPlan {
+    std::vector<KeepJoinLink> branches;
+    std::vector<KeepTestEnds> tests;
+};
+
+// Set for a pair keep that relation rows bind or that relations join, unless an equality join of
+// entities plans it; the backend evaluates it by changes through these links.
+[[nodiscard]] std::optional<KeepJoinPlan> keep_join_plan(const RuleNode& rule,
+                                                         const HandlerContract& contract,
+                                                         const RelationLookup& find_relation);
+
 // The same for a phase handler.
 [[nodiscard]] std::vector<RelationEnds> handler_relation_ends(const RuleNode& rule,
                                                               const EventHandlerNode& handler,

@@ -67,6 +67,7 @@ template <typename Step>
             .link_updates     = after.link_updates - before.link_updates,
             .lost_links       = after.lost_links - before.lost_links,
             .keep_runs        = after.keep_runs - before.keep_runs,
+            .whole_keep_runs  = after.whole_keep_runs - before.whole_keep_runs,
             .commit_rounds    = after.commit_rounds - before.commit_rounds,
             .drawing_rows     = after.drawing_rows - before.drawing_rows,
             .drawing_quads    = after.drawing_quads - before.drawing_quads,

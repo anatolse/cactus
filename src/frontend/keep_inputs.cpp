@@ -6,6 +6,7 @@
 #include <map>
 #include <optional>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_set>
 
 namespace cactus {
@@ -108,40 +109,60 @@ std::pair<std::string, std::string> keep_field_key(const TraitFieldRef& ref) {
 
 namespace {
 
-// The names a pass binds to one entity of its row: `self`, and each pair binding that is not a relation row.
-std::unordered_set<std::string> entity_bindings(const HandlerContract& contract) {
-    std::unordered_set<std::string> names;
+// The names a pair pass binds: to one entity of its row, and to one relation row.
+struct BindingNames {
+    std::unordered_set<std::string> entities;
+    std::unordered_set<std::string> rows;
+};
+
+BindingNames binding_names(const HandlerContract& contract) {
+    BindingNames names;
     for (const auto& binding : contract.pair_bindings) {
-        if (!binding.relation.has_value()) {
-            names.insert(binding.name);
-        }
+        (binding.relation.has_value() ? names.rows : names.entities).insert(binding.name);
     }
     return names;
 }
 
-bool binds_end(const ExprNode* end, const std::unordered_set<std::string>& bindings) {
-    if (end == nullptr) {
-        return false;
+const IdentExpr* binding_name(const ExprNode* expression) {
+    const auto* name = expression == nullptr ? nullptr : std::get_if<IdentExpr>(&expression->expr);
+    return name != nullptr && !name->resolved_entity_id.has_value() && !name->resolved_const_id.has_value() ? name
+                                                                                                            : nullptr;
+}
+
+struct MemberEnd {
+    std::string_view binding;
+    RelationEndpoint end = RelationEndpoint::From;
+};
+
+// `b.from` or `b.to`, for a name `b`.
+std::optional<MemberEnd> member_end(const ExprNode* end) {
+    const auto* member = end == nullptr ? nullptr : std::get_if<MemberExpr>(&end->expr);
+    const auto* name   = member == nullptr ? nullptr : binding_name(member->object.get());
+    if (name == nullptr || (member->member != "from" && member->member != "to")) {
+        return std::nullopt;
     }
-    if (std::holds_alternative<SelfExpr>(end->expr)) {
+    return MemberEnd{.binding = name->name, .end = member->member == "from" ? RelationEndpoint::From : RelationEndpoint::To};
+}
+
+bool binds_end(const ExprNode* end, const BindingNames& bindings) {
+    if (end != nullptr && std::holds_alternative<SelfExpr>(end->expr)) {
         return true;
     }
-    const auto* name = std::get_if<IdentExpr>(&end->expr);
-    return name != nullptr && !name->resolved_entity_id.has_value() && !name->resolved_const_id.has_value() &&
-           bindings.contains(name->name);
+    const auto* name = binding_name(end);
+    const auto row   = member_end(end);
+    return (name != nullptr && bindings.entities.contains(name->name)) ||
+           (row.has_value() && bindings.rows.contains(std::string(row->binding)));
 }
 
 // A row change of a stored relation reaches a test through the end the row binds.
-bool bound_test(const RelationTestExpr& test,
-                const std::unordered_set<std::string>& bindings,
-                const RelationLookup& find_relation) {
+bool bound_test(const RelationTestExpr& test, const BindingNames& bindings, const RelationLookup& find_relation) {
     return !is_derived(test.relation, find_relation) &&
            (binds_end(test.from.get(), bindings) || binds_end(test.to.get(), bindings));
 }
 
 // The first construct in `expression` that reads beyond the row's own bindings.
 std::optional<KeepEvaluation> foreign_read(const ExprNode& expression,
-                                           const std::unordered_set<std::string>& bindings,
+                                           const BindingNames& bindings,
                                            const RelationLookup& find_relation) {
     std::optional<KeepEvaluation> found;
     visit_expression(expression, [&](const ExprNode& node) {
@@ -200,7 +221,25 @@ std::vector<const ExprNode*> keep_clause_expressions(const RuleNode& rule) {
     return expressions;
 }
 
-// Only an equality join can find the partners of a changed entity on either side.
+bool has_row_binding(const HandlerContract& contract) {
+    return std::ranges::any_of(contract.pair_bindings,
+                               [](const RelationBinding& binding) { return binding.relation.has_value(); });
+}
+
+// An equality join of entities with no `or` branches: the backend keeps its keys per binding.
+bool entity_equality_join(const HandlerContract& contract) {
+    return !has_row_binding(contract) && contract.equality_join.has_value() &&
+           contract.equality_join->branches.empty();
+}
+
+KeepEvaluation unlinked_pair(const RuleNode& rule, const HandlerContract& contract) {
+    const auto* plan = contract.spatial_join.has_value() ? "the spatial join" : "the pair plan";
+    return {.level    = KeepLevel::Full,
+            .reason   = std::string(plan) + ", which can't look up rows from both bindings",
+            .location = rule.pairs->location};
+}
+
+// A phase handler finds the partners of a changed entity only through an equality join.
 std::optional<KeepEvaluation> pair_plan_limit(const RuleNode& rule, const HandlerContract& contract) {
     if (!rule.pairs.has_value()) {
         return std::nullopt;
@@ -212,13 +251,136 @@ std::optional<KeepEvaluation> pair_plan_limit(const RuleNode& rule, const Handle
                                   .location = rule.pairs->location};
         }
     }
-    if (contract.equality_join.has_value() && contract.equality_join->branches.empty()) {
+    if (entity_equality_join(contract)) {
         return std::nullopt;
     }
-    const auto* plan = contract.spatial_join.has_value() ? "the spatial join" : "the pair plan";
-    return KeepEvaluation{.level    = KeepLevel::Full,
-                          .reason   = std::string(plan) + ", which can't look up rows from both bindings",
-                          .location = rule.pairs->location};
+    return unlinked_pair(rule, contract);
+}
+
+// The element end `expression` names: a binding's entity, or an end of a binding's row.
+std::optional<KeepElementEnd> element_end(const ExprNode* expression, const HandlerContract& contract) {
+    const auto* name = binding_name(expression);
+    const auto row   = member_end(expression);
+    for (std::size_t index = 0; index < contract.pair_bindings.size(); ++index) {
+        const auto& binding = contract.pair_bindings[index];
+        if (binding.relation.has_value() && row.has_value() && row->binding == binding.name) {
+            return KeepElementEnd{.binding = index, .end = row->end};
+        }
+        if (!binding.relation.has_value() && name != nullptr && name->name == binding.name) {
+            return KeepElementEnd{.binding = index};
+        }
+    }
+    return std::nullopt;
+}
+
+void collect_chain(const ExprNode& expression, std::string_view op, std::vector<const ExprNode*>& parts) {
+    const auto* binary = std::get_if<BinaryExpr>(&expression.expr);
+    if (binary == nullptr || binary->op != op) {
+        parts.push_back(&expression);
+        return;
+    }
+    collect_chain(*binary->left, op, parts);
+    collect_chain(*binary->right, op, parts);
+}
+
+std::optional<KeepJoinLink> join_link(const ExprNode& conjunct,
+                                      const HandlerContract& contract,
+                                      const RelationLookup& find_relation) {
+    const ExprNode* left  = nullptr;
+    const ExprNode* right = nullptr;
+    std::optional<SymbolId> relation;
+    if (const auto* test = std::get_if<RelationTestExpr>(&conjunct.expr)) {
+        if (is_derived(test->relation, find_relation)) {
+            return std::nullopt;
+        }
+        left     = test->from.get();
+        right    = test->to.get();
+        relation = test->relation;
+    } else if (const auto* binary = std::get_if<BinaryExpr>(&conjunct.expr); binary != nullptr && binary->op == "==") {
+        left  = binary->left.get();
+        right = binary->right.get();
+    }
+    const auto from = element_end(left, contract);
+    const auto to   = element_end(right, contract);
+    if (!from.has_value() || !to.has_value() || from->binding == to->binding) {
+        return std::nullopt;
+    }
+    return KeepJoinLink{.relation = relation, .from = *from, .to = *to};
+}
+
+// The first link among the `and` parts of `expression`.
+std::optional<KeepJoinLink> chain_link(const ExprNode& expression,
+                                       const HandlerContract& contract,
+                                       const RelationLookup& find_relation) {
+    std::vector<const ExprNode*> parts;
+    collect_chain(expression, "and", parts);
+    for (const auto* part : parts) {
+        if (auto link = join_link(*part, contract, find_relation)) {
+            return link;
+        }
+    }
+    return std::nullopt;
+}
+
+// One link of the `and` parts of `where:`, else one per branch of an `or` predicate whose every branch links.
+std::vector<KeepJoinLink> join_branches(const RuleNode& rule,
+                                        const HandlerContract& contract,
+                                        const RelationLookup& find_relation) {
+    if (!rule.where_clause.has_value()) {
+        return {};
+    }
+    const auto& predicates = rule.where_clause->predicates;
+    for (const auto& predicate : predicates) {
+        if (auto link = chain_link(*predicate, contract, find_relation)) {
+            return {*link};
+        }
+    }
+    for (const auto& predicate : predicates) {
+        std::vector<const ExprNode*> branches;
+        collect_chain(*predicate, "or", branches);
+        if (branches.size() < 2) {
+            continue;
+        }
+        std::vector<KeepJoinLink> links;
+        for (const auto* branch : branches) {
+            auto link = chain_link(*branch, contract, find_relation);
+            if (!link.has_value()) {
+                break;
+            }
+            links.push_back(*link);
+        }
+        if (links.size() == branches.size()) {
+            return links;
+        }
+    }
+    return {};
+}
+
+std::vector<KeepTestEnds> bound_tests(const RuleNode& rule,
+                                      const HandlerContract& contract,
+                                      const RelationLookup& find_relation) {
+    std::vector<KeepTestEnds> tests;
+    for (const auto* expression : keep_clause_expressions(rule)) {
+        visit_expression(*expression, [&](const ExprNode& node) {
+            const auto* test = std::get_if<RelationTestExpr>(&node.expr);
+            if (test == nullptr || is_derived(test->relation, find_relation)) {
+                return;
+            }
+            KeepTestEnds ends{.relation = test->relation,
+                              .from     = element_end(test->from.get(), contract),
+                              .to       = element_end(test->to.get(), contract)};
+            if (ends.from.has_value() || ends.to.has_value()) {
+                tests.push_back(std::move(ends));
+            }
+        });
+    }
+    const auto key = [](const KeepTestEnds& ends) {
+        return std::tuple{make_canonical_id(ends.relation), ends.from, ends.to};
+    };
+    std::ranges::sort(tests, {}, key);
+    const auto repeats = std::ranges::unique(tests, {}, key);
+    tests.erase(repeats.begin(), repeats.end());
+    return tests;
 }
 
 }  // namespace
@@ -245,13 +407,40 @@ KeepEvaluation classify_keep(const RuleNode& rule,
                 .reason   = "the row domain over the derived relation `" + rule.rows->relation_name + "`",
                 .location = rule.rows->location};
     }
-    const auto bindings = entity_bindings(contract);
+    if (rule.pairs.has_value()) {
+        for (const auto& binding : rule.pairs->bindings) {
+            if (binding.resolved_relation_id.has_value() && is_derived(*binding.resolved_relation_id, find_relation)) {
+                return {.level    = KeepLevel::Full,
+                        .reason   = "the derived relation `" + binding.relation_name + "`",
+                        .location = binding.location};
+            }
+        }
+    }
+    const auto bindings = binding_names(contract);
     for (const auto* expression : keep_clause_expressions(rule)) {
         if (auto found = foreign_read(*expression, bindings, find_relation)) {
             return *found;
         }
     }
-    return pair_plan_limit(rule, contract).value_or(KeepEvaluation{});
+    if (!rule.pairs.has_value() || entity_equality_join(contract) ||
+        keep_join_plan(rule, contract, find_relation).has_value()) {
+        return {};
+    }
+    return unlinked_pair(rule, contract);
+}
+
+std::optional<KeepJoinPlan> keep_join_plan(const RuleNode& rule,
+                                           const HandlerContract& contract,
+                                           const RelationLookup& find_relation) {
+    if (!rule.pairs.has_value() || !rule.keep.has_value() || contract.spatial_join.has_value() ||
+        contract.pair_bindings.size() != 2 || entity_equality_join(contract)) {
+        return std::nullopt;
+    }
+    auto branches = join_branches(rule, contract, find_relation);
+    if (branches.empty()) {
+        return std::nullopt;
+    }
+    return KeepJoinPlan{.branches = std::move(branches), .tests = bound_tests(rule, contract, find_relation)};
 }
 
 namespace {
@@ -576,7 +765,7 @@ std::optional<HandlerEvaluation> full_blocker(const RuleNode& rule,
     if (auto shape = shape_limit(rule)) {
         return shape;
     }
-    const auto bindings = entity_bindings(contract);
+    const auto bindings = binding_names(contract);
     for (const auto* expression : rows) {
         if (auto found = foreign_read(*expression, bindings, find_relation)) {
             return as_full(*found);
@@ -683,7 +872,7 @@ namespace {
 std::vector<RelationEnds> bound_relation_ends(const std::vector<const ExprNode*>& expressions,
                                               const HandlerContract& contract,
                                               const RelationLookup& find_relation) {
-    const auto bindings = entity_bindings(contract);
+    const auto bindings = binding_names(contract);
     std::map<std::string, RelationEnds> found;
     for (const auto* expression : expressions) {
         visit_expression(*expression, [&](const ExprNode& node) {

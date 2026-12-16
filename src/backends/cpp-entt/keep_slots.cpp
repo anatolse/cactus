@@ -148,6 +148,12 @@ KeepSlotPlan::KeepSlotPlan(const DecoratedProgram& program) {
         const auto ends = delta ? keep_relation_ends(*rule->second, keeper.handler->contract, find_relation)
                                 : std::vector<RelationEnds>{};
         keep.relations = relation_inputs(read, row_domain, ends);
+        // A join plan's run seeds from the changed rows of every relation it reads.
+        if (delta && keep_join_plan(*rule->second, keeper.handler->contract, find_relation).has_value()) {
+            for (auto& input : keep.relations) {
+                input.read = RelationRead::Row;
+            }
+        }
         keeps_.emplace(keeper.handler->identity, std::move(keep));
     }
     for (auto& entry : handlers) {

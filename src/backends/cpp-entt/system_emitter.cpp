@@ -9885,6 +9885,33 @@ static std::array<std::string, 2> emit_row_binding_filters(std::ostringstream& o
     return names;
 }
 
+// `R(x, y)` with x an end of the outer row holds only if R has a row at x. Stored
+// and kept relations answer that from their end index; for `closure` and
+// `shortest` it would be a search.
+static std::vector<std::string> outer_end_guards(const std::vector<const ExprNode*>& predicates,
+                                                 const std::string& outer,
+                                                 const PairCodegenScope& scope,
+                                                 const DecoratedProgram& program) {
+    std::vector<std::string> checks;
+    for (const auto* predicate : predicates) {
+        for (const auto& path : chain_paths(*predicate, {}, "and")) {
+            const auto* test        = std::get_if<RelationTestExpr>(&resolve_expr_path(*predicate, path)->expr);
+            const auto* declaration = test == nullptr ? nullptr : EnttCodegenUtils::find_relation(program, test->relation);
+            if (declaration == nullptr || declaration->derived_by_key() || test->from == nullptr || test->to == nullptr) {
+                continue;
+            }
+            const bool from_end = row_endpoint(*test->from, outer).has_value();
+            if (!from_end && !row_endpoint(*test->to, outer).has_value()) {
+                continue;
+            }
+            checks.push_back(EnttCodegenUtils::relation_reader_cpp(program, test->relation) +
+                             (from_end ? ".has_from(" : ".has_to(") +
+                             rewrite_expr(from_end ? *test->from : *test->to, {}, program, {}, {}, &scope) + ")");
+        }
+    }
+    return checks;
+}
+
 static void emit_joined_row_pass(std::ostringstream& out,
                                  const RuleNode& sys,
                                  const EventHandlerNode& handler,
@@ -9925,6 +9952,9 @@ static void emit_joined_row_pass(std::ostringstream& out,
     };
     out << outer.opening;
     filter(plan.driver);
+    for (const auto& check : outer_end_guards(guards, scope.bindings[plan.driver].binding_name, scope, program)) {
+        out << "        if (!" << check << ") { return; }\n";
+    }
     out << inner.opening;
     filter(1 - plan.driver);
     out << "        " << accept << "(" << scope.bindings[0].binding_name << ", " << scope.bindings[1].binding_name << ");\n";

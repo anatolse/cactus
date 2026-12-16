@@ -1,0 +1,70 @@
+module perf_semi_join
+
+use std.core
+
+# Units claim the nearest tile they can work on. Only one unit has any
+# `CanWork` row; the others must not walk the routes from their tile.
+# The test fills `Step`, `Located` and `CanWork` after load.
+
+trait Board:
+    let size: int = 85
+    let units: int = 64
+
+trait Tile:
+    let x: int = 0
+    let z: int = 0
+
+trait Unit
+
+relation Step:
+    from: Tile
+    to: Tile
+    let cost: int = 1
+
+relation Route = shortest(Step, by = cost)
+
+relation Located:
+    from: Unit
+    to: Tile
+
+relation CanWork:
+    from: Unit
+    to: Tile
+
+relation Claim:
+    from: Unit one
+    to: Tile one
+
+entity Field:
+    Board
+
+template Place(x: int, z: int):
+    Tile:
+        x = x
+        z = z
+
+template Worker:
+    Unit
+
+rule Fill:
+    on load:
+        for x in range(0, Field[Board].size):
+            for z in range(0, Field[Board].size):
+                spawn Place(x = x, z = z)
+        for i in range(0, Field[Board].units):
+            spawn Worker
+
+rule AssignWork:
+    pairs:
+        place: Located
+        route: Route
+    order by: route.distance asc
+    where:
+        route.from == place.to
+        CanWork(place.from, route.to)
+        not Claim(place.from, _)
+        not Claim(_, route.to)
+    limit: 1 per place.from, 1 per route.to
+
+    on fixed_tick:
+        add Claim(place.from, route.to)

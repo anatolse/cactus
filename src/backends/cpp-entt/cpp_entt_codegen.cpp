@@ -4340,6 +4340,8 @@ std::string emit_backend_main(const DecoratedProgram& program) {
     out << "    const auto config = cactus::runtime::entt_backend::generated_project_config();\n";
     out << "    InitWindow(config.window_width, config.window_height, config.window_title);\n";
     out << "    SetExitKey(KEY_NULL);\n";
+    // raylib prints two INFO lines per mesh upload and unload, which made terrain rebuilds 2.5x slower.
+    out << "    SetTraceLogLevel(LOG_WARNING);\n";
     out << "    SetTargetFPS(config.target_fps);\n\n";
     out << "    entt::registry registry;\n";
     out << "    entt::dispatcher dispatcher;\n";

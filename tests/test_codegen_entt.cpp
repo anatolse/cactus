@@ -891,7 +891,8 @@ TEST_CASE("Codegen EnTT: full pipeline", "[codegen-entt]") {
     // so authored gameplay can repurpose Escape without the window closing.
     CHECK(
         code.contains("InitWindow(config.window_width, config.window_height, config.window_title);\n"
-                      "    SetExitKey(KEY_NULL);\n"));
+                      "    SetExitKey(KEY_NULL);\n"
+                      "    SetTraceLogLevel(LOG_WARNING);\n"));
     CHECK(code.contains("entt::registry registry;"));
     CHECK(code.contains("entt::dispatcher dispatcher;"));
     CHECK(code.contains("cactus::runtime::entt_backend::generated_setup_dispatcher(dispatcher);"));

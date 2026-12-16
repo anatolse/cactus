@@ -65,6 +65,65 @@ A drawing rule whose `order by:` has one `int` or `bool` key SHALL order its row
 - **WHEN** two sprites have layers 0 and 1000000
 - **THEN** they are drawn in key order by the general sort
 
+### Requirement: Only a unary ordered rule permutes a storage
+A storage SHALL count as permuted by `order by:` only when a rule whose rows come from its own `each:` traits orders by key, and then only the storage of its first trait. A `pairs:` rule, a row rule or a drawing rule with `order by:` SHALL permute no storage, so passes may still walk every storage it reads.
+
+#### Scenario: A pair rule ordered by key
+- **WHEN** the only rule with `order by:` is a `pairs:` rule, and 5000 sprites are spawned on load and nothing changes afterwards
+- **THEN** from the second frame on, the drawing rule draws the sprites oldest first and the frame counts no ordering
+
+#### Scenario: A unary rule ordered by key
+- **WHEN** an `each:` rule over `Renderer` has `order by:`
+- **THEN** the drawing rule over `Renderer` still sorts by creation ordinal each frame, as before
+
+### Requirement: A fixed-end relation test narrows the rows
+A unary pass with no `order by:` or `limit:` whose `where:` has a top-level `and` part `R(n, self)` or `R(self, n)`, with `n` a named entity and `R` a stored relation, SHALL visit only the entities that carry its traits and have that row. It SHALL visit them oldest first. It SHALL test the rest of `where:` on each of them. The rows it runs and their order SHALL be the same as when every carrier is tested.
+
+#### Scenario: Explored tiles
+- **WHEN** 7225 tiles carry the drawn traits, and the named player has an `Explored` row to 645 of them
+- **THEN** the drawing rule with `where: Explored(Player, self)` visits 645 rows, oldest first, and draws the same quads as when every tile is tested
+
+#### Scenario: A phase handler
+- **WHEN** a tick handler over `Tile` has `where: Marked(Player, self) and tile.kind == Kind.Gold`
+- **THEN** it runs for each marked gold tile, oldest first, and no other tile is visited
+
+#### Scenario: Not a fixed end
+- **WHEN** the relation test is `R(other, self)` with `other` bound by `pairs:`, or sits under `or` or `not`
+- **THEN** the pass tests it on every carrier as before
+
+### Requirement: Narrowed rows follow changes
+A narrowed pass SHALL hold its rows from run to run. On each run it SHALL take only the entities whose traits or rows of that relation changed since its last run, and recheck each of them. With no such change, a run SHALL read no creation ordinal and sort nothing. A new world SHALL rebuild the rows from the rows of `n`. So SHALL a different `n`, and more changes than the pass holds.
+
+#### Scenario: A still map
+- **WHEN** no tile and no `Explored` row changes between two frames
+- **THEN** the second frame counts no ordering and no row update for that pass
+
+#### Scenario: One tile explored
+- **WHEN** one `Explored` row from the player is added to a tile created before most others
+- **THEN** the next frame visits one more row, draws that tile at its creation-order position, and counts one row update and no ordering
+
+#### Scenario: A drawn tile destroyed
+- **WHEN** an explored tile is destroyed
+- **THEN** the next frame no longer visits it, and the frame after counts no row update
+
+#### Scenario: A restore
+- **WHEN** a saved world is restored
+- **THEN** the next run rebuilds the rows and draws what the restored rows say
+
+### Requirement: Narrowed rows are checked
+In a check build, each run of a narrowed pass SHALL compare its held rows with rows computed afresh, in order. It SHALL fail the run if they differ.
+
+#### Scenario: Held rows that disagree
+- **WHEN** the held rows of a narrowed pass miss an entity that rows computed afresh contain
+- **THEN** the run fails the check, and names the pass and that entity
+
+### Requirement: Maintained row counter
+In test builds the perf counters SHALL count, as `maintained_row_updates`, each entity a narrowed pass rechecks when it takes its changes. A rebuild SHALL count one ordering and no row updates.
+
+#### Scenario: Counters of an exploring frame
+- **WHEN** three tiles are explored in one frame and the map pass runs once
+- **THEN** that pass counts three row updates and no ordering
+
 ### Requirement: Ordering counters
 In test builds the perf counters SHALL count, as `key_sorts`, each row set any pass sorted by `order by:` keys. `orderings` SHALL keep counting each row set sorted by creation ordinal.
 

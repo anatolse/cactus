@@ -1298,6 +1298,9 @@ std::string emit_drawing_rule_function(const RuleNode& rule, const DecoratedProg
             << " = cactus::runtime::entt_backend::drawing_rule_uniform_location(*shader, \"" << uniform.glsl_name
             << "\");\n";
     }
+    if (world) {
+        out << "    if (!cactus::runtime::entt_backend::active_viewport_flat()) {\n        return;\n    }\n";
+    }
     out << EnttSystemEmitter::emit_draw_walk_start(rule, program);
     out << EnttSystemEmitter::emit_draw_prelude(rule, program);
     out << "    cactus::runtime::entt_backend::begin_drawing_rule(cactus_batch, *shader, " << (world ? "true" : "false")

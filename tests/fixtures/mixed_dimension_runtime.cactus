@@ -3,7 +3,8 @@ module mixed_dimension_runtime
 # Flat and volume entities in one program: a sprite next to a mesh (both data
 # traits are named Renderer), a 2D and a 3D text label, and a flat hierarchy
 # next to a volume entity. Lifted entities are drawn 5 units up, each through
-# the DrawnPose of its own transform kind.
+# the DrawnPose of its own transform kind. A badge drawn in screen space shows
+# in both viewports; the sprite, drawn in the flat world, only in the flat one.
 
 use std.core as core
 use std.math.quat as quat
@@ -101,3 +102,17 @@ rule LiftVolume:
             position = xf.position + vec3(0.0, 5.0, 0.0)
             rotation = xf.rotation
             scale = xf.scale
+
+trait Badge
+
+pub entity Corner:
+    Badge
+
+rule DrawBadge:
+    each: Badge
+
+    on render.vertex as v:
+        v.screen_position = vec2(8.0, 8.0) + v.corner * 4.0
+
+    on render.fragment as f:
+        f.frag_color = #FFFFFFFF

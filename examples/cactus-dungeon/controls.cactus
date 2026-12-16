@@ -19,7 +19,6 @@ use tasks
 use territory
 use units
 use rooms
-use layers
 
 pub state Tool:
     Hand
@@ -120,7 +119,7 @@ pub entity Overview:
     Selector
     Hand
     Tool.Hand
-    layers.ViewLayer
+    session.GameView
     camera.Camera:
         far = 500.0
     viewport.Viewport

@@ -25,7 +25,7 @@ and `visuals.Flipbooks` plays them on the volume with `voxel.TextureFlipbook`.
 The script uses only Python's standard library. Its textures are original
 project assets, with no third-party inputs.
 `python examples/cactus-dungeon/art/generate_models.py` similarly rebuilds the
-original heart GLB model and the shared plane for markers and bars.
+original heart GLB model and the shared plane for the bars.
 
 Robots and knights reuse the CC0 models in `examples/model-renderer/art/`: the
 animated robot and the Crispoly mini knight. Units play idle, walk, work, attack,
@@ -47,12 +47,12 @@ hit and die clips. The knight has no death clip, so it plays its
 | G9: Public states were missing from CLI source imports | Use the same exclusive order state in world templates and task rules. | Fixed by sharing `ModuleArtifact` public-symbol export between source compilation and artifact loading. No game workaround remains. | CLI and artifact regressions pass; the documented imported-state behavior is restored. |
 | G10: Pair binding `target` collided with dispatch internals | Compile ordinary pair rules with `target` on either side. | Fixed the emitter to mangle its recipient variable, using the existing temporary-name helper. | Both binding positions and the complete code-generation suite pass; no language extension. |
 | G11: Buffered numeric predicates used const cells | Read accumulated unit and heart health in pair predicates. | Fixed field lowering to request a mutable cell only when settling buffered deltas; other pair reads stay const. | Focused regression and all code-generation cases pass; all 40 dungeon behavior cases pass. |
-| G12: Some invalid phase/query accesses survive checking | Diagnose `input.dt` and positional `query.children(self)` before native compilation. | Camera integration uses `tick.dt`; child queries use the documented `query.children[MapMarker](of = self)` form. The invalid forms reached generated C++ before failing. | Frontend diagnostic improvements pending; no language extension proposed. |
+| G12: Some invalid phase/query accesses survive checking | Diagnose `input.dt` and positional `query.children(self)` before native compilation. | Camera integration uses `tick.dt`; the bars' child query uses the documented `query.children[Bar](of = self)` form, and the minimap no longer queries children. The invalid forms reached generated C++ before failing. | Frontend diagnostic improvements pending; no language extension proposed. |
 | G13: Restored task traits can precede their unsaved relation inputs | Preserve saved progress while task relations rebuild. | `BeginWork` leaves existing progress in place; `EndWork` checks the stored designation and ownership before deleting progress. Claim cleanup respects pause. | Gameplay cleanup now checks authoritative facts; no language extension. |
 | G14: Camera views depended on a removed screen singleton | Rebuild view projections after restoring the world. | Fixed the shared camera keeper to read live `ScreenSize` carriers. The persistent HUD root carries window metrics, and measurement refreshes them each input phase. | Both fallback and missing-screen regressions pass; all 14 camera cases pass. |
 | G15: A probe output must be initialized as an input | Attach `RayProbe` with its volume and ray, then read only a valid hit. | Fixed in std.voxel: `RayProbe` holds only `volume` and `max_distance`. `CastPointer` projects `voxel.RayCast` on frames the pointer is in view, and the answer is a projected `voxel.RayHit` that exists only on a hit, so there is no output to initialize. `Pointer` reads it with `match self:`; `PickCell` requires it in its port binding. | The encoding warnings point at flag-guarded fields like the old `hit`. |
 | G16: Delegated scenes selected the wrong camera dimension | Keep game transforms in imported game modules while the entry point declares configuration. | The backend now scans authored modules when the entry point has no transform references, preserving entry-point priority and excluding stdlib implementation details. | Regression checks cover flat, volume, stdlib-only and entry-point scenes. |
-| G17: Billboard rendering is a stub | Draw minimap cells and camera-facing health/XP bars. | The public trait has no standard renderer rule, and its runtime submission function only increments a counter. The example uses one shared two-triangle GLB plane, per-view model visibility and derived camera-facing transforms instead. | A complete native billboard renderer and batching remain a backend/stdlib change; no language extension is required. |
+| G17: Billboard rendering is a stub | Draw camera-facing health/XP bars. | The public trait has no standard renderer rule, and its runtime submission function only increments a counter. The bars use one shared two-triangle GLB plane and derived camera-facing transforms instead. The minimap no longer needs it: it is a 2D picture drawn by drawing rules. | A complete native billboard renderer and batching remain a backend/stdlib change; no language extension is required. |
 | G18: Frame time still grows with territory | Hold 60 FPS on the full map through a ten-minute game. | No workaround. Per-rule timing finds no single hotspot: `ConnectedTiles` (`tile == heart or Reach(heart, tile)`, a disjunction the planner cannot index) grows from 2.4 to 7.7 ms by minute 4, and `BridgeSites`, `AssignTasks`, `AttackTargets` and `BorderCells` each add about 1 ms. `NeighborLinks` re-keeps static adjacency every frame (about 7 ms) and `SenseCells` pairs every unit with every tile (about 7 ms). | Partly fixed in the backend: keep passes queue one command per run, folds use the pass plan, and `Reach(heart, tile)` searches once per heart. Full-map AI frames are 11.6 ms in minute 1 and 26.4 ms in minute 10 (see below). Frame time still grows with territory: `AssignTasks` and the commit grew most. Keep passes whose inputs did not change are now skipped, which halves the frame (12.5 ms mean, 18.5 ms in minute 10); `AssignTasks` still grows. No language extension. |
 | G19: Standard UI painted only inside active viewports | Show the main menu while both game viewports are inactive. | None possible in game code. The game's own `main()` drew nothing but the white window clear at startup; the rooms and map captures came from a test harness that started play directly, and the earlier menu capture was blank. | Fixed in the backend: a frame with no active viewport still runs the standard UI render rule once in window space. A headless case checks that the menu submits UI primitives. |
 | G20: A kept count is unreachable when its only producer needs it | Know how many units the Hand holds, to cap it at 8, choose slap or drop, and show `Hand: n/8`. | A kept `HandLoad` on the Overview was the first try. A kept trait can't also be declared on the entity, and a named read of a trait the entity does not declare is an error. So the pick rule that needed it was unreachable, nothing entered `Order.Held`, and the keeper never ran. `PickUnit`, `SlapUnit` and `TopValues` count with `query.count[units.Order.Held]()` and `query.exists` in their handlers. | None; the query is exact and the Hand holds at most 8 rows. |
@@ -124,6 +124,27 @@ XP and stats share one threshold table;
 manual movement interrupts work and returns to automatic tasks. Attack and
 defend orders drive the shared routing and combat systems. Recruitment reserves a bed and food; knights eat, rest, train for paid XP and
 identify intruders. Combat and victory/defeat outcomes are implemented. HUD, minimap, AI, menu flow and persistence behavior are implemented. Generated-code lint, the full suite and the coverage gate pass.
+
+### Minimap as tile data (2026-12-15)
+
+The minimap is a flat picture of the tiles, not a second 3D camera. The map view
+has a flat camera: a tile at `(x, z)` is the point `(x, y)`, and `PlaceMinimap`
+fits the board's height into the view. Two drawing rules draw it:
+
+- `DrawMapTiles` draws each tile that the human player has explored, in its
+  `MapColor`. `TileMapColors` writes that color when the tile changes: a bridge,
+  then a room, then the owner's color, then the color of the tile's kind.
+- `DrawMapUnits` draws a dot for each unit that has `MapDot`. `MapUnits` keeps
+  `MapDot` while the human player's map knows the unit, in its player's color.
+
+A click maps the pixel back through the flat camera and moves the overview focus.
+There are no marker entities, no child queries and no layer rules. A world-space
+drawing rule draws only in a view with a flat camera, and 3D output draws only
+in a view with a 3D camera. So the main view shows no map quads, and the map
+shows no models. Real-GL capture, 47 seconds into a game where both players use
+the AI ([full frame](screenshots/minimap.png), [map enlarged](screenshots/minimap-zoom.png)).
+The enlarged map shows the human player's light-blue ground with the purple lair
+and the green farm, lava, rock, earth, gold and water around it.
 
 ### Full-map AI performance with incremental keeps (2026-11-16)
 
@@ -388,7 +409,7 @@ The emitter source checks also report no remaining diagnostics after the fixes.
 
 The source audit found no game-specific extern code or saved route/frontier
 cache. Logical tile kind, unit location and ownership drive simulation; voxel
-appearance, markers, labels and bars are display projections. Order targets
+appearance, the minimap colors, labels and bars are display projections. Order targets
 exist only in states that need them. Probe answers exist only on a hit (G15).
 Shared command
 relations serve both human controls and AI.

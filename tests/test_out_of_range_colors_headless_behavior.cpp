@@ -64,9 +64,9 @@ TEST_CASE("out-of-range colors: 2D renderers receive each channel clamped and ro
           "[example-behavior][unbound-color-channels]") {
     World world;
     // Shapes and sprites pass the color to their shader, which clamps only the drawn pixel.
-    // One row in each of the two viewports.
-    CHECK(cactus_headless_test::drawing_rule_rows("DrawShapes") == 2);
-    CHECK(cactus_headless_test::drawing_rule_rows("DrawSprites") == 2);
+    // One row, in the viewport whose flat camera shows the flat world.
+    CHECK(cactus_headless_test::drawing_rule_rows("DrawShapes") == 1);
+    CHECK(cactus_headless_test::drawing_rule_rows("DrawSprites") == 1);
     CHECK(drew_with(&cactus_raylib_fake::RecordedDrawTextPro::tint, kExpected));
     CHECK(drew_with(&cactus_raylib_fake::RecordedDrawTextEx::tint, kExpected));
     CHECK(drew_with(&cactus_raylib_fake::RecordedDrawLineEx::color, kExpected));

@@ -1502,6 +1502,17 @@ entt::entity& active_viewport_storage() noexcept {
     return viewport;
 }
 
+// Outside a viewport loop the screen shows both worlds through the active cameras.
+bool& active_viewport_flat_storage() noexcept {
+    static bool flat = true;
+    return flat;
+}
+
+bool& active_viewport_volume_storage() noexcept {
+    static bool volume = true;
+    return volume;
+}
+
 Mesh upload_voxel_mesh(const VoxelMeshData& data) {
     Mesh mesh{};
     mesh.vertexCount   = static_cast<int>(data.positions.size() / 3);
@@ -2086,7 +2097,9 @@ const RenderDebugState& render_debug_state() noexcept {
 
 void begin_render_frame() noexcept {
     ++render_frame_counter();
-    active_viewport_storage() = entt::null;
+    active_viewport_storage()        = entt::null;
+    active_viewport_flat_storage()   = true;
+    active_viewport_volume_storage() = true;
     render_debug_state_storage().voxel_faces_drawn = 0;
     render_debug_state_storage().voxel_draw_calls  = 0;
     render_debug_state_storage().voxel_draw_frames.clear();
@@ -2121,11 +2134,14 @@ void begin_render_frame() noexcept {
 }
 
 static void flush_viewport_queues() noexcept {
-    flush_voxel_queue();
-    flush_mesh_queue();
-    flush_model_queue();
-    flush_text_3d_queue();
+    if (active_viewport_volume_storage()) {
+        flush_voxel_queue();
+        flush_mesh_queue();
+        flush_model_queue();
+        flush_text_3d_queue();
+    }
     flush_text_2d_queue();
+    voxel_queue().clear();
     mesh_queue().clear();
     model_queue().clear();
     text_3d_queue().clear();
@@ -2235,6 +2251,15 @@ void set_active_viewport_entity(entt::entity viewport) noexcept {
 
 entt::entity active_viewport_entity() noexcept {
     return active_viewport_storage();
+}
+
+void set_active_viewport_cameras(bool flat, bool volume) noexcept {
+    active_viewport_flat_storage()   = flat;
+    active_viewport_volume_storage() = volume;
+}
+
+bool active_viewport_flat() noexcept {
+    return active_viewport_flat_storage();
 }
 
 void flush_viewport_3d() noexcept {

@@ -15,6 +15,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <variant>
+
 namespace {
 
 namespace backend = cactus::runtime::entt_backend;
@@ -59,14 +62,30 @@ struct World {
 TEST_CASE("mixed dimensions: the sprite and the mesh each read their own Renderer",
           "[example-behavior][mixed-module-extern-rules]") {
     World world;
-    // One row in each of the two viewports.
-    CHECK(cactus_headless_test::drawing_rule_rows("DrawSprites") == 2);
+    // Only the viewport with a flat camera has a flat world to draw it in.
+    CHECK(cactus_headless_test::drawing_rule_rows("DrawSprites") == 1);
     CHECK(cactus_raylib_fake::colors_equal(
         to_raylib_color(world.registry.get<cactus_gen::stdlib::render::sprites::Renderer>(slots().Sprite).color),
         Color{.r = 255, .g = 0, .b = 0, .a = 255}));
     CHECK(drew<cactus_raylib_fake::RecordedDrawMesh>([](const auto& call) {
         return cactus_raylib_fake::colors_equal(call.diffuse_color, Color{.r = 0, .g = 0, .b = 255, .a = 255});
     }));
+}
+
+TEST_CASE("mixed dimensions: a screen-space drawing rule draws in every viewport", "[example-behavior][drawing-rules]") {
+    World world;
+    CHECK(cactus_headless_test::drawing_rule_rows("DrawBadge") == 2);
+}
+
+TEST_CASE("mixed dimensions: 3D output draws only in the viewport whose camera is 3D", "[example-behavior][viewports]") {
+    World world;
+    const auto& log  = cactus_raylib_fake::call_log();
+    const auto cubes = std::ranges::count_if(log, [](const auto& entry) {
+        const auto* mesh = std::get_if<cactus_raylib_fake::RecordedDrawMesh>(&entry);
+        return mesh != nullptr &&
+               cactus_raylib_fake::colors_equal(mesh->diffuse_color, Color{.r = 0, .g = 0, .b = 255, .a = 255});
+    });
+    CHECK(cubes == 1);
 }
 
 TEST_CASE("mixed dimensions: each renderer draws the drawn pose of its own transform kind",

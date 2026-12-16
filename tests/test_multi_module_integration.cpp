@@ -1214,8 +1214,10 @@ TEST_CASE("integration: linked 3D editor program emits raycast glue and 3D rig",
 
     // No 2D glue for a volume-only root program.
     CHECK(code.find("register_editor_hit_test_impl") == std::string::npos);
-    CHECK(code.find("set_active_camera_2d") == std::string::npos);
     CHECK(code.find("EditorCamera2D{.view_center") == std::string::npos);
+    // A restore may bring a flat-camera viewport, and its flat camera wins there.
+    CHECK(code.find("const bool cactus_gen_flat = registry.all_of<::cactus_gen::stdlib::camera::flat::Camera>(cactus_gen_vp_ent);") !=
+          std::string::npos);
 
     // Dimensionality is deterministic across runs.
     CHECK(code == CppEnttCodegen::generate(*merged));

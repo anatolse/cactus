@@ -1158,6 +1158,12 @@ std::vector<DetailName> window_space_render_callees(const DecoratedProgram& prog
     return callees;
 }
 
+// A viewport can show the flat world only if some entity may carry a flat camera.
+bool flat_camera_may_exist(const DecoratedProgram& program) {
+    return module_uses_camera_flat(program) &&
+           EnttCodegenUtils::may_be_present(program, make_symbol_id(SymbolKind::Trait, "std.camera.flat", "Camera"));
+}
+
 // The Surface trait's C++ type, or empty when no viewport may carry one.
 std::string surface_cpp(const DecoratedProgram& program) {
     const auto surface = make_symbol_id(SymbolKind::Trait, "std.camera.viewport", "Surface");
@@ -1219,6 +1225,11 @@ void emit_viewport_phase_dispatch(std::ostringstream& out,
         out << indent << "        }\n";
     }
     out << indent << "        cactus::runtime::entt_backend::set_active_viewport_entity(cactus_gen_vp_ent);\n";
+    const std::string flat = render_emit_2d_helper ? "registry.all_of<" + render_cam2d_cpp + ">(cactus_gen_vp_ent)" : "false";
+    const std::string volume =
+        render_emit_3d_helper ? "!cactus_gen_flat && registry.all_of<" + render_cam3d_cpp + ">(cactus_gen_vp_ent)" : "false";
+    out << indent << "        const bool cactus_gen_flat = " << flat << ";\n";
+    out << indent << "        cactus::runtime::entt_backend::set_active_viewport_cameras(cactus_gen_flat, " << volume << ");\n";
     out << indent << "        generated_dispatch_phase(registry, phase);\n";
     // Set after the phase, so the camera sees the drawn pose its picture rules projected.
     if (render_emit_3d_helper) {
@@ -1239,6 +1250,7 @@ void emit_viewport_phase_dispatch(std::ostringstream& out,
         out << indent << "    }\n";
     }
     out << indent << "    cactus::runtime::entt_backend::set_active_viewport_entity(entt::null);\n";
+    out << indent << "    cactus::runtime::entt_backend::set_active_viewport_cameras(true, true);\n";
     out << indent << "}\n";
 }
 
@@ -1491,17 +1503,15 @@ void emit_render_phase_dispatch(std::ostringstream& out,
     // pure functions of `program`, so recomputing them here is safe and keeps
     // this function self-contained rather than threading extra parameters
     // through every call site.
-    const bool viewport_uses_flat             = module_uses_camera_flat(program);
     const bool viewport_uses_volume           = module_uses_camera_volume(program);
     const bool render_uses_viewport           = module_uses_camera_viewport(program) && render_phase != nullptr;
     const WorldTransformUsage render_wt_usage = EnttCodegenUtils::world_transform_usage(program);
-    const bool render_rig_is_2d               = render_wt_usage.flat || (viewport_uses_flat && !render_wt_usage.volume);
     const bool render_rig_is_3d               = render_wt_usage.volume;
     const std::string render_vp_cpp           = EnttCodegenUtils::trait_cpp_name("Viewport", program);
     const std::string render_cam2d_cpp        = EnttCodegenUtils::trait_cpp_name("std.camera.flat.Camera", program);
     const std::string render_cam3d_cpp        = EnttCodegenUtils::trait_cpp_name("std.camera.volume.Camera", program);
-    const bool render_emit_2d_helper =
-        render_uses_viewport && viewport_uses_flat && (render_rig_is_2d || !render_rig_is_3d);
+    // A flat camera shows its viewport whatever transforms the program uses.
+    const bool render_emit_2d_helper = render_uses_viewport && flat_camera_may_exist(program);
     const bool render_emit_3d_helper = render_uses_viewport && viewport_uses_volume && render_rig_is_3d;
 
     emit_viewport_phase_dispatch(out,
@@ -4521,7 +4531,7 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program, PassMethod
     const std::string drawn3d_cpp = EnttCodegenUtils::may_be_present(program, drawn3d_id)
                                         ? EnttCodegenUtils::trait_cpp_name(make_canonical_id(drawn3d_id), program)
                                         : std::string{};
-    const bool emit_2d_helper   = uses_viewport && uses_flat && (rig_is_2d || !rig_is_3d);
+    const bool emit_2d_helper   = uses_viewport && flat_camera_may_exist(program);
     const bool emit_3d_helper   = uses_viewport && uses_volume && rig_is_3d;
 
     emit_headers(out, program, uses_text);

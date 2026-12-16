@@ -47,6 +47,14 @@ pub trait Generation:
 pub trait Tile:
     persist var kind: Kind = Kind.Earth
 
+# The texture a tile shows. Its cell and the floor cell below copy it.
+pub trait Surface:
+    var texture: texture_id
+
+# The color a tile shows on the minimap.
+pub trait MapColor:
+    var color: color = #000000FF
+
 pub trait Heart:
     persist var health: float = 2000.0
 
@@ -211,6 +219,9 @@ rule GenerateCell:
             texture = texture_for(kind)
         add Tile to node:
             kind = kind
+        add Surface to node:
+            texture = texture_for(kind)
+        add MapColor to node
         if near_base(cell.x, cell.z, 4):
             add OwnershipRequest(node, Human)
         if near_base(cell.x, cell.z, volume.max_x - 4):

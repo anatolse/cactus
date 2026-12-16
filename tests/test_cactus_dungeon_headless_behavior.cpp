@@ -16,6 +16,8 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <map>
@@ -1508,12 +1510,55 @@ entt::entity hud_button(World& world, hud::Action action) {
 }
 
 entt::entity minimap(World& world) {
-    for (const auto [entity, layer] : world.registry.view<cactus_gen::layers::ViewLayer>().each()) {
-        if (layer.minimap) {
-            return entity;
+    const auto ports = world.registry.view<hud::MapPort>();
+    REQUIRE(ports.size() == 1);
+    return ports.front();
+}
+
+// One drawn map quad: the row record of DrawMapTiles and DrawMapUnits.
+struct MapQuad {
+    Vector3 at;
+    CactusColor color;
+};
+
+// Draws keep their row records only while digests are on.
+struct DrawnRecords {
+    DrawnRecords() { backend::drawing_rule_digests() = true; }
+    DrawnRecords(const DrawnRecords&)            = delete;
+    DrawnRecords& operator=(const DrawnRecords&) = delete;
+    DrawnRecords(DrawnRecords&&)                 = delete;
+    DrawnRecords& operator=(DrawnRecords&&)      = delete;
+    ~DrawnRecords() { backend::drawing_rule_digests() = false; }
+};
+
+std::vector<MapQuad> map_quads(std::string_view rule) {
+    std::vector<MapQuad> quads;
+    for (const auto& draw : backend::render_debug_state().drawing_rule_draws) {
+        if (draw.rule != rule) {
+            continue;
+        }
+        REQUIRE(draw.stride == static_cast<int>(sizeof(MapQuad)));
+        for (std::size_t offset = 0; offset + sizeof(MapQuad) <= draw.records.size(); offset += sizeof(MapQuad)) {
+            MapQuad quad{};
+            std::memcpy(&quad, draw.records.data() + offset, sizeof(MapQuad));
+            quads.push_back(quad);
         }
     }
-    return entt::null;
+    return quads;
+}
+
+const MapQuad* quad_at(const std::vector<MapQuad>& quads, float x, float z) {
+    const auto found = std::ranges::find_if(
+        quads, [&](const MapQuad& quad) { return std::abs(quad.at.x - x) < 0.01F && std::abs(quad.at.z - z) < 0.01F; });
+    return found == quads.end() ? nullptr : &*found;
+}
+
+bool same_color(const CactusColor& left, const CactusColor& right) {
+    return left.r == right.r && left.g == right.g && left.b == right.b && left.a == right.a;
+}
+
+CactusColor player_color(World& world, entt::entity player) {
+    return world.registry.get<game::Player>(player).color;
 }
 
 void press(World& world, entt::entity button) {
@@ -1640,54 +1685,104 @@ TEST_CASE("Dungeon unit health, XP and level displays follow current stats", "[c
     REQUIRE(world.registry.get<ScreenLabel>(robot).text.find("L10") != std::string::npos);
 }
 
-TEST_CASE("Dungeon minimap reveals explored cells and hides world models", "[cactus-dungeon][hud][headless]") {
+TEST_CASE("Dungeon minimap draws the explored tiles once, in the map view", "[cactus-dungeon][hud][headless]") {
+    const DrawnRecords drawn;
     World world(7, 0);
     world.frame(8);
     auto& explored = backend::relation_store<hud::Explored>(world.registry);
     REQUIRE(explored.size() == 0);
+    REQUIRE(map_quads("DrawMapTiles").empty());
+    world.worker(4, 4);
+    world.frame(12);
+    const auto quads = map_quads("DrawMapTiles");
+    std::size_t known = 0;
+    for (const auto [entity, cell, tile] : world.registry.view<Cell, game::Tile>().each()) {
+        const auto* quad = quad_at(quads, static_cast<float>(cell.x) + 0.5F, static_cast<float>(cell.z) + 0.5F);
+        REQUIRE((quad != nullptr) == explored.contains(world.human(), entity));
+        known += quad != nullptr ? 1 : 0;
+    }
+    REQUIRE(known > 0);
+    REQUIRE(quads.size() == known);
+    REQUIRE(quad_at(quads, 4.5F, 4.5F) != nullptr);
+    REQUIRE(quad_at(quads, kEnemy + 1.5F, kEnemy + 1.5F) == nullptr);
+}
+
+TEST_CASE("Dungeon minimap colors a tile by bridge, room, owner, then kind", "[cactus-dungeon][hud][headless]") {
+    namespace rooms = cactus_gen::rooms;
+    const DrawnRecords drawn;
+    World world(7, 0);
+    world.worker(4, 4);
+    world.frame(12);
+    const auto tile  = world.tile(3, 4);
+    auto& owners     = backend::relation_store<game::OwnedBy>(world.registry);
+    const auto color = [&] {
+        world.frame();
+        const auto quads = map_quads("DrawMapTiles");
+        const auto* quad = quad_at(quads, 3.5F, 4.5F);
+        REQUIRE(quad != nullptr);
+        return quad->color;
+    };
+    REQUIRE(world.registry.get<game::Tile>(tile).kind == game::Kind::Floor);
+    REQUIRE(owners.contains(tile, world.human()));
+    CHECK(same_color(color(), player_color(world, world.human())));
+    world.registry.emplace<rooms::RoomTile>(tile, rooms::RoomTile{.kind = rooms::RoomKind::Farm});
+    CHECK(same_color(color(), hud::room_color(rooms::RoomKind::Farm)));
+    world.registry.emplace<territory::Bridge>(tile);
+    CHECK(same_color(color(), hud::room_color(rooms::RoomKind::Bridge)));
+    world.registry.remove<territory::Bridge>(tile);
+    world.registry.remove<rooms::RoomTile>(tile);
+    CHECK(same_color(color(), player_color(world, world.human())));
+    const auto quads = map_quads("DrawMapTiles");
+    std::size_t plain = 0;
+    for (const auto [entity, cell, data] : world.registry.view<Cell, game::Tile>().each()) {
+        const auto* quad = quad_at(quads, static_cast<float>(cell.x) + 0.5F, static_cast<float>(cell.z) + 0.5F);
+        if (quad == nullptr || owners.has_from(entity)) {
+            continue;
+        }
+        CHECK(same_color(quad->color, hud::tile_color(data.kind)));
+        ++plain;
+    }
+    CHECK(plain > 0);
+}
+
+TEST_CASE("Dungeon minimap shows only the units the human player knows", "[cactus-dungeon][hud][headless]") {
+    const DrawnRecords drawn;
+    World world(7, 0);
+    world.frame(8);
     const auto robot = world.worker(4, 4);
     const auto enemy = world.worker(kEnemy + 1, kEnemy + 1);
     auto& commands   = backend::relation_store<tasks::Commands>(world.registry);
     commands.erase_from(enemy);
     commands.add(enemy, cactus_gen::detail::generated_named_slots().world.Enemy, {});
     world.frame(12);
-    REQUIRE(explored.contains(world.human(), world.tile(4, 4)));
-    REQUIRE_FALSE(explored.contains(world.human(), world.tile(kEnemy + 1, kEnemy + 1)));
-    using Model    = cactus_gen::stdlib::render::models::ModelRenderer;
-    using HiddenIn = cactus_gen::stdlib::render::visibility::HiddenIn;
-    const auto map = minimap(world);
-    auto& hidden   = backend::relation_store<HiddenIn>(world.registry);
-    REQUIRE(hidden.contains(robot, map));
-    bool known_marker = false;
-    for (const auto [marker, parent] : world.registry.view<hud::TileMarker, Parent>().each()) {
-        REQUIRE(explored.contains(world.human(), parent.parent));
-        REQUIRE(hidden.contains(marker, overview()));
-        known_marker = known_marker || parent.parent == world.tile(4, 4);
-    }
-    REQUIRE(known_marker);
-    bool friend_marker = false;
-    bool enemy_marker  = false;
-    for (const auto [marker, parent, draw] : world.registry.view<hud::UnitMarker, Parent, Model>().each()) {
-        if (parent.parent == robot) {
-            REQUIRE(draw.visible);
-            friend_marker = true;
-        }
-        if (parent.parent == enemy) {
-            REQUIRE_FALSE(draw.visible);
-            enemy_marker = true;
-        }
-    }
-    REQUIRE(friend_marker);
-    REQUIRE(enemy_marker);
+    const auto quads   = map_quads("DrawMapUnits");
+    const auto& friend_at = world.registry.get<Transform>(robot).position;
+    const auto& enemy_at  = world.registry.get<Transform>(enemy).position;
+    const auto* mine      = quad_at(quads, friend_at.x, friend_at.z);
+    REQUIRE(mine != nullptr);
+    CHECK(same_color(mine->color, player_color(world, world.human())));
+    CHECK(quad_at(quads, enemy_at.x, enemy_at.z) == nullptr);
 }
 
-TEST_CASE("Dungeon minimap click moves the main camera target", "[cactus-dungeon][hud][headless]") {
+TEST_CASE("Dungeon minimap fits the board in its view and a click moves the focus", "[cactus-dungeon][hud][headless]") {
+    using FlatCamera = cactus_gen::stdlib::camera::flat::Camera;
+    using Viewport   = cactus_gen::stdlib::camera::viewport::Viewport;
     World world(7, 0);
     world.frame(8);
-    const auto& cv   = world.registry.get<camera::CameraView>(minimap(world));
-    const auto pixel = camera::to_screen(cv, Vector3{12.5F, 1.5F, 12.5F}).position;
+    const auto map     = minimap(world);
+    const auto& cam    = world.registry.get<FlatCamera>(map);
+    const auto& rect   = world.registry.get<Viewport>(map);
+    const auto to_view = [&](float x, float z) {
+        return Vector2{((x - cam.offset.x) * cam.zoom) + 640.0F, ((z - cam.offset.y) * cam.zoom) + 360.0F};
+    };
+    const auto side   = static_cast<float>(world.registry.get<Volume>(world.registry.view<game::WorldVolume>().front()).max_z + 1);
+    const auto top    = to_view(side * 0.5F, 0.0F);
+    const auto bottom = to_view(side * 0.5F, side);
+    CHECK(std::abs(top.y - (rect.y * 720.0F)) < 0.5F);
+    CHECK(std::abs(bottom.y - ((rect.y + rect.height) * 720.0F)) < 0.5F);
+    CHECK(std::abs(top.x - ((rect.x + (rect.width * 0.5F)) * 1280.0F)) < 0.5F);
     backend::generated_process_root_event(
-        world.registry, pointer::ClickEvent{pixel}, world.registry.view<hud::MapClick>().front());
+        world.registry, pointer::ClickEvent{to_view(12.5F, 12.5F)}, world.registry.view<hud::MapClick>().front());
     world.frame(2);
     const auto focus = world.registry.get<controls::Rig>(overview()).focus;
     REQUIRE(focus.x > 12.49F);
@@ -1805,7 +1900,6 @@ TEST_CASE("Dungeon AI grows over ten simulated minutes", "[.dungeon-long][cactus
 
 namespace flow    = cactus_gen::flow;
 namespace session = cactus_gen::session;
-namespace layers  = cactus_gen::layers;
 
 TEST_CASE("Dungeon menu starts a fresh game and accepts game-over return", "[cactus-dungeon][flow][headless]") {
     World world;
@@ -1971,7 +2065,8 @@ TEST_CASE("Dungeon save restores gameplay facts and rebuilds its views",
     REQUIRE(world.registry.all_of<Span>(cactus_gen::detail::generated_named_slots().world.Enemy));
     REQUIRE(world.registry.all_of<ai::Brain>(cactus_gen::detail::generated_named_slots().world.Enemy));
     REQUIRE(world.registry.view<ui::Button>().size() >= 16);
-    REQUIRE(world.registry.view<camera::CameraView>().size() == 2);
+    REQUIRE(world.registry.view<camera::CameraView>().size() == 1);
+    REQUIRE(world.registry.view<hud::MapPort>().size() == 1);
     REQUIRE(world.registry.view<game::WorldConfig>().size() == 1);
 }
 
@@ -2036,12 +2131,12 @@ TEST_CASE("Dungeon menu covers the window and its options button turns into Back
     press(world, options);
     world.frame();
     CHECK(world.registry.get<ui::Button>(options).label == "Options");
-    for (const auto [entity, port, scope] :
-         world.registry.view<cactus_gen::stdlib::camera::viewport::Viewport, layers::ViewLayer>().each()) {
-        if (!scope.minimap) {
-            CHECK(port.y == 0.0F);
-            CHECK(port.height == 1.0F);
-        }
+    for (const auto [entity, port] : world.registry
+                                         .view<cactus_gen::stdlib::camera::viewport::Viewport, session::GameView>(
+                                             entt::exclude<hud::MapPort>)
+                                         .each()) {
+        CHECK(port.y == 0.0F);
+        CHECK(port.height == 1.0F);
     }
 }
 
@@ -2401,13 +2496,16 @@ TEST_CASE("Dungeon rendering uses cameras declared by imported modules", "[cactu
     world.registry.patch<controls::Rig>(overview(), [&](auto& written) { written.yaw = 0.3F; });
     world.frame(3);
     const auto main_position = world.registry.get<Transform>(overview()).position;
-    const auto map_position  = world.registry.get<Transform>(minimap(world)).position;
+    const auto& map          = world.registry.get<cactus_gen::stdlib::camera::flat::Camera>(minimap(world));
     bool main_camera         = false;
     bool map_camera          = false;
     for (const auto& call : cactus_raylib_fake::call_log()) {
         if (const auto* begin = std::get_if<cactus_raylib_fake::RecordedBeginMode3D>(&call)) {
             main_camera = main_camera || cactus_raylib_fake::approx_equal(begin->camera.position, main_position);
-            map_camera  = map_camera || cactus_raylib_fake::approx_equal(begin->camera.position, map_position);
+        }
+        if (const auto* begin = std::get_if<cactus_raylib_fake::RecordedBeginMode2D>(&call)) {
+            map_camera = map_camera || (cactus_raylib_fake::approx_equal(begin->camera.target, map.offset) &&
+                                        std::abs(begin->camera.zoom - map.zoom) < 1e-4F);
         }
     }
     REQUIRE(main_camera);
@@ -2450,8 +2548,11 @@ TEST_CASE("Dungeon full-map AI versus AI for ten simulated minutes", "[.dungeon-
         if (milliseconds.size() % 3600 == 0) {
             const auto count = milliseconds.size();
             const auto sum   = std::accumulate(milliseconds.end() - 3600, milliseconds.end(), 0.0);
+            std::vector<double> recent(milliseconds.end() - 3600, milliseconds.end());
+            std::ranges::nth_element(recent, recent.begin() + 3420);
             const auto routes = route_work();
-            std::cout << "active_seconds=" << count / 60 << " recent_mean_ms=" << sum / 3600.0 << " matches=" << matches
+            std::cout << "active_seconds=" << count / 60 << " recent_mean_ms=" << sum / 3600.0
+                      << " recent_p95_ms=" << recent[3420] << " matches=" << matches
                       << " route_builds=" << routes.first - routes_before.first
                       << " route_repairs=" << routes.second - routes_before.second
                       << " units=" << world.registry.view<units::Unit>().size()

@@ -11,6 +11,9 @@ pub enum SessionMode:
     GameOver
     Options
 
+# A viewport that shows the game, shown and hidden with the game.
+pub trait GameView
+
 pub trait Session:
     var mode: SessionMode = SessionMode.Playing
     var return_mode: SessionMode = SessionMode.Playing

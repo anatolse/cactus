@@ -430,7 +430,6 @@ rule DigTile:
         if tile.kind == world.Kind.InfiniteGold:
             return
         tile.kind = world.Kind.Floor
-        cell.texture = world.FloorTexture
         remove physics.Solid
         emit world.Excavated:
             volume = cell.volume

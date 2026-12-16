@@ -8,6 +8,7 @@ use std.math as math
 use std.math.quat as quat
 use std.math.vec2 as vectors
 use std.camera.volume as camera
+use std.camera.flat as flat
 use std.camera.viewport as viewport
 use std.transform.volume as tv
 use std.render.models as models
@@ -24,7 +25,6 @@ use rooms
 use knights
 use controls
 use statistics
-use layers
 use visuals
 
 asset Quad: model = "art/quad.glb"
@@ -84,10 +84,18 @@ pub state RoomSelection:
         let target: entity_id
 
 trait RoomChoice
-pub trait TileMarker
-pub trait UnitMarker
-trait MapMarker
 pub single trait MapClick
+
+# The minimap's view.
+pub trait MapPort
+
+# A tile that a player owns. A tile has one owner, so its color is that owner's.
+trait MapOwner:
+    let color: color = #FFFFFFFF
+
+# A unit that the human player's map shows, in its player's color.
+trait MapDot:
+    let color: color = #FFFFFFFF
 
 pub enum BarKind:
     Health
@@ -112,14 +120,6 @@ relation InSight:
 
 relation UnitMapped:
     from: units.Unit
-    to: world.Player
-
-relation TileOwner:
-    from: MapMarker
-    to: world.Player
-
-relation UnitOwner:
-    from: MapMarker
     to: world.Player
 
 pub event PauseRequested
@@ -252,9 +252,7 @@ pub template HudViews:
             MapClick
 
 pub template MapView:
-    camera.Camera:
-        projection = camera.Projection.Orthographic
-        ortho_height = 85.0
+    flat.Camera
     viewport.Viewport:
         x = MAP_MIN.x
         y = MAP_MIN.y
@@ -262,10 +260,8 @@ pub template MapView:
         height = MAP_MAX.y - MAP_MIN.y
         depth = 1
         clear_color = #000000FF
-    tv.WorldTransform:
-        rotation = quat.from_euler(-1.5707964, 0.0, 0.0)
-    layers.ViewLayer:
-        minimap = true
+    session.GameView
+    MapPort
 
 rule OpenViews:
     after: world.Begin
@@ -273,30 +269,6 @@ rule OpenViews:
     on load:
         spawn HudViews
         spawn MapView
-
-template MapMark(owner: entity_id):
-    Parent:
-        parent = owner
-    tv.LocalTransform:
-        rotation = quat.from_euler(-1.5707964, 0.0, 0.0)
-    tv.WorldTransform
-    models.ModelRenderer:
-        model = Quad
-        cast_shadow = false
-    layers.Layer:
-        minimap = true
-    MapMarker
-
-template TileMark(owner: entity_id):
-    use MapMark(owner = owner)
-    TileMarker
-
-template UnitMark(owner: entity_id):
-    use MapMark(owner = owner)
-    tv.LocalTransform:
-        position = vec3(0.0, 0.5, 0.0)
-        scale = vec3(0.45, 0.45, 0.45)
-    UnitMarker
 
 template UnitBar(owner: entity_id, kind: BarKind, height: float):
     Parent:
@@ -308,7 +280,6 @@ template UnitBar(owner: entity_id, kind: BarKind, height: float):
     models.ModelRenderer:
         model = Quad
         cast_shadow = false
-    layers.Layer
     Bar:
         kind = kind
 
@@ -479,28 +450,6 @@ rule MappedUnits:
     where: place.to == seen.to
     keep UnitMapped(place.from, seen.from)
 
-rule CreateTileMarkers:
-    each: world.Tile
-    where: Explored(world.Human, self)
-
-    on input:
-        for child in query.children[MapMarker](of = self):
-            match child:
-                MapMarker =>
-                    return
-        spawn TileMark(owner = self)
-
-rule CreateUnitMarkers:
-    each: units.Unit
-    after: CreateTileMarkers
-
-    on input:
-        for child in query.children[MapMarker](of = self):
-            match child:
-                MapMarker =>
-                    return
-        spawn UnitMark(owner = self)
-
 func tile_color(kind: world.Kind) color:
     return match kind:
         world.Kind.Rock => #464D5AFF
@@ -518,140 +467,111 @@ func room_color(kind: rooms.RoomKind) color:
         rooms.RoomKind.Training => #9F7241FF
         rooms.RoomKind.Bridge => #855F36FF
 
-rule MarkerTiles:
+# The minimap is a picture of tile data in the map view's flat world, where a
+# tile's (x, z) is the point (x, y). It shows the tiles the human player has
+# explored and the units that player's map knows.
+rule MapOwners:
     pairs:
-        marker:
-            MapMarker
-            TileMarker
-            Parent as link
-        owner: world.OwnedBy
-    group: eyes
-    where: link.parent == owner.from
-    keep TileOwner(marker, owner.to)
-
-rule MarkerUnits:
-    pairs:
-        marker:
-            MapMarker
-            UnitMarker
-            Parent as link
-        owner: tasks.Commands
-    group: eyes
-    where: link.parent == owner.from
-    keep UnitOwner(marker, owner.to)
-
-rule TerrainMarkerColors:
-    pairs:
-        marker:
-            TileMarker
-            Parent as link
-            models.ModelRenderer as draw
-        tile: world.Tile as data
-    after: visuals.HeartColors
-    where: link.parent == tile
-    limit: 1 per marker
-
-    on tick:
-        draw.color = tile_color(data.kind)
-
-rule OwnerMarkerColors:
-    pairs:
-        marker:
-            MapMarker
-            models.ModelRenderer as draw
+        tile: world.Tile
         owner: world.Player as player
-    after: TerrainMarkerColors
-    where: TileOwner(marker, owner) or UnitOwner(marker, owner)
-    limit: 1 per marker
+    group: eyes
+    where: world.OwnedBy(tile, owner)
+    reduce per tile:
+        owner_color = sum(player.color)
+    keep MapOwner on tile:
+        color = owner_color
 
-    on tick:
-        draw.color = player.color
-
-rule RoomMarkerColors:
+rule MapUnits:
     pairs:
-        marker:
-            TileMarker
-            Parent as link
-            models.ModelRenderer as draw
-        room: rooms.RoomTile as data
-    after: OwnerMarkerColors
-    where: link.parent == room
-    limit: 1 per marker
-
-    on tick:
-        draw.color = room_color(data.kind)
-
-rule BridgeMarkerColors:
-    pairs:
-        marker:
-            TileMarker
-            Parent as link
-            models.ModelRenderer as draw
-        bridge: territory.Bridge
-    after: RoomMarkerColors
-    where: link.parent == bridge
-    limit: 1 per marker
-
-    on tick:
-        draw.color = room_color(rooms.RoomKind.Bridge)
-
-rule HideUnitMarkers:
-    each:
-        UnitMarker
-        models.ModelRenderer as draw
-
-    on late_tick:
-        draw.visible = false
-
-rule ShowUnitMarkers:
-    pairs:
-        marker:
-            UnitMarker
-            Parent as link
-            models.ModelRenderer as draw
-        known: UnitMapped
-    after: HideUnitMarkers
+        unit: units.Unit
+        owner: world.Player as player
+    group: eyes
     where:
-        known.from == link.parent
-        known.to == world.Human
-    limit: 1 per marker
+        tasks.Commands(unit, owner)
+        UnitMapped(unit, world.Human)
+    reduce per unit:
+        owner_color = sum(player.color)
+    keep MapDot on unit:
+        color = owner_color
 
-    on late_tick:
-        draw.visible = true
+# One rule picks the color, so it changes only when what the tile shows changes.
+rule TileMapColors:
+    each:
+        world.Tile as tile
+        world.MapColor as map
 
+    on tick:
+        match self:
+            territory.Bridge =>
+                map.color = room_color(rooms.RoomKind.Bridge)
+            rooms.RoomTile as room =>
+                map.color = room_color(room.kind)
+            MapOwner as owner =>
+                map.color = owner.color
+            _ =>
+                map.color = tile_color(tile.kind)
+
+rule DrawMapTiles:
+    each:
+        world.MapColor as map
+        tv.WorldTransform as pose
+    where: Explored(world.Human, self)
+
+    on render.vertex as v:
+        v.world_position = vec2(pose.position.x, pose.position.z) + v.corner * 0.5
+        v.tint_out = map.color
+
+    on render.fragment as f:
+        f.frag_color = f.tint
+
+rule DrawMapUnits:
+    each:
+        tv.WorldTransform as pose
+        MapDot as dot
+    after: DrawMapTiles
+
+    on render.vertex as v:
+        v.world_position = vec2(pose.position.x, pose.position.z) + v.corner * 0.225
+        v.tint_out = dot.color
+
+    on render.fragment as f:
+        f.frag_color = f.tint
+
+# The flat camera's center sits at the screen's center: move it so the map's
+# center lands on the view's center, at the scale that fits the map's height.
 rule PlaceMinimap:
     pairs:
         port:
-            camera.Camera as cam
-            tv.WorldTransform as pose
-            layers.ViewLayer as layer
+            flat.Camera as cam
+            viewport.Viewport as rect
+            MapPort
         terrain:
             voxel.Volume as volume
             world.WorldVolume
-    where: layer.minimap
     limit: 1 per port
 
     on input:
-        pose.position = vec3(0.5 * (volume.max_x + 1), 120.0, 0.5 * (volume.max_z + 1))
-        cam.ortho_height = 1.0 * (volume.max_z + 1)
+        let screen = viewport.Screen[viewport.ScreenSize].size
+        let size = vec2(1.0 * (volume.max_x + 1), 1.0 * (volume.max_z + 1))
+        let center = vec2((rect.x + rect.width * 0.5) * screen.x, (rect.y + rect.height * 0.5) * screen.y)
+        cam.zoom = rect.height * screen.y / size.y
+        cam.offset = size * 0.5 - (center - screen * 0.5) / cam.zoom
 
 rule ClickMinimap:
     pairs:
         canvas: MapClick
         port:
-            camera.CameraView as cv
-            layers.ViewLayer as layer
-    where: layer.minimap
+            flat.Camera as cam
+            MapPort
     limit: 1 per canvas
 
     on pointer.Click as request:
-        let hit = camera.ray_plane(camera.ray(cv, request.position), vec3(0.0, 1.5, 0.0), vec3(0.0, 1.0, 0.0))
-        if hit.hit:
-            controls.Overview[controls.Rig].focus = hit.point
+        let screen = viewport.Screen[viewport.ScreenSize].size
+        let point = (request.position - screen * 0.5) / cam.zoom + cam.offset
+        controls.Overview[controls.Rig].focus = vec3(point.x, 1.5, point.y)
 
 rule CreateBars:
     each: units.Unit
-    after: CreateUnitMarkers
 
     on input:
         for child in query.children[Bar](of = self):
@@ -673,7 +593,7 @@ rule BarValues:
         unit:
             units.Unit as stats
             tv.WorldTransform as parent_pose
-    after: BridgeMarkerColors, visuals.HideHeldUnits
+    after: visuals.HideHeldUnits, visuals.HeartColors
     where: link.parent == unit
     limit: 1 per bar
 

@@ -401,6 +401,9 @@ void submit_voxel_volume(entt::entity volume, std::optional<int> ceiling) noexce
 // The viewport entity whose camera is rendering, or null outside a viewport.
 void set_active_viewport_entity(entt::entity viewport) noexcept;
 [[nodiscard]] entt::entity active_viewport_entity() noexcept;
+// Which world the active viewport's camera shows: world-space quads need a flat camera, 3D output a 3D one.
+void set_active_viewport_cameras(bool flat, bool volume) noexcept;
+[[nodiscard]] bool active_viewport_flat() noexcept;
 
 // Whether the active viewport hides an entity through the relation `Row`:
 // one end check per viewport, then one pair lookup per entity.

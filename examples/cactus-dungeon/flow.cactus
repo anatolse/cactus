@@ -17,7 +17,6 @@ use combat
 use hud
 use session
 use visuals
-use layers
 
 const:
     SAVE_SLOT = "cactus-dungeon"
@@ -270,7 +269,7 @@ event ShowGameViews:
 
 rule GameViewVisibility:
     each:
-        layers.ViewLayer
+        session.GameView
         viewport.Viewport as port
 
     on ShowGameViews as request:

@@ -12,7 +12,6 @@ use tasks
 use units
 use rooms
 use controls
-use layers
 
 pub asset RobotModel: model = "../model-renderer/art/robot.glb"
 pub asset KnightModel: model = "../model-renderer/art/Crispoly-Characters-Mini-Red-Knight.glb"
@@ -29,9 +28,6 @@ pub trait Tagged
 
 group marks:
     phase: tick
-
-event FloorTint:
-    texture: texture_id
 
 pub template SunLight:
     meshes.DirectionalLight:
@@ -85,7 +81,6 @@ rule UnitModels:
         add models.ModelPlayback
         add animation.Motion
         add animation.Cues
-        add layers.Layer
 
 rule HeartModels:
     each: world.Heart
@@ -95,15 +90,6 @@ rule HeartModels:
     on input:
         add models.ModelRenderer:
             model = HeartModel
-        add layers.Layer
-
-rule TerrainLayer:
-    each: voxel.Volume
-    without: layers.Layer
-    after: HeartModels
-
-    on input:
-        add layers.Layer
 
 rule RemoveHeartModel:
     each: world.Tile
@@ -146,39 +132,24 @@ rule HeartColors:
     on tick:
         draw.color = player.color
 
+# A plain floor that a player owns. It shows that player's color.
+trait ClaimedFloor:
+    let human: bool = false
+
 rule ClaimedFloors:
     pairs:
         tile:
             world.Tile as data
-            voxel.Cell as cell
+            without: rooms.RoomTile
         owner: world.Player
-    after: BridgeAppearance
+    group: marks
     where:
         data.kind == world.Kind.Floor
         world.OwnedBy(tile, owner)
-    limit: 1 per tile
-
-    on tick:
-        emit FloorTint to tile:
-            texture = if owner == world.Human: world.BlueTexture else: world.RedTexture
-
-rule TintPlainFloor:
-    each: voxel.Cell as cell
-
-    on FloorTint as request:
-        match self:
-            rooms.RoomTile =>
-                return
-            _ =>
-                cell.texture = request.texture
-
-rule TileAppearance:
-    each:
-        world.Tile as tile
-        voxel.Cell as cell
-
-    on tick:
-        cell.texture = world.texture_for(tile.kind)
+    reduce per tile:
+        by_human = any(owner == world.Human)
+    keep ClaimedFloor on tile:
+        human = by_human
 
 func marked_texture(kind: world.Kind) texture_id:
     return match kind:
@@ -192,15 +163,34 @@ rule TagHumanMarks:
     where: tasks.DigMark(world.Human, self)
     keep Tagged
 
+# One rule picks the texture, so it changes only when what it shows changes.
+rule TileSurfaces:
+    each:
+        world.Tile as tile
+        world.Surface as surface
+
+    on tick:
+        match self:
+            ClaimedFloor as claimed =>
+                surface.texture = if claimed.human: world.BlueTexture else: world.RedTexture
+            territory.Bridge =>
+                surface.texture = world.BridgeTexture
+            rooms.RoomTile as room =>
+                surface.texture = match room.kind:
+                    rooms.RoomKind.Lair => world.LairTexture
+                    rooms.RoomKind.Farm => world.FarmTexture
+                    rooms.RoomKind.Training => world.TrainingTexture
+                    rooms.RoomKind.Bridge => world.BridgeTexture
+            Tagged =>
+                surface.texture = marked_texture(tile.kind)
+            _ =>
+                surface.texture = world.texture_for(tile.kind)
+
 rule TaggedAppearance:
     each:
         world.Tile as tile
         Tagged
         voxel.Cell as cell
-    after: TileAppearance
-
-    on tick:
-        cell.texture = marked_texture(tile.kind)
 
     on added Tagged:
         emit world.PaintColumn:
@@ -221,32 +211,18 @@ rule UntaggedAppearance:
             z = cell.z
             texture = world.texture_for(tile.kind)
 
-rule RoomAppearance:
+rule TileCells:
     each:
-        rooms.RoomTile as room
+        world.Surface as surface
         voxel.Cell as cell
-    after: TaggedAppearance
 
     on tick:
-        cell.texture = match room.kind:
-            rooms.RoomKind.Lair => world.LairTexture
-            rooms.RoomKind.Farm => world.FarmTexture
-            rooms.RoomKind.Training => world.TrainingTexture
-            rooms.RoomKind.Bridge => world.BridgeTexture
-
-rule BridgeAppearance:
-    each:
-        territory.Bridge
-        voxel.Cell as cell
-    after: RoomAppearance
-
-    on tick:
-        cell.texture = world.BridgeTexture
+        cell.texture = surface.texture
 
 rule FloorSurfaces:
     pairs:
         tile:
-            world.Tile
+            world.Surface as surface
             voxel.Cell as upper
         floor: voxel.Cell as base
     where:
@@ -257,4 +233,4 @@ rule FloorSurfaces:
     limit: 1 per floor
 
     on late_tick:
-        base.texture = upper.texture
+        base.texture = surface.texture

@@ -8802,6 +8802,28 @@ TEST_CASE("Codegen EnTT: a func samples through its texture parameter and stays 
     CHECK(!code.contains("CactusColor soft("));
 }
 
+TEST_CASE("Codegen EnTT: a flat camera shows in a viewport of a volume program",
+          "[codegen-entt][camera][viewport]") {
+    const std::string source = "module flat_map\n"
+                               "use std.core\n"
+                               "use std.transform.volume as tv\n"
+                               "use std.camera.volume as eye\n"
+                               "use std.camera.flat as map\n"
+                               "use std.camera.viewport as vp\n"
+                               "pub entity Main:\n"
+                               "    eye.Camera\n"
+                               "    tv.WorldTransform\n"
+                               "    vp.Viewport\n"
+                               "pub entity Map:\n"
+                               "    map.Camera\n"
+                               "    vp.Viewport\n";
+    const auto code = linked_codegen("flat_map_volume", {{"flat_map", source}}, "flat_map");
+
+    CHECK(code.contains("Camera2D cactus_gen_translate_camera_2d("));
+    CHECK(code.contains("const bool cactus_gen_flat = registry.all_of<::cactus_gen::stdlib::camera::flat::Camera>(cactus_gen_vp_ent);"));
+    CHECK(code.contains("!cactus_gen_flat && registry.all_of<::cactus_gen::stdlib::camera::volume::Camera>(cactus_gen_vp_ent)"));
+}
+
 namespace {
 
 // A surface viewport GameView and a Mirror linked to it, around `body`.

@@ -53,7 +53,7 @@ hit and die clips. The knight has no death clip, so it plays its
 | G15: A probe output must be initialized as an input | Attach `RayProbe` with its volume and ray, then read only a valid hit. | Fixed in std.voxel: `RayProbe` holds only `volume` and `max_distance`. `CastPointer` projects `voxel.RayCast` on frames the pointer is in view, and the answer is a projected `voxel.RayHit` that exists only on a hit, so there is no output to initialize. `Pointer` reads it with `match self:`; `PickCell` requires it in its port binding. | The encoding warnings point at flag-guarded fields like the old `hit`. |
 | G16: Delegated scenes selected the wrong camera dimension | Keep game transforms in imported game modules while the entry point declares configuration. | The backend now scans authored modules when the entry point has no transform references, preserving entry-point priority and excluding stdlib implementation details. | Regression checks cover flat, volume, stdlib-only and entry-point scenes. |
 | G17: Billboard rendering is a stub | Draw camera-facing health/XP bars. | The public trait has no standard renderer rule, and its runtime submission function only increments a counter. The bars use one shared two-triangle GLB plane and derived camera-facing transforms instead. The minimap no longer needs it: it is a 2D picture drawn by drawing rules. | A complete native billboard renderer and batching remain a backend/stdlib change; no language extension is required. |
-| G18: Frame time still grows with territory | Hold 60 FPS on the full map through a ten-minute game. | No workaround. Per-rule timing finds no single hotspot: `ConnectedTiles` (`tile == heart or Reach(heart, tile)`, a disjunction the planner cannot index) grows from 2.4 to 7.7 ms by minute 4, and `BridgeSites`, `AssignTasks`, `AttackTargets` and `BorderCells` each add about 1 ms. `NeighborLinks` re-keeps static adjacency every frame (about 7 ms) and `SenseCells` pairs every unit with every tile (about 7 ms). | Partly fixed in the backend: keep passes queue one command per run, folds use the pass plan, and `Reach(heart, tile)` searches once per heart. Full-map AI frames are 11.6 ms in minute 1 and 26.4 ms in minute 10 (see below). Frame time still grows with territory: `AssignTasks` and the commit grew most. Keep passes whose inputs did not change are now skipped, which halves the frame (12.5 ms mean, 18.5 ms in minute 10); `AssignTasks` still grows. No language extension. |
+| G18: Frame time still grows with territory | Hold 60 FPS on the full map through a ten-minute game. | No workaround. Per-rule timing finds no single hotspot: `ConnectedTiles` (`tile == heart or Reach(heart, tile)`, a disjunction the planner cannot index) grows from 2.4 to 7.7 ms by minute 4, and `BridgeSites`, `AssignTasks`, `AttackTargets` and `BorderCells` each add about 1 ms. `NeighborLinks` re-keeps static adjacency every frame (about 7 ms) and `SenseCells` pairs every unit with every tile (about 7 ms). | Partly fixed in the backend: keep passes queue one command per run, folds use the pass plan, and `Reach(heart, tile)` searches once per heart. Full-map AI frames are 11.6 ms in minute 1 and 26.4 ms in minute 10 (see below). Frame time still grows with territory: `AssignTasks` and the commit grew most. Keep passes whose inputs did not change are now skipped, which halves the frame (12.5 ms mean, 18.5 ms in minute 10); `AssignTasks` still grows. Keeps joined through relations now evaluate by changes: every minute's 95th percentile is at most 14.5 ms, so 60 FPS holds, though the frame still grows slowly with territory. No language extension. |
 | G19: Standard UI painted only inside active viewports | Show the main menu while both game viewports are inactive. | None possible in game code. The game's own `main()` drew nothing but the white window clear at startup; the rooms and map captures came from a test harness that started play directly, and the earlier menu capture was blank. | Fixed in the backend: a frame with no active viewport still runs the standard UI render rule once in window space. A headless case checks that the menu submits UI primitives. |
 | G20: A kept count is unreachable when its only producer needs it | Know how many units the Hand holds, to cap it at 8, choose slap or drop, and show `Hand: n/8`. | A kept `HandLoad` on the Overview was the first try. A kept trait can't also be declared on the entity, and a named read of a trait the entity does not declare is an error. So the pick rule that needed it was unreachable, nothing entered `Order.Held`, and the keeper never ran. `PickUnit`, `SlapUnit` and `TopValues` count with `query.count[units.Order.Held]()` and `query.exists` in their handlers. | None; the query is exact and the Hand holds at most 8 rows. |
 | G21: The map can't be a `dim` trait | Hold tile kinds, ownership and links as one value per map cell, as `dim x`/`dim z` cells. | None; the map stays one `std.voxel.volume` cell entity per tile. `dim` cells are not saved, so the map would be lost on save. Relation ends must be entities, so cells can't be ends of `Walk`, `Route`, `OwnedBy` or the room relations. The volume itself keeps its cells as entities. Animation holds, which are unsaved and per kind, use `dim` (`animation.Cues`). | None yet; it needs saved cells and cell-ended relations. |
@@ -124,6 +124,42 @@ XP and stats share one threshold table;
 manual movement interrupts work and returns to automatic tasks. Attack and
 defend orders drive the shared routing and combat systems. Recruitment reserves a bed and food; knights eat, rest, train for paid XP and
 identify intruders. Combat and victory/defeat outcomes are implemented. HUD, minimap, AI, menu flow and persistence behavior are implemented. Generated-code lint, the full suite and the coverage gate pass.
+
+### Full-map AI performance with keeps through relations (2026-12-16)
+
+Same hidden `[.dungeon-ai-performance]` test after the `delta-keeps-through-relations`
+backend change: 85-by-85 map, seed 7, two AI players, 36,000 active frames (ten
+game minutes), then a save. Keep rules joined through relations now re-evaluate
+only the rows a change reaches: 38 of the 46 keep rules evaluate by changes.
+
+Machine: Intel Core i7-8565U (4 cores, 8 threads), Intel UHD Graphics 620,
+Windows 11 Pro 10.0.22621, 15.8 GiB RAM, clang 22.1.6, `clang-o3-release` build,
+3 parallel workers (the default: half the hardware threads, minus one).
+
+| Game minute | Mean | 95th percentile |
+| ---: | ---: | ---: |
+| 1 | 5.8 ms | 10.4 ms |
+| 2 | 4.8 ms | 8.5 ms |
+| 3 | 5.6 ms | 9.9 ms |
+| 4 | 5.7 ms | 10.2 ms |
+| 5 | 5.3 ms | 9.7 ms |
+| 6 | 6.0 ms | 10.7 ms |
+| 7 | 6.8 ms | 12.8 ms |
+| 8 | 7.2 ms | 13.7 ms |
+| 9 | 7.0 ms | 13.5 ms |
+| 10 | 7.6 ms | 14.5 ms |
+| Ten minutes | 6.2 ms | 11.7 ms |
+
+Every minute's 95th percentile stays below 16.7 ms, so the full map holds 60 FPS
+headless for the whole game. Peak working set 129,351,680 bytes (123.4 MiB),
+save file 1,147,177 bytes. Two earlier runs of the same build gave a ten-minute
+95th percentile of 9.1 ms and at most 10.7 ms in any minute; the laptop's timing
+varies by a few milliseconds between runs. Frame time still grows with territory,
+from about 5 to 7.6 ms mean. What is left in every frame is led by `SenseCells`
+(a grid pair plan, about 2,700 candidates per frame) and `FactionSight`.
+
+Local raw logs: `build/dungeon-delta-keeps-ai-performance.log` and
+`build/dungeon-delta-keeps-ai-memory.log`.
 
 ### Minimap as tile data (2026-12-15)
 

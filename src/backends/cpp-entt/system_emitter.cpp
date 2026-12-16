@@ -6598,6 +6598,44 @@ static bool request_walk_start(const StorageWalk& walk) {
     return true;
 }
 
+// A Maintained pass's rows, oldest first, held across runs as `cactus_held_rows`.
+static void emit_held_rows(std::ostringstream& out,
+                           const RuleNode& rule,
+                           const HeldConjunct& held,
+                           const HandlerDomainCodegen& domain,
+                           const DecoratedProgram& program,
+                           const std::string& indent) {
+    out << indent << "static cactus::runtime::entt_backend::HeldRows<"
+        << EnttCodegenUtils::relation_cpp_name(held.test->relation) << ", cactus::runtime::entt_backend::FixedEnd::"
+        << (held.fixed_from ? "From" : "To") << ", entt::exclude_t<" << join_strings(domain.exclude_cpp_types, ", ")
+        << ">";
+    for (const auto& cpp : domain.filter_cpp_types) {
+        out << ", " << cpp;
+    }
+    out << "> cactus_held;\n";
+    out << indent << "const auto& cactus_held_rows = cactus_held.rows(registry, "
+        << rewrite_expr(*held.fixed, domain.filter_traits, program, {}, domain.filter_cpp_overrides) << ", \""
+        << rule.name << "\");\n";
+}
+
+// The `where:` conjuncts a drawn Maintained pass still tests: every held row passes the held one.
+static std::vector<const ExprNode*> residual_where(const RuleNode& rule, const HeldConjunct& held) {
+    std::vector<const ExprNode*> predicates;
+    const auto* split = rule.where_clause->predicates[held.predicate].get();
+    for (const auto* predicate : where_at(rule, nullptr, ClauseStage::Row)) {
+        if (predicate != split) {
+            predicates.push_back(predicate);
+            continue;
+        }
+        for (const auto& path : chain_paths(*predicate, {}, "and")) {
+            if (path != held.path) {
+                predicates.push_back(resolve_expr_path(*predicate, path));
+            }
+        }
+    }
+    return predicates;
+}
+
 // A broadcast pass in creation order over a walked storage: `call` runs per row. False, emitting
 // nothing, when no storage can be walked.
 static bool emit_walked_pass(std::ostringstream& out,
@@ -6785,8 +6823,12 @@ static void emit_filtered_handler_body(std::ostringstream& out,
         rows = "cactus::runtime::entt_backend::creation_ordered(registry, view)";
     } else if (pass.rows == PassRows::SortedSnapshot) {
         rows = sorted.snapshot;
+    } else if (pass.rows == PassRows::Maintained) {
+        // The body is shared with the recipient and changed-entity paths, so it still tests the held conjunct.
+        emit_held_rows(out, sys, *pass.held, domain, program, "        ");
+        rows = "cactus_held_rows";
     }
-    if (rows != sorted.snapshot) {
+    if (rows != sorted.snapshot && pass.rows != PassRows::Maintained) {
         emit_view_declaration(out, filter_cpp_types, exclude_cpp_types, 2, sorted.anchor);
     }
     if (!limited && rows == "view") {
@@ -6964,7 +7006,10 @@ std::string EnttSystemEmitter::emit_domain_rows(const RuleNode& rule,
         const auto sorted = emit_sort_call(
             out, rule, domain.filter_bindings_list, domain.filter_traits, program, domain.filter_cpp_overrides, 1, false);
         std::string rows = sorted.snapshot;
-        if (sorted.anchor.empty()) {
+        if (pass.held.has_value()) {
+            emit_held_rows(out, rule, *pass.held, domain, program, "    ");
+            rows = "cactus_held_rows";
+        } else if (sorted.anchor.empty()) {
             emit_view_declaration(out, domain.filter_cpp_types, domain.exclude_cpp_types, 1);
             rows = "cactus::runtime::entt_backend::creation_ordered(registry, view)";
         }
@@ -6977,7 +7022,8 @@ std::string EnttSystemEmitter::emit_domain_rows(const RuleNode& rule,
     }
     emit_filter_alias_bindings(out, domain.filter, program, 2);
     out << drawn.count_row << drawn.select_row;
-    emit_where_guard(out, where_at(rule, nullptr, ClauseStage::Row), rewrite, "continue");
+    const auto where = pass.held.has_value() ? residual_where(rule, *pass.held) : where_at(rule, nullptr, ClauseStage::Row);
+    emit_where_guard(out, where, rewrite, "continue");
     out << drawn.body(rewrite);
     out << "    }\n";
     return out.str();
@@ -10292,6 +10338,7 @@ static void emit_row_body(std::ostringstream& out,
         case PassRows::View:
         case PassRows::CreationView:
         case PassRows::StorageWalk:
+        case PassRows::Maintained:
         case PassRows::Sorted:
         case PassRows::SortedSnapshot:
         case PassRows::Fused:

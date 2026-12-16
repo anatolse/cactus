@@ -8503,6 +8503,28 @@ TEST_CASE("Codegen EnTT: a drawing rule draws only entities with every each: tra
     CHECK_FALSE(draw.contains("creation_ordered(registry, view)"));
 }
 
+TEST_CASE("Codegen EnTT: a drawing rule held by a fixed-end relation test walks its held rows",
+          "[codegen-entt][drawing-rules][held-rows]") {
+    const auto draw = draw_function(drawing_rule_codegen("held",
+                                                         "    without: Hidden\n",
+                                                         kDrawVertex,
+                                                         kDrawFragment,
+                                                         "    where: Seen(Spark, self) and particle.level > 1\n",
+                                                         "relation Seen:\n"
+                                                         "    from: Particle\n"
+                                                         "    to: Particle\n"));
+    CHECK(draw.contains("cactus::runtime::entt_backend::HeldRows<::cactus_gen::drawing_codegen::Seen, "
+                        "cactus::runtime::entt_backend::FixedEnd::From, "
+                        "entt::exclude_t<::cactus_gen::drawing_codegen::Hidden>, "));
+    CHECK(draw.contains(".rows(registry, ::cactus_gen::detail::generated_named_slots().drawing_codegen.Spark, "
+                        "\"Draw\")"));
+    // Every held row has the row: only the rest of where: is tested.
+    CHECK_FALSE(draw.contains("relation_store<::cactus_gen::drawing_codegen::Seen>(registry).contains("));
+    CHECK(draw.contains("(particle.level > 1)"));
+    CHECK_FALSE(draw.contains("creation_ordered(registry, view)"));
+    CHECK_FALSE(draw.contains(kWalkedRows));
+}
+
 TEST_CASE("Codegen EnTT: a drawing rule skips entities with a without: trait", "[codegen-entt][drawing-rules]") {
     const auto draw = draw_function(drawing_rule_codegen("without", "    without: Hidden\n"));
     CHECK(draw.contains("registry.storage<::cactus_gen::drawing_codegen::Hidden>()"));

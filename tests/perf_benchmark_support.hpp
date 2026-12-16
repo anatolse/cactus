@@ -87,7 +87,8 @@ template <typename Step>
             .key_sorts          = after.key_sorts - before.key_sorts,
             .handler_rows       = after.handler_rows - before.handler_rows,
             .change_keys        = after.change_keys - before.change_keys,
-            .index_rebuilds     = after.index_rebuilds - before.index_rebuilds};
+            .index_rebuilds     = after.index_rebuilds - before.index_rebuilds,
+            .maintained_row_updates = after.maintained_row_updates - before.maintained_row_updates};
 }
 
 // Rows unary passes visited: a keep counts each as a candidate, a handler as a domain row.

@@ -1,0 +1,158 @@
+module maintained_rows_runtime
+
+use std.core
+use std.transform.flat as tf
+
+# A board of tiles the player has seen or marked. DrawSeen draws the seen
+# tiles, DrawBoard every tile. CountMarks folds the index of each marked gold
+# tile into a fingerprint, in the order it visits them; PairMarks does the
+# same for `Marked(other, self)`, whose end a pair binds. Duel is a pair rule
+# ordered by key, so no storage is permuted. The test adds and erases rows.
+
+enum Kind:
+    Plain
+    Gold
+
+trait Board:
+    let size: int = 20
+
+# Tiles and viewers are saved, with their `Seen` and `Marked` rows.
+trait Tile:
+    let index: int = 0
+    let kind: Kind = Kind.Plain
+    persist var visits: int = 0
+
+trait Viewer:
+    persist var looks: int = 0
+
+trait Unit:
+    let score: int = 0
+
+trait Recorder:
+    var marks: int = 0
+    var count: int = 0
+    var pair_count: int = 0
+    var duels: int = 0
+
+relation Seen:
+    from: Viewer
+    to: Tile
+
+relation Marked:
+    from: Viewer
+    to: Tile
+
+entity Field:
+    Board
+
+entity Log:
+    Recorder
+
+entity Player:
+    Viewer
+
+entity Rival:
+    Viewer
+
+entity Left:
+    Unit:
+        score = 1
+
+entity Right:
+    Unit:
+        score = 4
+
+template Place(index: int, x: int, z: int, kind: Kind):
+    tf.WorldTransform:
+        position = vec2(x, z)
+    Tile:
+        index = index
+        kind = kind
+
+rule Fill:
+    on load:
+        for x in range(0, Field[Board].size):
+            for z in range(0, Field[Board].size):
+                if (x + z) % 3 == 0:
+                    spawn Place(index = x * Field[Board].size + z, x = x, z = z, kind = Kind.Gold)
+                else:
+                    spawn Place(index = x * Field[Board].size + z, x = x, z = z, kind = Kind.Plain)
+
+rule Restart:
+    each: Recorder as log
+    on tick:
+        log.marks = 0
+        log.count = 0
+        log.pair_count = 0
+
+rule CountMarks:
+    each: Tile as tile
+    after: Restart
+    where: Marked(Player, self) and tile.kind == Kind.Gold
+
+    on tick:
+        Log[Recorder].marks = (Log[Recorder].marks * 7 + tile.index + 1) % 1000003
+        Log[Recorder].count += 1
+
+rule PairMarks:
+    pairs:
+        viewer:
+            Viewer
+        tile:
+            Tile
+    after: CountMarks
+    where: Marked(viewer, tile)
+
+    on tick:
+        Log[Recorder].pair_count += 1
+
+rule Duel:
+    pairs:
+        actor:
+            Unit
+        rival:
+            Unit
+    order by:
+        actor[Unit].score - rival[Unit].score desc
+    where:
+        actor != rival
+
+    on tick:
+        Log[Recorder].duels = (Log[Recorder].duels * 10 + actor[Unit].score) % 1000003
+
+rule DrawSeen:
+    each:
+        tf.WorldTransform as xf
+        Tile as tile
+    where: Seen(Player, self)
+
+    on render.vertex as v:
+        v.world_position = xf.position + v.corner * 0.5
+
+    on render.fragment as f:
+        f.frag_color = f.tint
+
+rule DrawEither:
+    each:
+        tf.WorldTransform as xf
+        Tile as tile
+    after: DrawSeen
+    where: Seen(Player, self) or tile.kind == Kind.Gold
+
+    on render.vertex as v:
+        v.world_position = xf.position + v.corner * 0.5
+
+    on render.fragment as f:
+        f.frag_color = f.tint
+
+rule DrawBoard:
+    each:
+        tf.WorldTransform as xf
+        Tile as tile
+    after: DrawEither
+
+    on render.vertex as v:
+        v.world_position = xf.position + v.corner * 0.25
+
+    on render.fragment as f:
+        f.frag_color = f.tint

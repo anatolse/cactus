@@ -21,6 +21,7 @@ enum class PassRows : std::uint8_t {
     View,            // the domain's view, in storage order
     CreationView,    // the domain's view, sorted into creation order
     StorageWalk,     // one storage kept in creation order, the other traits tested per row
+    Maintained,      // the rows a fixed-end relation test admits, held in creation order from run to run
     Sorted,          // the domain's view, sorted by `order by:`
     SortedSnapshot,  // the sorted rows copied first, so the pass's projections cannot change them
     Fused,           // the sources of the fused projections the pass reads
@@ -91,6 +92,16 @@ struct EqualityIndexPlan {
     std::optional<DenseKeyShape> dense;
 };
 
+// A top-level `where:` conjunct `R(n, self)` or `R(self, n)`, `n` a named entity: the
+// rows of a Maintained pass are exactly the domain entities it admits.
+struct HeldConjunct {
+    std::size_t predicate          = 0;
+    ExprPath path;                         // within the predicate
+    const RelationTestExpr* test   = nullptr;
+    const ExprNode* fixed          = nullptr;  // n
+    bool fixed_from                = true;     // n is the `from` end
+};
+
 struct PassPlan {
     PassRows rows   = PassRows::Selectionless;
     JoinMethod join = JoinMethod::None;
@@ -103,6 +114,7 @@ struct PassPlan {
     const GridRegionPlan* grid = nullptr;       // join GridRegion; a recipient's partners too
     std::optional<SymbolId> walked;             // rows StorageWalk: the walked trait
     std::vector<const FusionPlan*> fused;       // the fused projections the rows compute
+    std::optional<HeldConjunct> held;           // rows Maintained
 };
 
 // Advice the plan gives the author: a choice they could improve by stating a fact.

@@ -345,6 +345,15 @@ struct RowEndJoin {
     const ExprNode* key   = nullptr;
 };
 
+// A named entity: the same for every row of every run of a world.
+[[nodiscard]] inline bool names_entity(const ExprNode& expr) {
+    if (const auto* ident = std::get_if<IdentExpr>(&expr.expr)) {
+        return ident->resolved_entity_id.has_value();
+    }
+    const auto* member = std::get_if<MemberExpr>(&expr.expr);
+    return member != nullptr && member->resolved_entity_id.has_value();
+}
+
 // The name of a rule's row binding: a `pairs:` row entry or `each: R as r`.
 [[nodiscard]] inline const std::string* row_binding_name(const RuleNode& rule) {
     if (rule.rows.has_value()) {

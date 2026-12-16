@@ -1168,6 +1168,56 @@ main.cactus turing-machine main.UnmatchedStep/on std.core.tick
     named_writes:
     named_requirements:
     iteration_order: free
+maintained_rows_runtime.cactus fixtures maintained_rows_runtime.CountMarks/on std.core.tick
+    reads: maintained_rows_runtime.Marked maintained_rows_runtime.Recorder maintained_rows_runtime.Tile
+    read_fields: maintained_rows_runtime.Marked{} maintained_rows_runtime.Recorder{count,marks} maintained_rows_runtime.Tile{index,kind}
+    write_fields: maintained_rows_runtime.Recorder{count,marks}
+    write_kinds: maintained_rows_runtime.Recorder.count=1/0 maintained_rows_runtime.Recorder.marks=3/0
+    bound_reads:
+    named_reads: [maintained_rows_runtime.Log: maintained_rows_runtime.Recorder{count,marks}]
+    named_writes: [maintained_rows_runtime.Log: maintained_rows_runtime.Recorder{count,marks}]
+    named_requirements: maintained_rows_runtime.Log/maintained_rows_runtime.Recorder
+    iteration_order: creation
+maintained_rows_runtime.cactus fixtures maintained_rows_runtime.DrawEither/on std.core.render
+    reads: maintained_rows_runtime.Seen maintained_rows_runtime.Tile std.transform.flat.WorldTransform
+    read_fields: maintained_rows_runtime.Seen{} maintained_rows_runtime.Tile{kind} std.transform.flat.WorldTransform{position}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: creation
+maintained_rows_runtime.cactus fixtures maintained_rows_runtime.DrawSeen/on std.core.render
+    reads: maintained_rows_runtime.Seen std.transform.flat.WorldTransform
+    read_fields: maintained_rows_runtime.Seen{} std.transform.flat.WorldTransform{position}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: creation
+maintained_rows_runtime.cactus fixtures maintained_rows_runtime.Duel/on std.core.tick
+    reads: maintained_rows_runtime.Recorder maintained_rows_runtime.Unit
+    read_fields: maintained_rows_runtime.Recorder{duels} maintained_rows_runtime.Unit{score}
+    write_fields: maintained_rows_runtime.Recorder{duels}
+    write_kinds: maintained_rows_runtime.Recorder.duels=3/0
+    bound_reads: 0:maintained_rows_runtime.Unit 1:maintained_rows_runtime.Unit
+    named_reads: [maintained_rows_runtime.Log: maintained_rows_runtime.Recorder{duels}]
+    named_writes: [maintained_rows_runtime.Log: maintained_rows_runtime.Recorder{duels}]
+    named_requirements: maintained_rows_runtime.Log/maintained_rows_runtime.Recorder
+    iteration_order: free
+maintained_rows_runtime.cactus fixtures maintained_rows_runtime.PairMarks/on std.core.tick
+    reads: maintained_rows_runtime.Marked maintained_rows_runtime.Recorder
+    read_fields: maintained_rows_runtime.Marked{} maintained_rows_runtime.Recorder{pair_count}
+    write_fields: maintained_rows_runtime.Recorder{pair_count}
+    write_kinds: maintained_rows_runtime.Recorder.pair_count=1/0
+    bound_reads:
+    named_reads: [maintained_rows_runtime.Log: maintained_rows_runtime.Recorder{pair_count}]
+    named_writes: [maintained_rows_runtime.Log: maintained_rows_runtime.Recorder{pair_count}]
+    named_requirements: maintained_rows_runtime.Log/maintained_rows_runtime.Recorder
+    iteration_order: free
 minimap.cactus stdlib-fixtures minimap.ClickMinimap/on std.core.input
     reads: minimap.CameraTarget minimap.Click minimap.ViewLayer std.camera.volume.CameraView
     read_fields: minimap.CameraTarget{point} minimap.Click{pixel,pressed} minimap.ViewLayer{minimap} std.camera.volume.CameraView{forward,fov_y,near,ortho_height,position,projection,rect_min,rect_size,right,up}

@@ -616,14 +616,6 @@ std::vector<ChildOverrideNode> clone_child_override_nodes(const std::vector<Chil
 ChildArchetypeNode clone_child_archetype_node(const ChildArchetypeNode& node);
 std::vector<ChildArchetypeNode> clone_child_archetype_nodes(const std::vector<ChildArchetypeNode>& nodes);
 
-bool names_entity(const ExprNode& expr) {
-    if (const auto* ident = std::get_if<IdentExpr>(&expr.expr)) {
-        return ident->resolved_entity_id.has_value();
-    }
-    const auto* member = std::get_if<MemberExpr>(&expr.expr);
-    return member != nullptr && member->resolved_entity_id.has_value();
-}
-
 bool expr_contains_self(const ExprNode& expr) {
     bool found = false;
     visit_expression(expr, [&found](const ExprNode& node) { found |= std::holds_alternative<SelfExpr>(node.expr); });

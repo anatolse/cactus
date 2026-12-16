@@ -273,6 +273,50 @@ void plan_row_join(PassPlan& plan, const RuleNode& rule, const DecoratedProgram&
     plan.join = find_row_end_join(rule).has_value() && looked_up ? JoinMethod::RowEndLookup : JoinMethod::RowScan;
 }
 
+// The first top-level `where:` conjunct `R(n, self)` or `R(self, n)` of a stored relation.
+std::optional<HeldConjunct> held_conjunct(const RuleNode& rule, const DecoratedProgram& program) {
+    if (!rule.where_clause.has_value()) {
+        return std::nullopt;
+    }
+    const auto& predicates = rule.where_clause->predicates;
+    for (std::size_t index = 0; index < predicates.size(); ++index) {
+        for (const auto& path : chain_paths(*predicates[index], {}, "and")) {
+            const auto* test = std::get_if<RelationTestExpr>(&resolve_expr_path(*predicates[index], path)->expr);
+            if (test == nullptr || test->from == nullptr || test->to == nullptr) {
+                continue;
+            }
+            const auto* declaration = EnttCodegenUtils::find_relation(program, test->relation);
+            if (declaration == nullptr || declaration->derivation.has_value()) {
+                continue;
+            }
+            const bool self_to   = std::holds_alternative<SelfExpr>(test->to->expr);
+            const bool self_from = std::holds_alternative<SelfExpr>(test->from->expr);
+            if (self_to == self_from || !names_entity(self_to ? *test->from : *test->to)) {
+                continue;
+            }
+            return HeldConjunct{.predicate  = index,
+                                .path       = path,
+                                .test       = test,
+                                .fixed      = self_to ? test->from.get() : test->to.get(),
+                                .fixed_from = self_to};
+        }
+    }
+    return std::nullopt;
+}
+
+// A unary pass with no key order, limit or fused read may visit only the rows a held conjunct admits.
+bool plan_held_rows(PassPlan& plan, const RuleNode& rule, const DecoratedProgram& program, bool fixed_rows) {
+    if (!rule.order_by.empty() || plan.limited || fixed_rows || !plan.fused.empty() || program.always_sort_rows) {
+        return false;
+    }
+    plan.held = held_conjunct(rule, program);
+    if (!plan.held.has_value()) {
+        return false;
+    }
+    plan.rows = PassRows::Maintained;
+    return true;
+}
+
 // The rows of a unary pass over its filter domain.
 void plan_filtered_rows(PassPlan& plan,
                         const RuleNode& rule,
@@ -281,6 +325,9 @@ void plan_filtered_rows(PassPlan& plan,
                         const DecoratedProgram& program) {
     const bool creation   = plan.order == PassOrder::Creation;
     const bool fixed_rows = contract != nullptr && contract->observes_own_projection();
+    if (identity.has_value() && plan_held_rows(plan, rule, program, fixed_rows)) {
+        return;
+    }
     if (creation && rule.order_by.empty() && !plan.limited && !fixed_rows && identity.has_value()) {
         plan.walked = EnttCodegenUtils::walked_storage(program, rule, *identity);
         if (plan.walked.has_value()) {
@@ -399,8 +446,11 @@ PassPlan plan_drawn_rows(const RuleNode& rule, const DecoratedProgram& program) 
     plan.order          = PassOrder::Creation;
     const auto identity = identity_of(rule, std::optional{drawing_rule_trigger()});
     if (identity.has_value()) {
+        plan.fused = fused_reads_of(program, *identity);
+        if (plan_held_rows(plan, rule, program, false)) {
+            return plan;
+        }
         plan.walked = EnttCodegenUtils::walked_storage(program, rule, *identity);
-        plan.fused  = fused_reads_of(program, *identity);
     }
     if (plan.walked.has_value()) {
         plan.rows = PassRows::StorageWalk;
@@ -472,6 +522,8 @@ std::string method_text(const PassPlan& plan) {
             return "view, creation order";
         case PassRows::StorageWalk:
             return "storage walk";
+        case PassRows::Maintained:
+            return "held rows";
         case PassRows::Sorted:
         case PassRows::SortedSnapshot:
             return "sort";

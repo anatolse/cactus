@@ -1,0 +1,111 @@
+module perf_maintained_rows
+
+use std.core
+use std.transform.flat as tf
+
+# A board of tiles. The player has seen some of them and marked some. One
+# drawing rule draws the seen tiles, another draws every tile; a tick handler
+# counts the marked gold tiles. An unrelated pair rule orders its tuples by a
+# key. The test fills `Seen` and `Marked` after load.
+
+enum Kind:
+    Plain
+    Gold
+
+trait Board:
+    let size: int = 85
+    var duels: int = 0
+
+trait Tile:
+    let kind: Kind = Kind.Plain
+    var marks: int = 0
+
+trait Viewer
+
+trait Unit:
+    let score: int = 0
+
+relation Seen:
+    from: Viewer
+    to: Tile
+
+relation Marked:
+    from: Viewer
+    to: Tile
+
+entity Field:
+    Board
+
+entity Player:
+    Viewer
+
+entity Rival:
+    Viewer
+
+entity Left:
+    Unit:
+        score = 1
+
+entity Right:
+    Unit:
+        score = 4
+
+template Place(x: int, z: int, kind: Kind):
+    tf.WorldTransform:
+        position = vec2(x, z)
+    Tile:
+        kind = kind
+
+rule Fill:
+    on load:
+        for x in range(0, Field[Board].size):
+            for z in range(0, Field[Board].size):
+                if (x + z) % 3 == 0:
+                    spawn Place(x = x, z = z, kind = Kind.Gold)
+                else:
+                    spawn Place(x = x, z = z, kind = Kind.Plain)
+
+rule CountMarks:
+    each: Tile as tile
+    where: Marked(Player, self) and tile.kind == Kind.Gold
+
+    on tick:
+        tile.marks += 1
+
+rule Duel:
+    pairs:
+        actor:
+            Unit
+        rival:
+            Unit
+    order by:
+        actor[Unit].score - rival[Unit].score desc
+    where:
+        actor != rival
+
+    on tick:
+        Field[Board].duels = Field[Board].duels * 10 + actor[Unit].score
+
+rule DrawSeen:
+    each:
+        tf.WorldTransform as xf
+        Tile as tile
+    where: Seen(Player, self)
+
+    on render.vertex as v:
+        v.world_position = xf.position + v.corner * 0.5
+
+    on render.fragment as f:
+        f.frag_color = f.tint
+
+rule DrawBoard:
+    each:
+        tf.WorldTransform as xf
+        Tile as tile
+    after: DrawSeen
+
+    on render.vertex as v:
+        v.world_position = xf.position + v.corner * 0.25
+
+    on render.fragment as f:
+        f.frag_color = f.tint

@@ -74,7 +74,131 @@ PassPlan plan_of(const LinkedProgram& program, const std::string& rule) {
     return plan_pass(*node->second, *event, &handler->contract, decorated);
 }
 
+// The rows of drawing rule `rule`.
+PassPlan drawn_plan_of(const LinkedProgram& program, const std::string& rule) {
+    const auto rules = rules_by_id(program.ast.get());
+    const auto node  = std::ranges::find_if(rules, [&](const auto& entry) { return entry.first.local_name == rule; });
+    REQUIRE(node != rules.end());
+    return plan_drawn_rows(*node->second, *program.program);
+}
+
+const fs::path& maintained_rows_fixture() {
+    static const auto path = fs::path(CACTUS_TEST_SOURCE_DIR) / "tests" / "fixtures" / "maintained_rows_runtime.cactus";
+    return path;
+}
+
 }  // namespace
+
+TEST_CASE("Pass plans: a pair rule ordered by key permutes no storage", "[pass-plans][permuted-storages]") {
+    const auto& program = linked(maintained_rows_fixture());
+    for (const auto* rule : {"DrawBoard", "DrawEither"}) {
+        INFO(rule);
+        CHECK(drawn_plan_of(program, rule).rows == PassRows::StorageWalk);
+    }
+}
+
+TEST_CASE("Pass plans: a fixed-end relation test holds the rows it admits", "[pass-plans][held-rows]") {
+    const auto& program = linked(maintained_rows_fixture());
+    const auto drawn    = drawn_plan_of(program, "DrawSeen");
+    CHECK(drawn.rows == PassRows::Maintained);
+    REQUIRE(drawn.held.has_value());
+    CHECK(drawn.held->fixed_from);
+    CHECK(drawn.held->test->relation.local_name == "Seen");
+    CHECK(method_text(drawn) == "held rows");
+    const auto handler = plan_of(program, "CountMarks");
+    CHECK(handler.rows == PassRows::Maintained);
+    REQUIRE(handler.held.has_value());
+    CHECK(handler.held->test->relation.local_name == "Marked");
+}
+
+namespace {
+
+const std::string kHeldShapes = R"(module plan_held_shapes
+
+use std.core
+
+trait Tile:
+    var level: int = 0
+    let layer: int = 0
+
+trait Viewer:
+    let target: entity_id
+
+trait Proj:
+    var value: int = 0
+
+relation Seen:
+    from: Viewer
+    to: Tile
+
+entity Player:
+    Viewer:
+        target = Player
+
+entity Home:
+    Tile
+
+rule ToEnd:
+    each: Viewer as viewer
+    where: Seen(self, viewer.target)
+    on tick:
+        let x = 1
+
+rule FromRow:
+    each: Tile as tile
+    where: Seen(Player, self)
+    on tick:
+        tile.level += 1
+
+rule Either:
+    each: Tile as tile
+    where: Seen(Player, self) or tile.layer == 2
+    on tick:
+        tile.level += 1
+
+rule Negated:
+    each: Tile as tile
+    where: not Seen(Player, self)
+    on tick:
+        tile.level += 1
+
+rule Ordered:
+    each: Tile as tile
+    order by: tile.layer asc
+    where: Seen(Player, self)
+    on tick:
+        tile.level += 1
+
+rule Limited:
+    each: Tile as tile
+    where: Seen(Player, self)
+    limit: 3
+    on tick:
+        tile.level += 1
+
+rule Reversed:
+    each: Viewer as viewer
+    where: Seen(self, Player)
+    on tick:
+        let x = 1
+)";
+
+}  // namespace
+
+TEST_CASE("Pass plans: only a top-level fixed-end relation test holds rows", "[pass-plans][held-rows]") {
+    const auto& program = linked(write_source("plan_held_shapes", kHeldShapes));
+    CHECK(plan_of(program, "FromRow").rows == PassRows::Maintained);
+    const auto reversed = plan_of(program, "Reversed");
+    CHECK(reversed.rows == PassRows::Maintained);
+    REQUIRE(reversed.held.has_value());
+    CHECK_FALSE(reversed.held->fixed_from);
+    for (const auto* rule : {"ToEnd", "Either", "Negated", "Ordered", "Limited"}) {
+        INFO(rule);
+        const auto plan = plan_of(program, rule);
+        CHECK(plan.rows != PassRows::Maintained);
+        CHECK_FALSE(plan.held.has_value());
+    }
+}
 
 TEST_CASE("Pass plans: each supported combination is planned from the facts", "[pass-plans]") {
     const auto entry = GENERATE(values<PlanCase>({

@@ -661,6 +661,10 @@ add_executable(test_change_feeds test_change_feeds.cpp)
 target_link_libraries(test_change_feeds PRIVATE cactus_runtime_common cactus_runtime_cpp_entt Catch2::Catch2WithMain)
 add_test(NAME ChangeFeedsTests COMMAND test_change_feeds)
 
+add_executable(test_held_rows test_held_rows.cpp)
+target_link_libraries(test_held_rows PRIVATE cactus_runtime_common cactus_runtime_cpp_entt Catch2::Catch2WithMain)
+add_test(NAME HeldRowsTests COMMAND test_held_rows)
+
 add_executable(test_row_order test_row_order.cpp)
 target_link_libraries(test_row_order PRIVATE cactus_runtime_common cactus_runtime_cpp_entt Catch2::Catch2WithMain)
 add_test(NAME RowOrderTests COMMAND test_row_order)
@@ -1157,6 +1161,14 @@ cactus_add_headless_behavior_test(test_storage_writes_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_storage_writes_headless_behavior.cpp
 )
 target_compile_definitions(test_storage_writes_headless_behavior PRIVATE CACTUS_INCREMENTAL_CHECK)
+
+# Every held row list is compared with a fresh one on each run (CACTUS_INCREMENTAL_CHECK).
+cactus_add_headless_behavior_test(test_maintained_rows_headless_behavior
+    CACTUS_SOURCE tests/fixtures/maintained_rows_runtime.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_maintained_rows_headless_behavior.cpp
+)
+target_compile_definitions(test_maintained_rows_headless_behavior PRIVATE CACTUS_INCREMENTAL_CHECK)
 
 cactus_add_headless_behavior_test(test_field_folds_headless_behavior
     CACTUS_SOURCE tests/fixtures/field_folds.cactus
@@ -2184,7 +2196,7 @@ foreach(shape IN ITEMS static_keep union_fold equality_reduce grid_region row_jo
         incremental_keep drawing_rule dimension_spread timers clamped sum_encodings color_fade
         unused_transform_kind effect_folds effect_channels sprite_rows viewport_selection viewport_plain
         projected_read earlier_reader ui_frame route_repair still_transforms state_transitions field_folds origin_widening
-        incremental_tick spawn_waves every_frame relation_keep_delta)
+        incremental_tick spawn_waves every_frame relation_keep_delta maintained_rows)
     set(perf_target test_perf_${shape}_benchmark)
     set(perf_codegen_flags)
     if(shape STREQUAL "wide_level")

@@ -1107,6 +1107,7 @@ bool EnttCodegenUtils::in_parallel_level(const DecoratedProgram& program, const 
 namespace {
 
 // The anchor storages ordinary rules permute by `order by:`; nullopt when an anchor is unresolved.
+// Pair, row and drawing rules sort buffers of their own and permute no storage.
 std::optional<std::unordered_set<SymbolId>> permuted_storages(const DecoratedProgram& program) {
     std::unordered_set<SymbolId> permuted;
     if (program.ast == nullptr) {
@@ -1114,10 +1115,11 @@ std::optional<std::unordered_set<SymbolId>> permuted_storages(const DecoratedPro
     }
     for (const auto& declaration : program.ast->declarations) {
         const auto* rule = std::get_if<RuleNode>(&declaration);
-        if (rule == nullptr || rule->order_by.empty() || is_drawing_rule(*rule)) {
+        if (rule == nullptr || rule->order_by.empty() || is_drawing_rule(*rule) || rule->pairs.has_value() ||
+            rule->rows.has_value() || rule->filter.entries.empty()) {
             continue;
         }
-        if (rule->filter.entries.empty() || !rule->filter.entries.front().resolved_trait_id.has_value()) {
+        if (!rule->filter.entries.front().resolved_trait_id.has_value()) {
             return std::nullopt;
         }
         permuted.insert(*rule->filter.entries.front().resolved_trait_id);

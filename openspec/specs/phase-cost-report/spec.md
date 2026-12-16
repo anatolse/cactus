@@ -43,7 +43,7 @@ A handler's term SHALL be the product of its pass's rows and the world scans one
 - **THEN** their terms are `live(Room: gas)` and `cells(Room)`
 
 ### Requirement: Keep rules show their evaluation level
-The line of a keep rule SHALL show its evaluation level. A rule evaluated by changes SHALL show `keep delta` and a term in changed entities, written `Δ(T)`. A rule evaluated over its whole domain SHALL show `keep full`, its term in `N`, and the construct that forces full evaluation: a read beyond the row's own bindings (a single trait, a named entity, a link or a relation end), a relation test, a derived relation, a row binding, or a pair plan with no lookup from one end. The report SHALL say once that any keep rule is skipped when none of its inputs changed.
+The line of a keep rule SHALL show its evaluation level. A rule evaluated by changes SHALL show `keep delta` and a term in changed entities, written `Δ(T)`. A rule evaluated over its whole domain SHALL show `keep full`, its term in `N`, and the construct that forces full evaluation: a read beyond the row's own bindings, an unbound relation test, a derived relation, or a pair plan with no lookup from either binding. The report SHALL say once that any keep rule is skipped when none of its inputs changed.
 
 #### Scenario: A delta keep
 - **WHEN** a unary keep rule reads only fields of its own row
@@ -119,3 +119,18 @@ The line of a phase handler in a fold of several members SHALL show the fold's f
 #### Scenario: A reader cuts the fold
 - **WHEN** rule A sets `draw.color`, rule B reads it, and rule C sets it after B
 - **THEN** the lines of A and C name B's read of `ModelRenderer.color` as the reason they are in no fold
+
+### Requirement: Relation joins do not force a full keep
+A relation test that links a pair's two bindings, a relation test whose end is a row binding's end, and a row binding of a stored or kept relation SHALL NOT make the report show `keep full`. A row binding of a derived relation SHALL show `keep full` and name the derived relation.
+
+#### Scenario: A pair linked by a relation test
+- **WHEN** a keep pairs `tile: Tile` with `owner: Player` under `where: OwnedBy(tile, owner)`
+- **THEN** its line shows `keep delta`
+
+#### Scenario: Pairs of relation rows
+- **WHEN** a keep pairs `owner: OwnedBy` with `step: Walk` under `owner.from == step.from`
+- **THEN** its line shows `keep delta`
+
+#### Scenario: Rows of a derived relation
+- **WHEN** a keep pairs `a: Tile` with `r: Reach` under `r.from == a`, with `Reach = closure(Territory)`
+- **THEN** its line shows `keep full` and names the derived relation `Reach`

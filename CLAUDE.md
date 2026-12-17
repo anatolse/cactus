@@ -27,7 +27,7 @@ A substantive change goes through, in order:
 2. **Propose** (`/opsx:propose`) — generate proposal, design, specs, and tasks in
    one step.
 3. **Apply** (`/opsx:apply`) — implement the tasks, TDD per "Testing" below.
-4. **Clean up** — run `/simplify` in subagent.
+4. **Clean up** — run `/simplify` in a subagent on Sonnet (`model: sonnet`).
 5. **Verify** (`/opsx:verify`) — confirm the cleanup pass didn't drift from
    the artifacts or regress behavior; build `cactus_tests` and run ctest.
 6. **Archive** (`/opsx:archive`) — sync specs and move the change into

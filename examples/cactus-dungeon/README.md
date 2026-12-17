@@ -59,6 +59,7 @@ hit and die clips. The knight has no death clip, so it plays its
 | G21: The map can't be a `dim` trait | Hold tile kinds, ownership and links as one value per map cell, as `dim x`/`dim z` cells. | None; the map stays one `std.voxel.volume` cell entity per tile. `dim` cells are not saved, so the map would be lost on save. Relation ends must be entities, so cells can't be ends of `Walk`, `Route`, `OwnedBy` or the room relations. The volume itself keeps its cells as entities. Animation holds, which are unsaved and per kind, use `dim` (`animation.Cues`). | None yet; it needs saved cells and cell-ended relations. |
 | G22: An unaliased `std.core` named access reaches code generation unresolved | Stop game time by writing `Clock[Pace].scale` from `flow`. | `Clock[Pace]` and `std.core.Clock[std.core.Pace]` both compile to "unresolved trait access ... reached code generation" with no earlier diagnostic. `flow` adds `use std.core as core` and writes `core.Clock[core.Pace].scale`. | Fix in the compiler: resolve the access, or report it in analysis. Related to the open unresolved-qualified-calls gap. |
 | G23: Writes to different constant cells of one `dim` trait conflict | Set `Cues[Pose.Walk]` from `Advance` and `Cues[Pose.Attack]` from `Swing` without an order between them. | The scheduler treats both as writes of `Cues.left` and asks for an order between `Stride` and `FightHearts`. `FightHearts` now runs `before: tasks.Stride`, like `FightUnits`. | Let the conflict check compare constant cell keys. |
+| G24: Saves with a `duration` field could be written but not read | Load the full game from its save file. | None possible in game code: Save wrote the file, and Load failed with "failed to read slot". The file reader rejected the value kinds added after `Unsupported`, and every `time.Span` holds a `duration`. Two game bugs then showed after a load: units came back at scale 1, because `UnitModels` set the scale once in a non-`persist` field, and the minimap stayed black, because `PlaceMinimap` read the unsaved named `Screen` (the trap of G14). | Fixed in the backend: the reader accepts every value kind. The game sets unit scale in the `Worker` and `Recruit` templates and reads the window size from `HudRoot`. No language extension. |
 
 The minimal routing join is:
 
@@ -90,12 +91,12 @@ The shared room-plan interface validates room and bridge placement, charges
 gold, derives room components and capacity, and refunds half on sale. Internal
 bridge commands remain available to the territory fixture. The menu, play, pause and save/load flows are implemented and tested.
 
-The earlier 52-case gameplay checkpoint passed at `-O1` (3,757 assertions).
-The final optimized gameplay run passes all 66 cases: 65 in the default suite (4,999 assertions in Debug), plus the hidden ten-minute AI case (1,156 assertions). The current code-generation
-suite passes 340 cases with 3,147 assertions, including the eight new lint
-regressions and the two relation-test pair plan cases. `openspec validate add-cactus-dungeon-example --strict` passes.
-Generated-code lint, real-GL captures and the full-map AI game measurement are done.
-The full test suite passes, and the coverage gate passes at 94.2% gated line coverage (threshold 90%).
+On 2026-12-17 the `clang-o3-release` build passes all 83 default dungeon cases
+(87,579 assertions). Three hidden cases hold the long runs: twenty working robots,
+ten AI minutes, and the measured ten-minute AI-versus-AI game. The whole suite
+passes there too: `ctest -LE perf` 305/305, and the example compilation binary,
+which includes the generated-code lint, 11/11. An earlier coverage gate passed at
+94.2% gated line coverage (threshold 90%); it was not rerun after sections 15–21.
 
 ### Task assignment gap (G4)
 
@@ -430,6 +431,13 @@ and the top bar shows `Hand: 1/8` ([drop](screenshots/drop.png)). Home zooms,
 Delete turns the view, and P pauses and resumes. Repeated right clicks with an
 empty Hand shortened the slapped robot's health bar. The play capture above is
 from the same run.
+
+The whole flow was played again in the optimized game's own window on
+2026-12-17, and the captures above were replaced with ones from that run. The
+menu, New Game, the drag mark and its pulse, digging, the Hand, drops, slaps,
+zoom, turning, pause and the minimap click all work. Save, then Load, brings the
+game back to the saved state, both during play and from the main menu after a
+restart (G24).
 
 Flipbooks were checked with real GL (2026-10-31): two captures of a new game
 about 2 s apart differ on the lava and gold faces and match exactly on stone

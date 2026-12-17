@@ -551,7 +551,7 @@ rule PlaceMinimap:
     limit: 1 per port
 
     on input:
-        let screen = viewport.Screen[viewport.ScreenSize].size
+        let screen = HudRoot[viewport.ScreenSize].size
         let size = vec2(1.0 * (volume.max_x + 1), 1.0 * (volume.max_z + 1))
         let center = vec2((rect.x + rect.width * 0.5) * screen.x, (rect.y + rect.height * 0.5) * screen.y)
         cam.zoom = rect.height * screen.y / size.y
@@ -566,7 +566,7 @@ rule ClickMinimap:
     limit: 1 per canvas
 
     on pointer.Click as request:
-        let screen = viewport.Screen[viewport.ScreenSize].size
+        let screen = HudRoot[viewport.ScreenSize].size
         let point = (request.position - screen * 0.5) / cam.zoom + cam.offset
         controls.Overview[controls.Rig].focus = vec3(point.x, 1.5, point.y)
 

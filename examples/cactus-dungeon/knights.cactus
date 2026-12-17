@@ -93,6 +93,7 @@ pub template Recruit(at: vec3, bed: rooms.RoomTile):
     units.OrderRequest.None
     tv.WorldTransform:
         position = at
+        scale = vec3(0.5, 0.5, 0.5)
 
 rule PreparePlayers:
     each: world.Player

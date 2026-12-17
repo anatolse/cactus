@@ -15,10 +15,6 @@ use controls
 
 pub asset RobotModel: model = "../model-renderer/art/robot.glb"
 pub asset KnightModel: model = "../model-renderer/art/Crispoly-Characters-Mini-Red-Knight.glb"
-
-const:
-    ROBOT_SCALE = 0.3
-    KNIGHT_SCALE = 0.5
 pub asset HeartModel: model = "art/heart.glb"
 pub asset MarkedEarthTexture: texture = "art/earth_marked.png"
 pub asset MarkedGoldTexture: texture = "art/gold_marked.png"
@@ -65,15 +61,11 @@ entity Liquids:
     use Flipbooks
 
 rule UnitModels:
-    each:
-        units.Unit as unit
-        tv.WorldTransform as pose
+    each: units.Unit as unit
     without: models.ModelRenderer
 
     on input:
         let robot = unit.kind == units.UnitKind.Robot
-        let size = if robot: ROBOT_SCALE else: KNIGHT_SCALE
-        pose.scale = vec3(size, size, size)
         add models.ModelRenderer:
             model = if robot: RobotModel else: KnightModel
         add models.ModelAnimator:

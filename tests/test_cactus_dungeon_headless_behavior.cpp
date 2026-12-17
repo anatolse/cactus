@@ -2070,6 +2070,48 @@ TEST_CASE("Dungeon save restores gameplay facts and rebuilds its views",
     REQUIRE(world.registry.view<game::WorldConfig>().size() == 1);
 }
 
+TEST_CASE("Dungeon load keeps unit sizes and redraws the minimap", "[cactus-dungeon][flow][persistence][headless]") {
+    cactus_test::InMemoryPersistenceAdapter memory;
+    cactus_test::ScopedPersistenceAdapter scoped(memory.as_adapter());
+    const DrawnRecords drawn;
+    World world(7, 0);
+    world.frame(8);
+    world.worker(4, 4);
+    world.frame(12);
+    const auto robot_scales = [&] {
+        std::vector<float> scales;
+        for (const auto [entity, transform] : world.registry.view<game::Robot, Transform>().each()) {
+            scales.push_back(transform.scale.x);
+        }
+        return scales;
+    };
+    const auto scales = robot_scales();
+    REQUIRE_FALSE(scales.empty());
+    REQUIRE(std::ranges::all_of(scales, [](float scale) { return scale == 0.3F; }));
+    const auto tiles = map_quads("DrawMapTiles").size();
+    REQUIRE(tiles > 0);
+
+    using FlatCamera = cactus_gen::stdlib::camera::flat::Camera;
+    const auto map_camera = [&] {
+        const auto ports = world.registry.view<FlatCamera, hud::MapPort>();
+        REQUIRE(std::ranges::distance(ports) == 1);
+        return world.registry.get<FlatCamera>(ports.front());
+    };
+    const auto camera = map_camera();
+    cactus_headless_test::dispatch_boundary_event(world.registry, hud::SaveRequestedEvent{});
+    world.frame(2);
+    cactus_headless_test::dispatch_boundary_event(world.registry, hud::LoadRequestedEvent{});
+    backend::generated_drain_external_events(world.registry);
+    world.frame(8);
+
+    REQUIRE(robot_scales() == scales);
+    REQUIRE(map_quads("DrawMapTiles").size() == tiles);
+    const auto reloaded = map_camera();
+    REQUIRE(reloaded.zoom == camera.zoom);
+    REQUIRE(reloaded.offset.x == camera.offset.x);
+    REQUIRE(reloaded.offset.y == camera.offset.y);
+}
+
 entt::entity menu_button(World& world, flow::MenuAction action) {
     for (const auto [entity, button] : world.registry.view<flow::MenuButton>().each()) {
         if (button.action == action) {

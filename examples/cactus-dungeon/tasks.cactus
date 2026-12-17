@@ -94,6 +94,7 @@ pub template Worker(at: vec3):
     units.OrderRequest.None
     tv.WorldTransform:
         position = at
+        scale = vec3(0.3, 0.3, 0.3)
 
 rule FoundBase:
     pairs:

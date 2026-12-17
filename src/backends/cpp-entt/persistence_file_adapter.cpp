@@ -351,7 +351,7 @@ persistence::SnapshotBuilder read_tables(Decoder& in) {
         type.lanes     = in.u8();
         type.lane_kind = static_cast<PersistenceValueKind>(in.u8());
         type.ref       = in.index();
-        if (type.kind > PersistenceValueKind::Unsupported || type.lanes > 4) {
+        if (type.kind > PersistenceValueKind::ColorChannel || type.lanes > 4) {
             throw std::runtime_error("persistence file adapter: malformed value type");
         }
     }

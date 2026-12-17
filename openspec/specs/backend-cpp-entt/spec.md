@@ -1940,3 +1940,14 @@ The cpp-entt backend SHALL decide every access method of a pass before printing 
 #### Scenario: Plans do not depend on print order
 - **WHEN** the same program is compiled twice with its rules in another file order
 - **THEN** every pass has the same method in both builds
+
+### Requirement: A joined row pass drops outer rows that no stored relation row can match
+When a `where:` conjunct of a two-row join is a positive test `R(x, y)` of a stored or kept relation, one end reads only the outer (driving) row, and the other end reads the inner row, the cpp-entt backend SHALL check that R has a row at the outer end before it searches the inner rows for that outer row. An outer row without such an R row SHALL cost no inner lookup and no derived-relation search. The rows the pass selects, their order and its limits SHALL stay the same.
+
+#### Scenario: Units without work skip their route search
+- **WHEN** a pair rule joins `place: Located` with `route: Route` (a `shortest` relation) on `route.from == place.to` and tests `CanWork(place.from, route.to)`, and only one of 64 units has a `CanWork` row
+- **THEN** the other 63 units run no route search and check no candidate, and the unit with work still claims its nearest tile
+
+#### Scenario: A derived relation test is not used as a guard
+- **WHEN** the tested relation is a `closure` or `shortest` relation
+- **THEN** the backend adds no guard for it, because asking whether such a row exists is itself a search

@@ -130,7 +130,7 @@ Colors SHALL stay unclamped floats inside both stages, `tint_out`, `tint` and `l
 - **THEN** the drawn red channel is 255, not 128
 
 ### Requirement: Drawing rules take their place among the render layers
-A drawing rule SHALL be scheduled as a rule of `core.render`. Its quads SHALL be drawn after every render rule ordered before it and before every render rule ordered after it, including the stdlib renderers of the `std.render.layers` groups. It SHALL be drawn once in each active viewport. Rows SHALL render independently: one row's values SHALL NOT be visible in another row's quad.
+A drawing rule SHALL be scheduled as a rule of `core.render`. Its quads SHALL be drawn after every render rule ordered before it and before every render rule ordered after it, including the stdlib renderers of the `std.render.layers` groups. A row whose vertex stage assigns `screen_position` SHALL be drawn once in each active viewport. A row whose vertex stage assigns `world_position` lives in the flat world, so it SHALL be drawn once in each active viewport that has a flat camera and in no other viewport. Rows SHALL render independently: one row's values SHALL NOT be visible in another row's quad.
 
 #### Scenario: Under the HUD
 - **WHEN** a drawing rule declares `group: layers.sprites` and a `ScreenLabel` overlaps one of its quads
@@ -143,6 +143,16 @@ A drawing rule SHALL be scheduled as a rule of `core.render`. Its quads SHALL be
 #### Scenario: Independent rows
 - **WHEN** a drawing rule's domain holds several entities with different positions
 - **THEN** each quad is drawn at its own entity's position
+
+#### Scenario: World-space quads skip a viewport without a flat camera
+- **GIVEN** a program with a viewport that has a 3D camera and a second viewport that has a flat camera
+- **WHEN** a drawing rule assigns `world_position`
+- **THEN** its quads are drawn in the viewport with the flat camera and not in the 3D one
+
+#### Scenario: Screen-space quads draw in every viewport
+- **GIVEN** the same two viewports
+- **WHEN** a drawing rule assigns `screen_position`
+- **THEN** its quads are drawn in both viewports
 
 ### Requirement: Stage handler body subset
 A stage handler body SHALL accept `let` and `var` locals, assignment and compound assignment to locals and stage outputs, `if`/`else`, value `match` as a statement and as an expression, the `if` expression, a bounded `for` over a constant range, and the calls `stage-function-translation` allows. Operators and operand types SHALL be those of an ordinary handler body. Trait `match` and `return` SHALL be rejected with a diagnostic naming the statement.

@@ -54,7 +54,16 @@ When a module imports `std.camera.viewport`, the cpp-entt codegen SHALL emit a v
 
 #### Scenario: Viewport without Camera trait has no view transform set
 - **WHEN** a Viewport entity has neither `std.camera.flat.Camera` nor `std.camera.volume.Camera`
-- **THEN** the render loop does not call `set_active_camera_2d` or `set_active_camera_3d` for that viewport (active camera remains at its previously set value)
+- **THEN** the render loop sets no camera for that viewport, draws no world-space drawing-rule quad and no 3D renderer's output in it, and still draws its screen-space drawing rules
+
+#### Scenario: 3D output draws only where the camera is 3D
+- **GIVEN** one viewport with a `std.camera.volume.Camera` and another with only a `std.camera.flat.Camera`
+- **WHEN** a mesh, a model, a 3D text label or a voxel volume is visible
+- **THEN** it is drawn in the first viewport and not in the second
+
+#### Scenario: A flat camera wins
+- **WHEN** a Viewport entity carries both cameras
+- **THEN** its camera is the flat one, and no 3D output is drawn in it
 
 #### Scenario: Viewport loop executes under the graph-driven main loop
 - **WHEN** a program importing `std.camera.viewport` is generated with a non-empty execution graph and a resolved external frame event (graph-driven main loop)

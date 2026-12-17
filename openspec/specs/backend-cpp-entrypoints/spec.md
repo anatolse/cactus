@@ -66,3 +66,14 @@ The standard cpp-entt executable entrypoint SHALL disable raylib's default `KEY_
 #### Scenario: Authored code can still bind Escape to its own behavior
 - **WHEN** a program declares `input SomeAction: button` bound to `Key.Escape` and queries it from a handler
 - **THEN** that authored binding observes Escape presses normally, independent of the disabled default exit-key behavior
+
+### Requirement: Generated entrypoints lower raylib's log to warnings after window creation
+The standard cpp-entt executable entrypoint SHALL set raylib's trace log level to warnings right after window creation and after disabling the default exit key. Lines that raylib prints while it creates the window still appear. Later INFO lines, such as one per mesh upload or unload, SHALL NOT print. Warnings and errors SHALL still print.
+
+#### Scenario: Mesh rebuilds print nothing
+- **WHEN** a running generated program rebuilds a voxel chunk mesh
+- **THEN** raylib prints no INFO line for the unloaded or uploaded mesh
+
+#### Scenario: Warnings still print
+- **WHEN** raylib reports a warning after the window is open, such as a texture file that fails to load
+- **THEN** the warning line prints

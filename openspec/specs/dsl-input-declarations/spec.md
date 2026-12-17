@@ -151,3 +151,14 @@ The std.input module SHALL declare pub extern func set_cursor_captured(captured:
 #### Scenario: Mouse delta remains available while captured
 - **WHEN** the cursor is captured and pointer movement occurs
 - **THEN** std.input.mouse_delta returns that relative movement through its existing vec2 surface
+
+### Requirement: std.input keys include editing and navigation keys
+The `std.input` `Key` enum SHALL include `Insert`, `Delete`, `Home` and `End`, next to `PageUp` and `PageDown`. Each SHALL bind to the matching physical key, like the other members.
+
+#### Scenario: Delete key binds a button
+- **WHEN** a module declares `input TurnLeft: button` with `key = inp.Key.Delete`
+- **THEN** the program compiles and `input.pressed(TurnLeft)` is true on the frame the Delete key goes down
+
+#### Scenario: Home and End bind buttons
+- **WHEN** two button inputs use `key = inp.Key.Home` and `key = inp.Key.End`
+- **THEN** each reports `down` only while its own key is held

@@ -272,6 +272,13 @@ TEST_CASE("Math and random natives match the runtime bit for bit", "[interp][nat
           bits(random::sample(random::advance(random::seeded(7)), random::uniform(0.0F, 1.0F))));
     CHECK(as_int(run->field("Lab", "Results", "roll")) ==
           random::sample_int(random::seeded(7), random::uniform_int(1, 6)));
+    CHECK(bits(as_float(run->field("Lab", "Results", "mixed"))) == bits(math::lerp(0.1F, 0.7F, 0.3F)));
+    auto generator = random::seeded(7);
+    for (const auto* drawn : {"first", "second", "third"}) {
+        CHECK(bits(as_float(run->field("Lab", "Results", drawn))) ==
+              bits(random::sample(generator, random::uniform(0.0F, 1.0F))));
+        generator = random::advance(generator);
+    }
 }
 
 TEST_CASE("Phase fields, bounded loops and user funcs", "[interp][host]") {

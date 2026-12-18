@@ -24,6 +24,10 @@ trait Results:
     var turned: vec3 = vec3(0.0, 0.0, 0.0)
     var draw: float = 0.0
     var roll: int = 0
+    var mixed: float = 0.0
+    var first: float = 0.0
+    var second: float = 0.0
+    var third: float = 0.0
     var steps: float = 0.0
     var loop_sum: int = 0
     var halves: int = 0
@@ -55,6 +59,13 @@ rule Compute:
         r.turned = q.rotate(q.from_euler(0.3, 0.7, -0.2), vec3(1.0, 0.0, 0.0))
         r.draw = random.sample(random.advance(random.seeded(7)), random.uniform(0.0, 1.0))
         r.roll = random.sample_int(random.seeded(7), random.uniform_int(1, 6))
+        r.mixed = math.lerp(0.1, 0.7, 0.3)
+        var g = random.seeded(7)
+        r.first = random.sample(g, random.uniform(0.0, 1.0))
+        g = random.advance(g)
+        r.second = random.sample(g, random.uniform(0.0, 1.0))
+        g = random.advance(g)
+        r.third = random.sample(g, random.uniform(0.0, 1.0))
         r.steps = r.steps + tick.dt
         var sum = 0
         for k in [1, 2, 3]:

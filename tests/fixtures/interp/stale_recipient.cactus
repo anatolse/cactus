@@ -1,0 +1,42 @@
+module stale_recipient
+
+use std.core
+
+# Activation semantics §8.7: an occurrence for an entity destroyed in an earlier round is dropped.
+
+trait Victim
+
+trait Marked
+
+trait Keeper
+
+trait Count:
+    var n: int = 0
+
+entity Doomed:
+    Victim
+
+entity Holder:
+    Keeper
+    Count
+
+event Ping
+
+rule Kill:
+    each:
+        Keeper
+    on tick:
+        destroy Doomed
+        add Marked
+
+rule Notify:
+    each:
+        Keeper
+    on added Marked:
+        emit Ping to Doomed
+
+rule Hear:
+    each:
+        Victim
+    on Ping:
+        Holder[Count].n += 1

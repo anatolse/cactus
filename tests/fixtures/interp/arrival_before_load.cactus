@@ -1,0 +1,26 @@
+module arrival_before_load
+
+use std.core
+
+# A placed entity's `added` runs at startup arrival, before `load`.
+
+trait Order:
+    var digits: int = 0
+
+trait Placed
+
+entity Log:
+    Order
+
+entity Thing:
+    Placed
+
+rule OnArrive:
+    each:
+        Placed
+    on added Placed:
+        Log[Order].digits = Log[Order].digits * 10 + 1
+
+rule OnLoad:
+    on load:
+        Log[Order].digits = Log[Order].digits * 10 + 2

@@ -1,0 +1,341 @@
+#include "backends/interp/interpreter.hpp"
+#include "backends/interp/world.hpp"
+#include "linked_program.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <bit>
+#include <filesystem>
+
+using cactus::interp::Fields;
+using cactus::interp::Interpreter;
+using cactus::interp::Value;
+
+namespace {
+
+std::filesystem::path shared_fixtures() {
+    return std::filesystem::path(CACTUS_TEST_SOURCE_DIR) / "tests" / "fixtures";
+}
+
+std::filesystem::path fixture_dir() {
+    return shared_fixtures() / "interp";
+}
+
+// A fixture linked like the CLI links it, and the interpreter over it; the program outlives it.
+struct Loaded {
+    cactus_test::LinkedProgram linked;
+    std::unique_ptr<Interpreter> interpreter;
+    std::string diagnostics;
+
+    Interpreter& operator*() const {
+        return *interpreter;
+    }
+    Interpreter* operator->() const {
+        return interpreter.get();
+    }
+};
+
+Loaded load_file(const std::filesystem::path& path) {
+    const auto build = std::filesystem::path(CACTUS_TEST_BINARY_DIR) / "interp" / path.stem();
+    cactus_test::ProgramPipeline pipeline(build);
+    Loaded loaded{.linked = pipeline.link(path, {path.parent_path()}), .interpreter = nullptr, .diagnostics = {}};
+    loaded.diagnostics = loaded.linked.describe();
+    if (loaded.linked.has_errors() || !loaded.linked.program.has_value()) {
+        return loaded;
+    }
+    cactus::ErrorReporter errors;
+    loaded.interpreter = Interpreter::load(*loaded.linked.program, errors);
+    for (const auto& diagnostic : errors.diagnostics()) {
+        loaded.diagnostics += diagnostic.location.filename + ":" + std::to_string(diagnostic.location.line) + ": " +
+                              diagnostic.message + "\n";
+    }
+    return loaded;
+}
+
+Loaded load(const std::string& name) {
+    auto loaded = load_file(fixture_dir() / (name + ".cactus"));
+    INFO(loaded.diagnostics);
+    REQUIRE(loaded.interpreter != nullptr);
+    return loaded;
+}
+
+Loaded load_existing(const std::string& relative) {
+    auto loaded = load_file(shared_fixtures() / relative);
+    INFO(loaded.diagnostics);
+    REQUIRE(loaded.interpreter != nullptr);
+    return loaded;
+}
+
+float as_float(const Value& value) {
+    return value.as<float>();
+}
+
+int as_int(const Value& value) {
+    return value.as<int>();
+}
+
+}  // namespace
+
+TEST_CASE("World dump: identities, markers and exact floats", "[interp][dump]") {
+    cactus::interp::World world({{.canonical = "m.Mark", .fields = {}},
+                                 {.canonical = "m.Pos", .fields = {"x", "home"}}});
+    const auto first  = world.issue();
+    const auto second = world.issue();
+    world.make_live(first);
+    world.make_live(second);
+    world.put(first, 1, {Value{0.1F}, Value{cactus::interp::EntityValue{.issue = second}}});
+    world.put(second, 0, {});
+    world.put(second, 1, {Value{-2.0F}, Value{cactus::interp::EntityValue{.issue = 0}}});
+    CHECK(world.dump() ==
+          "#1\n"
+          "#1 m.Pos.x = 0x1.99999ap-4\n"
+          "#1 m.Pos.home = #2\n"
+          "#2\n"
+          "#2 m.Mark\n"
+          "#2 m.Pos.x = -0x1p+1\n"
+          "#2 m.Pos.home = none\n");
+    world.destroy(second);
+    CHECK(world.dump() ==
+          "#1\n"
+          "#1 m.Pos.x = 0x1.99999ap-4\n"
+          "#1 m.Pos.home = #2 stale\n");
+}
+
+TEST_CASE("§8.1: a reader sees the new value but the old membership", "[interp][trace]") {
+    auto run = load("writer_before_reader");
+    run->start();
+    run->activate("tick");
+    CHECK(as_float(run->field("Car", "Speed", "v")) == 2.0F);
+    CHECK(as_float(run->field("Car", "Pos", "x")) == 2.0F);
+    CHECK(run->has(run->entity("Car"), "Fast"));
+    run->activate("tick");
+    CHECK(as_float(run->field("Car", "Speed", "v")) == 4.0F);
+    CHECK(as_float(run->field("Car", "Pos", "x")) == 2.0F);
+}
+
+TEST_CASE("§8.4: an event cycle waits for its clock, an acyclic chain does not", "[interp][trace]") {
+    auto run = load_existing("delivery_clocks_runtime.cactus");
+    run->start();
+    for (int repetition = 0; repetition < 3; ++repetition) {
+        run->activate("fixed_tick");
+    }
+    CHECK(as_int(run->field("Front", "Door", "knocks")) == 3);
+    CHECK(as_int(run->field("Front", "Seen", "count")) == 4);
+    CHECK(run->delayed("fixed_tick") == 1);
+    run->activate("tick");
+    CHECK(as_int(run->field("Stats", "Counter", "chain_end")) == 1);
+    CHECK(as_int(run->field("Front", "Echoes", "hops")) == 1);
+    run->drain_host();
+    CHECK(as_int(run->field("Front", "Echoes", "hops")) == 2);
+}
+
+TEST_CASE("§8.2: commuting Accum writes are rounded once", "[interp][trace]") {
+    auto run = load("commuting_accumulation");
+    run->start();
+    run->activate("tick");
+    CHECK(as_float(run->field("Patient", "Health", "hp")) == 9.25F);
+    CHECK(as_float(run->field("Patient", "Tint", "r")) == 1.0F);
+}
+
+TEST_CASE("§8.3: a spawn is invisible until its commit round", "[interp][trace]") {
+    auto run = load("spawn_until_commit");
+    run->start();
+    run->activate("tick");
+    CHECK(as_int(run->field("Bank", "Counter", "seen")) == 0);
+    CHECK(run->carriers("Coin").size() == 1);
+    run->activate("tick");
+    CHECK(as_int(run->field("Bank", "Counter", "seen")) == 1);
+    CHECK(run->carriers("Coin").size() == 2);
+}
+
+TEST_CASE("§8.5: lifecycle changes are delivered one commit round later", "[interp][trace]") {
+    auto run = load("lifecycle_rounds");
+    run->start();
+    run->activate("tick");
+    const auto ghost = run->entity("Ghost");
+    CHECK(run->has(ghost, "Dying"));
+    CHECK(run->has(ghost, "Fading"));
+    CHECK(as_int(run->field("Ghost", "Fade", "steps")) == 1);
+}
+
+TEST_CASE("§8.5: a lifecycle cycle commits one change per activation", "[interp][trace]") {
+    auto run = load("lifecycle_pulse");
+    run->start();
+    run->activate("tick");
+    const auto heart = run->entity("Heart");
+    CHECK(run->dump().ends_with("delayed std.core.tick: removed lifecycle_pulse.Pulse -> #2 for "
+                                "lifecycle_pulse.OnRemoved/on removed lifecycle_pulse.Pulse\n"));
+    CHECK(as_int(run->field("Heart", "Beat", "adds")) == 1);
+    CHECK(as_int(run->field("Heart", "Beat", "removes")) == 0);
+    CHECK_FALSE(run->has(heart, "Pulse"));
+    CHECK(run->delayed("tick") == 1);
+    run->activate("tick");
+    CHECK(as_int(run->field("Heart", "Beat", "removes")) == 1);
+    CHECK(run->has(heart, "Pulse"));
+    CHECK(run->delayed("tick") == 1);
+    run->activate("tick");
+    CHECK(as_int(run->field("Heart", "Beat", "adds")) == 2);
+    CHECK_FALSE(run->has(heart, "Pulse"));
+}
+
+TEST_CASE("§8.7: an occurrence for a destroyed recipient is dropped", "[interp][trace]") {
+    auto run = load("stale_recipient");
+    run->start();
+    run->activate("tick");
+    CHECK(as_int(run->field("Holder", "Count", "n")) == 0);
+    CHECK(run->carriers("Victim").empty());
+}
+
+TEST_CASE("§8.7: a read between deltas rounds each interval once", "[interp][trace]") {
+    auto run = load_existing("accumulation_per_cell/accumulation_per_cell.cactus");
+    run->start();
+    run->activate("tick");
+    CHECK(as_float(run->field("First", "Seen", "level")) == 1.0e8F);
+    CHECK(as_float(run->field("First", "Pool", "level")) == 0.0F);
+    CHECK(as_float(run->field("Second", "Pool", "level")) == 1.0F);
+    CHECK(as_float(run->field("Meter", "Probe", "level")) == -1.0F);
+    CHECK(as_float(run->field("Meter", "Gauge", "level")) == 1.0F);
+}
+
+TEST_CASE("An existing fixture runs by path: a lifecycle trigger no cycle delays", "[interp][fixture]") {
+    auto run = load_existing("lifecycle_without_delay_runtime.cactus");
+    run->start();
+    run->activate("tick");
+    CHECK(as_int(run->field("Front", "Door", "knocks")) == 1);
+    CHECK(as_int(run->field("Board", "Tally", "marks")) == 1);
+    CHECK_FALSE(run->has(run->entity("Front"), "Mark"));
+}
+
+TEST_CASE("Constructs outside the fragment are rejected with their locations", "[interp][fragment]") {
+    const auto run = load_file(fixture_dir() / "outside_fragment.cactus");
+    INFO(run.diagnostics);
+    CHECK(run.interpreter == nullptr);
+    for (const auto* expected : {"outside_fragment.cactus:31: the hierarchy (`Parent`) is not supported",
+                                 "outside_fragment.cactus:38: a pair rule (`pairs:`) is not supported",
+                                 "outside_fragment.cactus:50: `order by:` is not supported",
+                                 "outside_fragment.cactus:51: `limit:` is not supported",
+                                 "outside_fragment.cactus:58: `reduce:` is not supported",
+                                 "outside_fragment.cactus:65: a call of `text.format` is not supported",
+                                 "outside_fragment.cactus:71: an accumulation into a clamped field is not supported",
+                                 "outside_fragment.cactus:75: a state is not supported",
+                                 "outside_fragment.cactus:83: a projected trait (`project`) is not supported",
+                                 "outside_fragment.cactus:92: `keep` is not supported",
+                                 "outside_fragment.cactus:98: an `extern rule` is not supported"}) {
+        CHECK(run.diagnostics.contains(expected));
+    }
+}
+
+TEST_CASE("A drawing rule is rejected, an unreachable one is not", "[interp][fragment]") {
+    const auto drawn = load_file(shared_fixtures() / "generations_runtime.cactus");
+    CHECK(drawn.interpreter == nullptr);
+    CHECK(drawn.diagnostics.contains("is not supported by the reference interpreter"));
+}
+
+TEST_CASE("Startup arrival fires added before load", "[interp][startup]") {
+    auto run = load("arrival_before_load");
+    run->start();
+    CHECK(as_int(run->field("Log", "Order", "digits")) == 12);
+}
+
+TEST_CASE("The dump names identities by creation order", "[interp][dump]") {
+    auto run = load("spawn_until_commit");
+    run->start();
+    run->activate("tick");
+    CHECK(run->dump() ==
+          "#1\n"
+          "#1 std.core.KeepOnLoad\n"
+          "#1 std.core.Pace.scale = 0x1p+0\n"
+          "#2\n"
+          "#2 spawn_until_commit.Counter.seen = 0\n"
+          "#3\n"
+          "#3 spawn_until_commit.Coin\n");
+}
+
+TEST_CASE("Math and random natives match the runtime bit for bit", "[interp][natives]") {
+    namespace math   = cactus::runtime::stdlib::math;
+    namespace random = cactus::runtime::stdlib::random;
+    auto run         = load("natives_and_host");
+    run->start();
+    run->activate("tick", Fields{{"dt", Value{0.25F}}});
+    const auto bits = [](float value) { return std::bit_cast<std::uint32_t>(value); };
+    CHECK(bits(as_float(run->field("Lab", "Results", "root"))) == bits(math::sqrt(2.0F)));
+    CHECK(bits(as_float(run->field("Lab", "Results", "angle"))) == bits(math::atan2(1.0F, 3.0F)));
+    CHECK(bits(as_float(run->field("Lab", "Results", "span"))) == bits(math::vec2::length(Vector2{3.0F, 4.5F})));
+    const auto cross = math::vec3::cross(Vector3{1.0F, 2.0F, 3.0F}, Vector3{-2.0F, 0.5F, 4.0F});
+    CHECK(run->field("Lab", "Results", "cross").as<Vector3>().z == cross.z);
+    const auto turned = math::quat::rotate(math::quat::from_euler(0.3F, 0.7F, -0.2F), Vector3{1.0F, 0.0F, 0.0F});
+    const auto got    = run->field("Lab", "Results", "turned").as<Vector3>();
+    CHECK(bits(got.x) == bits(turned.x));
+    CHECK(bits(got.y) == bits(turned.y));
+    CHECK(bits(got.z) == bits(turned.z));
+    CHECK(bits(as_float(run->field("Lab", "Results", "draw"))) ==
+          bits(random::sample(random::advance(random::seeded(7)), random::uniform(0.0F, 1.0F))));
+    CHECK(as_int(run->field("Lab", "Results", "roll")) ==
+          random::sample_int(random::seeded(7), random::uniform_int(1, 6)));
+}
+
+TEST_CASE("Phase fields, bounded loops and user funcs", "[interp][host]") {
+    auto run = load("natives_and_host");
+    run->start();
+    run->activate("tick", Fields{{"dt", Value{0.25F}}});
+    run->activate("tick", Fields{{"dt", Value{0.5F}}});
+    CHECK(as_float(run->field("Lab", "Results", "steps")) == 0.75F);
+    CHECK(as_int(run->field("Lab", "Results", "loop_sum")) == 6);
+    CHECK(as_int(run->field("Lab", "Results", "halves")) == 3);
+}
+
+TEST_CASE("Input is host state read between activations", "[interp][input]") {
+    auto run = load("natives_and_host");
+    run->start();
+    run->set_button("Jump", true, true, false);
+    run->activate("tick");
+    run->set_button("Jump", false, true, false);
+    run->activate("tick");
+    run->set_button("Jump", false, false, true);
+    run->activate("tick");
+    CHECK(as_int(run->field("Lab", "Inputs", "jumps")) == 1);
+    CHECK(as_int(run->field("Lab", "Inputs", "held")) == 2);
+    CHECK(as_int(run->field("Lab", "Inputs", "released")) == 1);
+}
+
+TEST_CASE("Host events wait for a drain; nothing changes without a request", "[interp][host]") {
+    auto run = load("natives_and_host");
+    run->start();
+    const auto before = run->dump();
+    CHECK(run->dump() == before);
+    run->post("Hit", Fields{{"amount", Value{3}}});
+    CHECK(as_int(run->field("Lab", "Hits", "total")) == 0);
+    run->drain_host();
+    CHECK(as_int(run->field("Lab", "Hits", "total")) == 3);
+    run->post("Hit", Fields{{"amount", Value{2}}}, run->entity("Lab"));
+    run->drain_host();
+    CHECK(as_int(run->field("Lab", "Hits", "total")) == 5);
+}
+
+TEST_CASE("Two runs of one program dump the same text", "[interp][dump]") {
+    const auto once = [] {
+        auto run = load("natives_and_host");
+        run->start();
+        run->activate("tick", Fields{{"dt", Value{0.25F}}});
+        return run->dump();
+    };
+    CHECK(once() == once());
+}
+
+TEST_CASE("unload runs its handlers and drops the delayed queues", "[interp][host]") {
+    auto run = load("lifecycle_pulse");
+    run->start();
+    run->activate("tick");
+    CHECK(run->delayed("tick") == 1);
+    run->stop();
+    CHECK(run->delayed("tick") == 0);
+    CHECK(run->carriers("Beat").empty());
+}
+
+TEST_CASE("§10 F7: the model evaluates when: at the start of each row", "[interp][finding]") {
+    auto run = load("when_per_row");
+    run->start();
+    run->activate("tick");
+    CHECK(as_int(run->field("A", "Unit", "hits")) == 1);
+    CHECK(as_int(run->field("B", "Unit", "hits")) == 0);
+}

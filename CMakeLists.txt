@@ -239,6 +239,19 @@ target_link_libraries(cactus_backend_cpp_entt
         cactus_runtime_cpp_entt
         EnTT::EnTT)
 
+# ── Reference interpreter ───────────────────────────────────────────────────────
+add_library(cactus_interp STATIC
+    src/backends/interp/value.cpp
+    src/backends/interp/world.cpp
+    src/backends/interp/program_index.cpp
+    src/backends/interp/fragment_check.cpp
+    src/backends/interp/natives.cpp
+    src/backends/interp/evaluator.cpp
+    src/backends/interp/interpreter.cpp
+)
+target_include_directories(cactus_interp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(cactus_interp PUBLIC cactus_frontend cactus_runtime_common)
+
 # ── CLI Executable ──────────────────────────────────────────────────────────────
 add_executable(cactus src/main.cpp)
 target_link_libraries(cactus PRIVATE

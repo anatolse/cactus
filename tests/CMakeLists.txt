@@ -643,6 +643,14 @@ add_executable(test_program_linker test_program_linker.cpp)
 target_link_libraries(test_program_linker PRIVATE cactus_frontend Catch2::Catch2WithMain)
 add_test(NAME ProgramLinkerTests COMMAND test_program_linker)
 
+add_executable(test_reference_interpreter test_reference_interpreter.cpp)
+target_link_libraries(test_reference_interpreter PRIVATE cactus_interp Catch2::Catch2WithMain)
+target_compile_definitions(test_reference_interpreter PRIVATE
+    CACTUS_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    CACTUS_TEST_BINARY_DIR="${CMAKE_BINARY_DIR}"
+)
+add_test(NAME ReferenceInterpreterTests COMMAND test_reference_interpreter)
+
 # Multi-module integration tests
 add_executable(test_multi_module_integration test_multi_module_integration.cpp)
 target_link_libraries(test_multi_module_integration PRIVATE cactus_frontend cactus_backend_cpp_entt Catch2::Catch2WithMain)

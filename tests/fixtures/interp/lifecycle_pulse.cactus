@@ -1,0 +1,38 @@
+module lifecycle_pulse
+
+use std.core
+
+# Activation semantics §8.5: a lifecycle cycle commits one change per activation.
+
+trait Beat:
+    var started: bool = false
+    var adds: int = 0
+    var removes: int = 0
+
+trait Pulse
+
+entity Heart:
+    Beat
+
+rule Start:
+    each:
+        Beat as b
+    on tick:
+        if b.started:
+            return
+        b.started = true
+        add Pulse
+
+rule OnAdded:
+    each:
+        Beat as b
+    on added Pulse:
+        b.adds += 1
+        remove Pulse
+
+rule OnRemoved:
+    each:
+        Beat as b
+    on removed Pulse:
+        b.removes += 1
+        add Pulse

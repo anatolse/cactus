@@ -1028,38 +1028,38 @@ The backend gives the same values (Tested: `test_accumulation_per_cell_headless_
 
 ## 9. Correspondence
 
-| Model element | Normative requirement | Implementation | Evidence |
-|---|---|---|---|
-| R1 linearization | handler-execution-graph: "An activation denotes a trace", "Dependency levels are the canonical form of the trace" | `compute_handler_schedule` (`execution_graph_scheduler.cpp`); stable order in codegen; `linearization_harness.hpp` | Tested: `test_linearization_sample_headless_behavior`, `test_linearization_commuting_headless_behavior` |
-| R2 selection, creation order | handler-contracts: "Selectionless handler cardinality"; DSL §4.7; philosophy: "Predictability is a first-class design goal", item 8 | `system_emitter.cpp` creation-ordered passes (`creation_ordered`, `CreationOrdinal`) | Tested: `test_spawn_order_headless_behavior`; targeted routing: codegen tests "targeted unary handler runs at most once for the recipient, gated on its selection" |
-| R3 live reads, writes | phase-activation-model: "Activation commit boundary"; handler-contracts: "Field writes carry a write kind" | generated handler bodies | Tested: `test_semantic` "[write-kinds]"; values in 8.1: Code |
-| R3 deferred command values | dsl-deferred-set: "`set` values are evaluated when the statement runs" | `queue_structural_command` (`runtime.hpp`) | Tested: `test_deferred_set_headless_behavior` |
-| R3 fresh spawn identity | dsl-entity-id-total-semantics: "A stale handle stays stale for the life of its world" | `reserve_entity`, `create_reserved` (`runtime.hpp`) | Tested: `test_entity_handle_reuse_headless_behavior`, `test_runtime_entity_allocator` |
-| R4 flush | dsl-numeric-semantics: "Float accumulation into one field is exact" | `AccumulationPlan` (`accumulation_plan.cpp`), `AccumulatedDeltas` (`cactus_runtime.hpp`), `generated_flush_accumulations` | Tested: `test_exact_accumulation_headless_behavior`, `test_accumulation_per_cell_headless_behavior`, `test_accumulation_storage_move_headless_behavior`, `test_runtime_stdlib` "accumulated deltas: …", codegen "[write-kinds]"; accesses with no site: Code (§6.4) |
-| R5 stale drop | targeted-event-delivery: "Targeted delivery obeys total entity semantics" | `deliverable`, `drain_event_cascade` (`runtime.hpp`) | Tested: `test_runtime_activation_scheduler`, codegen stale-recipient test |
-| R5 revalidation | dsl-trait-lifecycle-triggers: "Lifecycle cycles are delayed" | `lifecycle_change_holds` (`runtime.hpp`) | Tested: `test_runtime_activation_scheduler` "Lifecycle: a delayed added delivery is skipped when the trait is gone" |
-| R6 split, delayed edges | handler-execution-graph: "Every event cycle passes through a delay" | `classify_delivery_cycles`, `mark_delayed_edges` (`delivery_cycles.cpp`); `route_admits`, `DeliveryRoute` (`runtime.hpp`); `DeliveryPlan` (`cpp_entt_codegen.cpp`) | Tested: `test_delivery_cycles`, `test_runtime_activation_scheduler` "route_admits splits consumers by the producer's cycle", codegen "[delivery-cycles]" |
-| Generations | handler-execution-graph: "Occurrences are delivered in generations" | FIFO `event_queue` in `drain_event_cascade` | Tested: `test_generations_headless_behavior` |
-| R7, R8 commit rounds | dsl-trait-lifecycle-triggers: "Net-change firing per commit round", "Deterministic delivery order", "Destroyed entities fire no lifecycle trigger"; DSL §5.3 | `commit_activation`, `LifecycleTrackers::deliver`, `LifecycleTracker::collect` (`runtime.hpp`) | Tested: `test_runtime_activation_scheduler` "Lifecycle: …", `test_trait_lifecycle_headless_behavior`; causes of a net change: `test_runtime_activation_scheduler` "Lifecycle: a change with several causes …", "… whose causes all share …", "only commands in the net change's direction …", `test_lifecycle_route_*_first_headless_behavior` (F1) |
-| R8 command table | DSL §4.4, §5.3; dsl-deferred-set: "`set` ordering against other commands" | `StructuralCommand`, generated command lambdas | Tested: `test_deferred_set_headless_behavior`, `test_runtime_activation_scheduler` "commit_activation with no lifecycle trackers applies queued commands exactly once" |
-| R10 phase clock | philosophy: "Delayed occurrences belong to the producing clock" | `deliver_delayed_events`, `emit_phase_batch` | Tested: `test_delivery_clocks_headless_behavior`, `test_runtime_activation_scheduler` "delayed occurrences keep production order and recipient" |
-| R11 host clock | same | `emit_host_clock_entry_points` (`generated_drain_external_events`) | Tested: `test_delivery_clocks_headless_behavior` (load chain), `test_commit_notify_loop_headless_behavior`, codegen "a deferred internal event runs as its own activation with its target" |
-| R12 teardown | same | no drain after `unload` | Tested: `test_delivery_clocks_headless_behavior` (unload step) |
-| Startup arrival | dsl-trait-lifecycle-triggers: "Load-time entities fire added before load" | `LifecycleTrackers::deliver_arrivals` | Tested: `test_runtime_activation_scheduler` "Lifecycle: arrivals follow creation order, then trait order" |
-| §7.2 depth `H` | handler-execution-graph: "Activation cascade depth is static" | `record_activation_depths` | Tested: `test_delivery_cycles` depth cases |
-| §7.3 C1 | handler-execution-graph: "Contract conflict edges are oriented only by meaningful rules", "Commuting writes add no edge", "Own-row accesses on disjoint domains do not conflict" | `pair_conflict`, `conflict_reasons`, `domains_disjoint`, `own_row_traits` | Tested: `test_semantic` "Commuting writes: …"; `test_semantic_disjoint_domains`; `test_linearization_disjoint_headless_behavior` |
-| S2 native reads | handler-contracts: "Native stdlib reads are part of the caller's contract" | `native_field_reads` (`native_field_reads.cpp`), `add_contract_call_effects` (`semantic_analyzer.cpp`) | Tested: `test_semantic` "Native field reads: …", `test_native_result_ordering` "Native field reads: …", `test_native_field_reads_headless_behavior`, `test_native_field_reads_swapped_headless_behavior`, codegen "a native read of a buffered field flushes it on entry" (F2) |
-| S2 contract audit | handler-contracts: "Contracts are audited against real accesses", "Every summarized native runs under audit" | `contract_audit_emitter.cpp`, `contract_audit.hpp` | Tested: `test_contract_audit_headless_behavior`, `ContractAuditNativeCoverageTests`, `ContractAuditUntakenFailureTests`, and every headless test built with `CONTRACT_AUDIT` |
-| §7.3 C2, C3, C4 | handler-execution-graph: "Channel conflicts", "Unorientable conflicts are compile errors", "Own-row accesses on disjoint domains do not conflict" | `command_conflicts`, `own_row_command`, `OccurrenceReach`, `RunConflicts`, `ConflictNodes` | Tested: `test_semantic` "Channel conflicts: …", "Unorientable conflicts: …"; `test_program_linker` "a cross-module occurrence race is a link error" |
-| §7.3 spawn order | archetype-reachability: "Observable spawn order must be defined" | `archetype_reachability.cpp` | Tested: `test_archetype_reachability` "[spawn-order]" |
-| §7.4 structural liveness | archetype-reachability; handler-execution-graph: "A trigger with no producer is a compile error" | `archetype_reachability.cpp` | Tested: `test_archetype_reachability` |
-| Trace 8.1 | as R2, R3, R8 | — | Probe. Missing test: none checks a live value read next to an unchanged membership in one activation |
-| Trace 8.2 | as §7.3 C1 | — | Tested (see trace) |
-| Trace 8.3 | phase-activation-model: "Activation commit boundary" | — | Tested: codegen commit test. `exists` on a reserved handle before commit: Code (`reserve_entity`); Missing test |
-| Trace 8.4 | as R6, R10 | — | Tested: `test_delivery_clocks_headless_behavior` |
-| Trace 8.5 | as R8, R5 | — | Tested (see trace) |
-| Trace 8.6 | as §7.3 | — | Tested (see trace) |
-| Trace 8.7 | as R5, R4 | — | Stale drop Tested. Stale drop after a commit round: Probe, Missing test. Accumulation scope: Tested (`test_accumulation_per_cell_headless_behavior`) |
+| Model element | Normative requirement | Implementation | Reference interpreter | Evidence |
+|---|---|---|---|---|
+| R1 linearization | handler-execution-graph: "An activation denotes a trace", "Dependency levels are the canonical form of the trace" | `compute_handler_schedule` (`execution_graph_scheduler.cpp`); stable order in codegen; `linearization_harness.hpp` | `ProgramIndex::handlers_for` (stable order, unreachable handlers skipped), `Machine::run_set` | Tested: `test_linearization_sample_headless_behavior`, `test_linearization_commuting_headless_behavior` |
+| R2 selection, creation order | handler-contracts: "Selectionless handler cardinality"; DSL §4.7; philosophy: "Predictability is a first-class design goal", item 8 | `system_emitter.cpp` creation-ordered passes (`creation_ordered`, `CreationOrdinal`) | `Machine::rows_of`, `row_selected` | Tested: `test_spawn_order_headless_behavior`; targeted routing: codegen tests "targeted unary handler runs at most once for the recipient, gated on its selection" |
+| R3 live reads, writes | phase-activation-model: "Activation commit boundary"; handler-contracts: "Field writes carry a write kind" | generated handler bodies | `Machine::read_place`, `write_place`, `assign` | Tested: `test_semantic` "[write-kinds]"; values in 8.1: Code |
+| R3 deferred command values | dsl-deferred-set: "`set` values are evaluated when the statement runs" | `queue_structural_command` (`runtime.hpp`) | `Machine::run_statement` evaluates `set` values into a `Command` | Tested: `test_deferred_set_headless_behavior` |
+| R3 fresh spawn identity | dsl-entity-id-total-semantics: "A stale handle stays stale for the life of its world" | `reserve_entity`, `create_reserved` (`runtime.hpp`) | `Machine::spawn`, `World::issue` | Tested: `test_entity_handle_reuse_headless_behavior`, `test_runtime_entity_allocator` |
+| R4 flush | dsl-numeric-semantics: "Float accumulation into one field is exact" | `AccumulationPlan` (`accumulation_plan.cpp`), `AccumulatedDeltas` (`cactus_runtime.hpp`), `generated_flush_accumulations` | `Machine::accumulate`, `flush`, `flush_all` (exact `Sum<float>` per lane) | Tested: `test_exact_accumulation_headless_behavior`, `test_accumulation_per_cell_headless_behavior`, `test_accumulation_storage_move_headless_behavior`, `test_runtime_stdlib` "accumulated deltas: …", codegen "[write-kinds]"; accesses with no site: Code (§6.4) |
+| R5 stale drop | targeted-event-delivery: "Targeted delivery obeys total entity semantics" | `deliverable`, `drain_event_cascade` (`runtime.hpp`) | `Machine::deliverable` | Tested: `test_runtime_activation_scheduler`, codegen stale-recipient test |
+| R5 revalidation | dsl-trait-lifecycle-triggers: "Lifecycle cycles are delayed" | `lifecycle_change_holds` (`runtime.hpp`) | `Machine::deliverable` | Tested: `test_runtime_activation_scheduler` "Lifecycle: a delayed added delivery is skipped when the trait is gone" |
+| R6 split, delayed edges | handler-execution-graph: "Every event cycle passes through a delay" | `classify_delivery_cycles`, `mark_delayed_edges` (`delivery_cycles.cpp`); `route_admits`, `DeliveryRoute` (`runtime.hpp`); `DeliveryPlan` (`cpp_entt_codegen.cpp`) | `Machine::split`, `immediate` | Tested: `test_delivery_cycles`, `test_runtime_activation_scheduler` "route_admits splits consumers by the producer's cycle", codegen "[delivery-cycles]" |
+| Generations | handler-execution-graph: "Occurrences are delivered in generations" | FIFO `event_queue` in `drain_event_cascade` | FIFO `queue_` in `Machine::run_activation` | Tested: `test_generations_headless_behavior` |
+| R7, R8 commit rounds | dsl-trait-lifecycle-triggers: "Net-change firing per commit round", "Deterministic delivery order", "Destroyed entities fire no lifecycle trigger"; DSL §5.3 | `commit_activation`, `LifecycleTrackers::deliver`, `LifecycleTracker::collect` (`runtime.hpp`) | `Machine::commit_round`, `Touches` | Tested: `test_runtime_activation_scheduler` "Lifecycle: …", `test_trait_lifecycle_headless_behavior`; causes of a net change: `test_runtime_activation_scheduler` "Lifecycle: a change with several causes …", "… whose causes all share …", "only commands in the net change's direction …", `test_lifecycle_route_*_first_headless_behavior` (F1) |
+| R8 command table | DSL §4.4, §5.3; dsl-deferred-set: "`set` ordering against other commands" | `StructuralCommand`, generated command lambdas | `Machine::apply`, `remove`, `set` | Tested: `test_deferred_set_headless_behavior`, `test_runtime_activation_scheduler` "commit_activation with no lifecycle trackers applies queued commands exactly once" |
+| R10 phase clock | philosophy: "Delayed occurrences belong to the producing clock" | `deliver_delayed_events`, `emit_phase_batch` | `Machine::run_activation` puts `delayed_[φ]` ahead of `Q` | Tested: `test_delivery_clocks_headless_behavior`, `test_runtime_activation_scheduler` "delayed occurrences keep production order and recipient" |
+| R11 host clock | same | `emit_host_clock_entry_points` (`generated_drain_external_events`) | `Machine::drain_host` | Tested: `test_delivery_clocks_headless_behavior` (load chain), `test_commit_notify_loop_headless_behavior`, codegen "a deferred internal event runs as its own activation with its target" |
+| R12 teardown | same | no drain after `unload` | `Interpreter::stop`, `Machine::discard_delayed` | Tested: `test_delivery_clocks_headless_behavior` (unload step) |
+| Startup arrival | dsl-trait-lifecycle-triggers: "Load-time entities fire added before load" | `LifecycleTrackers::deliver_arrivals` | `Machine::arrive` | Tested: `test_runtime_activation_scheduler` "Lifecycle: arrivals follow creation order, then trait order" |
+| §7.2 depth `H` | handler-execution-graph: "Activation cascade depth is static" | `record_activation_depths` | not in slice 0 (static) | Tested: `test_delivery_cycles` depth cases |
+| §7.3 C1 | handler-execution-graph: "Contract conflict edges are oriented only by meaningful rules", "Commuting writes add no edge", "Own-row accesses on disjoint domains do not conflict" | `pair_conflict`, `conflict_reasons`, `domains_disjoint`, `own_row_traits` | not in slice 0: the interpreter runs one linearization | Tested: `test_semantic` "Commuting writes: …"; `test_semantic_disjoint_domains`; `test_linearization_disjoint_headless_behavior` |
+| S2 native reads | handler-contracts: "Native stdlib reads are part of the caller's contract" | `native_field_reads` (`native_field_reads.cpp`), `add_contract_call_effects` (`semantic_analyzer.cpp`) | not in slice 0: no interpreter native reads `w` | Tested: `test_semantic` "Native field reads: …", `test_native_result_ordering` "Native field reads: …", `test_native_field_reads_headless_behavior`, `test_native_field_reads_swapped_headless_behavior`, codegen "a native read of a buffered field flushes it on entry" (F2) |
+| S2 contract audit | handler-contracts: "Contracts are audited against real accesses", "Every summarized native runs under audit" | `contract_audit_emitter.cpp`, `contract_audit.hpp` | not in slice 0 | Tested: `test_contract_audit_headless_behavior`, `ContractAuditNativeCoverageTests`, `ContractAuditUntakenFailureTests`, and every headless test built with `CONTRACT_AUDIT` |
+| §7.3 C2, C3, C4 | handler-execution-graph: "Channel conflicts", "Unorientable conflicts are compile errors", "Own-row accesses on disjoint domains do not conflict" | `command_conflicts`, `own_row_command`, `OccurrenceReach`, `RunConflicts`, `ConflictNodes` | not in slice 0 (static) | Tested: `test_semantic` "Channel conflicts: …", "Unorientable conflicts: …"; `test_program_linker` "a cross-module occurrence race is a link error" |
+| §7.3 spawn order | archetype-reachability: "Observable spawn order must be defined" | `archetype_reachability.cpp` | not in slice 0 (static) | Tested: `test_archetype_reachability` "[spawn-order]" |
+| §7.4 structural liveness | archetype-reachability; handler-execution-graph: "A trigger with no producer is a compile error" | `archetype_reachability.cpp` | not in slice 0 (static) | Tested: `test_archetype_reachability` |
+| Trace 8.1 | as R2, R3, R8 | — | `test_reference_interpreter` "§8.1: …" | Tested by the reference interpreter only; no native test checks a live value read next to an unchanged membership in one activation |
+| Trace 8.2 | as §7.3 C1 | — | `test_reference_interpreter` "§8.2: …" (the run; the rejection is static) | Tested (see trace) |
+| Trace 8.3 | phase-activation-model: "Activation commit boundary" | — | `test_reference_interpreter` "§8.3: …" | Tested: codegen commit test. `exists` on a reserved handle before commit: Code (`reserve_entity`); Missing test |
+| Trace 8.4 | as R6, R10 | — | `test_reference_interpreter` "§8.4: …", on `delivery_clocks_runtime.cactus` | Tested: `test_delivery_clocks_headless_behavior` |
+| Trace 8.5 | as R8, R5 | — | `test_reference_interpreter` "§8.5: …" (both halves) | Tested (see trace) |
+| Trace 8.6 | as §7.3 | — | not run: every case is a static rejection | Tested (see trace) |
+| Trace 8.7 | as R5, R4 | — | `test_reference_interpreter` "§8.7: …" (both halves) | Stale drop Tested. Stale drop after a commit round: Probe, Missing test. Accumulation scope: Tested (`test_accumulation_per_cell_headless_behavior`) |
 
 Every test named above was run on the current tree while writing this document and
 passed: `test_delivery_cycles`, `test_runtime_activation_scheduler`,
@@ -1089,7 +1089,7 @@ options to resolve it, and their impact. A finding that needs a behavior change 
 its own proposal. `list-activation-semantics-gaps` listed F1 and F2 as known gaps and
 resolved F4 and F5. `flush-accumulation-per-cell` resolved F3.
 `route-merged-lifecycle-changes` resolved F1. `declare-native-field-reads` resolved F2.
-`order-projected-membership-observers` resolved F6.
+`order-projected-membership-observers` resolved F6. `add-reference-interpreter` found F7, which is open.
 
 ### F1. One net lifecycle change from two producers takes the first producer's route
 
@@ -1395,6 +1395,28 @@ in creation order, or in its `order by:` order. The witness gives `unmarked = 0`
 `test_projection_observers_observer_first_headless_behavior`,
 `test_projection_rows_headless_behavior`, `test_semantic` "Projection orders membership
 observers", `test_program_linker` for the imported group.
+
+### F7. `when:` is evaluated per row in the model and once per pass in the backend
+
+**Gap.** §6.2 evaluates `when:` at the start of each row. The `when:` grammar describes
+it as evaluated once per handler pass, and the backend checks it once before the rows
+(Code: `emit_when_gate` in `system_emitter.cpp`). The reference interpreter follows
+§6.2 (Code: `Machine::row_selected`).
+
+**Witness.** A unary rule whose `when:` reads `Game[Flag].open` and whose body sets
+`Game[Flag].open = false`. With two matching entities, the model runs one row and the
+backend runs two (Tested: `test_reference_interpreter` "§10 F7: …" on
+`tests/fixtures/interp/when_per_row.cactus`; the backend's single check: Code).
+
+**Claim it limits.** That the interpreter and the backend agree on every program of
+the fragment.
+
+**Options.** (a) Evaluate `when:` once per pass in §6.2, as the grammar says; the
+interpreter moves its check out of the row loop. (b) Reject a `when:` that reads a
+field the handler writes, so both readings agree. (c) Keep §6.2 and change the backend.
+
+**Impact.** (a) changes only the model and the interpreter. (b) is a new compile
+error. (c) costs one check per row in generated code.
 
 ### Note on the known gaps list
 

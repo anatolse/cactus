@@ -1,0 +1,71 @@
+#pragma once
+
+#include "backends/interp/value.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace cactus::interp {
+
+// A trait's canonical id and field names. A world's schemas are sorted by canonical id,
+// so a trait's index is its canonical order.
+struct TraitSchema {
+    std::string canonical;
+    std::vector<std::string> fields;
+};
+
+using TraitIndex = std::size_t;
+using Record     = std::vector<Value>;  // one value per field, in declaration order
+
+// The world `⟨Iss, L, ord, M, V⟩` of the activation semantics model, in ordered containers only,
+// so every walk is in issue, creation or canonical order.
+class World {
+public:
+    explicit World(std::vector<TraitSchema> schemas);
+
+    // A fresh identity; it is not live until make_live.
+    [[nodiscard]] std::uint64_t issue();
+    void make_live(std::uint64_t id);
+    [[nodiscard]] bool is_live(std::uint64_t id) const;
+    // A stale handle is a no-op.
+    void destroy(std::uint64_t id);
+
+    [[nodiscard]] bool has(std::uint64_t id, TraitIndex trait) const;
+    // Adds or replaces the trait of a live entity; a stale handle is a no-op.
+    void put(std::uint64_t id, TraitIndex trait, Record values);
+    // Removes the trait and returns its last values; nullopt when the entity lacks it.
+    std::optional<Record> take(std::uint64_t id, TraitIndex trait);
+    // The trait's values on a live entity that carries it, or null.
+    template <typename Self>
+    [[nodiscard]] auto* record(this Self& self, std::uint64_t id, TraitIndex trait) {
+        const auto found = self.traits_.find(id);
+        using Found      = decltype(&found->second.begin()->second);
+        if (found == self.traits_.end()) {
+            return Found{nullptr};
+        }
+        const auto carried = found->second.find(trait);
+        return carried == found->second.end() ? Found{nullptr} : &carried->second;
+    }
+
+    [[nodiscard]] std::vector<std::uint64_t> live_entities() const;  // creation order
+    [[nodiscard]] std::vector<TraitIndex> traits_of(std::uint64_t id) const;  // canonical order
+    [[nodiscard]] const std::vector<TraitSchema>& schemas() const {
+        return schemas_;
+    }
+
+    // One line per live entity, then one per marker trait and one per field, by creation rank.
+    [[nodiscard]] std::string dump() const;
+
+private:
+    std::vector<TraitSchema> schemas_;
+    std::map<std::uint64_t, std::uint64_t> ordinals_;  // live identity -> creation ordinal
+    std::map<std::uint64_t, std::map<TraitIndex, Record>> traits_;
+    std::uint64_t issued_       = 0;
+    std::uint64_t next_ordinal_ = 0;
+};
+
+}  // namespace cactus::interp

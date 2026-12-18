@@ -1,0 +1,26 @@
+module spawn_until_commit
+
+use std.core
+
+# Activation semantics §8.3: a spawned entity is not live until its commit round.
+
+trait Coin
+
+trait Counter:
+    var seen: int = 0
+
+template CoinT:
+    Coin
+
+entity Bank:
+    Counter
+
+rule Mint:
+    on tick:
+        spawn CoinT()
+
+rule Count:
+    each:
+        Coin
+    on tick:
+        Bank[Counter].seen += 1

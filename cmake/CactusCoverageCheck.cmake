@@ -76,6 +76,7 @@ set(gated_sources
     "${SOURCE_DIR}/src/common"
     "${SOURCE_DIR}/src/frontend"
     "${SOURCE_DIR}/src/backends/cpp-entt"
+    "${SOURCE_DIR}/src/backends/interp"
     "${SOURCE_DIR}/src/main.cpp"
 )
 set(runtime_sources

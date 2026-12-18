@@ -45,6 +45,8 @@ compiler generates all of that.
 - `src/frontend` — lexer, parser, semantic analyzer, module system
 - `src/backends/cpp-entt` — the only working backend today: generates C++
   using EnTT (ECS) and raylib (rendering / input / audio)
+- `src/backends/interp` — a reference interpreter: runs a linked program by
+  the rules of `spec/activation_semantics.md`, with no C++ build
 - `src/backends/rust` — planned, not implemented
 - `stdlib/` — math, physics, transforms, camera, UI, input, rendering,
   written in Cactus itself
@@ -60,6 +62,22 @@ ctest --preset default
 ```
 
 See `CMakePresets.json` for MSVC / Clang / release presets.
+
+## Reference interpreter tests
+
+The interpreter loads `.cactus` fixtures at run time, so a fixture edit needs
+no build:
+
+```
+cmake --build build-clang-o3-release --target test_reference_interpreter
+build-clang-o3-release/tests/test_reference_interpreter
+```
+
+To add a case, write `tests/fixtures/interp/<name>.cactus`, then add a
+`TEST_CASE` to `tests/test_reference_interpreter.cpp` that calls
+`load("<name>")`, drives it with `start()` and `activate("tick")`, and checks
+`field("Entity", "Trait", "field")`. A program that uses a construct outside
+the interpreter's fragment fails to load with a located diagnostic.
 
 ## Status
 

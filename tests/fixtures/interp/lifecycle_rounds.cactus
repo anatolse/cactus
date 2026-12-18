@@ -1,0 +1,38 @@
+module lifecycle_rounds
+
+use std.core
+
+# Activation semantics §8.5: each commit round delivers the net changes of the one before.
+
+trait Mortal
+
+trait Dying
+
+trait Fading
+
+trait Fade:
+    var steps: int = 0
+
+entity Ghost:
+    Mortal
+    Fade
+
+rule BeginDeath:
+    each:
+        Mortal
+    without:
+        Dying
+    on tick:
+        add Dying
+
+rule StartDying:
+    each:
+        Mortal
+    on added Dying:
+        add Fading
+
+rule StartFade:
+    each:
+        Fade as f
+    on added Fading:
+        f.steps += 1

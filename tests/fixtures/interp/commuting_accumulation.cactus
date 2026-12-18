@@ -1,0 +1,33 @@
+module commuting_accumulation
+
+use std.core
+
+# Activation semantics §8.2: Accum writes commute; one flush rounds their exact sum once.
+
+trait Health:
+    var hp: float = 10.0
+
+trait Tint:
+    var r: float = 0.0
+
+entity Patient:
+    Health
+    Tint
+
+rule Burn:
+    each:
+        Health as h
+    on tick:
+        h.hp -= 0.5
+
+rule Poison:
+    each:
+        Health as h
+    on tick:
+        h.hp -= 0.25
+
+rule Flash:
+    each:
+        Tint as t
+    on tick:
+        t.r = 1.0

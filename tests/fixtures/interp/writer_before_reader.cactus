@@ -1,0 +1,33 @@
+module writer_before_reader
+
+use std.core
+
+# Activation semantics §8.1: a reader sees the new value of a field, but the old membership.
+
+trait Speed:
+    var v: float = 1.0
+
+trait Pos:
+    var x: float = 0.0
+
+trait Fast
+
+entity Car:
+    Speed
+    Pos
+
+rule Boost:
+    each:
+        Speed as s
+    on tick:
+        s.v = s.v * 2.0
+        add Fast
+
+rule Move:
+    each:
+        Speed as s
+        Pos as p
+    without:
+        Fast
+    on tick:
+        p.x = p.x + s.v

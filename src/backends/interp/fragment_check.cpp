@@ -1,0 +1,297 @@
+#include "backends/interp/fragment_check.hpp"
+
+#include "backends/interp/natives.hpp"
+#include "common/ast_expressions.hpp"
+
+#include <set>
+#include <string_view>
+
+namespace cactus::interp {
+
+namespace {
+
+constexpr std::array kBuiltinCalls{std::string_view{"vec2"},
+                                   std::string_view{"vec3"},
+                                   std::string_view{"quat"},
+                                   std::string_view{"color"},
+                                   std::string_view{"exists"}};
+
+class FragmentCheck {
+public:
+    FragmentCheck(const ProgramIndex& index, ErrorReporter& errors)
+        : index_(&index)
+        , errors_(&errors) {}
+
+    void run() {
+        std::set<const RuleNode*> rules;
+        for (const auto& handler : index_->handlers()) {
+            if (rules.insert(handler.rule).second) {
+                rule(*handler.rule);
+            }
+            this->handler(handler);
+        }
+        for (const auto* handler : index_->reachable_graph_handlers()) {
+            if (handler->implementation == HandlerImplementationKind::External) {
+                reject(handler->location, "an `extern rule`");
+            }
+        }
+        for (const auto& entity : index_->entities()) {
+            this->entity(*entity.node);
+        }
+    }
+
+    [[nodiscard]] bool rejected() const {
+        return rejected_;
+    }
+
+private:
+    void reject(const SourceLocation& location, const std::string& construct) {
+        errors_->error(location, construct + " is not supported by the reference interpreter");
+        rejected_ = true;
+    }
+
+    template <typename Clause>
+    void reject_clause(const std::optional<Clause>& clause, const std::string& construct) {
+        if (clause.has_value()) {
+            reject(clause->location, construct);
+        }
+    }
+
+    void rule(const RuleNode& rule) {
+        reject_clause(rule.pairs, "a pair rule (`pairs:`)");
+        reject_clause(rule.rows, "a rule over relation rows");
+        reject_clause(rule.cells, "a rule over trait cells");
+        reject_clause(rule.limit, "`limit:`");
+        reject_clause(rule.reduce, "`reduce:`");
+        reject_clause(rule.keep, "`keep`");
+        reject_clause(rule.repeat, "`repeat:`");
+        if (!rule.order_by.empty()) {
+            reject(rule.order_by.front().location, "`order by:`");
+        }
+        for (const auto* clause : {&rule.filter, &rule.exclude}) {
+            for (const auto& entry : clause->entries) {
+                trait_use(entry.resolved_trait_id, entry.location);
+            }
+        }
+        const auto predicates = [this](const auto& clause) {
+            if (clause.has_value()) {
+                std::ranges::for_each(clause->predicates, [this](const auto& predicate) { expression(*predicate); });
+            }
+        };
+        predicates(rule.where_clause);
+        predicates(rule.when_clause);
+    }
+
+    void handler(const HandlerEntry& handler) {
+        if (handler.body == nullptr) {
+            reject(handler.graph->location, "a handler without a body");
+            return;
+        }
+        if (handler.body->trigger_form == HandlerTriggerForm::Lost) {
+            reject(handler.body->trigger_location, "`on lost`");
+        }
+        if (handler.trigger().kind == HandlerTriggerKind::RenderStage) {
+            reject(handler.body->trigger_location, "a drawing rule");
+        }
+        statements(handler.body->body);
+    }
+
+    void trait_use(const std::optional<SymbolId>& symbol, const SourceLocation& location) {
+        if (!symbol.has_value()) {
+            return;
+        }
+        const auto* trait = index_->trait(*symbol);
+        if (trait == nullptr) {
+            return;
+        }
+        if (trait->resolved->state.has_value()) {
+            reject(location, "a state");
+        } else if (trait->resolved->is_dimensioned()) {
+            reject(location, "a dimensioned trait");
+        } else if (trait->resolved->lost_link.has_value()) {
+            reject(location, "a required link");
+        } else if (trait->resolved->kept_by.has_value()) {
+            reject(location, "a kept trait");
+        } else if (trait->resolved->canonical_id == "std.core.Parent") {
+            reject(location, "the hierarchy (`Parent`)");
+        } else if (std::ranges::any_of(trait->resolved->fields, [](const ResolvedField& field) {
+                       return field.range.has_value();
+                   })) {
+            reject(location, "a ranged field");
+        }
+    }
+
+    void entity(const EntityNode& entity) {
+        if (entity.template_ref.has_value()) {
+            reject(entity.location, "an entity from a template");
+        }
+        if (!entity.children.empty() || !entity.child_overrides.empty()) {
+            reject(entity.location, "entity children");
+        }
+        if (!entity.template_uses.empty()) {
+            reject(entity.template_uses.front().location, "a template use in an entity");
+        }
+        archetype_traits(entity.traits);
+    }
+
+    void archetype_traits(const std::vector<ArchetypeTraitEntry>& traits) {
+        for (const auto& trait : traits) {
+            trait_use(trait.resolved_trait_id, trait.location);
+            for (const auto& assignment : trait.assignments) {
+                expression(*assignment.value);
+            }
+        }
+    }
+
+    template <typename Spawn>
+    void spawn(const Spawn& spawn) {
+        if (!spawn.child_overrides.empty()) {
+            reject(spawn.location, "child overrides in a spawn");
+        }
+        if (!spawn.arguments.values.empty()) {
+            reject(spawn.location, "template arguments");
+        }
+        archetype_traits(spawn.overrides);
+        const auto* node =
+            spawn.resolved_template_id.has_value() ? index_->template_node(*spawn.resolved_template_id) : nullptr;
+        if (node == nullptr) {
+            reject(spawn.location, "a spawn of an unresolved template");
+            return;
+        }
+        if (!checked_templates_.insert(node).second) {
+            return;
+        }
+        if (!node->children.empty()) {
+            reject(node->location, "template children");
+        }
+        if (!node->parameters.empty()) {
+            reject(node->location, "template parameters");
+        }
+        if (!node->template_uses.empty()) {
+            reject(node->template_uses.front().location, "a template use in a template");
+        }
+        archetype_traits(node->traits);
+    }
+
+    void statements(const std::vector<std::unique_ptr<StmtNode>>& body) {
+        for_each_nested_statement(body, [this](const StmtNode& statement) { this->statement(statement); });
+        for_each_statement_expression(body, [this](const ExprNode& expr) { expression(expr); });
+    }
+
+    void statement(const StmtNode& statement) {
+        std::visit(
+            [&]<typename Node>(const Node& node) {
+                if constexpr (std::is_same_v<Node, MatchStmt>) {
+                    reject(node.location, "a `match` statement");
+                } else if constexpr (std::is_same_v<Node, LoadStmt>) {
+                    reject(node.location, "a scene `load`");
+                } else if constexpr (std::is_same_v<Node, ProjectTraitStmt>) {
+                    reject(node.location, "a projected trait (`project`)");
+                } else if constexpr (std::is_same_v<Node, AddRelationStmt> || std::is_same_v<Node, RemoveRelationStmt>) {
+                    reject(node.location, "a relation");
+                } else if constexpr (std::is_same_v<Node, VarAssign>) {
+                    accumulation(node);
+                } else if constexpr (std::is_same_v<Node, SpawnStmt>) {
+                    spawn(node);
+                } else if constexpr (std::is_same_v<Node, AddTraitStmt> || std::is_same_v<Node, RemoveTraitStmt> ||
+                                     std::is_same_v<Node, SetTraitStmt>) {
+                    trait_use(node.resolved_trait_id, node.location);
+                }
+            },
+            statement.stmt);
+    }
+
+    void accumulation(const VarAssign& assign) {
+        if (!assign.accumulation.has_value()) {
+            return;
+        }
+        const auto* trait = index_->trait(assign.accumulation->trait);
+        const auto* field = trait == nullptr ? nullptr : find_field(trait->resolved->fields, assign.accumulation->field);
+        if (field != nullptr && field->clamp.has_value()) {
+            reject(assign.location, "an accumulation into a clamped field");
+        }
+    }
+
+    void expression(const ExprNode& root) {
+        visit_expression(root, [this](const ExprNode& expr) { node(expr); });
+    }
+
+    void node(const ExprNode& expr) {
+        std::visit(
+            [&]<typename Node>(const Node& node) {
+                if constexpr (std::is_same_v<Node, QueryCallExpr>) {
+                    reject(node.location, "a world query");
+                } else if constexpr (std::is_same_v<Node, MatchExpr>) {
+                    reject(node.location, "a `match` expression");
+                } else if constexpr (std::is_same_v<Node, RelationTestExpr>) {
+                    reject(node.location, "a relation");
+                } else if constexpr (std::is_same_v<Node, SpawnExpr>) {
+                    spawn(node);
+                } else if constexpr (std::is_same_v<Node, TraitAccessExpr>) {
+                    trait_access(node);
+                } else if constexpr (std::is_same_v<Node, IdentExpr>) {
+                    if (node.template_slot.has_value()) {
+                        reject(node.location, "template parameters");
+                    }
+                } else if constexpr (std::is_same_v<Node, CallExpr>) {
+                    call(node);
+                }
+            },
+            expr.expr);
+    }
+
+    void trait_access(const TraitAccessExpr& access) {
+        if (access.cell || !access.resolved_entity_id.has_value()) {
+            reject(access.location, "a trait access through a link, a binding or a cell");
+        }
+        trait_use(access.resolved_trait_id, access.location);
+    }
+
+    void call(const CallExpr& call) {
+        if (call.resolved_struct_id.has_value()) {
+            return;
+        }
+        if (call.resolved_callee_id.has_value()) {
+            function(*call.resolved_callee_id, call.location);
+            return;
+        }
+        const auto* name = std::get_if<IdentExpr>(&call.callee->expr);
+        if (name == nullptr || !std::ranges::contains(kBuiltinCalls, std::string_view{name->name})) {
+            reject(call.location, "a call of `" + expression_spelling(*call.callee, "?") + "`");
+        }
+    }
+
+    void function(const SymbolId& symbol, const SourceLocation& location) {
+        const auto* func = index_->func(symbol);
+        if (func != nullptr && func->is_extern) {
+            if (find_native(symbol) == nullptr) {
+                reject(location, "`extern func " + make_canonical_id(symbol) + "`");
+            }
+            return;
+        }
+        const auto* node = index_->func_node(symbol);
+        if (node == nullptr) {
+            reject(location, "a call of an unresolved function");
+            return;
+        }
+        if (checked_funcs_.insert(node).second) {
+            statements(node->body);
+        }
+    }
+
+    const ProgramIndex* index_;
+    ErrorReporter* errors_;
+    bool rejected_ = false;
+    std::set<const FuncNode*> checked_funcs_;
+    std::set<const TemplateNode*> checked_templates_;
+};
+
+}  // namespace
+
+bool check_fragment(const ProgramIndex& index, ErrorReporter& errors) {
+    FragmentCheck check(index, errors);
+    check.run();
+    return !check.rejected();
+}
+
+}  // namespace cactus::interp

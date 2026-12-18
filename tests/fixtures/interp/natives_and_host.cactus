@@ -1,0 +1,80 @@
+module natives_and_host
+
+use std.core
+use std.math as math
+use std.math.vec2 as v2
+use std.math.vec3 as v3
+use std.math.quat as q
+use std.random as random
+use std.input as inp
+
+# Natives, host input, a host event, a phase field, a bounded loop and a user func.
+
+input Jump: button
+    key = inp.Key.Space
+
+extern event Hit:
+    amount: int
+
+trait Results:
+    var root: float = 0.0
+    var angle: float = 0.0
+    var span: float = 0.0
+    var cross: vec3 = vec3(0.0, 0.0, 0.0)
+    var turned: vec3 = vec3(0.0, 0.0, 0.0)
+    var draw: float = 0.0
+    var roll: int = 0
+    var steps: float = 0.0
+    var loop_sum: int = 0
+    var halves: int = 0
+
+trait Inputs:
+    var jumps: int = 0
+    var held: int = 0
+    var released: int = 0
+
+trait Hits:
+    var total: int = 0
+
+entity Lab:
+    Results
+    Inputs
+    Hits
+
+func half(n: int) int:
+    return n / 2
+
+rule Compute:
+    each:
+        Results as r
+    on tick:
+        r.root = math.sqrt(2.0)
+        r.angle = math.atan2(1.0, 3.0)
+        r.span = v2.length(vec2(3.0, 4.5))
+        r.cross = v3.cross(vec3(1.0, 2.0, 3.0), vec3(-2.0, 0.5, 4.0))
+        r.turned = q.rotate(q.from_euler(0.3, 0.7, -0.2), vec3(1.0, 0.0, 0.0))
+        r.draw = random.sample(random.advance(random.seeded(7)), random.uniform(0.0, 1.0))
+        r.roll = random.sample_int(random.seeded(7), random.uniform_int(1, 6))
+        r.steps = r.steps + tick.dt
+        var sum = 0
+        for k in [1, 2, 3]:
+            sum = sum + k
+        r.loop_sum = sum
+        r.halves = half(7)
+
+rule Watch:
+    each:
+        Inputs as i
+    on tick:
+        if inp.pressed(Jump):
+            i.jumps = i.jumps + 1
+        if inp.down(Jump):
+            i.held = i.held + 1
+        if inp.released(Jump):
+            i.released = i.released + 1
+
+rule OnHit:
+    each:
+        Hits as h
+    on Hit as hit:
+        h.total = h.total + hit.amount

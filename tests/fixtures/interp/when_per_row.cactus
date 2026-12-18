@@ -1,0 +1,29 @@
+module when_per_row
+
+use std.core
+
+# Activation semantics §10 F7: the model evaluates `when:` at the start of each row.
+
+trait Flag:
+    var open: bool = true
+
+trait Unit:
+    var hits: int = 0
+
+entity Game:
+    Flag
+
+entity A:
+    Unit
+
+entity B:
+    Unit
+
+rule Once:
+    each:
+        Unit as u
+    when:
+        Game[Flag].open
+    on tick:
+        u.hits = u.hits + 1
+        Game[Flag].open = false

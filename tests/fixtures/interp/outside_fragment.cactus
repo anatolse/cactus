@@ -1,0 +1,102 @@
+module outside_fragment
+
+use std.core
+use std.text as text
+
+# Constructs outside the interpreter's fragment, each in a reachable rule.
+
+state Mode:
+    Idle
+    Busy
+
+trait Unit:
+    var x: float = 0.0
+
+trait Count:
+    var n: int = 0
+    var label: string = ""
+    var level: float clamped(min = 0.0, max = 1.0) = 0.5
+
+trait Lit
+
+trait Owned:
+    var weight: int = 0
+
+entity A:
+    Unit
+    Mode.Idle
+
+entity B:
+    Unit
+    Parent:
+        parent = A
+
+entity Tally:
+    Count
+
+rule Touch:
+    pairs:
+        a:
+            Unit
+        b:
+            Unit
+    on tick:
+        Tally[Count].n += 1
+
+rule First:
+    each:
+        Unit as u
+    order by:
+        u.x desc
+    limit: 1
+    on tick:
+        u.x += 1.0
+
+rule Total:
+    each:
+        Unit as u
+    reduce:
+        units = count()
+    on late_tick:
+        Tally[Count].n = units
+
+rule Label:
+    on late_tick:
+        Tally[Count].label = text.format("{}", 1)
+
+rule Fill:
+    each:
+        Count as c
+    on late_tick:
+        c.level += 0.25
+
+rule Busy:
+    each:
+        Mode.Idle
+    on tick:
+        add Mode.Busy
+
+rule Glow:
+    each:
+        Unit as u
+    on tick:
+        project Lit
+
+group owning:
+    phase: tick
+
+rule Own:
+    each:
+        Unit as u
+    group: owning
+    keep Owned:
+        weight = 1
+
+extern rule Push:
+    each:
+        Unit
+    on late_tick:
+        reads:
+            Unit
+        writes:
+            Unit

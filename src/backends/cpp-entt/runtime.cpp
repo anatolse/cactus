@@ -1,4 +1,5 @@
 #include "backends/cpp-entt/runtime.hpp"
+#include "backends/cpp-entt/runtime_internal.hpp"
 
 #include "backends/cpp-entt/raylib_io.hpp"
 
@@ -64,15 +65,9 @@ ViewportTarget& viewport_target_storage() noexcept {
 
 }  // namespace
 
-// Draws into the active surface again after a texture bake switched to another target.
-static void resume_viewport_target() noexcept;
 static void release_viewport_surfaces() noexcept;
 
 namespace {
-RenderDebugState& render_debug_state_storage() noexcept {
-    static RenderDebugState state;
-    return state;
-}
 
 Camera2D& active_camera_2d_storage() noexcept {
     static Camera2D cam{.offset = {}, .target = {}, .rotation = 0.0F, .zoom = 1.0F};
@@ -135,55 +130,11 @@ entt::entity& pointer_captured_entity_storage() noexcept {
 
 constexpr int kPointerPrimaryMouseButton = 0;  // raylib MOUSE_BUTTON_LEFT
 
-struct MeshSubmission {
-    Vector3 position{};
-    Quat rotation{};
-    Vector3 scale{};
-    int mesh_runtime_id{-1};
-    int material_runtime_id{-1};
-    Color diffuse_color{WHITE};
-};
-
-struct ModelSubmission {
-    Vector3 position{};
-    Quat rotation{};
-    Vector3 scale{};
-    int model_runtime_id{-1};
-    bool cast_shadow{true};
-    CactusColor tint{color_from_bytes(255, 255, 255, 255)};
-    // Animated submissions carry the entity's ModelAnimator pose; the flush
-    // re-poses the shared model per submission (dsl-model-animation D1).
-    int clip{0};
-    float time{0.0F};
-    bool animated{false};
-};
-
-struct PointLightSubmission {
-    Vector3 position{};
-    CactusColor color{};
-    float range{10.0F};
-};
-
-struct DirectionalLightSubmission {
-    Vector3 direction{};
-    CactusColor color{};
-};
-
 struct TextSubmission2D {
     Vector2 position{};
     float rotation_deg{0.0F};
     Vector2 scale{.x = 1.0F, .y = 1.0F};
     int font_size{32};
-    CactusColor color{};
-    std::string text;
-};
-
-struct TextSubmission3D {
-    uint32_t entity_id{0};
-    Vector3 position{};
-    Quat rotation{};
-    Vector3 scale{};
-    int font_size{1};
     CactusColor color{};
     std::string text;
 };
@@ -198,94 +149,8 @@ struct ScreenLabelSubmission {
     std::string text;
 };
 
-struct TextLabel3DEntry {
-    RenderTexture2D rt{};
-    std::string cached_text;
-    int cached_font_size{0};
-    CactusColor cached_color{};
-    bool loaded{false};
-};
-
-struct TextureResourceEntry {
-    Texture2D texture{};
-    bool loaded{false};
-    bool owned{false};
-    // Read from disk once: the decoded image waits here for GPU upload, and
-    // its size answers UI measurement without a graphics context.
-    bool probed{false};
-    Image image{};
-    int width{0};
-    int height{0};
-    bool fallback{false};  // the file was missing or unreadable
-};
-
-struct MeshResourceEntry {
-    Mesh mesh{};
-    // Declared asset path/id, filled on first submission (mirrors
-    // ModelResourceEntry::path) so the lazy-load in ensure_mesh_resource can
-    // select placeholder geometry by keyword match.
-    std::string path;
-    bool loaded{false};
-    bool owned{false};
-};
-
-struct MaterialResourceEntry {
-    Material material{};
-    bool loaded{false};
-    bool owned{false};
-    Color diffuse_color{WHITE};
-    bool diffuse_color_set{false};
-};
-
-// Model assets materialize lazily (dsl-model-assets D3/D4): registration only
-// stores the path; the GLB is loaded on first render-time use, and a failed
-// load is recorded so it is never retried.
-struct ModelResourceEntry {
-    Model model{};
-    std::string path;
-    // Clip data loads lazily on first animated draw or introspection call and
-    // is freed in clear_model_store (dsl-model-animation D4).
-    ModelAnimation* animations{nullptr};
-    int animation_count{0};
-    bool animations_load_attempted{false};
-    // Skeleton within the bone limit: materials bound to the skinned shader.
-    bool skinned{false};
-    bool loaded{false};
-    bool failed{false};
-};
-
-std::pmr::unsynchronized_pool_resource& render_queue_resource() noexcept {
-    static std::pmr::unsynchronized_pool_resource resource;
-    return resource;
-}
-
-std::pmr::vector<MeshSubmission>& mesh_queue() noexcept {
-    static std::pmr::vector<MeshSubmission> queue{&render_queue_resource()};
-    return queue;
-}
-
-std::pmr::vector<ModelSubmission>& model_queue() noexcept {
-    static std::pmr::vector<ModelSubmission> queue{&render_queue_resource()};
-    return queue;
-}
-
-std::pmr::vector<PointLightSubmission>& point_light_queue() noexcept {
-    static std::pmr::vector<PointLightSubmission> queue{&render_queue_resource()};
-    return queue;
-}
-
-std::pmr::vector<DirectionalLightSubmission>& directional_light_queue() noexcept {
-    static std::pmr::vector<DirectionalLightSubmission> queue{&render_queue_resource()};
-    return queue;
-}
-
 std::vector<TextSubmission2D>& text_2d_queue() noexcept {
     static std::vector<TextSubmission2D> queue;
-    return queue;
-}
-
-std::vector<TextSubmission3D>& text_3d_queue() noexcept {
-    static std::vector<TextSubmission3D> queue;
     return queue;
 }
 
@@ -308,36 +173,8 @@ std::vector<ScreenLabelSubmission>& screen_label_queue() noexcept {
     return queue;
 }
 
-std::unordered_map<uint32_t, TextLabel3DEntry>& text_label_3d_cache() noexcept try {
-    static std::unordered_map<uint32_t, TextLabel3DEntry> cache;
-    return cache;
-} catch (...) {
-    std::terminate();
-}
-
 std::unordered_map<int, TextureResourceEntry>& textures() noexcept try {
     static std::unordered_map<int, TextureResourceEntry> entries;
-    return entries;
-} catch (...) {
-    std::terminate();
-}
-
-std::unordered_map<int, MeshResourceEntry>& meshes() noexcept try {
-    static std::unordered_map<int, MeshResourceEntry> entries;
-    return entries;
-} catch (...) {
-    std::terminate();
-}
-
-std::unordered_map<int, MaterialResourceEntry>& materials() noexcept try {
-    static std::unordered_map<int, MaterialResourceEntry> entries;
-    return entries;
-} catch (...) {
-    std::terminate();
-}
-
-std::unordered_map<int, ModelResourceEntry>& models() noexcept try {
-    static std::unordered_map<int, ModelResourceEntry> entries;
     return entries;
 } catch (...) {
     std::terminate();
@@ -352,650 +189,7 @@ std::optional<std::filesystem::path>& cached_asset_root() noexcept {
     return root;
 }
 
-// Handles that already produced a missing-model diagnostic (at most one per asset).
-std::unordered_set<std::uint32_t>& diagnosed_missing_model_handles() noexcept try {
-    static std::unordered_set<std::uint32_t> handles;
-    return handles;
-} catch (...) {
-    std::terminate();
-}
-
-// (model runtime id, clip index) pairs that already produced an invalid-clip
-// diagnostic (at most one per pair, dsl-model-animation D3).
-std::unordered_set<std::uint64_t>& diagnosed_invalid_clips() noexcept try {
-    static std::unordered_set<std::uint64_t> keys;
-    return keys;
-} catch (...) {
-    std::terminate();
-}
-
-constexpr int kMaxMeshLights        = 4;
-constexpr int kPointLightType       = 1;
-constexpr int kDirectionalLightType = 2;
-
-// Fixed tessellation for placeholder sphere geometry (design.md risk
-// mitigation: a shared default for every sphere-shaped mesh asset, not
-// per-entity-tunable, matching GenMeshCube's fixed 1x1x1 unit size).
-// Only used by the real (non-fake) GenMeshSphere call below; the
-// CACTUS_RAYLIB_FAKE headless build never reaches it.
-#ifndef CACTUS_RAYLIB_FAKE
-constexpr int kPlaceholderSphereRings  = 16;
-constexpr int kPlaceholderSphereSlices = 16;
-#endif
-
-// Maximum bones the skinned shader supports; must match MAX_BONES in the
-// skinned vertex shader (128 mat4 = 512 vec4 uniform components, within the
-// GL 3.3 guaranteed 1024). Models exceeding this render unskinned (D2).
-constexpr int kMaxSkinningBones = 128;
-
-// raylib 6.0 bakes glTF clips at GLTF_FRAMERATE = 60 keyframes per second
-// (rmodels.c), so animation frame = time in seconds * this rate. Pinned here;
-// re-verify against GLTF_FRAMERATE on any raylib upgrade.
-constexpr float kGltfKeyframesPerSecond = 60.0F;
-
-#if defined(__EMSCRIPTEN__) || defined(PLATFORM_WEB)
-constexpr const char* kLightingVertexShader = R"(#version 100
-
-attribute vec3 vertexPosition;
-attribute vec2 vertexTexCoord;
-attribute vec3 vertexNormal;
-attribute vec4 vertexColor;
-
-uniform mat4 mvp;
-uniform mat4 matModel;
-uniform mat4 matNormal;
-
-varying vec3 fragPosition;
-varying vec2 fragTexCoord;
-varying vec4 fragColor;
-varying vec3 fragNormal;
-
-void main()
-{
-    fragPosition = vec3(matModel*vec4(vertexPosition, 1.0));
-    fragTexCoord = vertexTexCoord;
-    fragColor = vertexColor;
-    fragNormal = normalize(vec3(matNormal*vec4(vertexNormal, 1.0)));
-    gl_Position = mvp*vec4(vertexPosition, 1.0);
-}
-)";
-
-constexpr const char* kLightingFragmentShader = R"(#version 100
-
-precision mediump float;
-
-varying vec3 fragPosition;
-varying vec2 fragTexCoord;
-varying vec3 fragNormal;
-
-uniform sampler2D texture0;
-uniform vec4 colDiffuse;
-// Smooth voxel surfaces: xyz is the volume origin, w is 1 / cell_size; w = 0
-// keeps the mesh's own texture coordinates.
-uniform vec4 triplanar;
-// Flipbook textures: x is the frame shown, y the frames in the vertical strip; y <= 1 is a still texture.
-uniform vec2 flipbook;
-
-vec2 framed(vec2 uv)
-{
-    if (flipbook.y <= 1.0) return uv;
-    return vec2(uv.x, (fract(uv.y) + flipbook.x)/flipbook.y);
-}
-
-#define MAX_LIGHTS 4
-#define LIGHT_POINT 1
-#define LIGHT_DIRECTIONAL 2
-
-struct Light {
-    int enabled;
-    int type;
-    vec3 position;
-    vec3 target;
-    vec4 color;
-};
-
-uniform Light lights[MAX_LIGHTS];
-uniform vec4 ambient;
-uniform vec3 viewPos;
-
-void main()
-{
-    vec4 texelColor = texture2D(texture0, framed(fragTexCoord));
-    vec3 normal = normalize(fragNormal);
-    if (triplanar.w > 0.0)
-    {
-        vec3 cell = (fragPosition - triplanar.xyz)*triplanar.w;
-        vec3 blend = pow(abs(normal), vec3(4.0));
-        blend /= blend.x + blend.y + blend.z;
-        texelColor = texture2D(texture0, framed(vec2(cell.z, -cell.y)))*blend.x +
-                     texture2D(texture0, framed(cell.xz))*blend.y +
-                     texture2D(texture0, framed(vec2(cell.x, -cell.y)))*blend.z;
-    }
-    vec3 lightDot = vec3(0.0);
-    vec3 viewD = normalize(viewPos - fragPosition);
-    vec3 specular = vec3(0.0);
-
-    for (int i = 0; i < MAX_LIGHTS; i++)
-    {
-        if (lights[i].enabled == 1 && (lights[i].type == LIGHT_POINT || lights[i].type == LIGHT_DIRECTIONAL))
-        {
-            // Point lights carry a world position to aim at fragPosition; directional
-            // lights carry a pre-normalized surface-to-light unit vector directly in
-            // the same `position` uniform slot (see apply_lights_to).
-            vec3 light = (lights[i].type == LIGHT_POINT) ? normalize(lights[i].position - fragPosition) : lights[i].position;
-            float NdotL = max(dot(normal, light), 0.0);
-            lightDot += lights[i].color.rgb*NdotL;
-
-            float specCo = 0.0;
-            if (NdotL > 0.0) specCo = pow(max(0.0, dot(viewD, reflect(-(light), normal))), 16.0);
-            specular += specCo*lights[i].color.rgb;
-        }
-    }
-
-    vec3 litColor = texelColor.rgb*((colDiffuse.rgb + specular)*lightDot);
-    litColor += texelColor.rgb*(ambient.rgb/10.0)*colDiffuse.rgb;
-    gl_FragColor = vec4(pow(litColor, vec3(1.0/2.2)), texelColor.a*colDiffuse.a);
-}
-)";
-
-// Skinned variant of the lit vertex shader (dsl-model-animation D2): bone
-// attributes skin position and normal; the fragment shader is shared.
-// MAX_BONES must match kMaxSkinningBones.
-constexpr const char* kSkinnedLightingVertexShader = R"(#version 100
-
-attribute vec3 vertexPosition;
-attribute vec2 vertexTexCoord;
-attribute vec3 vertexNormal;
-attribute vec4 vertexColor;
-attribute vec4 vertexBoneIndices;
-attribute vec4 vertexBoneWeights;
-
-#define MAX_BONES 128
-
-uniform mat4 mvp;
-uniform mat4 matModel;
-uniform mat4 matNormal;
-uniform mat4 boneMatrices[MAX_BONES];
-
-varying vec3 fragPosition;
-varying vec2 fragTexCoord;
-varying vec4 fragColor;
-varying vec3 fragNormal;
-
-void main()
-{
-    int boneIndex0 = int(vertexBoneIndices.x);
-    int boneIndex1 = int(vertexBoneIndices.y);
-    int boneIndex2 = int(vertexBoneIndices.z);
-    int boneIndex3 = int(vertexBoneIndices.w);
-
-    vec4 skinnedPosition =
-        vertexBoneWeights.x*(boneMatrices[boneIndex0]*vec4(vertexPosition, 1.0)) +
-        vertexBoneWeights.y*(boneMatrices[boneIndex1]*vec4(vertexPosition, 1.0)) +
-        vertexBoneWeights.z*(boneMatrices[boneIndex2]*vec4(vertexPosition, 1.0)) +
-        vertexBoneWeights.w*(boneMatrices[boneIndex3]*vec4(vertexPosition, 1.0));
-
-    vec3 skinnedNormal =
-        vertexBoneWeights.x*(boneMatrices[boneIndex0]*vec4(vertexNormal, 0.0)).xyz +
-        vertexBoneWeights.y*(boneMatrices[boneIndex1]*vec4(vertexNormal, 0.0)).xyz +
-        vertexBoneWeights.z*(boneMatrices[boneIndex2]*vec4(vertexNormal, 0.0)).xyz +
-        vertexBoneWeights.w*(boneMatrices[boneIndex3]*vec4(vertexNormal, 0.0)).xyz;
-
-    fragPosition = vec3(matModel*skinnedPosition);
-    fragTexCoord = vertexTexCoord;
-    fragColor = vertexColor;
-    fragNormal = normalize(vec3(matNormal*vec4(skinnedNormal, 0.0)));
-    gl_Position = mvp*skinnedPosition;
-}
-)";
-#else
-constexpr const char* kLightingVertexShader = R"(#version 330
-
-in vec3 vertexPosition;
-in vec2 vertexTexCoord;
-in vec3 vertexNormal;
-in vec4 vertexColor;
-
-uniform mat4 mvp;
-uniform mat4 matModel;
-uniform mat4 matNormal;
-
-out vec3 fragPosition;
-out vec2 fragTexCoord;
-out vec4 fragColor;
-out vec3 fragNormal;
-
-void main()
-{
-    fragPosition = vec3(matModel*vec4(vertexPosition, 1.0));
-    fragTexCoord = vertexTexCoord;
-    fragColor = vertexColor;
-    fragNormal = normalize(vec3(matNormal*vec4(vertexNormal, 1.0)));
-    gl_Position = mvp*vec4(vertexPosition, 1.0);
-}
-)";
-
-constexpr const char* kLightingFragmentShader = R"(#version 330
-
-in vec3 fragPosition;
-in vec2 fragTexCoord;
-in vec3 fragNormal;
-
-uniform sampler2D texture0;
-uniform vec4 colDiffuse;
-// Smooth voxel surfaces: xyz is the volume origin, w is 1 / cell_size; w = 0
-// keeps the mesh's own texture coordinates.
-uniform vec4 triplanar;
-// Flipbook textures: x is the frame shown, y the frames in the vertical strip; y <= 1 is a still texture.
-uniform vec2 flipbook;
-
-vec2 framed(vec2 uv)
-{
-    if (flipbook.y <= 1.0) return uv;
-    return vec2(uv.x, (fract(uv.y) + flipbook.x)/flipbook.y);
-}
-
-out vec4 finalColor;
-
-#define MAX_LIGHTS 4
-#define LIGHT_POINT 1
-#define LIGHT_DIRECTIONAL 2
-
-struct Light {
-    int enabled;
-    int type;
-    vec3 position;
-    vec3 target;
-    vec4 color;
-};
-
-uniform Light lights[MAX_LIGHTS];
-uniform vec4 ambient;
-uniform vec3 viewPos;
-
-void main()
-{
-    vec4 texelColor = texture(texture0, framed(fragTexCoord));
-    vec3 normal = normalize(fragNormal);
-    if (triplanar.w > 0.0)
-    {
-        vec3 cell = (fragPosition - triplanar.xyz)*triplanar.w;
-        vec3 blend = pow(abs(normal), vec3(4.0));
-        blend /= blend.x + blend.y + blend.z;
-        texelColor = texture(texture0, framed(vec2(cell.z, -cell.y)))*blend.x +
-                     texture(texture0, framed(cell.xz))*blend.y +
-                     texture(texture0, framed(vec2(cell.x, -cell.y)))*blend.z;
-    }
-    vec3 lightDot = vec3(0.0);
-    vec3 viewD = normalize(viewPos - fragPosition);
-    vec3 specular = vec3(0.0);
-
-    for (int i = 0; i < MAX_LIGHTS; i++)
-    {
-        if (lights[i].enabled == 1 && (lights[i].type == LIGHT_POINT || lights[i].type == LIGHT_DIRECTIONAL))
-        {
-            // Point lights carry a world position to aim at fragPosition; directional
-            // lights carry a pre-normalized surface-to-light unit vector directly in
-            // the same `position` uniform slot (see apply_lights_to).
-            vec3 light = (lights[i].type == LIGHT_POINT) ? normalize(lights[i].position - fragPosition) : lights[i].position;
-            float NdotL = max(dot(normal, light), 0.0);
-            lightDot += lights[i].color.rgb*NdotL;
-
-            float specCo = 0.0;
-            if (NdotL > 0.0) specCo = pow(max(0.0, dot(viewD, reflect(-(light), normal))), 16.0);
-            specular += specCo*lights[i].color.rgb;
-        }
-    }
-
-    vec3 litColor = texelColor.rgb*((colDiffuse.rgb + specular)*lightDot);
-    litColor += texelColor.rgb*(ambient.rgb/10.0)*colDiffuse.rgb;
-    finalColor = vec4(pow(litColor, vec3(1.0/2.2)), texelColor.a*colDiffuse.a);
-}
-)";
-
-// Skinned variant of the lit vertex shader (dsl-model-animation D2): bone
-// attributes skin position and normal; the fragment shader is shared.
-// MAX_BONES must match kMaxSkinningBones.
-constexpr const char* kSkinnedLightingVertexShader = R"(#version 330
-
-in vec3 vertexPosition;
-in vec2 vertexTexCoord;
-in vec3 vertexNormal;
-in vec4 vertexColor;
-in vec4 vertexBoneIndices;
-in vec4 vertexBoneWeights;
-
-#define MAX_BONES 128
-
-uniform mat4 mvp;
-uniform mat4 matModel;
-uniform mat4 matNormal;
-uniform mat4 boneMatrices[MAX_BONES];
-
-out vec3 fragPosition;
-out vec2 fragTexCoord;
-out vec4 fragColor;
-out vec3 fragNormal;
-
-void main()
-{
-    int boneIndex0 = int(vertexBoneIndices.x);
-    int boneIndex1 = int(vertexBoneIndices.y);
-    int boneIndex2 = int(vertexBoneIndices.z);
-    int boneIndex3 = int(vertexBoneIndices.w);
-
-    vec4 skinnedPosition =
-        vertexBoneWeights.x*(boneMatrices[boneIndex0]*vec4(vertexPosition, 1.0)) +
-        vertexBoneWeights.y*(boneMatrices[boneIndex1]*vec4(vertexPosition, 1.0)) +
-        vertexBoneWeights.z*(boneMatrices[boneIndex2]*vec4(vertexPosition, 1.0)) +
-        vertexBoneWeights.w*(boneMatrices[boneIndex3]*vec4(vertexPosition, 1.0));
-
-    vec3 skinnedNormal =
-        vertexBoneWeights.x*(boneMatrices[boneIndex0]*vec4(vertexNormal, 0.0)).xyz +
-        vertexBoneWeights.y*(boneMatrices[boneIndex1]*vec4(vertexNormal, 0.0)).xyz +
-        vertexBoneWeights.z*(boneMatrices[boneIndex2]*vec4(vertexNormal, 0.0)).xyz +
-        vertexBoneWeights.w*(boneMatrices[boneIndex3]*vec4(vertexNormal, 0.0)).xyz;
-
-    fragPosition = vec3(matModel*skinnedPosition);
-    fragTexCoord = vertexTexCoord;
-    fragColor = vertexColor;
-    fragNormal = normalize(vec3(matNormal*vec4(skinnedNormal, 0.0)));
-    gl_Position = mvp*skinnedPosition;
-}
-)";
-#endif
-
-struct LightingShaderState {
-    Shader shader{};
-    bool loaded{false};
-    int ambient_loc{-1};
-    int view_pos_loc{-1};
-    int triplanar_loc{-1};
-    int flipbook_loc{-1};
-    std::array<int, kMaxMeshLights> enabled_locs{};
-    std::array<int, kMaxMeshLights> type_locs{};
-    std::array<int, kMaxMeshLights> position_locs{};
-    std::array<int, kMaxMeshLights> target_locs{};
-    std::array<int, kMaxMeshLights> color_locs{};
-};
-
-LightingShaderState& lighting_shader_state() noexcept {
-    static LightingShaderState state{};
-    return state;
-}
-
-// Skinned shader variant state (dsl-model-animation D2): the same lighting
-// uniforms resolved against the skinned program, plus bone locations stored in
-// shader.locs so raylib's DrawMesh binds the bone attribute VBOs.
-LightingShaderState& skinned_lighting_shader_state() noexcept {
-    static LightingShaderState state{};
-    return state;
-}
-
-#ifndef CACTUS_RAYLIB_FAKE
-std::string light_uniform_name(const int index, const std::string_view field) {
-    std::string result{"lights["};
-    result += std::to_string(index);
-    result += "].";
-    result += field;
-    return result;
-}
-#endif
-
-void reset_lighting_shader_state(LightingShaderState& state) noexcept {
-    state = {};
-    state.enabled_locs.fill(-1);
-    state.type_locs.fill(-1);
-    state.position_locs.fill(-1);
-    state.target_locs.fill(-1);
-    state.color_locs.fill(-1);
-}
-
-bool load_lighting_shader(LightingShaderState& state, const char* vertex_src, const char* fragment_src) {
-#ifdef CACTUS_RAYLIB_FAKE
-    // Shader compilation (LoadShaderFromMemory) and GetShaderLocation both
-    // need a real GL context, which headless behavioral tests never create.
-    // Every caller already treats "no shader" as a valid, gracefully
-    // degrading outcome (see ensure_lighting_shader's nullptr contract), so
-    // shaders simply never load under the fake, regardless of the fake's
-    // scripted window_ready — that flag is a business-logic gate (should
-    // resources be considered ready), not a real-context guarantee.
-    (void)state;
-    (void)vertex_src;
-    (void)fragment_src;
-    return false;
-#else
-    if (!cactus::runtime::raylib::IsWindowReady()) {
-        return false;
-    }
-
-    reset_lighting_shader_state(state);
-    state.shader = LoadShaderFromMemory(vertex_src, fragment_src);
-    if (!IsShaderValid(state.shader)) {
-        reset_lighting_shader_state(state);
-        return false;
-    }
-
-    state.loaded                                = true;
-    state.shader.locs[SHADER_LOC_MATRIX_MODEL]  = GetShaderLocation(state.shader, "matModel");
-    state.shader.locs[SHADER_LOC_MATRIX_NORMAL] = GetShaderLocation(state.shader, "matNormal");
-    state.shader.locs[SHADER_LOC_VECTOR_VIEW]   = GetShaderLocation(state.shader, "viewPos");
-    state.ambient_loc                           = GetShaderLocation(state.shader, "ambient");
-    state.view_pos_loc                          = GetShaderLocation(state.shader, "viewPos");
-    state.triplanar_loc                         = GetShaderLocation(state.shader, "triplanar");
-    state.flipbook_loc                          = GetShaderLocation(state.shader, "flipbook");
-
-    for (int i = 0; i < kMaxMeshLights; ++i) {
-        const auto index    = static_cast<std::size_t>(i);
-        const auto location = [&](const std::string_view field) {
-            const std::string uniform = light_uniform_name(i, field);
-            return GetShaderLocation(state.shader, uniform.c_str());
-        };
-        state.enabled_locs[index]  = location("enabled");
-        state.type_locs[index]     = location("type");
-        state.position_locs[index] = location("position");
-        state.target_locs[index]   = location("target");
-        state.color_locs[index]    = location("color");
-    }
-
-    return true;
-#endif
-}
-
-Shader* ensure_lighting_shader() {
-    auto& state = lighting_shader_state();
-    if (state.loaded) {
-        return &state.shader;
-    }
-    if (!load_lighting_shader(state, kLightingVertexShader, kLightingFragmentShader)) {
-        return nullptr;
-    }
-    return &state.shader;
-}
-
-Shader* ensure_skinned_lighting_shader() {
-    auto& state = skinned_lighting_shader_state();
-    if (state.loaded) {
-        return &state.shader;
-    }
-    if (!load_lighting_shader(state, kSkinnedLightingVertexShader, kLightingFragmentShader)) {
-        return nullptr;
-    }
-    // Bone locations: the uniform-matrix upload reads BONETRANSFORMS, and
-    // DrawMesh only binds the bone VBOs when the attrib locations are set.
-    auto& shader                                  = state.shader;
-    shader.locs[SHADER_LOC_MATRIX_BONETRANSFORMS] = GetShaderLocation(shader, "boneMatrices");
-    shader.locs[SHADER_LOC_VERTEX_BONEIDS]        = GetShaderLocationAttrib(shader, "vertexBoneIndices");
-    shader.locs[SHADER_LOC_VERTEX_BONEWEIGHTS]    = GetShaderLocationAttrib(shader, "vertexBoneWeights");
-    return &state.shader;
-}
-
-void clear_lighting_shader() noexcept {
-    for (auto* state : {&lighting_shader_state(), &skinned_lighting_shader_state()}) {
-        if (state->loaded && cactus::runtime::raylib::IsWindowReady()) {
-            UnloadShader(state->shader);
-        }
-        reset_lighting_shader_state(*state);
-    }
-}
-
-// A point or directional light resolved into the single shared shape the
-// shader's `position` uniform slot expects (design.md Decision 1): for point
-// lights this is the light's world position; for directional lights it is a
-// pre-normalized surface-to-light unit vector, reusing the slot instead of
-// adding a dedicated direction uniform.
-struct ResolvedLight {
-    int type{kPointLightType};
-    Vector3 position{};
-    CactusColor color{};
-};
-
-struct LightBudget {
-    int point_count{0};
-    int directional_count{0};
-    int active_lights{0};
-};
-
-// Point lights fill the shared kMaxMeshLights budget first, then directional
-// lights fill whatever remains (design.md Decision 1's fill order).
-LightBudget compute_light_budget() noexcept {
-    LightBudget budget;
-    budget.point_count = std::min(static_cast<int>(point_light_queue().size()), kMaxMeshLights);
-    budget.directional_count =
-        std::min(static_cast<int>(directional_light_queue().size()), kMaxMeshLights - budget.point_count);
-    budget.active_lights = budget.point_count + budget.directional_count;
-    return budget;
-}
-
-void apply_lights_to(const LightingShaderState& shader_state,
-                     const Camera3D& camera,
-                     const std::array<ResolvedLight, kMaxMeshLights>& resolved,
-                     const int active_lights) {
-    const Shader& shader = shader_state.shader;
-    const std::array<float, 4> ambient{0.22F, 0.22F, 0.28F, 1.0F};
-    const std::array<float, 3> view_pos{camera.position.x, camera.position.y, camera.position.z};
-    SetShaderValue(shader, shader_state.ambient_loc, ambient.data(), SHADER_UNIFORM_VEC4);
-    SetShaderValue(shader, shader_state.view_pos_loc, view_pos.data(), SHADER_UNIFORM_VEC3);
-
-    for (int i = 0; i < kMaxMeshLights; ++i) {
-        const int enabled = i < active_lights ? 1 : 0;
-        int type          = kPointLightType;
-        const auto zero   = Vector3{.x = 0.0F, .y = 0.0F, .z = 0.0F};
-        std::array<float, 3> position{zero.x, zero.y, zero.z};
-        std::array<float, 3> target{zero.x, zero.y, zero.z};
-        std::array<float, 4> color{0.0F, 0.0F, 0.0F, 1.0F};
-
-        if (i < active_lights) {
-            const auto& light = resolved[static_cast<std::size_t>(i)];
-            type              = light.type;
-            position[0]       = light.position.x;
-            position[1]       = light.position.y;
-            position[2]       = light.position.z;
-            color             = {light.color.r, light.color.g, light.color.b, light.color.a};
-        }
-
-        const auto index = static_cast<std::size_t>(i);
-        SetShaderValue(shader, shader_state.enabled_locs[index], &enabled, SHADER_UNIFORM_INT);
-        SetShaderValue(shader, shader_state.type_locs[index], &type, SHADER_UNIFORM_INT);
-        SetShaderValue(shader, shader_state.position_locs[index], position.data(), SHADER_UNIFORM_VEC3);
-        SetShaderValue(shader, shader_state.target_locs[index], target.data(), SHADER_UNIFORM_VEC3);
-        SetShaderValue(shader, shader_state.color_locs[index], color.data(), SHADER_UNIFORM_VEC4);
-    }
-}
-
-struct FrameLights {
-    LightBudget budget;
-    std::array<ResolvedLight, kMaxMeshLights> resolved{};
-};
-
-std::array<ResolvedLight, kMaxMeshLights> resolve_lights(const LightBudget& budget) {
-    std::array<ResolvedLight, kMaxMeshLights> resolved{};
-    int slot = 0;
-    for (int i = 0; i < budget.point_count; ++i) {
-        const auto& light                        = point_light_queue()[static_cast<std::size_t>(i)];
-        resolved[static_cast<std::size_t>(slot)] =
-            ResolvedLight{.type = kPointLightType, .position = light.position, .color = light.color};
-        ++slot;
-    }
-    for (int i = 0; i < budget.directional_count; ++i) {
-        const auto& light                        = directional_light_queue()[static_cast<std::size_t>(i)];
-        const Vector3 to_light                   = Vector3Normalize(Vector3Negate(light.direction));
-        resolved[static_cast<std::size_t>(slot)] =
-            ResolvedLight{.type = kDirectionalLightType, .position = to_light, .color = light.color};
-        ++slot;
-    }
-    return resolved;
-}
-
-// This frame's lights as the shader gets them, recorded so tests see them without a window.
-FrameLights note_frame_lights() {
-    const LightBudget budget        = compute_light_budget();
-    const FrameLights lights{.budget = budget, .resolved = resolve_lights(budget)};
-    auto& debug                     = render_debug_state_storage();
-    debug.active_point_lights       = budget.point_count;
-    debug.active_directional_lights = budget.directional_count;
-    debug.used_lit_mesh_shader      = budget.active_lights > 0;
-    debug.uploaded_light_colors.clear();
-    debug.uploaded_light_positions.clear();
-    for (int i = 0; i < budget.active_lights; ++i) {
-        const auto& light = lights.resolved[static_cast<std::size_t>(i)];
-        debug.uploaded_light_colors.push_back(light.color);
-        debug.uploaded_light_positions.push_back(light.position);
-    }
-    return lights;
-}
-
-void apply_lights(const Camera3D& camera) {
-    const auto [budget, resolved] = note_frame_lights();
-
-    // Both variants share the fragment lighting model, so both must see the
-    // same light uniforms. The skinned variant is ensured here (not only at
-    // model-bind time) so a skinned model loading mid-flush is lit the same
-    // frame it first appears.
-    if (ensure_lighting_shader() != nullptr) {
-        apply_lights_to(lighting_shader_state(), camera, resolved, budget.active_lights);
-    }
-    if (ensure_skinned_lighting_shader() != nullptr) {
-        apply_lights_to(skinned_lighting_shader_state(), camera, resolved, budget.active_lights);
-    }
-}
-
-void note_missing_asset() noexcept {
-    ++render_debug_state_storage().missing_assets;
-}
-
-Color placeholder_material_color(const std::string_view asset_id) noexcept {
-    if (asset_id.contains("ground")) {
-        return Color{.r = 76, .g = 154, .b = 74, .a = 255};
-    }
-    if (asset_id.contains("bomb") || asset_id.contains("orange")) {
-        return Color{.r = 255, .g = 149, .b = 32, .a = 255};
-    }
-    if (asset_id.contains("trunk") || asset_id.contains("brown")) {
-        return Color{.r = 129, .g = 82, .b = 45, .a = 255};
-    }
-    if (asset_id.contains("crown") || asset_id.contains("green")) {
-        return Color{.r = 50, .g = 180, .b = 75, .a = 255};
-    }
-    if (asset_id.contains("player") || asset_id.contains("blue")) {
-        return Color{.r = 66, .g = 139, .b = 255, .a = 255};
-    }
-    return WHITE;
-}
-
-// A material's 8-bit diffuse color times a tint, converted once.
-[[nodiscard]] Color tinted_material_color(const Color material, const CactusColor tint) noexcept {
-    return to_raylib_color(color_from_raylib(material) * tint);
-}
-
 }  // namespace
-
-MeshPlaceholderShape placeholder_mesh_shape(const std::string_view asset_id) noexcept {
-    if (asset_id.contains("sphere")) {
-        return MeshPlaceholderShape::Sphere;
-    }
-    return MeshPlaceholderShape::Cube;
-}
 
 namespace {
 
@@ -1045,52 +239,118 @@ void clear_texture_store() noexcept {
     textures().clear();
 }
 
-void clear_mesh_store() noexcept {
-    for (auto& [runtime_id, entry] : meshes()) {
-        (void)runtime_id;
-        if (entry.loaded && entry.owned && cactus::runtime::raylib::IsWindowReady()) {
-            UnloadMesh(entry.mesh);
-        }
-    }
-    meshes().clear();
-}
-
-void clear_material_store() noexcept {
-    for (auto& [runtime_id, entry] : materials()) {
-        (void)runtime_id;
-        if (entry.loaded && entry.owned && cactus::runtime::raylib::IsWindowReady()) {
-            // The lit shader is shared; clear_lighting_shader frees it once.
-            entry.material.shader = Shader{.id = rlGetShaderIdDefault(), .locs = rlGetShaderLocsDefault()};
-            UnloadMaterial(entry.material);
-        }
-    }
-    materials().clear();
-}
-
-void clear_model_store() noexcept {
-    for (auto& [runtime_id, entry] : models()) {
-        (void)runtime_id;
-        if (entry.animations != nullptr) {
-            UnloadModelAnimations(entry.animations, entry.animation_count);
-        }
-#ifndef CACTUS_RAYLIB_FAKE
-        if (entry.loaded && cactus::runtime::raylib::IsWindowReady()) {
-            UnloadModel(entry.model);
-        }
-#endif
-    }
-    models().clear();
-    diagnosed_missing_model_handles().clear();
-    diagnosed_invalid_clips().clear();
-    cached_asset_root().reset();
-}
-
-std::string resolve_asset_path(const std::string& registered_path);
-
 // A missing or undecodable texture shows this magenta-and-black checkerboard,
 // with these dimensions for both drawing and UI measurement.
 constexpr int kTextureFallbackSize   = 32;
 constexpr int kTextureFallbackSquare = 8;
+
+// Registered model paths are baked project-root-relative at compile time
+// (dsl-asset-declarations); the running process's cwd may not match the
+// compiler's cwd (e.g. an example launched from build/ rather than the repo
+// root). Try the working directory first (preserves what already works),
+// then the executable's own directory and a bounded chain of its ancestors
+// (design.md Decision 2). Returns nullopt if nothing resolves, leaving the
+// caller to fail exactly as it does today.
+constexpr int kAssetRootSearchMaxAncestors = 8;
+
+std::optional<std::filesystem::path> discover_asset_root(const std::string& registered_path) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+
+    fs::path cwd = fs::current_path(ec);
+    if (!ec && fs::exists(cwd / registered_path, ec)) {
+        return cwd;
+    }
+
+    fs::path candidate = fs::path(GetApplicationDirectory());
+    for (int depth = 0; depth <= kAssetRootSearchMaxAncestors; ++depth) {
+        ec.clear();
+        if (fs::exists(candidate / registered_path, ec)) {
+            return candidate;
+        }
+        fs::path parent = candidate.parent_path();
+        if (parent == candidate) {
+            break;
+        }
+        candidate = std::move(parent);
+    }
+    return std::nullopt;
+}
+
+entt::entity& active_viewport_storage() noexcept {
+    static entt::entity viewport{entt::null};
+    return viewport;
+}
+
+// Outside a viewport loop the screen shows both worlds through the active cameras.
+bool& active_viewport_flat_storage() noexcept {
+    static bool flat = true;
+    return flat;
+}
+
+bool& active_viewport_volume_storage() noexcept {
+    static bool volume = true;
+    return volume;
+}
+
+void flush_text_2d_queue() noexcept {
+    if (text_2d_queue().empty() || !cactus::runtime::raylib::IsWindowReady()) {
+        return;
+    }
+    const Font font          = GetFontDefault();
+    constexpr float kSpacing = 1.0F;
+
+    Camera2D camera{};
+    camera.zoom = 1.0F;
+    cactus::runtime::raylib::BeginMode2D(camera);
+    for (const auto& sub : text_2d_queue()) {
+        const auto fs      = static_cast<float>(sub.font_size);
+        const Vector2 size = MeasureTextEx(font, sub.text.c_str(), fs, kSpacing);
+        const Vector2 origin{.x = size.x * 0.5F, .y = size.y * 0.5F};
+        if (sub.scale.x == 1.0F && sub.scale.y == 1.0F) {
+            cactus::runtime::raylib::DrawTextPro(
+                font, sub.text.c_str(), sub.position, origin, sub.rotation_deg, fs, kSpacing, sub.color);
+            continue;
+        }
+        // DrawTextPro has no per-axis scale, so scale goes through the matrix stack.
+        cactus::runtime::raylib::rlPushMatrix();
+        cactus::runtime::raylib::rlTranslatef(sub.position.x, sub.position.y, 0.0F);
+        cactus::runtime::raylib::rlRotatef(sub.rotation_deg, 0.0F, 0.0F, 1.0F);
+        cactus::runtime::raylib::rlScalef(sub.scale.x, sub.scale.y, 1.0F);
+        cactus::runtime::raylib::DrawTextPro(
+            font, sub.text.c_str(), Vector2{.x = 0.0F, .y = 0.0F}, origin, 0.0F, fs, kSpacing, sub.color);
+        cactus::runtime::raylib::rlPopMatrix();
+    }
+    cactus::runtime::raylib::EndMode2D();
+}
+
+void flush_screen_label_queue() noexcept {
+    if (screen_label_queue().empty() || !cactus::runtime::raylib::IsWindowReady()) {
+        return;
+    }
+    const Font font          = GetFontDefault();
+    constexpr float kSpacing = 1.0F;
+    for (const auto& sub : screen_label_queue()) {
+        cactus::runtime::raylib::DrawTextEx(
+            font, sub.text.c_str(), sub.position, static_cast<float>(sub.font_size), kSpacing, sub.color);
+    }
+}
+
+}  // namespace
+
+RenderDebugState& render_debug_state_storage() noexcept {
+    static RenderDebugState state;
+    return state;
+}
+
+std::pmr::unsynchronized_pool_resource& render_queue_resource() noexcept {
+    static std::pmr::unsynchronized_pool_resource resource;
+    return resource;
+}
+
+void note_missing_asset() noexcept {
+    ++render_debug_state_storage().missing_assets;
+}
 
 // Decodes a registered texture's file once, or settles on the fallback with
 // one diagnostic. Needs no graphics context.
@@ -1151,119 +411,6 @@ Texture2D* ensure_texture_resource(const int runtime_id) {
     return &entry.texture;
 }
 
-Mesh* ensure_mesh_resource(const int runtime_id) {
-    if (runtime_id < 0) {
-        return nullptr;
-    }
-    auto& entry = meshes()[runtime_id];
-    if (!entry.loaded) {
-        if (!cactus::runtime::raylib::IsWindowReady()) {
-            return nullptr;
-        }
-#ifdef CACTUS_RAYLIB_FAKE
-        // UploadMesh needs a real GL context to create VBOs; headless
-        // behavioral tests never create one. The fake's DrawMesh only
-        // records its Mesh argument by value (never dereferences its data
-        // pointers), so a zeroed placeholder is sufficient once the window
-        // is (fake-)ready.
-        entry.mesh = Mesh{};
-#else
-        // Both generators upload to the GPU internally; no separate
-        // UploadMesh call is needed (or safe to skip re-triggering) here.
-        entry.mesh = placeholder_mesh_shape(entry.path) == MeshPlaceholderShape::Sphere
-                         ? GenMeshSphere(1.0F, kPlaceholderSphereRings, kPlaceholderSphereSlices)
-                         : GenMeshCube(1.0F, 1.0F, 1.0F);
-#endif
-        entry.loaded = true;
-        entry.owned  = true;
-    }
-    return &entry.mesh;
-}
-
-Material* ensure_material_resource(const int runtime_id) {
-    if (runtime_id < 0) {
-        return nullptr;
-    }
-    auto& entry = materials()[runtime_id];
-    if (!entry.loaded) {
-        if (!cactus::runtime::raylib::IsWindowReady()) {
-            return nullptr;
-        }
-        entry.material = LoadMaterialDefault();
-        entry.loaded   = true;
-        entry.owned    = true;
-    }
-    if (Shader* shader = ensure_lighting_shader(); shader != nullptr) {
-        entry.material.shader = *shader;
-    }
-    return &entry.material;
-}
-
-// Record a diagnostic for a model load failure. Callers guarantee this runs at
-// most once per asset (the entry's `failed` or `loaded` flag flips exactly once).
-void record_model_load_failure(const std::string& message) {
-    render_debug_state_storage().model_diagnostics.push_back(message);
-    note_missing_asset();
-}
-
-#ifdef CACTUS_RAYLIB_FAKE
-// LoadModel parses the GLB *and* uploads its meshes/textures to the GPU;
-// headless behavioral tests never create a real GL context. Every fake
-// model shares one static, unskinned, single-submesh placeholder — the
-// fake's DrawMesh only records its Mesh/Material arguments by value, and
-// per-entity attribution comes from the caller-supplied transform, not from
-// mesh/material content, so sharing is safe. boneMatrices stays null so
-// upload_skinned_pose (which needs a real GL context too) no-ops.
-Model fake_model_resource() noexcept {
-    static Mesh mesh{};
-    static MaterialMap material_maps[1]{{.texture = {}, .color = WHITE, .value = 0.0F}};
-    static Material material{.shader = {}, .maps = material_maps, .params = {}};
-    static int mesh_material[1]{0};
-
-    Model model{};
-    model.transform     = MatrixIdentity();
-    model.meshCount     = 1;
-    model.materialCount = 1;
-    model.meshes        = &mesh;
-    model.materials     = &material;
-    model.meshMaterial  = mesh_material;
-    return model;
-}
-#endif
-
-// Registered model paths are baked project-root-relative at compile time
-// (dsl-asset-declarations); the running process's cwd may not match the
-// compiler's cwd (e.g. an example launched from build/ rather than the repo
-// root). Try the working directory first (preserves what already works),
-// then the executable's own directory and a bounded chain of its ancestors
-// (design.md Decision 2). Returns nullopt if nothing resolves, leaving the
-// caller to fail exactly as it does today.
-constexpr int kAssetRootSearchMaxAncestors = 8;
-
-std::optional<std::filesystem::path> discover_asset_root(const std::string& registered_path) {
-    namespace fs = std::filesystem;
-    std::error_code ec;
-
-    fs::path cwd = fs::current_path(ec);
-    if (!ec && fs::exists(cwd / registered_path, ec)) {
-        return cwd;
-    }
-
-    fs::path candidate = fs::path(GetApplicationDirectory());
-    for (int depth = 0; depth <= kAssetRootSearchMaxAncestors; ++depth) {
-        ec.clear();
-        if (fs::exists(candidate / registered_path, ec)) {
-            return candidate;
-        }
-        fs::path parent = candidate.parent_path();
-        if (parent == candidate) {
-            break;
-        }
-        candidate = std::move(parent);
-    }
-    return std::nullopt;
-}
-
 // Resolves a registered model path to the path the runtime should actually
 // open, discovering (and caching) the root directory on first use. Falls
 // back to the registered path unchanged when no root has been found yet, so
@@ -1282,879 +429,69 @@ std::string resolve_asset_path(const std::string& registered_path) {
     return (*cached / registered_path).string();
 }
 
-// Lazily load a registered model on first render-time use (dsl-model-assets
-// D3/D4/D6). Missing or empty files mark the entry failed — the draw is
-// skipped without placeholder geometry and the load is never retried.
-Model* ensure_model_resource(const int runtime_id) {
-    if (runtime_id < 0) {
-        return nullptr;
-    }
-    const auto it = models().find(runtime_id);
-    if (it == models().end()) {
-        return nullptr;
-    }
-    auto& entry = it->second;
-    if (entry.failed) {
-        return nullptr;
-    }
-    if (entry.loaded) {
-        return &entry.model;
-    }
-    const std::string resolved_path = resolve_asset_path(entry.path);
-    if (entry.path.empty() || !FileExists(resolved_path.c_str())) {
-        entry.failed = true;
-        record_model_load_failure("model file missing: " + entry.path);
-        return nullptr;
-    }
-    if (!cactus::runtime::raylib::IsWindowReady()) {
-        return nullptr;
-    }
-#ifdef CACTUS_RAYLIB_FAKE
-    entry.model = fake_model_resource();
-#else
-    entry.model = LoadModel(resolved_path.c_str());
-#endif
-    if (entry.model.meshCount == 0) {
-        entry.failed = true;
-        record_model_load_failure("model load failed: " + entry.path);
-        return nullptr;
-    }
-    // Bind every embedded material to the lit shader — the skinned variant
-    // when the model has a skeleton within the bone limit, the static variant
-    // otherwise (dsl-model-animation D2). raylib already mapped each
-    // material's baseColorFactor into the albedo map color, which the lit
-    // shader multiplies through (D6).
-    const int bone_count = entry.model.skeleton.boneCount;
-    if (bone_count > kMaxSkinningBones) {
-        record_model_load_failure("model exceeds " + std::to_string(kMaxSkinningBones) +
-                                  "-bone skinning limit, rendering unskinned: " + entry.path);
-    }
-    entry.skinned  = bone_count > 0 && bone_count <= kMaxSkinningBones;
-    Shader* shader = entry.skinned ? ensure_skinned_lighting_shader() : ensure_lighting_shader();
-    if (entry.skinned && shader == nullptr) {
-        entry.skinned = false;
-        shader        = ensure_lighting_shader();
-    }
-    if (shader != nullptr) {
-        for (int i = 0; i < entry.model.materialCount; ++i) {
-            entry.model.materials[i].shader = *shader;
-        }
-    }
-    entry.loaded = true;
-    return &entry.model;
-}
-
-// Lazily load clip data beside the model (dsl-model-animation D4). The load is
-// attempted once; a missing file or clip-less model leaves the count at zero.
-// LoadModelAnimations only parses the file's animation channels — no GPU
-// upload, no window — so it runs the same way under CACTUS_RAYLIB_FAKE as it
-// does for a real build (proved headless-without-a-window already by
-// model_animation_duration's own real-raylib unit tests); the fake model's
-// placeholder mesh (see fake_model_resource) is a separate, render-only
-// concern this doesn't touch.
-void ensure_model_animations(ModelResourceEntry& entry) {
-    if (entry.animations_load_attempted) {
-        return;
-    }
-    entry.animations_load_attempted = true;
-    const std::string resolved_path = resolve_asset_path(entry.path);
-    if (entry.path.empty() || !FileExists(resolved_path.c_str())) {
-        return;
-    }
-    entry.animations = LoadModelAnimations(resolved_path.c_str(), &entry.animation_count);
-    if (entry.animations == nullptr) {
-        entry.animation_count = 0;
-    }
-}
-
-// Resolve an animated submission's clip to animation data. Out-of-range or
-// clip-less state degrades to bind pose (nullptr) with at most one diagnostic
-// per (asset, clip) pair (dsl-model-animation D3).
-const ModelAnimation* resolve_animation_clip(ModelResourceEntry& entry, const int runtime_id, const int clip) {
-    ensure_model_animations(entry);
-    if (clip >= 0 && clip < entry.animation_count) {
-        return &entry.animations[clip];
-    }
-    const std::uint64_t key =
-        (static_cast<std::uint64_t>(static_cast<std::uint32_t>(runtime_id)) << 32U) | static_cast<std::uint32_t>(clip);
-    if (diagnosed_invalid_clips().insert(key).second) {
-        render_debug_state_storage().model_diagnostics.push_back(
-            "invalid animation clip " + std::to_string(clip) + " (model has " + std::to_string(entry.animation_count) +
-            "): " + entry.path);
-    }
-    return nullptr;
-}
-
-// Re-pose the shared scratch model for one submission and upload its bone
-// matrices to the skinned shader, mirroring DrawModelEx's upload (rmodels.c) —
-// DrawMesh alone does not upload them. The pose buffer is shared across every
-// entity using this model, so the upload must stay immediately before the
-// submission's draws; do not reorder across submissions (D1). A null clip
-// renders the bind pose.
-void upload_skinned_pose(Model& model, const ModelAnimation* clip_anim, const float time) {
-    if (model.boneMatrices == nullptr) {
-        return;
-    }
-    if (clip_anim != nullptr && clip_anim->keyframeCount > 0) {
-        // Wrap defensively: authored time is wrapped by the animation rule,
-        // but time is writable and negative frames would index out of bounds
-        // inside UpdateModelAnimation.
-        const auto frame_count = static_cast<float>(clip_anim->keyframeCount);
-        const float raw_frame  = time * kGltfKeyframesPerSecond;
-        float frame            = 0.0F;
-        if (raw_frame >= frame_count && raw_frame < frame_count + 1.0F) {
-            // ModelPlayback's Once mode parks `time` exactly at duration on
-            // completion rather than wrapping it (add-model-animation-
-            // lifecycle-events); UpdateModelAnimation treats a frame of
-            // exactly frame_count as frame 0 (raylib wraps via modulo), which
-            // would render the clip's start pose instead of its end pose.
-            frame = frame_count - 1.0F;
-        } else {
-            frame = std::fmod(raw_frame, frame_count);
-            if (frame < 0.0F) {
-                frame += frame_count;
-            }
-        }
-        UpdateModelAnimation(model, *clip_anim, frame);
-    } else {
-        // Bind pose: identity bone matrices (an earlier submission may have
-        // left another entity's pose in the scratch buffer).
-        for (int b = 0; b < model.skeleton.boneCount; ++b) {
-            model.boneMatrices[b] = MatrixIdentity();
-        }
-    }
-    if (Shader* skinned = ensure_skinned_lighting_shader(); skinned != nullptr) {
-        rlEnableShader(skinned->id);
-        rlSetUniformMatrices(
-            skinned->locs[SHADER_LOC_MATRIX_BONETRANSFORMS], model.boneMatrices, model.skeleton.boneCount);
-    }
-}
-
-Matrix mesh_transform_matrix(const MeshSubmission& submission) noexcept {
-    const Matrix scale       = MatrixScale(submission.scale.x, submission.scale.y, submission.scale.z);
-    const Matrix rotation    = QuaternionToMatrix(submission.rotation);
-    const Matrix translation = MatrixTranslate(submission.position.x, submission.position.y, submission.position.z);
-    return MatrixMultiply(MatrixMultiply(scale, rotation), translation);
-}
-
-// ── Voxel volumes ────────────────────────────────────────────────────────────
-// One cache per Volume entity: its surface grid and, per chunk, one mesh per
-// texture, kept until the chunk changes. A cutaway view keeps a second mesh set
-// for the chunks its ceiling crosses.
-
-struct VoxelChunkMesh {
-    std::uint32_t texture = 0;
-    Mesh mesh{};
-    int faces = 0;
-};
-
-struct VoxelChunkCache {
-    bool built = false;
-    std::optional<int> ceiling;
-    std::vector<VoxelChunkMesh> meshes;
-};
-
-struct VoxelVolumeRender {
-    VoxelSurfaceGrid grid;
-    std::uint64_t synced_frame = 0;
-    std::vector<VoxelChunkCache> full;
-    std::vector<VoxelChunkCache> cut;
-};
-
-struct VoxelSubmission {
-    entt::entity volume{entt::null};
-    std::optional<int> ceiling;
-};
-
-std::unordered_map<entt::entity, VoxelVolumeRender>& voxel_volumes() noexcept try {
-    static std::unordered_map<entt::entity, VoxelVolumeRender> volumes;
-    return volumes;
-} catch (...) {
-    std::terminate();
-}
-
-std::vector<VoxelSubmission>& voxel_queue() noexcept try {
-    static std::vector<VoxelSubmission> queue;
-    return queue;
-} catch (...) {
-    std::terminate();
-}
-
-std::unordered_map<std::uint32_t, Material>& voxel_materials() noexcept try {
-    static std::unordered_map<std::uint32_t, Material> materials;
-    return materials;
-} catch (...) {
-    std::terminate();
-}
-
 std::uint64_t& render_frame_counter() noexcept {
     static std::uint64_t frame = 1;
     return frame;
 }
 
-std::uint64_t& voxel_world() noexcept {
-    static std::uint64_t world = 0;
-    return world;
-}
-
-entt::entity& active_viewport_storage() noexcept {
-    static entt::entity viewport{entt::null};
-    return viewport;
-}
-
-// Outside a viewport loop the screen shows both worlds through the active cameras.
-bool& active_viewport_flat_storage() noexcept {
-    static bool flat = true;
-    return flat;
-}
-
-bool& active_viewport_volume_storage() noexcept {
-    static bool volume = true;
-    return volume;
-}
-
-Mesh upload_voxel_mesh(const VoxelMeshData& data) {
-    Mesh mesh{};
-    mesh.vertexCount   = static_cast<int>(data.positions.size() / 3);
-    mesh.triangleCount = mesh.vertexCount / 3;
-    const auto copy    = [](const std::vector<float>& values) {
-        auto* target = static_cast<float*>(MemAlloc(static_cast<unsigned int>(values.size() * sizeof(float))));
-        std::ranges::copy(values, target);
-        return target;
-    };
-    mesh.vertices  = copy(data.positions);
-    mesh.normals   = copy(data.normals);
-    mesh.texcoords = copy(data.texcoords);
-#ifndef CACTUS_RAYLIB_FAKE
-    UploadMesh(&mesh, false);
-#endif
-    return mesh;
-}
-
-void release_voxel_meshes(VoxelChunkCache& cache) noexcept {
-    for (auto& chunk_mesh : cache.meshes) {
-#ifdef CACTUS_RAYLIB_FAKE
-        MemFree(chunk_mesh.mesh.vertices);
-        MemFree(chunk_mesh.mesh.normals);
-        MemFree(chunk_mesh.mesh.texcoords);
-#else
-        UnloadMesh(chunk_mesh.mesh);
-#endif
-    }
-    cache.meshes.clear();
-    cache.built = false;
-}
-
-void release_voxel_volume(VoxelVolumeRender& volume) noexcept {
-    for (auto& cache : volume.full) {
-        release_voxel_meshes(cache);
-    }
-    for (auto& cache : volume.cut) {
-        release_voxel_meshes(cache);
-    }
-}
-
-void clear_voxel_store() noexcept {
-    for (auto& [entity, volume] : voxel_volumes()) {
-        (void)entity;
-        release_voxel_volume(volume);
-    }
-    voxel_volumes().clear();
-    voxel_queue().clear();
-    // The maps belong to these materials; their textures and shader are shared.
-    for (auto& [texture, material] : voxel_materials()) {
-        (void)texture;
-        MemFree(material.maps);
-    }
-    voxel_materials().clear();
-}
-
-void build_voxel_chunk(const VoxelSurfaceGrid& grid, int chunk, std::optional<int> ceiling, VoxelChunkCache& cache) {
-    release_voxel_meshes(cache);
-    for (const auto& part : build_voxel_chunk_meshes(grid, chunk, ceiling)) {
-        cache.meshes.push_back(
-            VoxelChunkMesh{.texture = part.texture, .mesh = upload_voxel_mesh(part.mesh), .faces = part.faces});
-    }
-    cache.built   = true;
-    cache.ceiling = ceiling;
-    ++render_debug_state_storage().voxel_chunk_builds;
-}
-
-// In a check build: a kept chunk draws what a rebuilt one would.
-void check_voxel_chunk(const VoxelSurfaceGrid& grid, int chunk, const VoxelChunkCache& cache) {
-    const auto rebuilt = build_voxel_chunk_meshes(grid, chunk, cache.ceiling);
-    const auto same    = std::ranges::equal(rebuilt, cache.meshes, {}, [](const VoxelTextureMesh& part) {
-        return std::pair{part.texture, part.faces};
-    }, [](const VoxelChunkMesh& mesh) { return std::pair{mesh.texture, mesh.faces}; });
-    if (!same) {
-        fail_incremental_check("voxel surface", "chunk " + std::to_string(chunk) + " differs from a rebuilt one");
-    }
-}
-
-Material& voxel_material(std::uint32_t texture) {
-    auto [found, created] = voxel_materials().try_emplace(texture);
-    Material& material    = found->second;
-    if (created) {
-        material = LoadMaterialDefault();
-        const auto resolved = shared_asset_registry().resolve(AssetKind::Texture, texture);
-        if (resolved.ready()) {
-            if (const Texture2D* image = ensure_texture_resource(resolved.runtime_id); image != nullptr) {
-                material.maps[MATERIAL_MAP_DIFFUSE].texture = *image;
-            }
-        }
-        material.maps[MATERIAL_MAP_DIFFUSE].color = WHITE;
-    }
-    if (Shader* shader = ensure_lighting_shader(); shader != nullptr) {
-        material.shader = *shader;
-    }
-    return material;
-}
-
-struct FlipbookPlay {
-    entt::entity owner{entt::null};
-    float fps  = 0.0F;
-    int frames = 1;
-};
-
-// This frame's flipbooks by texture handle.
-std::unordered_map<AssetHandle, FlipbookPlay>& flipbooks() {
-    static std::unordered_map<AssetHandle, FlipbookPlay> value;
-    return value;
-}
-
-// Textures whose flipbook was already diagnosed.
-std::unordered_set<AssetHandle>& diagnosed_flipbooks() {
-    static std::unordered_set<AssetHandle> value;
-    return value;
-}
-
-void diagnose_flipbook(AssetHandle texture, const std::string& message) {
-    if (diagnosed_flipbooks().insert(texture).second) {
-        render_debug_state_storage().texture_diagnostics.push_back(message);
-    }
-}
-
-// The (frame, frames) faces drawn with `texture` show now; (0, 1) for a still texture.
-std::pair<int, int> voxel_texture_frame(AssetHandle texture) {
-    const auto found = flipbooks().find(texture);
-    if (found == flipbooks().end()) {
-        return {0, 1};
-    }
-    const auto& play = found->second;
-    return {flipbook_frame(cactus::runtime::raylib::GetTime(), play.fps, play.frames), play.frames};
-}
-
-void set_voxel_flipbook(std::pair<int, int> frame) noexcept {
-    const auto& state = lighting_shader_state();
-    if (!state.loaded || state.flipbook_loc < 0) {
-        return;
-    }
-    const std::array<float, 2> value{static_cast<float>(frame.first), static_cast<float>(frame.second)};
-    SetShaderValue(state.shader, state.flipbook_loc, value.data(), SHADER_UNIFORM_VEC2);
-}
-
-// Smooth surfaces take their texture from world position; null turns it off.
-void set_voxel_triplanar(const VoxelVolumeDesc* desc) noexcept {
-    const auto& state = lighting_shader_state();
-    if (!state.loaded || state.triplanar_loc < 0) {
-        return;
-    }
-    std::array<float, 4> value{};
-    if (desc != nullptr && desc->surface.smooth) {
-        value = {desc->origin.x, desc->origin.y, desc->origin.z, 1.0F / desc->cell_size};
-    }
-    SetShaderValue(state.shader, state.triplanar_loc, value.data(), SHADER_UNIFORM_VEC4);
-}
-
-void draw_voxel_volume(VoxelVolumeRender& volume, std::optional<int> ceiling) {
-    auto& debug = render_debug_state_storage();
-    set_voxel_triplanar(&volume.grid.desc());
-    for (int chunk = 0; chunk < volume.grid.chunk_count(); ++chunk) {
-        const auto view = volume.grid.chunk_view(chunk, ceiling);
-        if (view == VoxelChunkView::Hidden) {
-            continue;
-        }
-        const bool cut          = view == VoxelChunkView::Cut;
-        auto& cache             = cut ? volume.cut[static_cast<std::size_t>(chunk)]
-                                      : volume.full[static_cast<std::size_t>(chunk)];
-        const auto wanted       = cut ? ceiling : std::nullopt;
-        if (!cache.built || cache.ceiling != wanted) {
-            build_voxel_chunk(volume.grid, chunk, wanted, cache);
-        } else if (incremental_check_active()) {
-            check_voxel_chunk(volume.grid, chunk, cache);
-        }
-        for (const auto& chunk_mesh : cache.meshes) {
-            const auto frame = voxel_texture_frame(chunk_mesh.texture);
-            set_voxel_flipbook(frame);
-            cactus::runtime::raylib::DrawMesh(chunk_mesh.mesh, voxel_material(chunk_mesh.texture), MatrixIdentity());
-            ++debug.voxel_draw_calls;
-            debug.voxel_faces_drawn += chunk_mesh.faces;
-            debug.voxel_draw_frames.push_back(frame);
-        }
-    }
-}
-
-void flush_voxel_queue() noexcept try {
-    if (voxel_queue().empty() || !cactus::runtime::raylib::IsWindowReady()) {
-        voxel_queue().clear();
-        return;
-    }
-    render_debug_state_storage().used_default_3d_camera = true;
-    const Camera3D camera                                = get_active_camera_3d();
-    apply_lights(camera);
-    begin_mode_3d(camera);
-    for (const auto& submission : voxel_queue()) {
-        const auto found = voxel_volumes().find(submission.volume);
-        if (found != voxel_volumes().end()) {
-            draw_voxel_volume(found->second, submission.ceiling);
-        }
-    }
-    set_voxel_triplanar(nullptr);
-    set_voxel_flipbook({0, 1});
-    end_mode_3d();
-    voxel_queue().clear();
-} catch (...) {
-    std::terminate();
-}
-
-void flush_mesh_queue() noexcept try {
-    if (mesh_queue().empty()) {
-        return;
-    }
-
-    render_debug_state_storage().used_default_3d_camera = true;
-    (void)note_frame_lights();
-    if (!cactus::runtime::raylib::IsWindowReady()) {
-        return;
-    }
-
-    const Camera3D camera = get_active_camera_3d();
-
-    apply_lights(camera);
-
-    begin_mode_3d(camera);
-    for (const auto& submission : mesh_queue()) {
-        Mesh* mesh         = ensure_mesh_resource(submission.mesh_runtime_id);
-        Material* material = ensure_material_resource(submission.material_runtime_id);
-        if (mesh == nullptr || material == nullptr) {
-            continue;
-        }
-        material->maps[MATERIAL_MAP_DIFFUSE].color = submission.diffuse_color;
-        cactus::runtime::raylib::DrawMesh(*mesh, *material, mesh_transform_matrix(submission));
-    }
-    end_mode_3d();
-} catch (...) {
-    std::terminate();
-}
-
-void flush_model_queue() noexcept try {
-    if (model_queue().empty()) {
-        return;
-    }
-
-    render_debug_state_storage().used_default_3d_camera = true;
-    (void)note_frame_lights();
-
-    // Materialization still runs headless so failure bookkeeping stays
-    // test-observable; only the draw calls require a window.
-    const bool window_ready = cactus::runtime::raylib::IsWindowReady();
-    if (window_ready) {
-        const Camera3D camera = get_active_camera_3d();
-        apply_lights(camera);
-        begin_mode_3d(camera);
-    }
-    for (const auto& submission : model_queue()) {
-        const auto it             = models().find(submission.model_runtime_id);
-        ModelResourceEntry* entry = it != models().end() ? &it->second : nullptr;
-
-        // Clip validation runs headless too, so invalid-clip diagnostics stay
-        // test-observable (D3).
-        const ModelAnimation* clip_anim = nullptr;
-        if (submission.animated && entry != nullptr && !entry->failed) {
-            clip_anim = resolve_animation_clip(*entry, submission.model_runtime_id, submission.clip);
-        }
-
-        // Trigger lazy load only when the entry exists and hasn't failed; avoids
-        // a redundant second map lookup on already-loaded models each frame.
-        Model* model =
-            (entry != nullptr && !entry->failed) ? ensure_model_resource(submission.model_runtime_id) : nullptr;
-
-        if (model == nullptr || !window_ready) {
-            continue;
-        }
-        const Matrix xform = mesh_transform_matrix(MeshSubmission{
-            .position = submission.position,
-            .rotation = submission.rotation,
-            .scale    = submission.scale,
-        });
-        if (entry->skinned) {
-            upload_skinned_pose(*model, clip_anim, submission.time);
-        }
-        // Draw every submesh with the embedded material bound to it in the file.
-        for (int i = 0; i < model->meshCount; ++i) {
-            const int material_index   = model->meshMaterial[i];
-            Material& material         = model->materials[material_index];
-            Color& diffuse_color       = material.maps[MATERIAL_MAP_DIFFUSE].color;
-            const Color embedded_color = diffuse_color;
-            diffuse_color              = tinted_material_color(embedded_color, submission.tint);
-            cactus::runtime::raylib::DrawMesh(model->meshes[i], material, xform);
-            diffuse_color = embedded_color;
-        }
-        ++render_debug_state_storage().drawn_models;
-    }
-    if (window_ready) {
-        end_mode_3d();
-    }
-} catch (...) {
-    std::terminate();
-}
-
-// Shared 1×1 XY-plane mesh (normal = +Z). V coordinates are pre-flipped to
-// cancel the RenderTexture2D vertical inversion so text appears upright.
-Mesh& text_plane_mesh() noexcept {
-    static Mesh mesh{};
-    static bool ready{false};
-    if (!ready && cactus::runtime::raylib::IsWindowReady()) {
-        constexpr int kVerts     = 4;
-        constexpr int kTriangles = 2;
-
-        mesh.vertexCount   = kVerts;
-        mesh.triangleCount = kTriangles;
-
-        mesh.vertices  = static_cast<float*>(MemAlloc(static_cast<unsigned>(kVerts * 3) * sizeof(float)));
-        mesh.texcoords = static_cast<float*>(MemAlloc(static_cast<unsigned>(kVerts * 2) * sizeof(float)));
-        mesh.normals   = static_cast<float*>(MemAlloc(static_cast<unsigned>(kVerts * 3) * sizeof(float)));
-        mesh.indices =
-            static_cast<unsigned short*>(MemAlloc(static_cast<unsigned>(kTriangles * 3) * sizeof(unsigned short)));
-
-        // Positions: XY plane, centred, counter-clockwise when viewed from +Z
-        // [0] bottom-left  [1] bottom-right  [2] top-right  [3] top-left
-        const std::array<float, 12> verts = {
-            -0.5F,
-            -0.5F,
-            0.0F,
-            0.5F,
-            -0.5F,
-            0.0F,
-            0.5F,
-            0.5F,
-            0.0F,
-            -0.5F,
-            0.5F,
-            0.0F,
-        };
-        // UVs: V=0 at top, V=1 at bottom — cancels RenderTexture2D Y-flip
-        const std::array<float, 8> uvs = {
-            0.0F,
-            1.0F,
-            1.0F,
-            1.0F,
-            1.0F,
-            0.0F,
-            0.0F,
-            0.0F,
-        };
-        const std::array<float, 12> normals = {
-            0.0F,
-            0.0F,
-            1.0F,
-            0.0F,
-            0.0F,
-            1.0F,
-            0.0F,
-            0.0F,
-            1.0F,
-            0.0F,
-            0.0F,
-            1.0F,
-        };
-        const std::array<unsigned short, 6> indices = {0, 1, 2, 0, 2, 3};
-
-        for (int i = 0; i < kVerts * 3; ++i) {
-            mesh.vertices[i] = verts[static_cast<size_t>(i)];
-        }
-        for (int i = 0; i < kVerts * 2; ++i) {
-            mesh.texcoords[i] = uvs[static_cast<size_t>(i)];
-        }
-        for (int i = 0; i < kVerts * 3; ++i) {
-            mesh.normals[i] = normals[static_cast<size_t>(i)];
-        }
-        for (int i = 0; i < kTriangles * 3; ++i) {
-            mesh.indices[i] = indices[static_cast<size_t>(i)];
-        }
-
-        UploadMesh(&mesh, false);
-        ready = true;
-    }
-    return mesh;
-}
-
-void flush_text_2d_queue() noexcept {
-    if (text_2d_queue().empty() || !cactus::runtime::raylib::IsWindowReady()) {
-        return;
-    }
-    const Font font          = GetFontDefault();
-    constexpr float kSpacing = 1.0F;
-
-    Camera2D camera{};
-    camera.zoom = 1.0F;
-    cactus::runtime::raylib::BeginMode2D(camera);
-    for (const auto& sub : text_2d_queue()) {
-        const auto fs      = static_cast<float>(sub.font_size);
-        const Vector2 size = MeasureTextEx(font, sub.text.c_str(), fs, kSpacing);
-        const Vector2 origin{.x = size.x * 0.5F, .y = size.y * 0.5F};
-        if (sub.scale.x == 1.0F && sub.scale.y == 1.0F) {
-            cactus::runtime::raylib::DrawTextPro(
-                font, sub.text.c_str(), sub.position, origin, sub.rotation_deg, fs, kSpacing, sub.color);
-            continue;
-        }
-        // DrawTextPro has no per-axis scale, so scale goes through the matrix stack.
-        cactus::runtime::raylib::rlPushMatrix();
-        cactus::runtime::raylib::rlTranslatef(sub.position.x, sub.position.y, 0.0F);
-        cactus::runtime::raylib::rlRotatef(sub.rotation_deg, 0.0F, 0.0F, 1.0F);
-        cactus::runtime::raylib::rlScalef(sub.scale.x, sub.scale.y, 1.0F);
-        cactus::runtime::raylib::DrawTextPro(
-            font, sub.text.c_str(), Vector2{.x = 0.0F, .y = 0.0F}, origin, 0.0F, fs, kSpacing, sub.color);
-        cactus::runtime::raylib::rlPopMatrix();
-    }
-    cactus::runtime::raylib::EndMode2D();
-}
-
-void flush_screen_label_queue() noexcept {
-    if (screen_label_queue().empty() || !cactus::runtime::raylib::IsWindowReady()) {
-        return;
-    }
-    const Font font          = GetFontDefault();
-    constexpr float kSpacing = 1.0F;
-    for (const auto& sub : screen_label_queue()) {
-        cactus::runtime::raylib::DrawTextEx(
-            font, sub.text.c_str(), sub.position, static_cast<float>(sub.font_size), kSpacing, sub.color);
-    }
-}
-
-void flush_text_3d_queue() noexcept try {
-    if (text_3d_queue().empty() || !cactus::runtime::raylib::IsWindowReady()) {
-        return;
-    }
-
-    constexpr int kPixelsPerWorldUnit = 256;
-
-    // Phase 1: bake dirty render textures (must be outside any BeginMode block)
-    for (auto& sub : text_3d_queue()) {
-        if (sub.text.empty()) {
-            continue;
-        }
-        auto& entry      = text_label_3d_cache()[sub.entity_id];
-        const bool dirty = !entry.loaded || entry.cached_text != sub.text || entry.cached_font_size != sub.font_size ||
-                           entry.cached_color.r != sub.color.r || entry.cached_color.g != sub.color.g ||
-                           entry.cached_color.b != sub.color.b || entry.cached_color.a != sub.color.a;
-        if (!dirty) {
-            continue;
-        }
-        const int tex_h = std::max(64, sub.font_size * kPixelsPerWorldUnit);
-        const int tex_w = tex_h * 4;
-        if (entry.loaded) {
-            UnloadRenderTexture(entry.rt);
-        }
-        entry.rt     = LoadRenderTexture(tex_w, tex_h);
-        entry.loaded = true;
-
-        const int bake_fs   = static_cast<int>(static_cast<float>(tex_h) * 0.75F);
-        const int text_w_px = MeasureText(sub.text.c_str(), bake_fs);
-        const int draw_x    = (tex_w - text_w_px) / 2;
-        const int draw_y    = (tex_h - bake_fs) / 2;
-
-        cactus::runtime::raylib::BeginTextureMode(entry.rt);
-        cactus::runtime::raylib::ClearBackground(CactusColor{});
-        cactus::runtime::raylib::DrawText(sub.text.c_str(), draw_x, draw_y, bake_fs, sub.color);
-        cactus::runtime::raylib::EndTextureMode();
-        resume_viewport_target();
-
-        entry.cached_text      = sub.text;
-        entry.cached_font_size = sub.font_size;
-        entry.cached_color     = sub.color;
-    }
-
-    // Phase 2: draw plane meshes inside the 3D camera block
-    const Camera3D camera = get_active_camera_3d();
-
-    Mesh& plane = text_plane_mesh();
-
-    Material mat = LoadMaterialDefault();
-    begin_mode_3d(camera);
-    for (const auto& sub : text_3d_queue()) {
-        if (sub.text.empty()) {
-            continue;
-        }
-        auto it = text_label_3d_cache().find(sub.entity_id);
-        if (it == text_label_3d_cache().end() || !it->second.loaded) {
-            continue;
-        }
-        mat.maps[MATERIAL_MAP_DIFFUSE].texture = it->second.rt.texture;
-
-        const Matrix xform = mesh_transform_matrix(MeshSubmission{
-            .position = sub.position,
-            .rotation = sub.rotation,
-            .scale    = sub.scale,
-        });
-        cactus::runtime::raylib::DrawMesh(plane, mat, xform);
-        mat.maps[MATERIAL_MAP_DIFFUSE].texture = Texture2D{};
-    }
-    end_mode_3d();
-    UnloadMaterial(mat);
-} catch (...) {
-    std::terminate();
-}
-
-void submit_model_impl(const Vector3 position,
-                       const Quat rotation,
-                       const Vector3 scale,
-                       const AssetHandle model,
-                       const bool visible,
-                       const bool cast_shadow,
-                       const bool animated,
-                       const int clip,
-                       const float time,
-                       const CactusColor tint) noexcept try {
-    if (!visible) {
-        return;
-    }
-    const auto resolved = shared_asset_registry().resolve(AssetKind::Model, model);
-    if (!resolved.valid()) {
-        note_missing_asset();
-        if (diagnosed_missing_model_handles().insert(model).second) {
-            render_debug_state_storage().model_diagnostics.push_back("missing model asset handle " +
-                                                                     std::to_string(model));
-        }
-        return;
-    }
-    auto& entry = models()[resolved.runtime_id];
-    if (entry.path.empty()) {
-        entry.path = std::string{resolved.asset_id};
-    }
-    model_queue().push_back(ModelSubmission{
-        .position         = position,
-        .rotation         = rotation,
-        .scale            = scale,
-        .model_runtime_id = resolved.runtime_id,
-        .cast_shadow      = cast_shadow,
-        .tint             = tint,
-        .clip             = clip,
-        .time             = time,
-        .animated         = animated,
-    });
-    render_debug_state_storage().submitted_model_colors.push_back(tint);
-    ++render_debug_state_storage().submitted_models;
-    if (animated) {
-        render_debug_state_storage().animated_model_submissions.push_back({.clip = clip, .time = time});
-    }
-} catch (...) {
-    std::terminate();
-}
-}  // namespace
-
 RuntimeBinding bind_runtime(GeneratedProjectInfo project) noexcept {
     return RuntimeBinding{project};
-}
-
-void release_render_resources() noexcept {
-    reset_render_debug_state();
-}
-
-void reset_render_debug_state() noexcept {
-    render_debug_state_storage() = {};
-    mesh_queue().clear();
-    model_queue().clear();
-    point_light_queue().clear();
-    directional_light_queue().clear();
-    text_2d_queue().clear();
-    text_3d_queue().clear();
-    screen_label_queue().clear();
-    if (cactus::runtime::raylib::IsWindowReady()) {
-        for (auto& [id, entry] : text_label_3d_cache()) {
-            if (entry.loaded) {
-                UnloadRenderTexture(entry.rt);
-            }
-        }
-    }
-    text_label_3d_cache().clear();
-    release_viewport_surfaces();
-    ui_queue() = UiQueue{};
-    clear_voxel_store();
-    flipbooks().clear();
-    diagnosed_flipbooks().clear();
-    clear_texture_store();
-    clear_mesh_store();
-    clear_material_store();
-    clear_model_store();
-    clear_lighting_shader();
-    shared_asset_registry().clear_diagnostics();
 }
 
 const RenderDebugState& render_debug_state() noexcept {
     return render_debug_state_storage();
 }
 
-void begin_render_frame() noexcept {
+void begin_flat_render_frame() noexcept {
     ++render_frame_counter();
     active_viewport_storage()        = entt::null;
     active_viewport_flat_storage()   = true;
     active_viewport_volume_storage() = true;
-    render_debug_state_storage().voxel_faces_drawn = 0;
-    render_debug_state_storage().voxel_draw_calls  = 0;
-    render_debug_state_storage().voxel_draw_frames.clear();
-    render_debug_state_storage().drawing_rule_draws.clear();
-    flipbooks().clear();
-    // A volume not drawn last frame was destroyed or replaced.
-    std::erase_if(voxel_volumes(), [](auto& entry) {
-        const bool stale = entry.second.synced_frame + 2 < render_frame_counter();
-        if (stale) {
-            release_voxel_volume(entry.second);
-        }
-        return stale;
-    });
-    mesh_queue().clear();
-    model_queue().clear();
-    point_light_queue().clear();
-    directional_light_queue().clear();
+    auto& debug             = render_debug_state_storage();
+    debug.voxel_faces_drawn = 0;
+    debug.voxel_draw_calls  = 0;
+    debug.voxel_draw_frames.clear();
+    debug.drawing_rule_draws.clear();
     text_2d_queue().clear();
-    text_3d_queue().clear();
     screen_label_queue().clear();
-    render_debug_state_storage().used_default_3d_camera    = false;
-    render_debug_state_storage().active_point_lights       = 0;
-    render_debug_state_storage().active_directional_lights = 0;
-    render_debug_state_storage().used_lit_mesh_shader      = false;
-    render_debug_state_storage().submitted_mesh_colors.clear();
-    render_debug_state_storage().submitted_model_colors.clear();
-    render_debug_state_storage().uploaded_light_colors.clear();
-    render_debug_state_storage().uploaded_light_positions.clear();
-    render_debug_state_storage().submitted_text_3d_positions.clear();
-    render_debug_state_storage().submitted_text_3d_colors.clear();
-    render_debug_state_storage().animated_model_submissions.clear();
+    debug.used_default_3d_camera    = false;
+    debug.active_point_lights       = 0;
+    debug.active_directional_lights = 0;
+    debug.used_lit_mesh_shader      = false;
+    debug.submitted_mesh_colors.clear();
+    debug.submitted_model_colors.clear();
+    debug.uploaded_light_colors.clear();
+    debug.uploaded_light_positions.clear();
+    debug.submitted_text_3d_positions.clear();
+    debug.submitted_text_3d_colors.clear();
+    debug.animated_model_submissions.clear();
 }
 
-static void flush_viewport_queues() noexcept {
-    if (active_viewport_volume_storage()) {
-        flush_voxel_queue();
-        flush_mesh_queue();
-        flush_model_queue();
-        flush_text_3d_queue();
-    }
+bool active_viewport_volume() noexcept {
+    return active_viewport_volume_storage();
+}
+
+void flush_flat_viewport() noexcept {
     flush_text_2d_queue();
-    voxel_queue().clear();
-    mesh_queue().clear();
-    model_queue().clear();
-    text_3d_queue().clear();
-    point_light_queue().clear();
-    directional_light_queue().clear();
     text_2d_queue().clear();
+}
+
+void release_flat_render_resources() noexcept {
+    render_debug_state_storage() = {};
+    text_2d_queue().clear();
+    screen_label_queue().clear();
+    release_viewport_surfaces();
+    ui_queue() = UiQueue{};
+    clear_texture_store();
+    cached_asset_root().reset();
+    shared_asset_registry().clear_diagnostics();
 }
 
 void draw_ui_primitive(const UiPrimitive& primitive) noexcept;
 static void run_deferred_drawing_rules() noexcept;
 
-void end_render_frame() noexcept {
-    flush_viewport_queues();
+void end_flat_render_frame() noexcept {
+    flush_flat_viewport();
     for (const auto& primitive : ui_queue().primitives) {
         draw_ui_primitive(primitive);
     }
@@ -2164,85 +501,6 @@ void end_render_frame() noexcept {
     flush_screen_label_queue();
     screen_label_queue().clear();
     run_deferred_drawing_rules();
-}
-
-std::optional<int> flipbook_frame_count(int width, int height) noexcept {
-    if (width <= 0 || height <= 0 || height % width != 0) {
-        return std::nullopt;
-    }
-    return height / width;
-}
-
-int flipbook_frame(double seconds, float fps, int frames) noexcept {
-    if (frames <= 1 || fps <= 0.0F || !(seconds >= 0.0)) {
-        return 0;
-    }
-    const auto shown = static_cast<std::int64_t>(std::floor(seconds * static_cast<double>(fps)));
-    return static_cast<int>(shown % frames);
-}
-
-void submit_texture_flipbook(entt::entity owner, AssetHandle texture, float fps) noexcept try {
-    const auto resolved = shared_asset_registry().resolve(AssetKind::Texture, texture);
-    if (!resolved.ready()) {
-        note_missing_asset();
-        return;
-    }
-    const auto path            = shared_asset_registry().asset_id_for_runtime(AssetKind::Texture, resolved.runtime_id);
-    const auto [found, joined] = flipbooks().try_emplace(texture, FlipbookPlay{.owner = owner, .fps = fps});
-    if (!joined && found->second.owner != owner) {
-        diagnose_flipbook(texture, "two flipbooks play texture " + path);
-        return;
-    }
-    const auto& image  = probe_texture(resolved.runtime_id);
-    const auto frames  = flipbook_frame_count(image.width, image.height);
-    if (!frames.has_value()) {
-        diagnose_flipbook(texture, "flipbook texture is not a vertical strip of square frames: " + path);
-        flipbooks().erase(found);
-        return;
-    }
-    found->second.fps    = fps;
-    found->second.frames = *frames;
-} catch (...) {
-    std::terminate();
-}
-
-VoxelSurfaceGrid* voxel_volume_begin(std::uint64_t world, entt::entity volume, const VoxelVolumeDesc& desc) noexcept try {
-    if (voxel_world() != world) {
-        clear_voxel_store();
-        voxel_world() = world;
-    }
-    auto& render = voxel_volumes()[volume];
-    if (render.synced_frame == render_frame_counter()) {
-        return nullptr;
-    }
-    render.synced_frame = render_frame_counter();
-    render.grid.begin(desc);
-    return &render.grid;
-} catch (...) {
-    std::terminate();
-}
-
-void voxel_volume_end(entt::entity volume) noexcept try {
-    auto& render = voxel_volumes()[volume];
-    render.grid.end();
-    const auto chunks = static_cast<std::size_t>(render.grid.chunk_count());
-    if (render.full.size() != chunks) {
-        release_voxel_volume(render);
-        render.full.assign(chunks, VoxelChunkCache{});
-        render.cut.assign(chunks, VoxelChunkCache{});
-    }
-    for (const int chunk : render.grid.take_dirty_chunks()) {
-        render.full[static_cast<std::size_t>(chunk)].built = false;
-        render.cut[static_cast<std::size_t>(chunk)].built  = false;
-    }
-} catch (...) {
-    std::terminate();
-}
-
-void submit_voxel_volume(entt::entity volume, std::optional<int> ceiling) noexcept try {
-    voxel_queue().push_back(VoxelSubmission{.volume = volume, .ceiling = ceiling});
-} catch (...) {
-    std::terminate();
 }
 
 void set_active_viewport_entity(entt::entity viewport) noexcept {
@@ -2262,357 +520,6 @@ bool active_viewport_flat() noexcept {
     return active_viewport_flat_storage();
 }
 
-void flush_viewport_3d() noexcept {
-    flush_viewport_queues();
-}
-
-void submit_mesh(const Vector3 position,
-                 const Quat rotation,
-                 const Vector3 scale,
-                 const AssetHandle mesh,
-                 const AssetHandle material,
-                 const bool visible,
-                 const bool /*cast_shadow*/,
-                 const CactusColor tint) noexcept try {
-    if (!visible) {
-        return;
-    }
-    const auto mesh_resolved     = shared_asset_registry().resolve(AssetKind::Mesh, mesh);
-    const auto material_resolved = shared_asset_registry().resolve(AssetKind::Material, material);
-    if (!mesh_resolved.ready() || !material_resolved.ready()) {
-        note_missing_asset();
-        return;
-    }
-    auto& mesh_entry = meshes()[mesh_resolved.runtime_id];
-    if (mesh_entry.path.empty()) {
-        mesh_entry.path = std::string{mesh_resolved.asset_id};
-    }
-    auto& mat_entry = materials()[material_resolved.runtime_id];
-    if (!mat_entry.diffuse_color_set) {
-        mat_entry.diffuse_color     = placeholder_material_color(material_resolved.asset_id);
-        mat_entry.diffuse_color_set = true;
-    }
-    // Renderer.color is a per-entity multiplicative tint on the shared
-    // material's resolved placeholder color (design.md: mirrors
-    // BillboardRenderer.color's existing "#FFFFFFFF = no tint" contract), so
-    // it's applied here per-submission rather than cached on mat_entry.
-    const Color resolved_color = tinted_material_color(mat_entry.diffuse_color, tint);
-    mesh_queue().push_back(MeshSubmission{
-        .position            = position,
-        .rotation            = rotation,
-        .scale               = scale,
-        .mesh_runtime_id     = mesh_resolved.runtime_id,
-        .material_runtime_id = material_resolved.runtime_id,
-        .diffuse_color       = resolved_color,
-    });
-    render_debug_state_storage().submitted_mesh_colors.push_back(resolved_color);
-    ++render_debug_state_storage().submitted_meshes;
-} catch (...) {
-    std::terminate();
-}
-
-void submit_model(const Vector3 position,
-                  const Quat rotation,
-                  const Vector3 scale,
-                  const AssetHandle model,
-                  const bool visible,
-                  const bool cast_shadow,
-                  const CactusColor tint) noexcept {
-    submit_model_impl(position, rotation, scale, model, visible, cast_shadow, false, 0, 0.0F, tint);
-}
-
-void submit_model(const Vector3 position,
-                  const Quat rotation,
-                  const Vector3 scale,
-                  const AssetHandle model,
-                  const bool visible,
-                  const bool cast_shadow,
-                  const int clip,
-                  const float time,
-                  const CactusColor tint) noexcept {
-    submit_model_impl(position, rotation, scale, model, visible, cast_shadow, true, clip, time, tint);
-}
-
-// Resolve a model handle, fill entry.path if needed, and trigger the lazy
-// load (D4: introspection works before first draw). Returns {nullptr, nullptr}
-// if the handle is invalid.
-struct ModelEntryAccess {
-    ModelResourceEntry* entry;
-    Model* loaded;
-};
-
-static ModelEntryAccess prepare_model_entry(const AssetHandle model) noexcept try {
-    const auto resolved = shared_asset_registry().resolve(AssetKind::Model, model);
-    if (!resolved.valid()) {
-        return {.entry = nullptr, .loaded = nullptr};
-    }
-    auto& entry = models()[resolved.runtime_id];
-    if (entry.path.empty()) {
-        entry.path = std::string{resolved.asset_id};
-    }
-    return {.entry = &entry, .loaded = ensure_model_resource(resolved.runtime_id)};
-} catch (...) {
-    std::terminate();
-}
-
-int model_animation_count(const AssetHandle model) noexcept try {
-    auto [entry, loaded] = prepare_model_entry(model);
-    if (entry == nullptr) {
-        return 0;
-    }
-    ensure_model_animations(*entry);
-    return entry->animation_count;
-} catch (...) {
-    std::terminate();
-}
-
-std::string model_animation_name(const AssetHandle model, const int clip) noexcept try {
-    auto [entry, loaded] = prepare_model_entry(model);
-    if (entry == nullptr) {
-        return "";
-    }
-    ensure_model_animations(*entry);
-    if (clip < 0 || clip >= entry->animation_count) {
-        return "";
-    }
-    const auto& anim = entry->animations[clip];
-    return std::string{anim.name, strnlen(anim.name, sizeof(anim.name))};
-} catch (...) {
-    std::terminate();
-}
-
-float model_animation_duration(const AssetHandle model, const int clip) noexcept try {
-    auto [entry, loaded] = prepare_model_entry(model);
-    if (entry == nullptr) {
-        return 0.0F;
-    }
-    ensure_model_animations(*entry);
-    if (clip < 0 || clip >= entry->animation_count) {
-        return 0.0F;
-    }
-    return static_cast<float>(entry->animations[clip].keyframeCount) / kGltfKeyframesPerSecond;
-} catch (...) {
-    std::terminate();
-}
-
-namespace {
-
-// The inclusive endpoint of a segment (segment_end below) may be the result
-// of subtracting a partial remaining delta, which accumulates ordinary float
-// rounding error — e.g. 0.3F - (1.0F - 0.9F) lands a few ULPs short of the
-// mathematical 0.2F. A cue authored at exactly that value must still be seen
-// as crossed, so only this bound tolerates a tiny slop, far below any spacing
-// a game would plausibly author between two distinct cues. The exclusive
-// endpoint (segment_start) is never widened: across consecutive per-frame
-// calls it is always the exact value the previous call returned, and
-// widening it would re-admit a cue that call already correctly crossed.
-constexpr float kPlaybackEpsilon = 1e-5F;
-
-// Forward: names crossed in (segment_start, segment_end], time-ascending.
-// Reverse: names crossed in [segment_end, segment_start), time-descending.
-// `cues` is already filtered to the active clip and sorted by time.
-void append_crossed_cues(const bool forward,
-                         const float segment_start,
-                         const float segment_end,
-                         const std::span<const AnimationCueEntry> cues,
-                         std::vector<std::string>& out) {
-    if (forward) {
-        for (const auto& cue : cues) {
-            if (cue.time > segment_start && cue.time <= segment_end + kPlaybackEpsilon) {
-                out.push_back(cue.name);
-            }
-        }
-        return;
-    }
-    for (const auto& cue : cues | std::views::reverse) {
-        if (cue.time >= segment_end - kPlaybackEpsilon && cue.time < segment_start) {
-            out.push_back(cue.name);
-        }
-    }
-}
-
-PlaybackAdvanceResult advance_once(const float old_time,
-                                   const float delta,
-                                   const float duration,
-                                   const std::span<const AnimationCueEntry> cues) {
-    const bool forward = delta > 0.0F;
-    float new_time      = old_time + delta;
-    bool hit_end         = false;
-    if (forward && new_time >= duration) {
-        new_time = duration;
-        // old_time != duration (not just < duration): an out-of-range seek
-        // past the endpoint must still complete exactly once, not stall
-        // forever because it was never "less than" duration to begin with.
-        // Idempotency against repeated calls once already parked at the
-        // endpoint still holds, since a resting old_time == duration exactly.
-        hit_end = old_time != duration;
-    } else if (!forward && new_time <= 0.0F) {
-        new_time = 0.0F;
-        hit_end  = old_time != 0.0F;
-    }
-    PlaybackAdvanceResult result;
-    append_crossed_cues(forward, old_time, new_time, cues, result.crossed_cue_names);
-    result.new_time  = new_time;
-    result.completed = hit_end;
-    return result;
-}
-
-// Normalizes into [0, duration) defensively (mirrors the legacy fmod wrap),
-// then walks one clip-boundary segment at a time — "split wrapping intervals"
-// — so each traversal's cues emit in crossing order. Each segment snaps
-// exactly to 0/duration when it consumes the full room to the boundary,
-// rather than trusting current +/- step to land there bit-exact.
-PlaybackAdvanceResult advance_loop(const float old_time,
-                                   const float delta,
-                                   const float duration,
-                                   const std::span<const AnimationCueEntry> cues) {
-    const bool forward = delta > 0.0F;
-    float current        = std::fmod(old_time, duration);
-    if (current < 0.0F) {
-        current += duration;
-    }
-
-    PlaybackAdvanceResult result;
-    float remaining = delta;
-    int guard        = 0;
-    while (remaining != 0.0F && guard <= kMaxPlaybackDurationsPerUpdate) {
-        ++guard;
-        if (forward) {
-            const float room = duration - current;
-            if (room <= 0.0F) {
-                current -= duration;
-                continue;
-            }
-            if (remaining >= room) {
-                append_crossed_cues(true, current, duration, cues, result.crossed_cue_names);
-                remaining -= room;
-                current = 0.0F;
-            } else {
-                const float next = current + remaining;
-                append_crossed_cues(true, current, next, cues, result.crossed_cue_names);
-                current   = next;
-                remaining = 0.0F;
-            }
-        } else {
-            const float room = current;
-            if (room <= 0.0F) {
-                current += duration;
-                continue;
-            }
-            const float need = -remaining;
-            if (need >= room) {
-                append_crossed_cues(false, current, 0.0F, cues, result.crossed_cue_names);
-                remaining += room;
-                // 0.0F, not duration: reaching the start normalizes into the
-                // canonical [0, duration) the same way the forward branch's
-                // matching case snaps to 0.0F, not duration, on wrap. If
-                // there's leftover budget, the next iteration's room <= 0.0F
-                // guard above performs the actual wrap to duration to keep
-                // walking backward.
-                current = 0.0F;
-            } else {
-                const float next = current - need;
-                append_crossed_cues(false, current, next, cues, result.crossed_cue_names);
-                current   = next;
-                remaining = 0.0F;
-            }
-        }
-    }
-    result.new_time = current;
-    return result;
-}
-
-}  // namespace
-
-PlaybackAdvanceResult advance_model_playback(const float old_time,
-                                             const float requested_delta,
-                                             const float duration,
-                                             const bool once,
-                                             const std::span<const AnimationCueEntry> cues) noexcept try {
-    if (!(duration > 0.0F) || !std::isfinite(old_time) || !std::isfinite(requested_delta) || requested_delta == 0.0F) {
-        PlaybackAdvanceResult result;
-        result.new_time = old_time;
-        return result;
-    }
-
-    float delta                     = requested_delta;
-    const float max_delta_magnitude = static_cast<float>(kMaxPlaybackDurationsPerUpdate) * duration;
-    bool capped                     = false;
-    if (delta > max_delta_magnitude) {
-        delta  = max_delta_magnitude;
-        capped = true;
-    } else if (delta < -max_delta_magnitude) {
-        delta  = -max_delta_magnitude;
-        capped = true;
-    }
-
-    PlaybackAdvanceResult result =
-        once ? advance_once(old_time, delta, duration, cues) : advance_loop(old_time, delta, duration, cues);
-    result.capped = capped;
-    return result;
-} catch (...) {
-    std::terminate();
-}
-
-PlaybackBaseline resolve_playback_baseline(const int clip,
-                                           const int revision,
-                                           const float authored_time,
-                                           const ModelPlaybackBookkeeping& prior) noexcept {
-    const bool interrupted = clip != prior.prior_clip || revision != prior.prior_revision;
-    if (interrupted) {
-        return PlaybackBaseline{.time = authored_time, .completed = false};
-    }
-    if (authored_time != prior.prior_time) {
-        // Explicit seek: adopt the authored value; skipped cues are not replayed.
-        return PlaybackBaseline{.time = authored_time, .completed = prior.completed};
-    }
-    return PlaybackBaseline{.time = prior.prior_time, .completed = prior.completed};
-}
-
-void diagnose_invalid_animation_cue(const entt::entity owner,
-                                    const int clip,
-                                    const float time,
-                                    const std::string& name) noexcept try {
-    render_debug_state_storage().model_diagnostics.push_back(
-        "invalid animation cue on entity " + std::to_string(entt::to_integral(owner)) + ": clip " +
-        std::to_string(clip) + " time " + std::to_string(time) + " name '" + name + "'");
-} catch (...) {
-    std::terminate();
-}
-
-void diagnose_capped_playback_advance(const entt::entity entity) noexcept try {
-    render_debug_state_storage().model_diagnostics.push_back(
-        "model playback on entity " + std::to_string(entt::to_integral(entity)) +
-        " requested more than 64 clip durations of advancement in one update; clamped");
-} catch (...) {
-    std::terminate();
-}
-
-Vector3 model_bounds_size(const AssetHandle model) noexcept {
-    constexpr Vector3 kZeroExtents{.x = 0.0F, .y = 0.0F, .z = 0.0F};
-    auto [entry, loaded] = prepare_model_entry(model);
-    if (loaded == nullptr) {
-        return kZeroExtents;
-    }
-    const BoundingBox box = GetModelBoundingBox(*loaded);
-    return Vector3{.x = box.max.x - box.min.x, .y = box.max.y - box.min.y, .z = box.max.z - box.min.z};
-}
-
-BoundingBox model_bounds_box(const AssetHandle model) noexcept {
-    constexpr BoundingBox kZeroBox{.min = {.x = 0.0F, .y = 0.0F, .z = 0.0F}, .max = {.x = 0.0F, .y = 0.0F, .z = 0.0F}};
-    auto [entry, loaded] = prepare_model_entry(model);
-    if (loaded == nullptr) {
-        return kZeroBox;
-    }
-    return GetModelBoundingBox(*loaded);
-}
-
-Vector3 model_bounds_center(const AssetHandle model) noexcept {
-    const BoundingBox box = model_bounds_box(model);
-    return Vector3{
-        .x = (box.min.x + box.max.x) * 0.5F, .y = (box.min.y + box.max.y) * 0.5F, .z = (box.min.z + box.max.z) * 0.5F};
-}
-
 void submit_billboard(const Vector3 /*position*/,
                       const Vector2 /*size*/,
                       const CactusColor /*color*/,
@@ -2627,34 +534,6 @@ void submit_billboard(const Vector3 /*position*/,
         return;
     }
     ++render_debug_state_storage().submitted_billboards;
-}
-
-void register_point_light(const Vector3 position,
-                          const CactusColor color,
-                          const float range,
-                          const bool enabled) noexcept try {
-    if (enabled) {
-        point_light_queue().push_back(PointLightSubmission{
-            .position = position,
-            .color    = color,
-            .range    = range,
-        });
-        ++render_debug_state_storage().registered_point_lights;
-    }
-} catch (...) {
-    std::terminate();
-}
-
-void register_directional_light(const Vector3 direction, const CactusColor color, const bool enabled) noexcept try {
-    if (enabled) {
-        directional_light_queue().push_back(DirectionalLightSubmission{
-            .direction = direction,
-            .color     = color,
-        });
-        ++render_debug_state_storage().registered_directional_lights;
-    }
-} catch (...) {
-    std::terminate();
 }
 
 void submit_text_2d(const Vector2 position,
@@ -2695,34 +574,6 @@ void submit_screen_label(const Vector2 position,
         .text      = text,
     });
     ++render_debug_state_storage().submitted_screen_labels;
-} catch (...) {
-    std::terminate();
-}
-
-void submit_text_3d(const uint32_t entity_id,
-                    const Vector3 position,
-                    const Quat rotation,
-                    const Vector3 scale,
-                    const int font_size,
-                    const CactusColor color,
-                    const std::string& text,
-                    const bool visible) noexcept try {
-    if (!visible) {
-        return;
-    }
-    auto& debug = render_debug_state_storage();
-    ++debug.submitted_texts_3d;
-    debug.submitted_text_3d_positions.push_back(position);
-    debug.submitted_text_3d_colors.push_back(color);
-    text_3d_queue().push_back(TextSubmission3D{
-        .entity_id = entity_id,
-        .position  = position,
-        .rotation  = rotation,
-        .scale     = scale,
-        .font_size = font_size,
-        .color     = color,
-        .text      = text,
-    });
 } catch (...) {
     std::terminate();
 }
@@ -3777,6 +1628,7 @@ Shader* ensure_drawing_rule_shader(DrawingRuleShaderState& state,
         return nullptr;
     }
     state.attempted = true;
+    count_drawing_shader_load();
     // Headless tests have no GL context; they get a stand-in shader so the domain loop still runs.
 #ifndef CACTUS_RAYLIB_FAKE
     if (!cactus::runtime::raylib::IsWindowReady()) {
@@ -3793,7 +1645,8 @@ Shader* ensure_drawing_rule_shader(DrawingRuleShaderState& state,
 }
 
 void begin_drawing_rule(DrawingRuleBatch& batch, [[maybe_unused]] const Shader& shader, bool world_space) noexcept {
-    flush_viewport_queues();
+    count_drawing_pass();
+    flush_flat_viewport();
     const Rectangle rect = active_viewport_rect();
     const Camera2D screen{.offset = {.x = rect.x, .y = rect.y}, .target = {}, .rotation = 0.0F, .zoom = 1.0F};
     cactus::runtime::raylib::BeginMode2D(world_space ? get_active_camera_2d() : screen);
@@ -4255,7 +2108,7 @@ bool begin_viewport_draw(const entt::entity viewport,
 }
 
 void end_viewport_draw() noexcept {
-    flush_viewport_3d();
+    flush_flat_viewport();
     auto& target = viewport_target_storage();
     if (target.surface == nullptr) {
         cactus::runtime::raylib::EndScissorMode();
@@ -4266,7 +2119,7 @@ void end_viewport_draw() noexcept {
     target                = {};
 }
 
-static void resume_viewport_target() noexcept {
+void resume_viewport_target() noexcept {
     if (const auto& target = viewport_target_storage(); target.surface != nullptr) {
         cactus::runtime::raylib::BeginTextureMode(target.surface->back());
         project_onto_surface(target.rect);

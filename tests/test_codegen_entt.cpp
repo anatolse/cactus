@@ -1239,8 +1239,8 @@ TEST_CASE("Codegen EnTT: render glue brackets frames without inferring generic e
         program);
 
     const auto code = CppEnttCodegen::generate(decorated);
-    CHECK(code.contains("cactus::runtime::entt_backend::begin_render_frame();"));
-    CHECK(code.contains("cactus::runtime::entt_backend::end_render_frame();"));
+    CHECK(code.contains("cactus::runtime::entt_backend::generated_begin_render();"));
+    CHECK(code.contains("cactus::runtime::entt_backend::generated_end_render();"));
     const auto render = generated_function(code, "void generated_render_project");
     CHECK(!render.contains("mesh_renderer_tick(registry);"));
 }
@@ -5647,8 +5647,8 @@ TEST_CASE("Codegen EnTT: graph scheduler state owns typed events phases commands
     const auto legacy_start = code.find("void generated_update_project");
     REQUIRE(legacy_start != std::string::npos);
     const auto graph_driven_code = code.substr(0, legacy_start);
-    CHECK(!graph_driven_code.contains("begin_render_frame()"));
-    CHECK(!graph_driven_code.contains("end_render_frame()"));
+    CHECK(!graph_driven_code.contains("generated_begin_render();"));
+    CHECK(!graph_driven_code.contains("generated_end_render();"));
 
     const auto main_start = code.find("int main()");
     const auto main_end   = code.find("#endif  // CACTUS_GENERATED_NO_MAIN", main_start);
@@ -5778,17 +5778,17 @@ TEST_CASE("Codegen EnTT: declared phase fields are assigned from their resolved 
     // pipeline is tick -> fixed_tick -> render, from a non-std.core module. The
     // render-flush boundary must still land on the phase literally named "render"
     // (module-agnostic), bracketing only its dispatch call.
-    const auto render_begin_flush = code.find("begin_render_frame();", render_batch);
-    const auto render_end_flush   = code.find("end_render_frame();", render_batch);
+    const auto render_begin_flush = code.find("generated_begin_render();", render_batch);
+    const auto render_end_flush   = code.find("generated_end_render();", render_batch);
     REQUIRE(render_begin_flush != std::string::npos);
     REQUIRE(render_end_flush != std::string::npos);
     CHECK(render_begin_flush < render_dispatch);
     CHECK(render_dispatch < render_end_flush);
-    CHECK(!fixed_batch_body.contains("begin_render_frame()"));
-    CHECK(!fixed_batch_body.contains("end_render_frame()"));
+    CHECK(!fixed_batch_body.contains("generated_begin_render();"));
+    CHECK(!fixed_batch_body.contains("generated_end_render();"));
     const auto tick_batch_body_full = code.substr(tick_batch, fixed_batch_decl - tick_batch);
-    CHECK(!tick_batch_body_full.contains("begin_render_frame()"));
-    CHECK(!tick_batch_body_full.contains("end_render_frame()"));
+    CHECK(!tick_batch_body_full.contains("generated_begin_render();"));
+    CHECK(!tick_batch_body_full.contains("generated_end_render();"));
 }
 
 TEST_CASE("Codegen EnTT: graph-driven render flush wires per-frame housekeeping in the correct order",
@@ -5839,13 +5839,13 @@ TEST_CASE("Codegen EnTT: graph-driven render flush wires per-frame housekeeping 
     CHECK(reset_call < input_call);
     CHECK(input_call < render_call);
 
-    // begin_render_frame()/end_render_frame() bracket exactly the render
+    // generated_begin_render()/generated_end_render() bracket exactly the render
     // phase's dispatch call — not the event-cascade drain or activation commit.
     const auto render_batch = code.find("std::type_identity<::cactus_gen::game::flush::RenderPhase> tag) {");
     REQUIRE(render_batch != std::string::npos);
-    const auto begin_flush   = code.find("begin_render_frame();", render_batch);
+    const auto begin_flush   = code.find("generated_begin_render();", render_batch);
     const auto dispatch_call = code.find("generated_dispatch_phase(registry, phase);", render_batch);
-    const auto end_flush     = code.find("end_render_frame();", render_batch);
+    const auto end_flush     = code.find("generated_end_render();", render_batch);
     const auto cascade_drain = code.find("generated_drain_event_cascade(registry);", render_batch);
     const auto commit        = code.find("generated_commit_activation(registry);", render_batch);
     REQUIRE(begin_flush != std::string::npos);
@@ -5860,8 +5860,8 @@ TEST_CASE("Codegen EnTT: graph-driven render flush wires per-frame housekeeping 
 
     // The input phase batch is untouched by the render-flush wrap.
     const auto input_batch = generated_function(code, "std::type_identity<::cactus_gen::game::flush::InputPhase> tag) {");
-    CHECK(!input_batch.contains("begin_render_frame()"));
-    CHECK(!input_batch.contains("end_render_frame()"));
+    CHECK(!input_batch.contains("generated_begin_render();"));
+    CHECK(!input_batch.contains("generated_end_render();"));
 }
 
 TEST_CASE("Codegen EnTT: phase activations drain stable bounded event cascades",
@@ -9295,7 +9295,7 @@ TEST_CASE("Codegen EnTT: a stored projection is reset when its phase starts",
                                            "use std.render.picture as picture\n");
     const auto render_batch = code.find("std::type_identity<::cactus_gen::stdlib::core::RenderPhase> tag) {");
     REQUIRE(render_batch != std::string::npos);
-    const auto dispatch = code.find("begin_render_frame();", render_batch);
+    const auto dispatch = code.find("generated_begin_render();", render_batch);
     for (const auto* type : {"::cactus_gen::stdlib::render::picture::PoseChange",
                              "::cactus_gen::stdlib::transform::flat::DrawnPose"}) {
         INFO(type);
@@ -12006,9 +12006,10 @@ TEST_CASE("Codegen EnTT: drawing rules take their place among the standard rende
     REQUIRE_FALSE(linked.has_errors());
     linked.program->module_name = "drawing_rules";
     const auto code = CppEnttCodegen::generate(*linked.program);
-    // Six rules of the example, and the stdlib DrawShapes and DrawLines.
-    CHECK(count_occurrences(code, "kVertexShader = R\"GLSL(") == 8);
-    CHECK(count_occurrences(code, "kFragmentShader = R\"GLSL(") == 8);
+    // Six rules of the example, and the stdlib DrawShapes; the example has no line, so no DrawLines.
+    CHECK(count_occurrences(code, "kVertexShader = R\"GLSL(") == 7);
+    CHECK(count_occurrences(code, "kFragmentShader = R\"GLSL(") == 7);
+    CHECK_FALSE(code.contains("draw_lines_draw"));
     const auto dispatch = without_linearization_harness(generated_function(
         code, "void generated_dispatch_phase(entt::registry& registry, const ::cactus_gen::stdlib::core::RenderPhase&"));
     const auto shapes  = dispatch.find("draw_shapes_draw(registry);");

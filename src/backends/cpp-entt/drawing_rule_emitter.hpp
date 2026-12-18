@@ -11,6 +11,9 @@ namespace cactus {
 
 [[nodiscard]] std::string drawing_rule_callee(const DecoratedProgram& program, const SymbolId& rule);
 
+// Reachability proves the rule never draws, so it has no function, shader or call.
+[[nodiscard]] bool omits_drawing_rule(const DecoratedProgram& program, const SymbolId& rule);
+
 // Scheduled after the UI or screen labels, so its draw is deferred to the end of the frame.
 [[nodiscard]] bool draws_after_window_space(const DecoratedProgram& program, const SymbolId& rule);
 

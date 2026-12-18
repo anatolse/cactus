@@ -52,6 +52,8 @@ TEST_CASE("blue-square headless: scripted MoveX input moves the square, which is
     CHECK(registry.get<WorldTransform>(cactus_gen::detail::generated_named_slots().square.Square).rotation ==
           Catch::Approx(0.0F));
     CHECK(cactus_headless_test::drawing_rule_rows("DrawShapes") == 1);
+    // No line can exist, so the line renderer never starts.
+    CHECK(cactus_headless_test::drawing_rule_rows("DrawLines") == -1);
 }
 
 TEST_CASE("blue-square headless: no scripted input leaves the square at its starting position",

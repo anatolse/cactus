@@ -1,0 +1,30 @@
+module perf_shape_lines
+
+use std.core
+use std.transform.flat as tf
+use std.render.shapes as shapes
+
+# perf_shape_rectangles with one line per rectangle: both shape renderers draw.
+
+trait Board:
+    let size: int = 1000
+
+entity Field:
+    Board
+
+template Box():
+    tf.WorldTransform
+    shapes.Shape:
+        type = shapes.ShapeType.Rectangle
+        size = vec2(1.0, 1.0)
+
+template Segment():
+    tf.WorldTransform
+    shapes.Line:
+        end = vec2(1.0, 0.0)
+
+rule Fill:
+    on load:
+        for i in range(0, Field[Board].size):
+            spawn Box()
+            spawn Segment()

@@ -529,17 +529,43 @@ void render_voxel_volumes(entt::registry& registry, const Hidden& hidden) {
     }
 }
 
-// Unloads every shared texture, mesh, material and model once. The generated
-// entry point calls it after unload and before closing the window.
-void release_render_resources() noexcept;
 [[nodiscard]] const RenderDebugState& render_debug_state() noexcept;
+
+// The flat frame every program draws: window, 2D batches, viewports and UI.
+void begin_flat_render_frame() noexcept;
+void end_flat_render_frame() noexcept;
+void release_flat_render_resources() noexcept;
+
+// Optional render services. A generated program calls only the services its
+// reachable rules use, so the linker leaves the others out. Each flush draws
+// the active viewport's queue when it has a volume camera, then empties it;
+// lighting flushes last, since the others read its lights.
+void begin_lighting_frame() noexcept;
+void flush_lighting() noexcept;
+void release_lighting() noexcept;
+void begin_mesh_frame() noexcept;
+void flush_meshes() noexcept;
+void release_meshes() noexcept;
+void begin_model_frame() noexcept;
+void flush_models() noexcept;
+void release_models() noexcept;
+void begin_voxel_frame() noexcept;
+void flush_voxels() noexcept;
+void release_voxels() noexcept;
+void begin_text_3d_frame() noexcept;
+void flush_text_3d() noexcept;
+void release_text_3d() noexcept;
+
+// The full-service frame, for hosts and tests that drive the runtime directly:
+// the flat frame plus every service.
 void begin_render_frame() noexcept;
 void end_render_frame() noexcept;
 // Draws and clears the queued 3D meshes/models/text and 2D text
-// immediately, using the currently active cameras. Called once per viewport so
-// each split-screen region renders within its scissor rect. Screen labels are
-// deliberately excluded — they are window-global and flush in end_render_frame.
+// immediately, using the currently active cameras. Screen labels are
+// window-global and flush in end_render_frame.
 void flush_viewport_3d() noexcept;
+// Unloads every shared texture, mesh, material and model once.
+void release_render_resources() noexcept;
 
 void submit_mesh(Vector3 position,
                  Quat rotation,
@@ -3685,6 +3711,13 @@ void generated_init_project(entt::registry& registry);
 void generated_load_project(entt::registry& registry);
 void generated_update_project(entt::registry& registry, entt::dispatcher& dispatcher, float dt);
 void generated_render_project(entt::registry& registry, entt::dispatcher& dispatcher);
+// The program's render frame: the flat frame plus only the services it uses.
+// A custom main calls these around its own frames and at shutdown.
+void generated_begin_render() noexcept;
+// Draws the active viewport's queued world content before 2D drawing closes it.
+void generated_flush_render_services() noexcept;
+void generated_end_render() noexcept;
+void generated_release_render() noexcept;
 [[nodiscard]] ProjectConfig generated_project_config();
 
 }  // namespace cactus::runtime::entt_backend

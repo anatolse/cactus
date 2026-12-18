@@ -1,0 +1,42 @@
+module late_lines
+
+# The only line is spawned on tick 3, hidden, and shown on tick 5. The line
+# renderer is reachable, so it must draw the line from tick 5 on.
+
+use std.core as core
+use std.render.shapes as shapes
+use std.transform.flat as tf
+
+trait Clock:
+    var ticks: int = 0
+
+single trait Wire
+
+entity Time:
+    Clock
+
+template Segment():
+    Wire
+    tf.WorldTransform:
+        position = vec2(10.0, 10.0)
+    shapes.Line:
+        end = vec2(50.0, 10.0)
+        visible = false
+
+rule Count:
+    each: Clock as c
+    on core.tick:
+        c.ticks += 1
+
+rule Spawn:
+    after: Count
+    when: Time[Clock].ticks == 3
+    on core.tick:
+        spawn Segment()
+
+rule Reveal:
+    each: shapes.Line as line
+    after: Count
+    when: Time[Clock].ticks == 5
+    on core.tick:
+        line.visible = true

@@ -42,6 +42,11 @@ int main() {
     cactus::runtime::entt_backend::generated_init_project(registry);
     cactus::runtime::entt_backend::generated_inject_external_event(linking::frameEvent{.dt = 0.25F});
     cactus::runtime::entt_backend::generated_drain_external_events(registry);
+    // A host drives the program's own render frame, then the full-service entry points still link.
+    cactus::runtime::entt_backend::generated_begin_render();
+    cactus::runtime::entt_backend::generated_end_render();
+    cactus::runtime::entt_backend::generated_release_render();
+    cactus::runtime::entt_backend::release_render_resources();
 #endif
     return 0;
 }

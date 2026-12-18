@@ -38,6 +38,12 @@ set_property(TARGET cactus_raylib_fake PROPERTY CXX_CLANG_TIDY "")
 # never linked into a real example.
 add_library(cactus_runtime_cpp_entt_headless_fake STATIC EXCLUDE_FROM_ALL
     ${CMAKE_SOURCE_DIR}/src/backends/cpp-entt/runtime.cpp
+    ${CMAKE_SOURCE_DIR}/src/backends/cpp-entt/runtime_all_services.cpp
+    ${CMAKE_SOURCE_DIR}/src/backends/cpp-entt/runtime_lighting.cpp
+    ${CMAKE_SOURCE_DIR}/src/backends/cpp-entt/runtime_meshes.cpp
+    ${CMAKE_SOURCE_DIR}/src/backends/cpp-entt/runtime_models.cpp
+    ${CMAKE_SOURCE_DIR}/src/backends/cpp-entt/runtime_text_3d.cpp
+    ${CMAKE_SOURCE_DIR}/src/backends/cpp-entt/runtime_voxels.cpp
     ${CMAKE_SOURCE_DIR}/src/backends/cpp-entt/rule_trace.cpp
     ${CMAKE_SOURCE_DIR}/src/backends/cpp-entt/voxel_surfaces.cpp
     ${CMAKE_SOURCE_DIR}/src/backends/cpp-entt/persistence_file_adapter.cpp
@@ -555,6 +561,22 @@ target_compile_definitions(test_codegen_entt PRIVATE
     CACTUS_TEST_BINARY_DIR="${CMAKE_BINARY_DIR}"
 )
 add_test(NAME CodegenEnttTests COMMAND test_codegen_entt)
+
+add_executable(test_codegen_reachable_rendering test_codegen_reachable_rendering.cpp)
+target_link_libraries(test_codegen_reachable_rendering PRIVATE cactus_backend_cpp_entt Catch2::Catch2WithMain)
+target_compile_definitions(test_codegen_reachable_rendering PRIVATE
+    CACTUS_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    CACTUS_TEST_BINARY_DIR="${CMAKE_BINARY_DIR}"
+)
+add_test(NAME CodegenReachableRenderingTests COMMAND test_codegen_reachable_rendering)
+
+add_executable(test_render_services test_render_services.cpp)
+target_link_libraries(test_render_services PRIVATE cactus_backend_cpp_entt Catch2::Catch2WithMain)
+target_compile_definitions(test_render_services PRIVATE
+    CACTUS_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    CACTUS_TEST_BINARY_DIR="${CMAKE_BINARY_DIR}"
+)
+add_test(NAME RenderServicesTests COMMAND test_render_services)
 
 add_executable(test_codegen_parallel test_codegen_parallel.cpp)
 target_link_libraries(test_codegen_parallel PRIVATE cactus_backend_cpp_entt Catch2::Catch2WithMain)
@@ -1587,6 +1609,13 @@ cactus_add_headless_behavior_test(test_linearization_disjoint_headless_behavior
     LINEARIZATION_HARNESS
 )
 
+cactus_add_headless_behavior_test(test_linearization_pruned_renderer_headless_behavior
+    CACTUS_SOURCE tests/fixtures/linearization_pruned_renderer.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_linearization_pruned_renderer_headless_behavior.cpp
+    LINEARIZATION_HARNESS
+)
+
 cactus_add_headless_behavior_test(test_exact_accumulation_headless_behavior
     CACTUS_SOURCE examples/exact_accumulation.cactus
     BACKEND cpp-entt
@@ -1984,6 +2013,12 @@ cactus_add_visual_test(test_flat_renderers_visual
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_flat_renderers_visual.cpp
 )
 
+cactus_add_headless_behavior_test(test_late_lines_headless_behavior
+    CACTUS_SOURCE examples/stdlib-fixtures/late_lines.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_late_lines_headless_behavior.cpp
+)
+
 cactus_add_headless_behavior_test(test_flat_renderers_headless_behavior
     CACTUS_SOURCE examples/stdlib-fixtures/flat_renderers.cactus
     BACKEND cpp-entt
@@ -2207,7 +2242,7 @@ foreach(shape IN ITEMS static_keep union_fold equality_reduce grid_region row_jo
         single_commit plain_commit sweep wide_level reduced_keep required_links keep_chain
         incremental_keep drawing_rule dimension_spread timers clamped sum_encodings color_fade
         unused_transform_kind effect_folds effect_channels sprite_rows viewport_selection viewport_plain
-        projected_read earlier_reader ui_frame semi_join route_repair still_transforms state_transitions field_folds origin_widening
+        shape_rectangles shape_lines projected_read earlier_reader ui_frame semi_join route_repair still_transforms state_transitions field_folds origin_widening
         incremental_tick spawn_waves every_frame relation_keep_delta maintained_rows relation_keeps full_keeps)
     set(perf_target test_perf_${shape}_benchmark)
     set(perf_codegen_flags)
@@ -2283,6 +2318,10 @@ if(Python3_Interpreter_FOUND)
     endif()
 endif()
 
+add_test(NAME RenderServiceLinkTests
+    COMMAND "${CMAKE_COMMAND}" -DMAP_DIR=${CACTUS_LINK_MAP_DIR} -P "${CMAKE_CURRENT_SOURCE_DIR}/check_render_service_links.cmake"
+)
+
 # Every executable defined in this directory is a test or a test subprocess, so
 # collecting them here keeps cactus_tests and coverage_check in step with new tests.
 get_directory_property(cactus_test_dir_targets BUILDSYSTEM_TARGETS)
@@ -2297,6 +2336,7 @@ foreach(target_name IN LISTS cactus_test_dir_targets)
         add_dependencies(cactus_tests ${target_name})
     endif()
 endforeach()
+add_dependencies(cactus_tests ${CACTUS_LINK_MAP_EXAMPLES})
 
 # One linearization-harness runner per headless fixture, for surveying which
 # fixtures depend on an order their schedule does not fix. Off by default.

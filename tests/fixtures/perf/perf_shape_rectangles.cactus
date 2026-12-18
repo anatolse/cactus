@@ -1,0 +1,25 @@
+module perf_shape_rectangles
+
+use std.core
+use std.transform.flat as tf
+use std.render.shapes as shapes
+
+# Rectangles from the shapes module, and no way to make a Line: the line
+# renderer can never draw, so it must do no work.
+
+trait Board:
+    let size: int = 1000
+
+entity Field:
+    Board
+
+template Box():
+    tf.WorldTransform
+    shapes.Shape:
+        type = shapes.ShapeType.Rectangle
+        size = vec2(1.0, 1.0)
+
+rule Fill:
+    on load:
+        for i in range(0, Field[Board].size):
+            spawn Box()

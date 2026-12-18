@@ -1951,3 +1951,34 @@ When a `where:` conjunct of a two-row join is a positive test `R(x, y)` of a sto
 #### Scenario: A derived relation test is not used as a guard
 - **WHEN** the tested relation is a `closure` or `shortest` relation
 - **THEN** the backend adds no guard for it, because asking whether such a row exists is itself a search
+
+### Requirement: Standalone builds omit proven unreachable drawing rules
+For a standalone executable, cpp-entt SHALL omit a drawing rule's C++ body, shader sources, and scheduled or deferred calls when linked-program analysis proves the rule unreachable. Reachability SHALL include supported native producers. Compiler diagnostics and explanations SHALL continue to describe the source rule.
+
+#### Scenario: Rectangles use the shapes module
+- **WHEN** a program imports the shapes module and its only reachable drawable entities are rectangles
+- **THEN** its generated C++ contains the rectangle renderer and omits the line rule's body, shaders and dispatch entries
+- **AND** rendering a frame performs no shader preparation or submission for the line rule
+
+#### Scenario: A line can appear after startup
+- **WHEN** a line can be created by a reachable spawn or a contracted external handler after the first frame
+- **THEN** the line rule is retained and draws eligible lines in the specified order in each selected viewport
+
+#### Scenario: Diagnostics and alternate schedules
+- **WHEN** the compiler explains an unreachable drawing rule or generates tracing and alternate schedules for the standalone program
+- **THEN** the explanation still identifies the rule and its unreachable domain, executable schedules omit its callbacks, and all ordering constraints between surviving handlers remain satisfied
+
+### Requirement: Standalone builds link rendering services according to reachable use
+The backend SHALL derive required rendering services from reachable operations and their dependencies. Frame setup, viewport flush, frame completion and resource release SHALL use only the selected services. A flat rectangle-only executable SHALL have no native link dependency on Cactus model, mesh, 3D lighting or voxel services or the raylib model loader. Authors SHALL receive this behavior without feature switches.
+
+#### Scenario: A flat game starts, draws and exits
+- **WHEN** a standalone game with a flat camera, colored rectangles and keyboard input uses no 3D services
+- **THEN** its Release link map excludes the model loader and the Cactus model and voxel implementations, and its render lifecycle performs no work on 3D queues or caches
+
+#### Scenario: A required 3D service stays available
+- **WHEN** a reachable operation can submit an animated model, lit mesh or voxel surface, including one created after startup
+- **THEN** its required services and dependencies are available from the first use through shutdown, with the established viewport order, visible output and resource lifetime
+
+#### Scenario: Supported host entry points remain usable
+- **WHEN** a supported native host creates or modifies entities through its existing integration contract, or an external adapter captures and restores a world
+- **THEN** rendering permitted by that contract remains available, and the existing schema, snapshot and restore interfaces continue to work

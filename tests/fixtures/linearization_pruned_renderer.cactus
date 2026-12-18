@@ -1,0 +1,25 @@
+module linearization_pruned_renderer
+
+# Count runs after the line renderer, which never draws here. The schedule
+# orders Count after the picture and DrawShapes only through DrawLines, so
+# that order must survive when DrawLines is left out.
+
+use std.core
+use std.transform.flat as tf
+use std.render.shapes as shapes
+
+trait Tally:
+    var frames: int = 0
+
+entity Box:
+    tf.WorldTransform
+    Tally
+    shapes.Shape:
+        type = shapes.ShapeType.Rectangle
+        size = vec2(4.0, 4.0)
+
+rule Count:
+    each: Tally as t
+    after: shapes.DrawLines
+    on render:
+        t.frames += 1

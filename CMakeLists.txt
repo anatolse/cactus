@@ -148,6 +148,12 @@ target_compile_options(cactus_runtime_common PUBLIC -ffp-contract=off)
 
 add_library(cactus_runtime_cpp_entt STATIC
     src/backends/cpp-entt/runtime.cpp
+    src/backends/cpp-entt/runtime_all_services.cpp
+    src/backends/cpp-entt/runtime_lighting.cpp
+    src/backends/cpp-entt/runtime_meshes.cpp
+    src/backends/cpp-entt/runtime_models.cpp
+    src/backends/cpp-entt/runtime_text_3d.cpp
+    src/backends/cpp-entt/runtime_voxels.cpp
     src/backends/cpp-entt/rule_trace.cpp
     src/backends/cpp-entt/voxel_surfaces.cpp
     src/backends/cpp-entt/persistence_file_adapter.cpp
@@ -217,6 +223,7 @@ add_library(cactus_backend_cpp_entt STATIC
     src/backends/cpp-entt/range_checks.cpp
     src/backends/cpp-entt/event_emitter.cpp
     src/backends/cpp-entt/drawing_rule_emitter.cpp
+    src/backends/cpp-entt/render_services.cpp
     src/backends/cpp-entt/persistence_emitter.cpp
     src/backends/cpp-entt/persistence_restore_emitter.cpp
     src/backends/cpp-entt/relation_emitter.cpp
@@ -851,6 +858,23 @@ cactus_add_example(example_viewport_surfaces_generated
     BACKEND "cpp-entt"
     OUTPUT "${VIEWPORT_SURFACES_GENERATED_CPP}"
 )
+
+# A flat example and two 3D controls write link maps, so a test can check which
+# optional render service objects each one keeps.
+set(CACTUS_LINK_MAP_DIR "${CMAKE_BINARY_DIR}/link-maps")
+file(MAKE_DIRECTORY "${CACTUS_LINK_MAP_DIR}")
+set(CACTUS_LINK_MAP_EXAMPLES
+    example_blue_square_generated
+    example_model_renderer_generated
+    example_robot_sandbox_generated
+)
+foreach(target IN LISTS CACTUS_LINK_MAP_EXAMPLES)
+    if(WIN32)
+        target_link_options(${target} PRIVATE "LINKER:/MAP:${CACTUS_LINK_MAP_DIR}/${target}.map")
+    else()
+        target_link_options(${target} PRIVATE "LINKER:-Map=${CACTUS_LINK_MAP_DIR}/${target}.map")
+    endif()
+endforeach()
 
 # ── Tests ───────────────────────────────────────────────────────────────────────
 enable_testing()

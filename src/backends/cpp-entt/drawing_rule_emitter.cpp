@@ -1219,6 +1219,10 @@ std::string drawing_rule_callee(const DecoratedProgram& program, const SymbolId&
     return rule_function_name(rule, program, "draw").ref();
 }
 
+bool omits_drawing_rule(const DecoratedProgram& program, const SymbolId& rule) {
+    return std::ranges::contains(program.reachability.unreachable_handlers, rule, &HandlerIdentity::rule);
+}
+
 bool draws_after_window_space(const DecoratedProgram& program, const SymbolId& rule) {
     bool seen = false;
     for (const auto& identity : program.execution_graph.stable_topological_order) {
@@ -1303,6 +1307,7 @@ std::string emit_drawing_rule_function(const RuleNode& rule, const DecoratedProg
     }
     out << EnttSystemEmitter::emit_draw_walk_start(rule, program);
     out << EnttSystemEmitter::emit_draw_prelude(rule, program);
+    out << "    cactus::runtime::entt_backend::generated_flush_render_services();\n";
     out << "    cactus::runtime::entt_backend::begin_drawing_rule(cactus_batch, *shader, " << (world ? "true" : "false")
         << ");\n";
     const auto selection = EnttSystemEmitter::emit_view_selection(program, "continue", "        ");

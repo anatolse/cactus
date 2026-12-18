@@ -20,6 +20,7 @@
 #include "backends/cpp-entt/relation_emitter.hpp"
 #include "backends/cpp-entt/range_checks.hpp"
 #include "backends/cpp-entt/drawing_rule_emitter.hpp"
+#include "backends/cpp-entt/render_services.hpp"
 #include "backends/cpp-entt/rule_trace_emitter.hpp"
 #include "backends/cpp-entt/system_emitter.hpp"
 #include "backends/cpp-entt/type_utils.hpp"
@@ -1240,6 +1241,7 @@ void emit_viewport_phase_dispatch(std::ostringstream& out,
         out << indent << "            set_active_camera_3d(cactus_gen_translate_camera_3d(cactus_gen_vp_ent, cactus_gen_cam, registry));\n";
         out << indent << "        }\n";
     }
+    out << indent << "        generated_flush_render_services();\n";
     out << indent << "        cactus::runtime::entt_backend::end_viewport_draw();\n";
     out << indent << "    }\n";
     if (!window_space_callees.empty()) {
@@ -1380,9 +1382,9 @@ void emit_phase_batch(std::ostringstream& out,
                 << (delays ? "&" + phase_delayed_queue(phase_type) : std::string("nullptr")) << ";\n";
         }
         if (is_render_phase_batch) {
-            out << indent << "begin_render_frame();\n";
+            out << indent << "generated_begin_render();\n";
             emit_render_phase_dispatch(indent);
-            out << indent << "end_render_frame();\n";
+            out << indent << "generated_end_render();\n";
         } else {
             out << indent << "generated_dispatch_phase(registry, phase);\n";
         }
@@ -2078,6 +2080,22 @@ std::string emit_graph_scheduler_state(const DecoratedProgram& program,
     return out.str();
 }
 
+bool emit_drawing_rule_call(std::ostringstream& out,
+                            const DecoratedProgram& program,
+                            const SymbolId& rule,
+                            std::unordered_set<std::string>& emitted_callees) {
+    if (omits_drawing_rule(program, rule)) {
+        return false;
+    }
+    const auto callee = drawing_rule_callee(program, rule);
+    if (emitted_callees.insert(callee).second) {
+        out << (draws_after_window_space(program, rule)
+                    ? "    cactus::runtime::entt_backend::defer_drawing_rule(registry, &" + callee + ");\n"
+                    : "    " + callee + "(registry);\n");
+    }
+    return true;
+}
+
 bool emit_phase_handler_call(std::ostringstream& out,
                              const DecoratedProgram& program,
                              const auto& phase,
@@ -2092,13 +2110,7 @@ bool emit_phase_handler_call(std::ostringstream& out,
         return false;
     }
     if (std::ranges::contains(program.execution_graph.drawing_rules, identity.rule, &DrawingRulePlan::rule)) {
-        const auto callee = drawing_rule_callee(program, identity.rule);
-        if (emitted_callees.insert(callee).second) {
-            out << (draws_after_window_space(program, identity.rule)
-                        ? "    cactus::runtime::entt_backend::defer_drawing_rule(registry, &" + callee + ");\n"
-                        : "    " + callee + "(registry);\n");
-        }
-        return true;
+        return emit_drawing_rule_call(out, program, identity.rule, emitted_callees);
     }
     if (is_user_external_handler(program, *graph_node)) {
         if (emitted_callees.insert(make_canonical_id(graph_node->identity.rule)).second) {
@@ -2247,6 +2259,43 @@ void emit_parallel_dispatch(std::ostringstream& out,
     }
 }
 
+// The calls that `start` precedes only through handlers outside `calls`.
+std::vector<const HandlerIdentity*> orders_through_uncalled(const std::vector<ScheduleEdge>& edges,
+                                                            const HandlerIdentity& start,
+                                                            const std::vector<DispatchCall>& calls) {
+    const auto called = [&calls](const HandlerIdentity& identity) {
+        return std::ranges::contains(calls, identity, &DispatchCall::identity);
+    };
+    std::vector<const HandlerIdentity*> reached;
+    std::vector<const HandlerIdentity*> visited;
+    std::vector<const HandlerIdentity*> frontier;
+    for (const auto& edge : edges) {
+        if (edge.before == start && !called(edge.after)) {
+            frontier.push_back(&edge.after);
+        }
+    }
+    while (!frontier.empty()) {
+        const auto* uncalled = frontier.back();
+        frontier.pop_back();
+        if (std::ranges::contains(visited, *uncalled, [](const auto* identity) { return *identity; })) {
+            continue;
+        }
+        visited.push_back(uncalled);
+        for (const auto& edge : edges) {
+            if (edge.before != *uncalled) {
+                continue;
+            }
+            if (!called(edge.after)) {
+                frontier.push_back(&edge.after);
+            } else if (edge.after != start &&
+                       !std::ranges::contains(reached, edge.after, [](const auto* identity) { return *identity; })) {
+                reached.push_back(&edge.after);
+            }
+        }
+    }
+    return reached;
+}
+
 // A set of two or more calls runs, under CACTUS_LINEARIZATION_HARNESS, in a
 // seeded linear extension of the schedule edges inside the set.
 // In a program with a delivery cycle each call first records its handler's
@@ -2285,16 +2334,31 @@ void emit_dispatch_calls(std::ostringstream& out,
     const auto slot_of = [&calls](const HandlerIdentity& identity) {
         return std::ranges::find(calls, identity, &DispatchCall::identity);
     };
-    std::size_t edge_count = 0;
-    std::string edges;
+    std::vector<std::pair<std::ptrdiff_t, std::ptrdiff_t>> slot_edges;
+    const auto add_edge = [&](const auto& before, const auto& after) {
+        const std::pair edge{before - calls.begin(), after - calls.begin()};
+        if (!std::ranges::contains(slot_edges, edge)) {
+            slot_edges.push_back(edge);
+        }
+    };
     for (const auto& edge : program.execution_graph.schedule_edges) {
         const auto before = slot_of(edge.before);
         const auto after  = slot_of(edge.after);
         if (before == calls.end() || after == calls.end() || before == after) {
             continue;
         }
-        edges += std::string(edge_count++ == 0 ? "" : ", ") + "{" + std::to_string(before - calls.begin()) + ", " +
-                 std::to_string(after - calls.begin()) + "}";
+        add_edge(before, after);
+    }
+    // An order that passes through a handler with no call here, such as a left-out renderer, still holds.
+    for (auto from = calls.begin(); from != calls.end(); ++from) {
+        for (const auto* reached : orders_through_uncalled(program.execution_graph.schedule_edges, from->identity, calls)) {
+            add_edge(from, slot_of(*reached));
+        }
+    }
+    const auto edge_count = slot_edges.size();
+    std::string edges;
+    for (const auto& [before, after] : slot_edges) {
+        edges += std::string(edges.empty() ? "" : ", ") + "{" + std::to_string(before) + ", " + std::to_string(after) + "}";
     }
     std::vector<std::string> handlers;
     handlers.reserve(calls.size());
@@ -4287,8 +4351,8 @@ bool program_has_event_handler(const DecoratedProgram& program, const SymbolId& 
 }
 
 // The phase treated as "the render phase" for graph-driven codegen: the
-// phase batch whose dispatch call gets wrapped in begin_render_frame()/
-// end_render_frame() so render-phase extern rules (mesh/sprite/light/text
+// phase batch whose dispatch call gets wrapped in generated_begin_render()/
+// generated_end_render() so render-phase extern rules (mesh/sprite/light/text
 // renderers, the viewport loop, editor HUD overlay, gizmos) actually flush
 // to the screen. Prefers std.core's `render` phase (present in every real
 // program); falls back to a linked program's own phase literally named
@@ -4393,7 +4457,7 @@ std::string emit_backend_main(const DecoratedProgram& program) {
         emit_boundary_activation(*unload_event);
     }
     out << rule_trace::hook(program, "flush_rule_trace()", "    ");
-    out << "    cactus::runtime::entt_backend::release_render_resources();\n";
+    out << "    cactus::runtime::entt_backend::generated_release_render();\n";
     out << "    CloseWindow();\n";
     out << "    return 0;\n";
     out << "} catch (...) {\n";
@@ -4866,11 +4930,16 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program, PassMethod
 
     out << emit_field_fold_declarations(keep_slots, program);
 
+    out << emit_render_frame_functions(select_render_services(program));
+
     // System functions
     if (program.ast != nullptr) {
         out << "// ── Systems ─────────────────────────────────────────────────────────\n\n";
         for (auto& decl : program.ast->declarations) {
             if (auto* rule = std::get_if<RuleNode>(&decl)) {
+                if (is_drawing_rule(*rule) && omits_drawing_rule(program, *rule->resolved_rule_id)) {
+                    continue;
+                }
                 out << namespace_block(detail_namespace_path(program.module_name),
                                        is_drawing_rule(*rule) ? emit_drawing_rule_function(*rule, program)
                                                               : EnttSystemEmitter::emit_system(*rule, program, printed));
@@ -5469,7 +5538,7 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program, PassMethod
     if (!uses_viewport) {
         out << "    (void)registry;\n";
     }
-    out << "    cactus::runtime::entt_backend::begin_render_frame();\n";
+    out << "    cactus::runtime::entt_backend::generated_begin_render();\n";
 
     if (uses_viewport) {
         out << "    {\n";
@@ -5496,12 +5565,13 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program, PassMethod
         }
         // Draw this viewport's queued world content now (inside its scissor +
         // camera) so each split-screen region renders from its own camera.
+        out << "            cactus::runtime::entt_backend::generated_flush_render_services();\n";
         out << "            cactus::runtime::entt_backend::end_viewport_draw();\n";
         out << "        }\n";
         out << "    }\n";
     }
 
-    out << "    cactus::runtime::entt_backend::end_render_frame();\n";
+    out << "    cactus::runtime::entt_backend::generated_end_render();\n";
 
     // The unconditional HUD overlay splice that used to live here is gone —
     // EditorHUDOverlay (stdlib/std/editor.cactus) draws it now via the standard

@@ -74,6 +74,8 @@ template <typename Step>
             .drawing_uniforms = after.drawing_uniforms - before.drawing_uniforms,
             .drawing_textures = after.drawing_textures - before.drawing_textures,
             .drawing_draw_calls = after.drawing_draw_calls - before.drawing_draw_calls,
+            .drawing_passes   = after.drawing_passes - before.drawing_passes,
+            .drawing_shader_loads = after.drawing_shader_loads - before.drawing_shader_loads,
             .repeat_passes    = after.repeat_passes - before.repeat_passes,
             .cell_rows        = after.cell_rows - before.cell_rows,
             .clamp_merges     = after.clamp_merges - before.clamp_merges,

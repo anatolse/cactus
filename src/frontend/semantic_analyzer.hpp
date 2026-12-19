@@ -1777,6 +1777,8 @@ private:
     void reject_repeating_commands(const RuleNode& rule, const EventHandlerNode& handler);
     // Calls that act on an effect domain or create entities, seen in the inferred contract.
     void reject_repeating_effects(const RuleNode& rule, const EventHandlerNode& handler, const HandlerContract& contract);
+    // In a rule with `limit:`, filters may read a field the handler writes only through the row's own entity.
+    void reject_limited_filter_own_writes(const RuleNode& rule, const PairScope& pair_scope);
     // Domain and `per` placement, reducer names, input typing
     // and purity, and the `where:` split into group and row predicates.
     void validateReduceClause(RuleNode& rule);

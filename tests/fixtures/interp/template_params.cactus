@@ -1,0 +1,24 @@
+module template_params
+
+use std.core
+
+# Template parameters bound from defaults, entity arguments and spawn arguments.
+
+pub extern event Make
+
+trait Mover:
+    var speed: float = 0.0
+    var label: int = 0
+
+template Ball(speed: float = 1.0, label: int = 7):
+    Mover:
+        speed = speed
+        label = label
+
+entity First from Ball
+
+entity Second from Ball(speed = 2.5)
+
+rule Spawner:
+    on Make:
+        spawn Ball(speed = 3.0)

@@ -63,12 +63,12 @@ The interpreter SHALL accept the built-in calls `input.pressed`, `input.down` an
 - **WHEN** a program tests `input.pressed(Jump)` in an `on input:` handler and the host marks `Jump` as pressed before a frame
 - **THEN** the program loads, and the handler sees `true` in that frame
 
-### Requirement: Constructs outside the fragment are rejected
+### Requirement: Programs outside the fragment are rejected
 Before it runs anything, the interpreter SHALL reject a program whose reachable rules, handlers, statements or expressions use a construct outside the fragment of `spec/activation_semantics.md` §1. Each rejection SHALL be a diagnostic located at the construct, naming it and saying it is not supported by the reference interpreter. Stdlib rules the linked program records as unreachable SHALL NOT cause a rejection.
 
-#### Scenario: A pair rule is rejected
-- **WHEN** a program contains a reachable rule with `pairs:`
-- **THEN** loading it fails with a diagnostic at that rule's `pairs:` line saying pair rules are not supported by the reference interpreter, and no activation runs
+#### Scenario: A relation is rejected
+- **WHEN** a program contains a reachable rule whose handler runs `add R(a, b)` for a declared relation `R`
+- **THEN** loading it fails with a diagnostic at that statement saying relations are not supported by the reference interpreter, and no activation runs
 
 #### Scenario: Unreachable stdlib rules are ignored
 - **WHEN** a program uses `std.core` and contains only fragment constructs
@@ -113,3 +113,82 @@ The repository SHALL provide one test executable that loads `.cactus` fixtures f
 #### Scenario: A changed fixture needs no rebuild
 - **WHEN** a fixture's rule is edited and the test executable is run again without a build
 - **THEN** the test runs the edited program
+
+### Requirement: A pair pass runs the directed product
+The interpreter SHALL run a pair rule's handler once per tuple `(a, b)` of the directed product of its two bindings' members, self-tuples included, in left-binding-major creation order. A binding's members SHALL be the live entities that carry every trait it requires and none it excludes.
+
+#### Scenario: Tuples run left-binding-major
+- **GIVEN** a pair rule whose bindings both select `Unit`, and two `Unit` entities `A` then `B` in creation order
+- **WHEN** the rule's handler appends each tuple to a recorder
+- **THEN** the recorder holds `(A,A)`, `(A,B)`, `(B,A)`, `(B,B)` in that order
+
+#### Scenario: A binding without excludes members
+- **WHEN** a binding declares `without: Shielded` and one of its candidate entities carries `Shielded`
+- **THEN** no tuple of the pass names that entity in that binding
+
+### Requirement: Pair bindings read and write traits
+A handler SHALL read a selected trait's fields through a binding as `b[T].f` and through the binding's aliases. A write through a binding SHALL be accepted only where the program's analysis made that binding writable, and SHALL behave as a write to that entity's field.
+
+#### Scenario: A binding read sees the live value
+- **WHEN** a pair handler reads `b[Score].value` after an earlier handler of the same activation wrote that field
+- **THEN** it reads the written value
+
+#### Scenario: A provably-one binding is written
+- **WHEN** a rule with `limit: 1 per actor` runs `actor[Actor].ground = surface[Surface].code`
+- **THEN** the actor's `ground` field holds the selected surface's code after the pass
+
+### Requirement: A pass follows the clause pipeline
+For unary and pair rules, the interpreter SHALL run a pass as domain, then `where:`, then `reduce:`, then `order by:`, then `limit:`, then the handler. Sort keys SHALL be evaluated before the first invocation; equal keys SHALL keep domain order. A pass with `limit:` or `reduce:` SHALL evaluate `where:` before its first invocation; any other pass SHALL evaluate it at the start of each invocation.
+
+#### Scenario: Order by sorts with stable ties
+- **WHEN** a rule orders three entities by a key whose values are `2`, `1`, `2` in creation order
+- **THEN** the handler runs for the second entity, then the first, then the third
+
+#### Scenario: An unlimited where reads live values
+- **WHEN** a unary rule without `limit:` has `where: Game[Budget].left > 0` and its handler decrements `Game[Budget].left` from `1`
+- **THEN** the handler runs for the first matching entity only
+
+#### Scenario: A two-sided limit picks a greedy matching
+- **WHEN** a pair rule with `limit: 1 per a, 1 per b` and `order by:` has tuples whose order puts `(A,X)` first and `(B,X)` before `(B,Y)`
+- **THEN** the handler runs for `(A,X)` and `(B,Y)` only
+
+### Requirement: Reductions fold before the handler
+The interpreter SHALL fold `count`, `sum`, `product`, `min`, `max`, `any` and `best` over the rows that pass `where:`, in stable fold order, before any handler of the pass runs. It SHALL follow `dsl-rule-reduce` for group and row filters, empty groups, defaults and numeric edges. Without `per`, the handler SHALL run once, even for empty input; with `reduce per b:`, once per group in `b`'s creation order.
+
+#### Scenario: A handler's write does not change an aggregate of its pass
+- **GIVEN** two `Team` entities with `total` `1` and `2`, and a rule with bindings `team: Team` and `other: Team`, `reduce per team:` with `all = sum(other[Team].total)`, whose handler sets `team[Team].total = all`
+- **WHEN** the rule runs once
+- **THEN** both teams' `total` is `3`, because the second group's sum was folded before the first handler wrote
+
+#### Scenario: An empty group gets identity values
+- **WHEN** a `reduce per team:` group has no row that passes `where:`
+- **THEN** its handler runs with `count()` equal to `0` and `any(...)` equal to `false`
+
+#### Scenario: A float sum is exact
+- **WHEN** a reduction sums the floats `1e8`, `1.0` and `-1e8`
+- **THEN** the aggregate is `1.0`
+
+### Requirement: When gates a pass once
+The interpreter SHALL evaluate a rule's `when:` once per pass, before its first row or tuple, and SHALL NOT evaluate it again during that pass.
+
+#### Scenario: Closing the gate mid-pass does not stop the pass
+- **WHEN** a unary rule over two entities has `when: Game[Flag].open` and its handler sets `Game[Flag].open = false`
+- **THEN** the handler runs for both entities in that pass
+
+### Requirement: A repeated pass runs N times
+For a rule with `repeat: N`, the interpreter SHALL run the whole pass `N` times in each activation, each time evaluating `when:`, `where:` and the groups again from the field values the previous pass left.
+
+#### Scenario: Each repetition sees the previous one's writes
+- **WHEN** a rule with `repeat: 3` increments `x` of every row whose `x` is below a marker's value `2`, starting from `0`
+- **THEN** after one activation `x` is `2`
+
+### Requirement: Templates with parameters build entities
+The interpreter SHALL build an entity declared from a template, and a `spawn` with template arguments, from the template's traits with its parameters bound to the given or default values, then apply the entity's or spawn's own overrides.
+
+#### Scenario: A spawn argument fills a field
+- **WHEN** a template `Ball(speed: float = 1.0)` sets `Mover.speed = speed`, and a handler runs `spawn Ball(speed = 3.0)`
+- **THEN** after commit the new entity's `Mover.speed` is `3.0`
+
+#### Scenario: An entity from a template takes the defaults
+- **WHEN** a program declares `entity First from Ball` with no arguments
+- **THEN** `First`'s `Mover.speed` is `1.0` after load

@@ -4739,6 +4739,163 @@ TEST_CASE("Semantic: a non-constant count is not provably one", "[semantic][rule
                                            "        let x = 1\n"));
 }
 
+// ── A limited pass's filters can't see its own writes (dsl-rule-limit) ──────
+
+static Diagnostic analyze_first_error_diagnostic(const std::string& source) {
+    ErrorReporter errors;
+    Lexer lexer(source, "test.cactus", errors);
+    auto tokens = lexer.tokenize();
+    REQUIRE_FALSE(errors.has_errors());
+    Parser parser(std::move(tokens), errors);
+    auto program = parser.parse_program();
+    REQUIRE_FALSE(errors.has_errors());
+    SemanticAnalyzer analyzer(errors);
+    analyzer.analyze(program);
+    const auto& diagnostics = errors.diagnostics();
+    const auto error = std::ranges::find(diagnostics, DiagnosticLevel::Error, &Diagnostic::level);
+    REQUIRE(error != diagnostics.end());
+    return *error;
+}
+
+static const std::string& own_write_traits() {
+    static const std::string value = "trait Unit:\n"
+                                     "    var hp: int = 1\n"
+                                     "    var ready: bool = true\n"
+                                     "trait Control:\n"
+                                     "    var seen: int = 0\n"
+                                     "trait Counter:\n"
+                                     "    var n: int = 0\n"
+                                     "trait Tower:\n"
+                                     "    var target_count: int = 1\n"
+                                     "entity Settings:\n"
+                                     "    Control\n"
+                                     "entity Spare:\n"
+                                     "    Counter\n"
+                                     "entity Boss:\n"
+                                     "    Tower\n";
+    return value;
+}
+
+TEST_CASE("Semantic: a limited where: read of a named field the handler writes is rejected",
+          "[semantic][rule-limit][limit-own-writes]") {
+    const auto source = "module test\n" + stdlib_events() + own_write_traits() +
+                        "rule Seen:\n"
+                        "    pairs:\n"
+                        "        a: Unit\n"
+                        "        b: Unit\n"
+                        "    where:\n"
+                        "        Settings[Control].seen < 1\n"
+                        "    limit: 2\n"
+                        "    on tick:\n"
+                        "        Settings[Control].seen += 1\n";
+    const auto error = analyze_first_error_diagnostic(source);
+    CHECK(error.location.line == line_of(source, "        Settings[Control].seen < 1"));
+    CHECK(error.message.contains("Control.seen"));
+    CHECK(error.message.contains("limit:"));
+    CHECK(error.message.contains("line " + std::to_string(line_of(source, "        Settings[Control].seen += 1"))));
+}
+
+TEST_CASE("Semantic: a limited where: read through the other binding of a written field is rejected",
+          "[semantic][rule-limit][limit-own-writes]") {
+    const auto source = "module test\n" + stdlib_events() + own_write_traits() +
+                        "rule Hit:\n"
+                        "    pairs:\n"
+                        "        a: Unit\n"
+                        "        b: Unit\n"
+                        "    where:\n"
+                        "        b[Unit].hp > 0\n"
+                        "    limit: 1 per a\n"
+                        "    on tick:\n"
+                        "        a[Unit].hp = 0\n";
+    const auto error = analyze_first_error_diagnostic(source);
+    CHECK(error.location.line == line_of(source, "        b[Unit].hp > 0"));
+    CHECK(error.message.contains("Unit.hp"));
+}
+
+TEST_CASE("Semantic: a limited where: read of the writable binding itself is accepted",
+          "[semantic][rule-limit][limit-own-writes]") {
+    CHECK_FALSE(analyze_has_errors(stdlib_events() +
+                                   "trait Knight:\n"
+                                   "    var hunger: int = 0\n"
+                                   "trait Farm:\n"
+                                   "    var food: int = 0\n"
+                                   "rule Eat:\n"
+                                   "    pairs:\n"
+                                   "        knight: Knight as needs\n"
+                                   "        farm: Farm as stock\n"
+                                   "    where:\n"
+                                   "        needs.hunger > 0\n"
+                                   "        stock.food > 0\n"
+                                   "    limit: 1 per knight, 1 per farm\n"
+                                   "    on tick:\n"
+                                   "        stock.food -= 1\n"
+                                   "        needs.hunger -= 1\n"));
+}
+
+TEST_CASE("Semantic: a limited unary where: read of its own entity is accepted",
+          "[semantic][rule-limit][limit-own-writes]") {
+    CHECK_FALSE(analyze_has_errors(stdlib_events() + own_write_traits() +
+                                   "rule Ready:\n"
+                                   "    each:\n"
+                                   "        Unit as unit\n"
+                                   "    where:\n"
+                                   "        unit.ready\n"
+                                   "    limit: 3\n"
+                                   "    on tick:\n"
+                                   "        unit.ready = false\n"));
+}
+
+TEST_CASE("Semantic: a limited own-entity read of a field also written by name is rejected",
+          "[semantic][rule-limit][limit-own-writes]") {
+    const auto source = "module test\n" + stdlib_events() + own_write_traits() +
+                        "rule Count:\n"
+                        "    each:\n"
+                        "        Counter as c\n"
+                        "    where:\n"
+                        "        c.n < 3\n"
+                        "    limit: 2\n"
+                        "    on tick:\n"
+                        "        c.n += 1\n"
+                        "        Spare[Counter].n = 0\n";
+    const auto error = analyze_first_error_diagnostic(source);
+    CHECK(error.location.line == line_of(source, "        c.n < 3"));
+    CHECK(error.message.contains("Counter.n"));
+    CHECK(error.message.contains("line " + std::to_string(line_of(source, "        Spare[Counter].n = 0"))));
+}
+
+TEST_CASE("Semantic: a limit count read of a field the handler writes is rejected",
+          "[semantic][rule-limit][limit-own-writes]") {
+    const auto source = "module test\n" + stdlib_events() + own_write_traits() +
+                        "rule Aim:\n"
+                        "    pairs:\n"
+                        "        a: Tower\n"
+                        "        b: Tower\n"
+                        "    limit: a[Tower].target_count per a\n"
+                        "    on tick:\n"
+                        "        Boss[Tower].target_count = 0\n";
+    const auto error = analyze_first_error_diagnostic(source);
+    CHECK(error.location.line == line_of(source, "    limit: a[Tower].target_count per a"));
+    CHECK(error.message.contains("Tower.target_count"));
+}
+
+TEST_CASE("Semantic: an unlimited where: keeps reading what its handler writes",
+          "[semantic][rule-limit][limit-own-writes]") {
+    CHECK_FALSE(analyze_has_errors(stdlib_events() +
+                                   "trait Budget:\n"
+                                   "    var left: int = 3\n"
+                                   "trait Body:\n"
+                                   "    var tag: int = 0\n"
+                                   "entity Game:\n"
+                                   "    Budget\n"
+                                   "rule Spend:\n"
+                                   "    each:\n"
+                                   "        Body as body\n"
+                                   "    where:\n"
+                                   "        Game[Budget].left > 0\n"
+                                   "    on tick:\n"
+                                   "        Game[Budget].left -= 1\n"));
+}
+
 // ── Pair read-only carve-out (dsl-pair-relations) ───────────────────────────
 
 TEST_CASE("Semantic: mutation through a provably-one per binding is accepted", "[semantic][rule-limit][pair-relations]") {
@@ -5427,14 +5584,6 @@ TEST_CASE("Write kinds: reading the field anywhere else makes the write General"
                   "        t.total += 1.0\n",
                   "Tally",
                   "total") == kGeneral);
-    CHECK(kind_of("rule Update:\n"
-                  "    each:\n"
-                  "        Mover\n"
-                  "    limit: Game[Tally].count\n"
-                  "    on tick:\n"
-                  "        Game[Tally].count += 1\n",
-                  "Tally",
-                  "count") == kGeneral);
     CHECK(kind_of("rule Update:\n"
                   "    when:\n"
                   "        Game[Tally].total > 0.0\n"

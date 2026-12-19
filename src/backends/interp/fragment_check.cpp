@@ -79,20 +79,14 @@ private:
     }
 
     void rule(const RuleNode& rule) {
-        reject_clause(rule.pairs, "a pair rule (`pairs:`)");
         reject_clause(rule.rows, "a rule over relation rows");
         reject_clause(rule.cells, "a rule over trait cells");
-        reject_clause(rule.limit, "`limit:`");
-        reject_clause(rule.reduce, "`reduce:`");
         reject_clause(rule.keep, "`keep`");
-        reject_clause(rule.repeat, "`repeat:`");
-        if (!rule.order_by.empty()) {
-            reject(rule.order_by.front().location, "`order by:`");
-        }
         for (const auto* clause : {&rule.filter, &rule.exclude}) {
-            for (const auto& entry : clause->entries) {
-                trait_use(entry.resolved_trait_id, entry.location);
-            }
+            filter_traits(*clause);
+        }
+        if (rule.pairs.has_value()) {
+            pair_bindings(*rule.pairs);
         }
         const auto predicates = [this](const auto& clause) {
             if (clause.has_value()) {
@@ -101,6 +95,62 @@ private:
         };
         predicates(rule.where_clause);
         predicates(rule.when_clause);
+        for (const auto& key : rule.order_by) {
+            expression(*key.expression);
+        }
+        if (rule.limit.has_value()) {
+            limit(*rule.limit);
+        }
+        if (rule.reduce.has_value()) {
+            reduce(*rule.reduce);
+        }
+    }
+
+    void filter_traits(const FilterClause& clause) {
+        for (const auto& entry : clause.entries) {
+            trait_use(entry.resolved_trait_id, entry.location);
+        }
+    }
+
+    void pair_bindings(const PairClause& pairs) {
+        for (const auto& binding : pairs.bindings) {
+            if (binding.is_row()) {
+                reject(binding.location, "a rule over relation rows");
+            } else if (binding.cell) {
+                reject(binding.location, "a rule over trait cells");
+            }
+            for (const auto& entry : binding.traits) {
+                trait_use(entry.resolved_trait_id, entry.location);
+            }
+            filter_traits(binding.exclude);
+        }
+    }
+
+    void limit(const LimitClause& limit) {
+        if (limit.count != nullptr) {
+            expression(*limit.count);
+        }
+        for (const auto& part : limit.parts) {
+            if (part.from_endpoint.has_value()) {
+                reject(part.location, "a relation endpoint limit");
+            }
+            if (part.count != nullptr) {
+                expression(*part.count);
+            }
+        }
+    }
+
+    void reduce(const ReduceClause& reduce) {
+        for (const auto& reducer : reduce.reducers) {
+            if (reducer.kind == ReducerKind::FirstHit) {
+                reject(reducer.location, "`first_hit`");
+            }
+            for (const auto* part : {reducer.input.get(), reducer.default_value.get(), reducer.key.get()}) {
+                if (part != nullptr) {
+                    expression(*part);
+                }
+            }
+        }
     }
 
     void handler(const HandlerEntry& handler) {
@@ -154,9 +204,6 @@ private:
     }
 
     void entity(const EntityNode& entity) {
-        if (entity.template_ref.has_value()) {
-            reject(entity.location, "an entity from a template");
-        }
         if (!entity.children.empty() || !entity.child_overrides.empty()) {
             reject(entity.location, "entity children");
         }
@@ -164,6 +211,15 @@ private:
             reject(entity.template_uses.front().location, "a template use in an entity");
         }
         archetype_traits(entity.traits);
+        initializers(entity.initializers);
+    }
+
+    void initializers(const std::vector<InitializerSlot>& slots) {
+        for (const auto& slot : slots) {
+            if (slot.value != nullptr) {
+                expression(*slot.value);
+            }
+        }
     }
 
     void archetype_traits(const std::vector<ArchetypeTraitEntry>& traits) {
@@ -180,9 +236,7 @@ private:
         if (!spawn.child_overrides.empty()) {
             reject(spawn.location, "child overrides in a spawn");
         }
-        if (!spawn.arguments.values.empty()) {
-            reject(spawn.location, "template arguments");
-        }
+        initializers(spawn.arguments.bindings);
         archetype_traits(spawn.overrides);
         const auto* node =
             spawn.resolved_template_id.has_value() ? index_->template_node(*spawn.resolved_template_id) : nullptr;
@@ -195,9 +249,6 @@ private:
         }
         if (!node->children.empty()) {
             reject(node->location, "template children");
-        }
-        if (!node->parameters.empty()) {
-            reject(node->location, "template parameters");
         }
         if (!node->template_uses.empty()) {
             reject(node->template_uses.front().location, "a template use in a template");
@@ -265,10 +316,6 @@ private:
                     spawn(node);
                 } else if constexpr (std::is_same_v<Node, TraitAccessExpr>) {
                     trait_access(node);
-                } else if constexpr (std::is_same_v<Node, IdentExpr>) {
-                    if (node.template_slot.has_value()) {
-                        reject(node.location, "template parameters");
-                    }
                 } else if constexpr (std::is_same_v<Node, CallExpr>) {
                     call(node);
                 }
@@ -277,8 +324,9 @@ private:
     }
 
     void trait_access(const TraitAccessExpr& access) {
-        if (access.cell || !access.resolved_entity_id.has_value()) {
-            reject(access.location, "a trait access through a link, a binding or a cell");
+        const bool named_or_binding = access.resolved_entity_id.has_value() || access.pair_binding_index.has_value();
+        if (access.cell || !named_or_binding || access.link_target.has_value()) {
+            reject(access.location, "a trait access through a link, an entity_id or a cell");
         }
         trait_use(access.resolved_trait_id, access.location);
     }

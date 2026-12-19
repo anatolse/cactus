@@ -1838,16 +1838,6 @@ relation_row_joins.cactus examples relation_row_joins.LiveGoal/on std.core.fixed
     named_writes: [relation_row_joins.Settings: relation_row_joins.Control{seen}]
     named_requirements: relation_row_joins.Settings/relation_row_joins.Control
     iteration_order: free
-relation_row_joins.cactus examples relation_row_joins.LiveLimited/on std.core.fixed_tick
-    reads: relation_row_joins.Control relation_row_joins.Walk
-    read_fields: relation_row_joins.Control{query,seen} relation_row_joins.Walk{cost}
-    write_fields: relation_row_joins.Control{seen}
-    write_kinds: relation_row_joins.Control.seen=3/0
-    bound_reads:
-    named_reads: [relation_row_joins.Settings: relation_row_joins.Control{query,seen}]
-    named_writes: [relation_row_joins.Settings: relation_row_joins.Control{seen}]
-    named_requirements: relation_row_joins.Settings/relation_row_joins.Control
-    iteration_order: free
 relation_row_joins.cactus examples relation_row_joins.LiveWhere/on std.core.fixed_tick
     reads: relation_row_joins.Control relation_row_joins.Walk
     read_fields: relation_row_joins.Control{query,seen} relation_row_joins.Walk{cost}

@@ -23,6 +23,10 @@ struct Occurrence {
     Value payload;                   // the event's or phase's fields, as a struct
     std::uint64_t recipient = 0;     // 0 for a broadcast
     std::optional<Record> snapshot;  // `removed T`: the trait's last values
+
+    [[nodiscard]] bool is_lifecycle() const {
+        return kind == OccurrenceKind::Added || kind == OccurrenceKind::Removed;
+    }
 };
 
 // `(o, C)`: an occurrence and the consumers it may still reach, in the canonical linearization.
@@ -93,9 +97,17 @@ struct Frame {
     const Occurrence* occurrence = nullptr;
     std::map<std::string, Value> locals;
     std::map<std::string, std::uint64_t> trait_params;  // a function's trait parameter: its entity
+    std::map<std::string, std::uint64_t> bindings;      // a pair row's or group's bindings and their aliases
+    std::map<std::size_t, Value> slots;                 // template parameters, while building from a template
     std::optional<Value> returned;
     bool done = false;
 };
+
+// Whether the entity still stands as a lifecycle occurrence says: carrying for `added`, not for `removed`.
+[[nodiscard]] bool lifecycle_holds(const World& world, const ProgramIndex& index, const Occurrence& occurrence);
+
+// A value converted to a declared type: an `int` given for a `float` becomes a `float`.
+[[nodiscard]] Value coerce(Value value, const TypeInfo& type);
 
 // The configuration `⟨w, A, Δ, R⟩` of the activation semantics model and its transition rules.
 class Machine {
@@ -131,10 +143,21 @@ private:
                         const Occurrence* first_occurrence,
                         std::deque<QueueEntry> queue);
     void run_set(const std::vector<const HandlerEntry*>& handlers, const Occurrence* occurrence);
-    void run_pass(const HandlerEntry& handler, const Occurrence* occurrence);
-    [[nodiscard]] bool row_selected(Frame& frame, const RuleNode& rule);
-    [[nodiscard]] std::vector<std::uint64_t> rows_of(const HandlerEntry& handler, const Occurrence* occurrence) const;
     [[nodiscard]] bool matches(const RuleNode& rule, std::uint64_t entity) const;
+
+    // Passes (passes.cpp).
+    void run_pass(const HandlerEntry& handler, const Occurrence* occurrence);
+    void run_once(const HandlerEntry& handler, const Occurrence* occurrence);
+    [[nodiscard]] bool holds(Frame& frame, const std::vector<const ExprNode*>& predicates);
+    [[nodiscard]] std::vector<Frame> candidates(const HandlerEntry& handler, const Occurrence* occurrence, bool targeted);
+    [[nodiscard]] std::vector<std::uint64_t> unary_rows(const RuleNode& rule, const Occurrence* occurrence, bool targeted) const;
+    [[nodiscard]] std::vector<std::uint64_t> members(const PairBindingNode& binding) const;
+    [[nodiscard]] std::vector<Frame> fold(const HandlerEntry& handler,
+                                          const Occurrence* occurrence,
+                                          std::vector<Frame>& kept);
+    [[nodiscard]] Value reduce_group(const ReducerDecl& reducer, Frame& group, const std::vector<Frame*>& rows);
+    void sort_rows(std::vector<Frame>& rows, const std::vector<SortKey>& keys);
+    [[nodiscard]] std::vector<Frame> select(std::vector<Frame> rows, const LimitClause& limit, const RuleNode& rule);
     [[nodiscard]] bool deliverable(const QueueEntry& entry) const;
     void commit_round();
     void apply(const Command& command, std::size_t index, Touches& touches);
@@ -174,7 +197,10 @@ private:
     void emit(Frame& frame, const EmitStmt& emit);
     [[nodiscard]] std::uint64_t spawn(Frame& frame,
                                       const std::optional<SymbolId>& template_id,
+                                      const TemplateArguments& arguments,
                                       const std::vector<ArchetypeTraitEntry>& overrides);
+    // A frame whose template slots hold `slots`: arguments read in `caller`, defaults and a null caller's in the template.
+    [[nodiscard]] Frame template_frame(Frame* caller, const std::vector<InitializerSlot>& slots);
     void add_command(Command command);
     [[nodiscard]] std::uint64_t target_of(Frame& frame, const std::optional<std::unique_ptr<ExprNode>>& target);
     [[nodiscard]] Record record_with(Frame& frame, TraitIndex trait, const std::vector<FieldAssignment>& assignments);

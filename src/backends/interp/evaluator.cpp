@@ -294,13 +294,6 @@ Value negated(const Value& value) {
         value.data);
 }
 
-Value coerce(Value value, const TypeInfo& type) {
-    if (type.kind == TypeKind::Float && value.is<int>()) {
-        return promoted(value);
-    }
-    return value;
-}
-
 std::int64_t integer_literal(const std::string& text) {
     std::int64_t parsed      = 0;
     const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), parsed);
@@ -358,6 +351,13 @@ std::optional<Value> trigger_value(const Frame& frame, const ExprNode& expr) {
 }
 
 }  // namespace
+
+Value coerce(Value value, const TypeInfo& type) {
+    if (type.kind == TypeKind::Float && value.is<int>()) {
+        return promoted(value);
+    }
+    return value;
+}
 
 // ── Fields and accumulation ─────────────────────────────────────────────────
 
@@ -592,7 +592,7 @@ void Machine::run_statement(Frame& frame, const StmtNode& statement) {
             } else if constexpr (std::is_same_v<Node, EmitStmt>) {
                 emit(frame, node);
             } else if constexpr (std::is_same_v<Node, SpawnStmt>) {
-                (void)spawn(frame, node.resolved_template_id, node.overrides);
+                (void)spawn(frame, node.resolved_template_id, node.arguments, node.overrides);
             } else if constexpr (std::is_same_v<Node, DestroyStmt>) {
                 add_command(Command{.kind = CommandKind::Destroy, .target = target_of(frame, node.target_expr)});
             } else if constexpr (std::is_same_v<Node, AddTraitStmt>) {
@@ -671,6 +671,8 @@ std::pair<FieldPlace, std::vector<std::string>> Machine::write_place_of(Frame& f
     }
     if (const auto param = frame.trait_params.find(assign.name); param != frame.trait_params.end()) {
         place.entity = param->second;
+    } else if (const auto bound = frame.bindings.find(assign.name); bound != frame.bindings.end()) {
+        place.entity = bound->second;
     }
     if (assign.name == *ref.field) {
         lanes = assign.path;
@@ -774,14 +776,28 @@ Record Machine::record_with(Frame& frame, TraitIndex trait, const std::vector<Fi
     return record;
 }
 
+Frame Machine::template_frame(Frame* caller, const std::vector<InitializerSlot>& slots) {
+    Frame building;
+    for (const auto& slot : slots) {
+        if (slot.value == nullptr) {
+            continue;
+        }
+        auto value = evaluate(slot.is_default || caller == nullptr ? building : *caller, *slot.value);
+        building.slots.insert_or_assign(slot.index, coerce(std::move(value), slot.type));
+    }
+    return building;
+}
+
 std::uint64_t Machine::spawn(Frame& frame,
                              const std::optional<SymbolId>& template_id,
+                             const TemplateArguments& arguments,
                              const std::vector<ArchetypeTraitEntry>& overrides) {
     const auto* node = index_.template_node(*template_id);
+    auto building    = template_frame(&frame, arguments.bindings);
     std::map<TraitIndex, Record> traits;
     for (const auto& entry : node->traits) {
         const auto trait = index_.trait(*entry.resolved_trait_id)->index;
-        traits.insert_or_assign(trait, record_with(frame, trait, entry.assignments));
+        traits.insert_or_assign(trait, record_with(building, trait, entry.assignments));
     }
     for (const auto& entry : overrides) {
         const auto trait = index_.trait(*entry.resolved_trait_id)->index;
@@ -824,6 +840,11 @@ std::uint64_t Machine::entity_of_access(Frame& frame, const TraitAccessExpr& acc
 std::uint64_t Machine::entity_of(Frame& frame, const ExprNode& base) {
     if (const auto* access = std::get_if<TraitAccessExpr>(&base.expr)) {
         return entity_of_access(frame, *access);
+    }
+    if (const auto* ident = std::get_if<IdentExpr>(&base.expr)) {
+        if (const auto bound = frame.bindings.find(ident->name); bound != frame.bindings.end()) {
+            return bound->second;
+        }
     }
     if (const auto* ident = std::get_if<IdentExpr>(&base.expr); ident != nullptr && !ident->resolved_entity_id.has_value() &&
                                                                  !frame.locals.contains(ident->name)) {
@@ -877,8 +898,14 @@ Value Machine::identifier(Frame& frame, const ExprNode& expr, const IdentExpr& i
     if (ident.resolved_const_id.has_value()) {
         return constant(*ident.resolved_const_id);
     }
+    if (ident.template_slot.has_value()) {
+        return frame.slots.at(*ident.template_slot);
+    }
     if (const auto found = frame.locals.find(ident.name); found != frame.locals.end()) {
         return found->second;
+    }
+    if (const auto bound = frame.bindings.find(ident.name); bound != frame.bindings.end()) {
+        return Value{EntityValue{.issue = bound->second}};
     }
     if (expr.field_read.has_value() && expr.field_read->field.has_value()) {
         return read_place(read_place_of(frame, expr, *expr.field_read));
@@ -1080,7 +1107,7 @@ Value Machine::evaluate(Frame& frame, const ExprNode& expr) {
                 }
                 return make_list(std::move(elements));
             } else if constexpr (std::is_same_v<Node, SpawnExpr>) {
-                return Value{EntityValue{.issue = spawn(frame, node.resolved_template_id, node.overrides)}};
+                return Value{EntityValue{.issue = spawn(frame, node.resolved_template_id, node.arguments, node.overrides)}};
             } else if constexpr (std::is_same_v<Node, TraitAccessExpr>) {
                 if (expr.field_read.has_value() && expr.field_read->field.has_value()) {
                     return read_place(read_place_of(frame, expr, *expr.field_read));

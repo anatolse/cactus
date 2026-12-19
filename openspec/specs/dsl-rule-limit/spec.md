@@ -210,3 +210,36 @@ A `limit:` partition key SHALL accept a direct `r.from` or `r.to` when `r` is a 
 #### Scenario: Duplicate endpoint key
 - **WHEN** a rule declares two parts both keyed by `candidate.from`
 - **THEN** compilation rejects the duplicate partition key
+
+### Requirement: A limited pass's filters can't see its own writes
+In a rule with `limit:`, a `where:` predicate or a limit count SHALL NOT read a field that the rule's handler writes, unless the read and every handler write of that field go through the current row's own entity: the selected entity of a unary rule, or one pair binding that the limit makes writable. A violating rule SHALL be a compile error at the read, naming the field and one handler write.
+
+#### Scenario: A named field written by the handler is rejected
+- **GIVEN** a pair rule with `limit: 2`, `where: Settings[Control].seen < 1`, and a handler that runs `Settings[Control].seen += 1`
+- **WHEN** the program is compiled
+- **THEN** compilation fails at the `where:` read of `Settings[Control].seen`, naming the field and the handler's write
+
+#### Scenario: A write through the other binding is rejected
+- **GIVEN** a pair rule with bindings `a: Unit` and `b: Unit`, `limit: 1 per a`, `where: b[Unit].hp > 0`, and a handler that runs `a[Unit].hp = 0`
+- **WHEN** the program is compiled
+- **THEN** compilation fails at the `where:` read of `b[Unit].hp`
+
+#### Scenario: A read of the writable binding itself is accepted
+- **GIVEN** a pair rule with `limit: 1 per knight, 1 per farm`, `where: stock.food > 0` where `stock` is an alias of `farm`, and a handler that runs `stock.food -= 1`
+- **WHEN** the program is compiled
+- **THEN** it compiles
+
+#### Scenario: A unary rule reads its own entity
+- **GIVEN** a unary rule with `limit: 3`, `where: unit.ready`, and a handler that sets `unit.ready = false`
+- **WHEN** the program is compiled
+- **THEN** it compiles
+
+#### Scenario: An own-entity read with a named write is rejected
+- **GIVEN** a unary rule over `Counter as c` with `limit: 2`, `where: c.n < 3`, and a handler that runs `c.n += 1` and `Spare[Counter].n = 0`
+- **WHEN** the program is compiled
+- **THEN** compilation fails at the `where:` read of `c.n`, naming the write `Spare[Counter].n`
+
+#### Scenario: A rule without limit keeps live reads
+- **GIVEN** a unary rule without `limit:`, with `where: Game[Budget].left > 0` and a handler that runs `Game[Budget].left -= 1`
+- **WHEN** the program is compiled
+- **THEN** it compiles, and the predicate reads the live value at each invocation

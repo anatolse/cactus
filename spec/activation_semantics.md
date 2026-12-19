@@ -23,6 +23,9 @@ normative sources are:
 | Numbers, exact accumulation | `openspec/specs/dsl-numeric-semantics/spec.md` |
 | Entity handles | `openspec/specs/dsl-entity-id-total-semantics/spec.md` |
 | Reachable archetypes, spawn order | `openspec/specs/archetype-reachability/spec.md` |
+| Pair domains, binding access | `openspec/specs/dsl-pair-relations/spec.md` |
+| `where:`, `when:`, clause stages | `openspec/specs/dsl-where-clause/spec.md`, `dsl-when-clause`, `expression-staging` |
+| `order by:`, `limit:`, `reduce:`, `repeat:` | `openspec/specs/dsl-rule-order-by/spec.md`, `dsl-rule-limit`, `dsl-rule-reduce`, `dsl-rule-repeat` |
 
 Each rule below names its source. When this text and a normative source disagree,
 the normative source wins, and the disagreement is listed in §10. When the
@@ -52,22 +55,32 @@ Excluding a construct restricts the propositions, not the language.
 
 **Included.**
 
-- Rules with a selectionless domain or a unary domain (`each:`, `without:`), and their
-  `when:` and `where:` guards, treated as reads evaluated per row.
+- Rules with a selectionless domain, a unary domain (`each:`, `without:`) or a pair
+  domain (`pairs:` with two entity bindings, each with required traits and an optional
+  `without:`), and their `when:` and `where:` guards (`dsl-pair-relations`,
+  `dsl-where-clause`, `dsl-when-clause`).
+- On unary and pair rules: `order by:` (`dsl-rule-order-by`); `limit:`, global or per
+  one or two entity bindings (`dsl-rule-limit`); `reduce:`, global or `per` an entity
+  binding, with `count`, `sum`, `product`, `min`, `max`, `any` and `best`
+  (`dsl-rule-reduce`). `repeat: N` on a rule (`dsl-rule-repeat`).
 - Triggers: phases, ordinary events (broadcast and targeted), host `extern` events,
   `load` and `unload`, `on added T` and `on removed T` on durable traits.
 - Statements: `let`, field assignment (`=`, `+=`, `-=`, other compound forms), `if`,
   bounded `for x in list`, `return`, `emit` with or without `to`, `spawn` of a
-  template without children, `destroy`, `add`, `remove`, `set`.
-- Expressions: literals, locals, field reads through aliases and through entity names,
-  arithmetic, comparison, logic, `exists`, calls to user `func`s, calls to `extern
-  func`s (as effect calls, §3.4).
+  template without children, with or without template arguments, `destroy`, `add`,
+  `remove`, `set`. A field assignment through a pair binding is in the fragment where
+  the program makes that binding writable (S4).
+- Expressions: literals, locals, field reads through aliases, through entity names and
+  through pair bindings (`b[T].f`), arithmetic, comparison, logic, `exists`, calls to
+  user `func`s, calls to `extern func`s (as effect calls, §3.4).
 
-**Excluded from the propositions.** Pair rules; `reduce:`, `limit:`, `order by:`,
-`keep`; projected and derived traits; states (`S.V`); hierarchy (`Parent`, children,
-cascaded destroy, hierarchy queries); trait-pattern `match`; the scene `load`
+**Excluded from the propositions.** Relations, stored and derived: `R(x, y)` tests, row
+bindings, relation commands and endpoint limit keys; the `first_hit` reducer; `keep`
+and kept traits; projected and derived traits; states (`S.V`); hierarchy (`Parent`,
+children, cascaded destroy, hierarchy queries); trait-pattern `match`; the scene `load`
 statement; persistence save and restore; render-pass stage handlers; `extern rule`
-handlers; native emitters and native consumers of events.
+handlers; native emitters and native consumers of events; cell bindings and required
+links; template uses and template children.
 
 An `extern rule` handler could be added as a step whose effect is any terminating
 function that respects its declared contract. That needs the assumption that native
@@ -90,9 +103,11 @@ access. No proposition here covers the whole frame scheduler.
 **Static program data.** The compiler computes these; the model takes them as given.
 
 - `𝓗` is the finite set of reachable handlers. Each `h ∈ 𝓗` has a trigger `trig(h)`,
-  a domain `dom(h)` (selectionless, or required traits `P` and excluded traits `N`),
-  guards, a body and a contract `C(h)` (reads, writes with write kinds, emits,
-  commands, effect uses).
+  a domain `dom(h)` (selectionless; unary, with required traits `P` and excluded traits
+  `N`; or pair, with bindings `A = (P_A, N_A)` and `B = (P_B, N_B)`), guards, the
+  clauses of its rule (`order by:`, `limit:`, `reduce:`, `repeat:`), a body and a
+  contract `C(h)` (reads, writes with write kinds, emits, commands, effect uses).
+- For a binding `X = (P_X, N_X)`, `mem(X) = { e ∈ L : P_X ⊆ M(e), N_X ∩ M(e) = ∅ }`.
 - A *dispatch set* is a set of handlers started together: the phase handlers of an
   activation, the consumers of one occurrence, or the lifecycle consumers of one
   delivery. For a dispatch set `D`, `≺_D` is the transitive closure of the schedule
@@ -227,6 +242,26 @@ These describe the compiler data the rules consume. Each is labeled.
 - **S3 (Code).** A spawn whose template the compiler cannot resolve is recorded as
   adding every watched trait, so the lifecycle edges cover it (`delivery_cycles.cpp`:
   `build_lifecycle_flows`).
+- **S4 (Tested).** A handler writes through a pair binding only when the binding is
+  writable: named by a `limit:` part whose count is the constant `1`, or retained by
+  `reduce per`. Then each value of that binding owns at most one row of the pass that
+  runs. Every other binding is read-only (`dsl-pair-relations`: "Pair-bound durable
+  trait access is read-only"; `dsl-rule-limit`: "A per-binding limit of
+  statically-provable one is recognized"; `dsl-rule-reduce`: "Reduction scope and
+  deterministic pipeline"). Tested: `test_semantic` "assignment through a pair trait
+  path is rejected as read-only", "literal one is provably one",
+  `test_pairs_limit_headless_behavior`.
+- **S5 (Tested).** Clause expressions (`where:`, `when:`, sort keys, limit counts,
+  reducer inputs) are pure and read no effect domain (`dsl-where-clause`: "`where:`
+  predicates SHALL be pure"). A `min` or `max` reducer has a default, since the
+  fragment has no `keep` (`dsl-rule-reduce`: "Typed reduction clauses"). Tested:
+  `test_semantic` "impure order by sort key is rejected", "impure limit count is
+  rejected"; `test_semantic_reduce` "a global min or max always needs a default".
+- **S6 (Tested).** In a rule with `limit:`, a `where:` predicate or limit count that
+  reads a field the handler writes reads it, and every handler write of it goes,
+  through the row's own entity: the unary row, or one writable pair binding
+  (`dsl-rule-limit`: "A limited pass's filters can't see its own writes"; §10 F8).
+  Tested: `test_semantic` "[limit-own-writes]".
 
 ## 5. Activation requests
 
@@ -264,32 +299,104 @@ cpp-entt backend picks the stable topological order (Code), and a test harness c
 pick seeded random linearizations (Tested: `test_linearization_sample_headless_behavior`,
 `test_linearization_commuting_headless_behavior`).
 
-### 6.2 Pass selection
+### 6.2 Passes
 
-**R2. Select rows.** The rows of a pass of `h` for occurrence `o` are:
+**R2. Run a pass.** A pass of `h` for occurrence `o` (or none, for a phase) runs the
+steps below. `L` and `M` do not change during it (§3.5), so the candidate rows are
+fixed when it starts; field values change as rows run (R3).
 
-- selectionless `h`: one row with no current entity;
-- unary `h`, `o` absent or broadcast: every `e ∈ L` with `P ⊆ M(e)` and
-  `N ∩ M(e) = ∅`, in increasing `ord`;
-- unary `h`, `o` targeted at `e`: the one row `e` when `e ∈ L` and it matches, and no
-  row otherwise;
-- lifecycle `h` for `added T` (`removed T`) on `e`: the one row `e` when it matches and
-  `T ∈ M(e)` (`T ∉ M(e)`), and no row otherwise.
+1. **Gate.** Evaluate `when:` once. When it is false, the pass runs no row
+   (`dsl-when-clause`: "`when:` evaluates once per pass"; §10 F7).
+2. **Candidates.** The candidate rows, in domain order:
+   - selectionless `h`: one row with no current entity;
+   - unary `h`, `o` absent or broadcast: every `e ∈ L` with `P ⊆ M(e)` and
+     `N ∩ M(e) = ∅`, in increasing `ord`;
+   - unary `h`, `o` targeted at `e`: the one row `e` when `e ∈ L` and it matches, and no
+     row otherwise;
+   - lifecycle `h` for `added T` (`removed T`) on `e`: the one row `e` when it matches and
+     `T ∈ M(e)` (`T ∉ M(e)`), and no row otherwise;
+   - pair `h`, `o` absent or broadcast: every tuple `(a, b)` with `a ∈ mem(A)` and
+     `b ∈ mem(B)`, self-tuples included, ordered by `ord(a)`, then `ord(b)`
+     (left-binding-major);
+   - pair `h`, `o` targeted at `e`: those tuples with `a = e` or `b = e`, in the same
+     order. A pair rule has no lifecycle trigger.
 
-`when:` and `where:` are evaluated at the start of each row and skip the row when
-false. They read live values like the body.
+   A global reduction ignores a target and takes the whole domain; `reduce per X:`
+   targeted at `e` keeps only the candidates whose `X` is `e` (`dsl-rule-reduce`:
+   "Reduced rule placement and triggers").
+3. **Shape.** A pass is *eager* when its rule has `limit:` or `reduce:`, and *plain*
+   otherwise.
+4. **Plain pass.** With `order by:`, evaluate the sort keys of every candidate before
+   the first row runs and sort the candidates stably by them (R2c). Then, for each row
+   in turn, evaluate `where:`; when it holds, run the row (R3). `where:` reads live
+   values, so it sees what earlier rows of the pass wrote (`dsl-where-clause`:
+   "Predicate whose input the pass writes sees live values").
+5. **Eager pass.** Before any row runs:
+   1. evaluate `where:` for every candidate and keep those for which it holds. With
+      `reduce per X:`, a predicate whose binding reads all root at `X` removes a group,
+      not a row (`dsl-rule-reduce`: "`where:` splits into group and row filters");
+   2. with `reduce:`, fold the kept rows into aggregate rows (R2a): one row without
+      `per`; with `reduce per X:`, one row per `g ∈ mem(X)` that passes the group
+      filters, in increasing `ord(g)`, even when no row was kept for `g`;
+   3. with `order by:`, evaluate the sort keys of every remaining row and sort stably
+      (R2c);
+   4. with `limit:`, select rows (R2b).
+
+   Then run each remaining row in order (R3), without evaluating `where:` again. An
+   aggregate row binds `g` to `X` and each aggregate to its name; the other binding is
+   not in scope. Sources: `dsl-rule-reduce` ("Reduction scope and deterministic
+   pipeline"), `dsl-rule-limit` ("Limit selection is deterministic"),
+   `expression-staging` ("An expression is lifted only when the pass can't change its
+   inputs").
+6. **Repeat.** With `repeat: N`, steps 1 to 5 run `N` times in this pass. Each time
+   starts from the field values the previous time left; membership is the same, since
+   a repeating rule issues no command (`dsl-rule-repeat`: "A repeating rule has one
+   meaning per pass").
+
+By S6, in a pass with `limit:`, evaluating `where:` at the start of each row instead
+gives the same rows (§7.3). A reduced pass is eager by its meaning: all aggregates come
+from one snapshot before any handler runs, so a handler's write never changes an
+aggregate of its own pass.
+
+**R2a. Fold.** The kept rows of a group fold in candidate order. Every input is read
+before the first row runs.
+
+| Reducer | Result over the group's rows | Empty group |
+|---|---|---|
+| `count()`, `count(X)` | number of rows, as `int` | `0` |
+| `sum(e)` | `int`: wrapping sum; `float`: `rnd` of the exact sum, with the edge rules of `dsl-rule-reduce`; `vec2`, `vec3`, `color`: per component | `0`, zero vector, `#00000000` |
+| `product(e)` | `int`: wrapping product; `float` and `color`: binary32 products folded left to right in row order, per channel for `color` | `1`, `1.0`, `#FFFFFFFF`, or the default |
+| `min(e)`, `max(e)` | least or greatest value; NaN when any input is NaN | the default (S5) |
+| `any(e)` | `true` when `e` holds on some row | `false` |
+| `best(Y, by = k)` | `Y` of the row with the greatest `k`; the first such row in fold order on ties; rows whose `k` is NaN are skipped | a stale `entity_id` |
+
+**R2b. Limit.** A global `limit: n` keeps the first `n` rows. A `limit:` with parts
+`n₁ per X₁` (and `n₂ per X₂`) walks the rows in order and keeps a row when, for every
+part, fewer than `nᵢ` kept rows share its `Xᵢ` value; a skipped row uses no capacity.
+A count `nᵢ` is a constant, or is read from the fields of each distinct `Xᵢ` value
+before the first row runs. A count at or below `0` keeps nothing (`dsl-rule-limit`:
+"Two-sided limit selects a greedy matching", "Limit count expressions are pure and
+scoped to available bindings").
+
+**R2c. Sort.** Rows sort by their keys, the first key first, each `asc` or `desc`, in the
+total order of `dsl-rule-order-by`: `false` before `true`, `-0.0` equal to `0.0`, every
+NaN equal to every NaN and after every number in both directions. Rows equal on every
+key keep their order ("Sort-key order is total and ties break by creation order").
 
 Creation order is the model's order. The backend may use any order where the pass
-cannot observe it (DSL spec §4.7). Sources: `handler-contracts` ("Selectionless
+cannot observe it (DSL spec §4.7; `dsl-rule-order-by`: "Iteration without `order by:`
+is creation order where observable"). Sources: `handler-contracts` ("Selectionless
 handler cardinality"), `targeted-event-delivery` ("Target routing constrains
 relation consumers"), `dsl-trait-lifecycle-triggers` ("Targeted delivery after
-commit").
+commit"), `dsl-pair-relations` ("Pair passes use deterministic membership snapshots",
+"Pair relation semantics are directed and finite").
 
 ### 6.3 Row execution and live reads
 
 **R3. Evaluate.** Expressions evaluate by structural induction to one value (§7.1).
 Reading cell `x` first applies `flush(x)` (R4) and then returns `V(x)`; a clamped cell
-is read without a flush (§6.4). A read sees the
+is read without a flush (§6.4). A read through a pair binding, `b[T].f` or an alias of
+`b`, reads the cell `(b, T, f)`; a write through a writable binding (S4) writes it. A read sees the
 latest value written to that cell by any earlier step, in this pass or in an earlier
 one. Sources: `phase-activation-model` ("Activation commit boundary"), DSL spec §5.3.
 
@@ -306,8 +413,9 @@ Statements run in order:
   also reads `x` is General and takes the Write case.
 - **Emit.** Evaluate the payload and the target once, form `o = ⟨ev, rcp, h⟩`, and
   apply R6.
-- **Spawn.** Pick a fresh identity `i ∉ Iss`, set `Iss := Iss ∪ {i}`, append
-  `(spawn i Tmpl vals, h)` to `K`, and bind `i` if the statement names it. `i` is not
+- **Spawn.** Pick a fresh identity `i ∉ Iss`, set `Iss := Iss ∪ {i}`, evaluate the
+  template arguments `args` and the override values `vals`, append
+  `(spawn i Tmpl args vals, h)` to `K`, and bind `i` if the statement names it. `i` is not
   live until commit: `exists(i)` is false in this round (Code: `reserve_entity`).
 - **Destroy, add, remove, set.** Evaluate the target and all values once, now, and
   append the command to `K`. Later writes do not change them (`dsl-deferred-set`:
@@ -401,7 +509,7 @@ in order; each acts on the world left by the previous one:
 
 | Command | Effect when its target is live | Stale target |
 |---|---|---|
-| `spawn i Tmpl vals` | `L += {i}`, `ord(i)` := next ordinal, `M(i)` := template traits, values from defaults then `vals` | n/a |
+| `spawn i Tmpl args vals` | `L += {i}`, `ord(i)` := next ordinal, `M(i)` := template traits, values from the trait defaults, then the template's values with its parameters bound to `args` or their defaults, then `vals` | n/a |
 | `destroy t` | `L −= {t}`; its traits and values go | no-op |
 | `add T to t: vals` | `M(t) += {T}`; `V(t, T, ·) := vals` (replaces a carried `T`) | no-op |
 | `remove T from t` | when `T ∈ M(t)`: keep the old value as the snapshot, `M(t) −= {T}` | no-op |
@@ -489,7 +597,7 @@ DSL spec §5.1 and §5.3. Code: `deliver_delayed_events` (`runtime.hpp`) and
 
 ### 7.1 Total primitive evaluation
 
-**Domain.** Expressions and statements of the fragment.
+**Domain.** Expressions and statements of the fragment, and the steps of a pass (R2).
 
 **Assumptions.**
 
@@ -508,8 +616,11 @@ DSL spec §5.1 and §5.3. Code: `deliver_delayed_events` (`runtime.hpp`) and
 - (A4) Operations on `entity_id` are total: on a stale handle they are no-ops or
   no-match (`dsl-entity-id-total-semantics`).
 
+- (A5) S5: clause expressions are pure, and every `min` and `max` has a default.
+
 **Claim (Model).** Every expression of the fragment evaluates to exactly one value in
-every configuration, and every row runs a finite number of statements.
+every configuration, every row runs a finite number of statements, and every step of
+R2 has exactly one result.
 
 **Argument.** Induction on the expression. Literals, locals and field reads have one
 value; a read of a flushed cell is a value of the cell's type. Each primitive is total
@@ -518,6 +629,14 @@ induction on the depth of the acyclic call graph (A2); a native call by A3. A ro
 no general loop or recursion (`language-philosophy`:
 "The declarative/restricted-imperative boundary"); each `for` iterates a finite list
 value, so the statement count is finite by induction on nesting.
+
+The steps of R2 are total too. A clause expression is an expression of the fragment
+with no effect call (A5), so it has one value. Each reducer of R2a maps every finite
+sequence of inputs to one value: wrapping sums and products by A1; the exact float sum
+with its NaN and infinity rules, rounded once; `min` and `max` with their NaN rule; `any`;
+`best`, which yields a stale handle when no row qualifies. An empty group gets an
+identity or a default (A5). The key order of R2c is total, so the stable sort has one
+result; R2b counts over a finite sequence.
 
 **Limits.** Storage is unbounded in the model. Running out of memory, or out of entity
 handles (`dsl-entity-id-total-semantics`, scenario "Handle space exhaustion is an error"), is
@@ -541,8 +660,9 @@ outside this claim.
 Let `μ` be the multiset of all ranks. Multisets of naturals ordered by the
 Dershowitz–Manna multiset order are well-founded. Group the steps into macro-steps:
 
-1. *A pass of `h`.* It has finitely many rows (`L` is finite) and each row is finite
-   (§7.1), so it ends. It removes `2·ht(h)` and adds finitely many entries and
+1. *A pass of `h`.* It has at most `|L|²` candidate rows (`L` is finite), its gate,
+   filter, fold, sort and selection each take finitely many steps, and each row is
+   finite (§7.1), so it ends. It removes `2·ht(h)` and adds finitely many entries and
    commands. An entry it adds to `Q` holds only consumers `c` with `h → c` immediate
    (R6), so `ht(c) < ht(h)` and `2·ht(c) < 2·ht(h)`. A command gets
    `2·ht(h) − 1 < 2·ht(h)`. Entries added to `Δ` leave the activation and get no rank.
@@ -706,6 +826,33 @@ denotes a trace"). Its rules implement C1 to C4 and the spawn-order check. Showi
 they imply local commutation for every accepted program is not done here. §10 lists
 no open accepted class where the obligation fails; F1 and F2 were such classes and are
 resolved.
+
+**Inside one pass (Model).** R2 makes no free choice: the candidates are ordered by
+`ord` and by the sort keys with stable ties, and the fold, the selection and the rows
+follow that order. So a pass is a function of the configuration it starts in, and R1
+is the only place where the model chooses. A pair handler is one member of its dispatch
+set like any other (`dsl-pair-relations`: "One pair handler is one execution-graph
+node"); C1 to C5 apply to it through its contract, which records its binding accesses
+at trait level. The disjoint-domain case of C1 stays unary.
+
+**Lemma (`where:` timing in a limited pass, Model).** In a pass with `limit:` and no
+`reduce:`, evaluating `where:` for every candidate before the first row, as R2 does,
+keeps the same rows as evaluating each row's `where:` just before that row's turn,
+after the earlier kept rows ran.
+
+*Argument.* Sort keys and counts are read before the first row in both readings. A
+count of `n per X` reads fields of `X`. When `X` is writable its count is the constant
+`1`; otherwise S4 lets the handler write no field through `X`, and S6 forbids reading a
+field the handler writes through any other path. So counts agree. Walk the rows in
+order, assuming both readings kept the same rows before row `ρ`. If the two values of
+`ρ`'s `where:` differ, some earlier kept row `ρ'` wrote a cell `(u, T, f)` that `ρ`'s
+`where:` reads. By S6, `u` is `ρ`'s own entity and `ρ'` wrote the cell through its own
+entity, by the same path. In a unary pass, rows have distinct entities, so `ρ' = ρ`, a
+contradiction. In a pair pass, the path is one writable binding `X`, so `ρ'` and `ρ`
+share the `X` value `u`. The `X` part of the limit has the constant count `1` (S4), and
+`ρ'` was kept, so R2b skips `ρ` in both readings. In every case the two readings keep
+`ρ` alike. A pass with `reduce:` filters before its fold by its meaning, so it has only
+the first reading; the lemma concerns limited passes without `reduce:`.
 
 **Note: order does not matter is not data is separate.** Local commutation says that
 two unordered handlers give equivalent results in either *order*. It does not say that
@@ -1026,12 +1173,102 @@ Pool, `after: Look`) runs `p.level -= 1.0e8`.
 The backend gives the same values (Tested: `test_accumulation_per_cell_headless_behavior`;
 §10 F3).
 
+### 8.8 A pair pass with a sort and a two-sided limit
+
+```cactus
+trait Worker:
+    var x: float = 0.0
+    var job: int = 0
+trait Site:
+    var x: float = 0.0
+    var code: int = 0
+
+entity W1:
+    Worker:
+        x = 0.0
+entity W2:
+    Worker:
+        x = 2.0
+entity S1:
+    Site:
+        x = 1.0
+        code = 1
+entity S2:
+    Site:
+        x = 6.0
+        code = 2
+
+rule Assign:
+    pairs:
+        w: Worker
+        s: Site
+    order by:
+        (w[Worker].x - s[Site].x) * (w[Worker].x - s[Site].x) asc
+    limit: 1 per w, 1 per s
+    on tick:
+        w[Worker].job = s[Site].code
+```
+
+`1 per w` makes `w` writable (S4). The pass is eager (R2, step 3).
+
+| Step | Rule | State after |
+|---|---|---|
+| 1 | R2 candidates | `(W1,S1)`, `(W1,S2)`, `(W2,S1)`, `(W2,S2)`, left-binding-major |
+| 2 | R2c keys | `1`, `36`, `1`, `16`; sorted: `(W1,S1)`, `(W2,S1)`, `(W2,S2)`, `(W1,S2)`. `(W1,S1)` and `(W2,S1)` tie and keep domain order |
+| 3 | R2b | keep `(W1,S1)`; skip `(W2,S1)`, since `S1` is used; keep `(W2,S2)`; skip `(W1,S2)`, since `W1` is used |
+| 4 | R3 | `W1.job = 1`, `W2.job = 2` |
+
+Result: each worker holds one site and each site one worker. The skipped `(W2,S1)` used
+no capacity of `W2`, so `W2` still took `S2`. Without the tie rule `W2` could have
+taken `S1` first and left `W1` with `S2`.
+
+### 8.9 A reduction folds before its handlers write
+
+```cactus
+trait Team:
+    var total: int = 0
+
+entity Red:
+    Team:
+        total = 1
+entity Blue:
+    Team:
+        total = 2
+
+rule Pool:
+    pairs:
+        team: Team
+        other: Team
+    reduce per team:
+        all = sum(other[Team].total)
+    on tick:
+        team[Team].total = all
+```
+
+| Step | Rule | State after |
+|---|---|---|
+| 1 | R2 candidates | `(Red,Red)`, `(Red,Blue)`, `(Blue,Red)`, `(Blue,Blue)` |
+| 2 | R2a | group `Red`: `1 + 2 = 3`; group `Blue`: `1 + 2 = 3`, both read before any row runs |
+| 3 | R3, group `Red` | `Red.total = 3` |
+| 4 | R3, group `Blue` | `Blue.total = 3` |
+
+Result: both totals are `3`. A fold run lazily, per group at its turn, would read
+`Red.total = 3` for `Blue` and give `5`. `dsl-rule-reduce` excludes that: all aggregates
+come from one snapshot ("Reduction scope and deterministic pipeline").
+
 ## 9. Correspondence
 
 | Model element | Normative requirement | Implementation | Reference interpreter | Evidence |
 |---|---|---|---|---|
 | R1 linearization | handler-execution-graph: "An activation denotes a trace", "Dependency levels are the canonical form of the trace" | `compute_handler_schedule` (`execution_graph_scheduler.cpp`); stable order in codegen; `linearization_harness.hpp` | `ProgramIndex::handlers_for` (stable order, unreachable handlers skipped), `Machine::run_set` | Tested: `test_linearization_sample_headless_behavior`, `test_linearization_commuting_headless_behavior` |
-| R2 selection, creation order | handler-contracts: "Selectionless handler cardinality"; DSL §4.7; philosophy: "Predictability is a first-class design goal", item 8 | `system_emitter.cpp` creation-ordered passes (`creation_ordered`, `CreationOrdinal`) | `Machine::rows_of`, `row_selected` | Tested: `test_spawn_order_headless_behavior`; targeted routing: codegen tests "targeted unary handler runs at most once for the recipient, gated on its selection" |
+| R2 candidates, creation order | handler-contracts: "Selectionless handler cardinality"; DSL §4.7; philosophy: "Predictability is a first-class design goal", item 8; dsl-pair-relations: "Pair passes use deterministic membership snapshots", "Pair relation semantics are directed and finite" | `system_emitter.cpp` creation-ordered passes (`creation_ordered`, `CreationOrdinal`); pair plans (`pass_plan.cpp`) | `Machine::candidates` | Tested: `test_spawn_order_headless_behavior`; targeted routing: codegen tests "targeted unary handler runs at most once for the recipient, gated on its selection"; `test_staged_predicates_headless_behavior` "a targeted pass keeps only tuples incident to the recipient", "self-tuples survive binding filters" |
+| R2 gate (`when:` once) | dsl-when-clause: "`when:` evaluates once per pass" | `emit_when_gate` | `Machine::run_pass` | Tested: `test_named_entity_access_headless_behavior` "a write during the pass does not close the gate for that pass"; `test_reference_interpreter` "§10 F7: …" |
+| R2 plain and eager passes | dsl-where-clause: "`where:` evaluates once per pass, against the already-selected domain"; expression-staging: "An expression is lifted only when the pass can't change its inputs" | `stage_rule_clauses` (`semantic_analyzer.cpp`); staged guards in `system_emitter.cpp` | `Machine::run_pass` | Tested: `test_staged_predicates_headless_behavior` "a predicate on a field the pass writes sees live values"; `test_pairs_limit_headless_behavior` "a where:-rejected candidate cannot consume a limited slot"; `test_reference_interpreter` "A reduced pass filters every row before its first handler" |
+| R2a fold | dsl-rule-reduce: "Global and outer-grouped empty-input behavior", "Reduction scope and deterministic pipeline", "Reduction numeric edge behavior", "Product fold order" | reduction plans (`reduction_plan`), generated folds | `Machine::fold` | Tested: `test_team_score_reduce_headless_behavior` "aggregates come from the input snapshot, not from earlier handlers", "int sums wrap and float sums are exact", "a team without members still gets one activation" |
+| R2b limit | dsl-rule-limit: "Limit selection is deterministic", "Two-sided limit selects a greedy matching" | `emit_limit_admission`, `emit_pair_limit_replay` | `Machine::select` | Tested: `test_pairs_limit_headless_behavior` |
+| R2c sort | dsl-rule-order-by: "Sort-key order is total and ties break by creation order" | `emit_keyed_sort`, `cactus::num::key_order` | `Machine::sort_rows` | Tested: `test_pairs_order_by_headless_behavior` "pair tuples with equal sort keys keep left-binding-major creation order" |
+| R2 repeat | dsl-rule-repeat: "The pass runs exactly N times" | the pass loop in `EnttSystemEmitter::emit_system` | `Machine::run_pass` | Tested: `test_rule_repeat_headless_behavior` |
+| S6, §7.3 Lemma | dsl-rule-limit: "A limited pass's filters can't see its own writes" | the limit check beside `stage_rule_clauses` | not needed: the interpreter runs the eager reading | Tested: `test_semantic` "[limit-own-writes]" |
 | R3 live reads, writes | phase-activation-model: "Activation commit boundary"; handler-contracts: "Field writes carry a write kind" | generated handler bodies | `Machine::read_place`, `write_place`, `assign` | Tested: `test_semantic` "[write-kinds]"; values in 8.1: Code |
 | R3 deferred command values | dsl-deferred-set: "`set` values are evaluated when the statement runs" | `queue_structural_command` (`runtime.hpp`) | `Machine::run_statement` evaluates `set` values into a `Command` | Tested: `test_deferred_set_headless_behavior` |
 | R3 fresh spawn identity | dsl-entity-id-total-semantics: "A stale handle stays stale for the life of its world" | `reserve_entity`, `create_reserved` (`runtime.hpp`) | `Machine::spawn`, `World::issue` | Tested: `test_entity_handle_reuse_headless_behavior`, `test_runtime_entity_allocator` |
@@ -1060,6 +1297,8 @@ The backend gives the same values (Tested: `test_accumulation_per_cell_headless_
 | Trace 8.5 | as R8, R5 | — | `test_reference_interpreter` "§8.5: …" (both halves) | Tested (see trace) |
 | Trace 8.6 | as §7.3 | — | not run: every case is a static rejection | Tested (see trace) |
 | Trace 8.7 | as R5, R4 | — | `test_reference_interpreter` "§8.7: …" (both halves) | Stale drop Tested. Stale drop after a commit round: Probe, Missing test. Accumulation scope: Tested (`test_accumulation_per_cell_headless_behavior`) |
+| Trace 8.8 | as R2b, R2c | — | `test_reference_interpreter` "§8.8: …" | Tested by the reference interpreter; the backend's two-sided limit: `test_pairs_limit_headless_behavior` |
+| Trace 8.9 | as R2a | — | `test_reference_interpreter` "§8.9: …" | Tested: `test_team_score_reduce_headless_behavior` "aggregates come from the input snapshot, not from earlier handlers" |
 
 Every test named above was run on the current tree while writing this document and
 passed: `test_delivery_cycles`, `test_runtime_activation_scheduler`,
@@ -1087,14 +1326,18 @@ reference interpreter with one scenario: load, 120 frames at `dt = 1/60`, then u
 The two world dumps (entities by creation rank, fields as exact values, delayed
 occurrences with clock and recipient) must be equal after every step. This is
 whole-world evidence for R1–R12 and for the startup arrivals on each fixture compared:
-the test checks every field, not only the fields a test names. On the tree that added it,
-180 fixtures are attached. 24 are compared and equal at every step, among them
-`delivery_clocks`, `commit_notify_loop`, `exact_accumulation`, the two
-`lifecycle_route_*` orders, `lifecycle_without_delay`, `accumulation_per_cell`,
-`game_pace`, `phase_rate` and `frame_step`. 156 are skipped as outside the
-interpreter's fragment. The most common reasons are pair rules (39), template
-arguments (12), projected traits (13), `match` (13) and states (8). The 7 fixtures built
-with the linearization harness are not attached. No difference is listed in
+the test checks every field, not only the fields a test names. 180 fixtures are
+attached. 36 are compared and equal at every step, among them `delivery_clocks`,
+`commit_notify_loop`, `exact_accumulation`, the two `lifecycle_route_*` orders,
+`lifecycle_without_delay`, `accumulation_per_cell`, `game_pace`, `phase_rate` and
+`frame_step`, and for pair passes, `reduce:`, `limit:`, `order by:` and `repeat:`
+`pairs_limit`, `pairs_order_by`, `spatial_join_tuples`, `pair_handler_return`,
+`team_score_reduce`, `order_by_total`, `deterministic_target_selection` and
+`rule_repeat`. 144 are skipped as outside the interpreter's fragment. The most common
+reasons are `keep` (26), projected traits (17), `match` (14), a template use in a
+template (10) and states (10). Relations (6), `first_hit` (3) and cell rules (2) are
+the pair-related reasons left. Fixtures built with the linearization harness, and
+the 4 headless tests that do not use the shared fixture function, are not attached. No difference is listed in
 `tests/reference_diff_known.txt`. The first run found five kinds of difference. All
 five were interpreter or harness gaps, not backend bugs:
 - a root frame did not end with a host drain;
@@ -1111,7 +1354,7 @@ options to resolve it, and their impact. A finding that needs a behavior change 
 its own proposal. `list-activation-semantics-gaps` listed F1 and F2 as known gaps and
 resolved F4 and F5. `flush-accumulation-per-cell` resolved F3.
 `route-merged-lifecycle-changes` resolved F1. `declare-native-field-reads` resolved F2.
-`order-projected-membership-observers` resolved F6. `add-reference-interpreter` found F7, which is open.
+`order-projected-membership-observers` resolved F6. `add-reference-interpreter` found F7. `add-pair-passes-to-reference-model` resolved F7, and found and resolved F8.
 
 ### F1. One net lifecycle change from two producers takes the first producer's route
 
@@ -1418,7 +1661,7 @@ in creation order, or in its `order by:` order. The witness gives `unmarked = 0`
 `test_projection_rows_headless_behavior`, `test_semantic` "Projection orders membership
 observers", `test_program_linker` for the imported group.
 
-### F7. `when:` is evaluated per row in the model and once per pass in the backend
+### F7. `when:` was evaluated per row in the model and once per pass in the backend
 
 **Gap.** §6.2 evaluates `when:` at the start of each row. The `when:` grammar describes
 it as evaluated once per handler pass, and the backend checks it once before the rows
@@ -1439,6 +1682,66 @@ field the handler writes, so both readings agree. (c) Keep §6.2 and change the 
 
 **Impact.** (a) changes only the model and the interpreter. (b) is a new compile
 error. (c) costs one check per row in generated code.
+
+**Resolved.** `add-pair-passes-to-reference-model` took option (a). §6.2 evaluates
+`when:` once, before the first row (R2, step 1), and the interpreter checks it once per
+pass. The witness runs both rows in the model, the interpreter and the backend (Tested:
+`test_reference_interpreter` "§10 F7: …"). The rules that close a gate in their own
+body rely on this: `CloseGateMidPass` in `named_entity_access.cactus` checks it on
+purpose.
+
+### F8. One `where:` read gives two results once `limit:` is added
+
+**Gap.** `dsl-where-clause` said `where:` runs "at the start of that entity's or tuple's
+handler invocation", and a scenario reads a named field that earlier invocations wrote.
+`expression-staging` says a pass with `limit:` or `reduce:` evaluates `where:` before its
+first invocation. For a `reduce:` pass the snapshot is the reducer's meaning. For a
+`limit:` pass, the same predicate reads live values without the limit and a snapshot
+with it, and nothing tells the author.
+
+**Witness (Tested, before the fix).** `examples/relation_row_joins.cactus` had `LiveWhere`
+and `LiveLimited`, one rule except that `LiveLimited` added `limit: 2`. Both read
+`Settings[Control].seen < 1` and both ran `Settings[Control].seen += 1`. `LiveWhere` ran
+one tuple; `LiveLimited` ran two (`test_relation_row_joins_headless_behavior`
+"Unlimited joined predicates read live named fields in logical order"). `LiveLimited` is
+now a compile error and left the example; `LiveWhere` stays. A pair form
+reads through one binding what the handler writes through the other:
+
+```cactus
+rule Hit:
+    pairs:
+        a: Unit
+        b: Unit
+    where:
+        b[Unit].hp > 0
+    limit: 1 per a
+    on tick:
+        a[Unit].hp = 0
+```
+
+With two units `A`, `B` at `hp = 1`, a snapshot runs `(A,A)` and `(B,A)`; a live read
+runs `(A,A)` and `(B,B)`. The backend stages the predicate once per member of `b`
+(Probe: `--explain-rule`).
+
+**Claim it limits.** That a predicate means one thing wherever it is written; and the
+interpreter's agreement with the backend, which needs one reading.
+
+**Options.** (a) Forbid, in a rule with `limit:`, a `where:` or count read of a field the
+handler writes, except a read and writes through the row's own entity. (b) Make the
+snapshot normative and document it as a second timing rule. (c) Make the live read
+normative and stop staging such predicates.
+
+**Impact.** (a) is a new compile error; in the tree it rejects only `LiveLimited`. The
+own-entity exception keeps every limited rule of the dungeon and the examples (178 rules
+with a writable binding were checked; 12 read and write one field, all through their
+own binding). (b) changes no program but adds a rule to learn. (c) changes `LiveLimited`
+and costs a check per tuple.
+
+**Resolved.** `add-pair-passes-to-reference-model` took option (a): `dsl-rule-limit`
+"A limited pass's filters can't see its own writes" (S6). With it, both readings keep the
+same rows (§7.3, Lemma), so R2 uses the snapshot and the backend may stage. `LiveLimited`
+became a compile-error test (Tested: `test_semantic` "[limit-own-writes]").
+`dsl-where-clause` now states both timings.
 
 ### Note on the known gaps list
 

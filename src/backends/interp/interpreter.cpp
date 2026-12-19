@@ -17,16 +17,6 @@ namespace {
 
 constexpr const char* kHostClock = "host";
 
-bool lifecycle(const Occurrence& occurrence) {
-    return occurrence.kind == OccurrenceKind::Added || occurrence.kind == OccurrenceKind::Removed;
-}
-
-// Whether the entity still stands as a lifecycle occurrence says: carrying for `added`, not for `removed`.
-bool lifecycle_holds(const World& world, const ProgramIndex& index, const Occurrence& occurrence) {
-    const bool carried = world.has(occurrence.recipient, index.trait(occurrence.symbol)->index);
-    return occurrence.kind == OccurrenceKind::Added ? carried : !carried;
-}
-
 // A net lifecycle change of a round, with its delivery order key.
 struct Change {
     std::tuple<std::size_t, int, TraitIndex> order;
@@ -35,6 +25,11 @@ struct Change {
 };
 
 }  // namespace
+
+bool lifecycle_holds(const World& world, const ProgramIndex& index, const Occurrence& occurrence) {
+    const bool carried = world.has(occurrence.recipient, index.trait(occurrence.symbol)->index);
+    return occurrence.kind == OccurrenceKind::Added ? carried : !carried;
+}
 
 Machine::Machine(const DecoratedProgram& program)
     : index_(program)
@@ -64,7 +59,7 @@ std::string Machine::delayed_text(Consumers consumers) const {
         for (const auto& entry : entries) {
             const auto& occurrence = entry.occurrence;
             text += "delayed " + clock + ": ";
-            if (lifecycle(occurrence)) {
+            if (occurrence.is_lifecycle()) {
                 text += (occurrence.kind == OccurrenceKind::Added ? "added " : "removed ") +
                         make_canonical_id(occurrence.symbol);
             } else {
@@ -111,12 +106,12 @@ void Machine::arrive() {
         world_.make_live(issued);
         named_.emplace(make_canonical_id(entity.symbol), issued);
     }
-    Frame constant_frame;
     for (const auto& entity : index_.entities()) {
         const auto issued = named_entity(entity.symbol);
+        auto building     = template_frame(nullptr, entity.node->initializers);
         for (const auto& entry : entity.node->traits) {
             const auto trait = index_.trait(*entry.resolved_trait_id)->index;
-            world_.put(issued, trait, record_with(constant_frame, trait, entry.assignments));
+            world_.put(issued, trait, record_with(building, trait, entry.assignments));
         }
     }
     std::deque<QueueEntry> queue;
@@ -228,7 +223,7 @@ bool Machine::deliverable(const QueueEntry& entry) const {
     if (occurrence.recipient != 0 && !world_.is_live(occurrence.recipient)) {
         return false;
     }
-    if (!entry.delayed || !lifecycle(occurrence)) {
+    if (!entry.delayed || !occurrence.is_lifecycle()) {
         return true;
     }
     return lifecycle_holds(world_, index_, occurrence);
@@ -240,49 +235,10 @@ void Machine::run_set(const std::vector<const HandlerEntry*>& handlers, const Oc
     }
 }
 
-void Machine::run_pass(const HandlerEntry& handler, const Occurrence* occurrence) {
-    producer_ = &handler;
-    for (const auto row : rows_of(handler, occurrence)) {
-        Frame frame{.handler = &handler, .row = row, .occurrence = occurrence};
-        if (row_selected(frame, *handler.rule)) {
-            run_body(frame, handler.body->body);
-        }
-    }
-    producer_ = nullptr;
-}
-
-bool Machine::row_selected(Frame& frame, const RuleNode& rule) {
-    const auto holds = [&](const auto& clause) {
-        return !clause.has_value() || std::ranges::all_of(clause->predicates, [&](const auto& predicate) {
-                   return evaluate(frame, *predicate).template as<bool>();
-               });
-    };
-    return holds(rule.when_clause) && holds(rule.where_clause);
-}
-
 bool Machine::matches(const RuleNode& rule, std::uint64_t entity) const {
     const auto carries = [&](const SymbolId& trait) { return world_.has(entity, index_.trait(trait)->index); };
     return std::ranges::all_of(rule.filter.resolved_trait_ids, carries) &&
            std::ranges::none_of(rule.exclude.resolved_trait_ids, carries);
-}
-
-std::vector<std::uint64_t> Machine::rows_of(const HandlerEntry& handler, const Occurrence* occurrence) const {
-    const auto& rule = *handler.rule;
-    if (occurrence != nullptr && lifecycle(*occurrence)) {
-        const auto entity = occurrence->recipient;
-        return world_.is_live(entity) && lifecycle_holds(world_, index_, *occurrence) && matches(rule, entity)
-                   ? std::vector{entity}
-                   : std::vector<std::uint64_t>{};
-    }
-    if (rule.filter.resolved_trait_ids.empty() && rule.exclude.resolved_trait_ids.empty()) {
-        return {0};
-    }
-    if (occurrence != nullptr && occurrence->recipient != 0) {
-        const auto entity = occurrence->recipient;
-        return world_.is_live(entity) && matches(rule, entity) ? std::vector{entity} : std::vector<std::uint64_t>{};
-    }
-    return world_.live_entities() | std::views::filter([&](std::uint64_t entity) { return matches(rule, entity); }) |
-           std::ranges::to<std::vector>();
 }
 
 bool Machine::immediate(const Occurrence& occurrence,
@@ -292,7 +248,7 @@ bool Machine::immediate(const Occurrence& occurrence,
         if (cause == nullptr) {
             return true;
         }
-        if (!lifecycle(occurrence)) {
+        if (!occurrence.is_lifecycle()) {
             return !index_.delayed_event(*cause, occurrence.symbol, consumer);
         }
         const auto delayed = index_.delayed_lifecycle(

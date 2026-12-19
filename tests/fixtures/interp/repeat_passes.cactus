@@ -1,0 +1,47 @@
+module repeat_passes
+
+use std.core
+
+# A repeated pass sees the writes of the pass before it.
+
+trait Mark:
+    var limit: int = 2
+
+trait Step:
+    var x: int = 0
+
+trait Link:
+    var x: int = 0
+
+entity M:
+    Mark
+
+entity P1:
+    Step
+
+entity P2:
+    Step
+
+entity L1:
+    Link
+
+rule Climb:
+    each:
+        Step as s
+    where:
+        s.x < M[Mark].limit
+    repeat: 3
+    on tick:
+        s.x += 1
+
+rule Chase:
+    pairs:
+        l: Link
+        m: Mark
+    where:
+        l[Link].x < m[Mark].limit
+    reduce per l:
+        n = count()
+    repeat: 3
+    on tick:
+        l[Link].x += n

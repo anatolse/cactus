@@ -259,9 +259,6 @@ TEST_CASE("Unlimited joined predicates read live named fields in logical order",
     CHECK(world.control().seen == 1);
     CHECK(world.registry.get<game::Robot>(slots.First).steps == 1);
     CHECK(world.registry.get<game::Robot>(slots.Second).steps == 0);
-    world.control().seen = 0;
-    CHECK(world.run(game::Query::LiveLimited) == "2:1;1:3;");
-    CHECK(world.control().seen == 2);
 }
 
 TEST_CASE("Relation-tested entity pairs keep product order from either end", "[headless][row-join]") {

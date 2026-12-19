@@ -2,7 +2,7 @@ module when_per_row
 
 use std.core
 
-# Activation semantics §10 F7: the model evaluates `when:` at the start of each row.
+# Activation semantics §10 F7: `when:` gates the pass once, so closing it mid-pass stops nothing.
 
 trait Flag:
     var open: bool = true

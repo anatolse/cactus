@@ -280,6 +280,33 @@ void for_each_statement_expression(const std::vector<std::unique_ptr<StmtNode>>&
     }
 }
 
+// Calls `visit` on every statement of a list, nested statements included, parents first.
+template <typename Visit>
+void for_each_statement(const std::vector<std::unique_ptr<StmtNode>>& stmts, const Visit& visit) {
+    for (const auto& stmt : stmts) {
+        visit(*stmt);
+        std::visit(
+            [&](const auto& node) {
+                if constexpr (requires { node.iterable; }) {
+                    for_each_statement(node.body, visit);
+                }
+                if constexpr (requires { node.then_body; }) {
+                    for_each_statement(node.then_body, visit);
+                    for (const auto& branch : node.else_if_branches) {
+                        for_each_statement(branch.body, visit);
+                    }
+                    for_each_statement(node.else_body, visit);
+                }
+                if constexpr (requires { node.arms; }) {
+                    for (const auto& arm : node.arms) {
+                        for_each_statement(arm.body, visit);
+                    }
+                }
+            },
+            stmt->stmt);
+    }
+}
+
 // Calls `visit` on every `where:` predicate of a rule and every expression of its handler bodies.
 template <typename Visit>
 void for_each_rule_body_expression(const RuleNode& rule, const Visit& visit) {

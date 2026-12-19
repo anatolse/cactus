@@ -60,7 +60,7 @@ The compiler SHALL NOT guarantee an evaluation order or observable short-circuit
 - **THEN** the compiled program admits the same entities or tuples regardless of source order
 
 ### Requirement: `where:` evaluates once per pass, against the already-selected domain
-`where:` SHALL be evaluated once per entity or tuple, at the start of that entity's or tuple's handler invocation, against the domain membership already determined by `each:`/`without:`/`pairs:`. `where:` MAY only remove entities or tuples from that membership; it MUST NOT add any and MUST NOT be re-evaluated mid-pass as a result of mutations, projections, or buffered structural commands performed by earlier invocations in the same pass. A predicate whose inputs no invocation of the pass can change (`expression-staging`) gives the same result at any point of the pass, so a backend MAY evaluate it once per activation or once per binding member, before any invocation; the entities or tuples that run, and their order, SHALL be the same as if it were evaluated at the start of each invocation.
+`where:` SHALL be evaluated once per entity or tuple of the domain already selected by `each:`/`without:`/`pairs:`, and MAY only remove members, never add any. In a pass with `limit:` or `reduce:` it SHALL be evaluated for every member before the first invocation; in any other pass, at the start of each invocation. A member SHALL NOT be evaluated again in that pass. A backend MAY evaluate earlier a predicate whose inputs no invocation of the pass can change (`expression-staging`) if the same members run in the same order.
 
 #### Scenario: Rejected entities do not run the handler body
 - **WHEN** an entity satisfies `each:` but not `where:`
@@ -77,6 +77,10 @@ The compiler SHALL NOT guarantee an evaluation order or observable short-circuit
 #### Scenario: Predicate whose input the pass writes sees live values
 - **WHEN** a unary rule's `where:` reads a named entity field that its handler writes, and an earlier invocation of the pass changes that field
 - **THEN** later invocations evaluate the predicate against the changed value
+
+#### Scenario: A reduced pass filters before its first handler
+- **WHEN** a `reduce per team:` rule's `where:` reads `team[Team].total` and its handler writes `team[Team].total`
+- **THEN** every row is filtered with the values from before the pass's first handler
 
 ### Requirement: Unaccelerated linear-distance `where:` predicates produce a warning diagnostic
 When a pair rule's `where:` predicate calls the unaccelerated linear-distance function

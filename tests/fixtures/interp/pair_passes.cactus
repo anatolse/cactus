@@ -1,0 +1,250 @@
+module pair_passes
+
+use std.core
+use std.math as math
+
+# Pair passes: the directed product, binding without, binding reads and writes,
+# order by with limits, reductions per binding, and a targeted occurrence.
+
+pub extern event Product
+pub extern event Read
+pub extern event Capped
+pub extern event Match
+pub extern event Gather
+pub extern event Staff
+pub extern event Spoil
+pub extern event Poke
+pub extern event Recheck
+
+trait Unit:
+    let id: int = 0
+    var score: int = 0
+
+trait Shielded
+
+trait Log:
+    var product: int = 0
+    var unshielded: int = 0
+    var read: int = 0
+    var capped: int = 0
+    var per_a: int = 0
+    var poked: int = 0
+
+entity Book:
+    Log
+
+entity A:
+    Unit:
+        id = 1
+
+entity B:
+    Unit:
+        id = 2
+    Shielded
+
+rule Tuples:
+    pairs:
+        a: Unit
+        b: Unit
+    on Product:
+        Book[Log].product = (Book[Log].product * 10 + a[Unit].id) * 10 + b[Unit].id
+
+rule Unshielded:
+    pairs:
+        a: Unit
+        b:
+            Unit
+            without: Shielded
+    on Product:
+        Book[Log].unshielded = (Book[Log].unshielded * 10 + a[Unit].id) * 10 + b[Unit].id
+
+rule Bump:
+    each:
+        Unit as u
+    on Read:
+        u.score = u.id * 5
+
+rule Sum:
+    pairs:
+        a: Unit as ua
+        b: Unit
+    after: Bump
+    where:
+        a == b
+    on Read:
+        Book[Log].read += ua.score + b[Unit].score
+
+rule FirstTwo:
+    pairs:
+        a: Unit
+        b: Unit
+    limit: 2
+    on Capped:
+        Book[Log].capped = (Book[Log].capped * 10 + a[Unit].id) * 10 + b[Unit].id
+
+rule OnePerA:
+    pairs:
+        a: Unit
+        b: Unit
+    order by:
+        b[Unit].id desc
+    limit: 1 per a
+    on Capped:
+        Book[Log].per_a = (Book[Log].per_a * 10 + a[Unit].id) * 10 + b[Unit].id
+
+rule Poked:
+    pairs:
+        a: Unit
+        b: Unit
+    on Poke:
+        Book[Log].poked = (Book[Log].poked * 10 + a[Unit].id) * 10 + b[Unit].id
+
+trait Worker:
+    var x: float = 0.0
+    var job: int = 0
+
+trait Site:
+    var x: float = 0.0
+    let code: int = 0
+
+entity W1:
+    Worker
+
+entity W2:
+    Worker:
+        x = 2.0
+
+entity S1:
+    Site:
+        x = 1.0
+        code = 1
+
+entity S2:
+    Site:
+        x = 6.0
+        code = 2
+
+rule Assign:
+    pairs:
+        w: Worker
+        s: Site
+    order by:
+        (w[Worker].x - s[Site].x) * (w[Worker].x - s[Site].x) asc
+    limit: 1 per w, 1 per s
+    on Match:
+        w[Worker].job = s[Site].code
+
+trait Team:
+    var total: int = 0
+
+entity Red:
+    Team:
+        total = 1
+
+entity Blue:
+    Team:
+        total = 2
+
+rule Pool:
+    pairs:
+        team: Team
+        other: Team
+    reduce per team:
+        all = sum(other[Team].total)
+    on Gather:
+        team[Team].total = all
+
+# Alpha's handler raises Alpha's total; Beta's group still keeps its Alpha row.
+trait Squad:
+    var total: int = 0
+    var seen: int = -1
+
+entity Alpha:
+    Squad:
+        total = 1
+
+entity Beta:
+    Squad:
+        total = 2
+
+rule Recount:
+    pairs:
+        squad: Squad
+        other: Squad
+    where:
+        other[Squad].total < 2
+    reduce per squad:
+        n = count()
+    on Recheck:
+        squad[Squad].seen = n
+        squad[Squad].total += 10
+
+trait Crew:
+    let side: int = 0
+    var size: int = -1
+    var busy: bool = true
+    var lo: int = 0
+    var top: entity_id
+
+trait Member:
+    let id: int = 0
+    let side: int = 0
+    var lit: bool = false
+    var score: float = 0.0
+
+entity C1:
+    Crew:
+        side = 1
+
+entity C2:
+    Crew:
+        side = 2
+
+entity C3:
+    Crew:
+        side = 3
+
+entity M1:
+    Member:
+        id = 1
+        side = 1
+        lit = true
+        score = 2.0
+
+entity M2:
+    Member:
+        id = 2
+        side = 1
+        score = 2.0
+
+entity M3:
+    Member:
+        id = 3
+        side = 1
+        score = 1.0
+
+rule Spoiled:
+    each:
+        Member as m
+    where:
+        m.id == 3
+    on Spoil:
+        m.score = math.sqrt(-1.0)
+
+rule Staffing:
+    pairs:
+        crew: Crew
+        m: Member
+    where:
+        crew[Crew].side < 3
+        m[Member].side == crew[Crew].side
+    reduce per crew:
+        size = count()
+        busy = any(m[Member].lit)
+        lo = min(m[Member].side, default = -7)
+        top = best(m, by = m[Member].score)
+    on Staff:
+        crew[Crew].size = size
+        crew[Crew].busy = busy
+        crew[Crew].lo = lo
+        crew[Crew].top = top

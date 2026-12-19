@@ -35,31 +35,15 @@ entity B:
 entity Tally:
     Count
 
-rule Touch:
-    pairs:
-        a:
-            Unit
-        b:
-            Unit
-    on tick:
-        Tally[Count].n += 1
+relation Near:
+    from: Unit
+    to: Unit
 
-rule First:
+rule Link:
     each:
         Unit as u
-    order by:
-        u.x desc
-    limit: 1
     on tick:
-        u.x += 1.0
-
-rule Total:
-    each:
-        Unit as u
-    reduce:
-        units = count()
-    on late_tick:
-        Tally[Count].n = units
+        add Near(A, B)
 
 rule Label:
     on late_tick:

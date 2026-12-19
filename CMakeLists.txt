@@ -183,6 +183,7 @@ add_library(cactus_frontend STATIC
     src/frontend/encoding_diagnostics.cpp
     src/frontend/hierarchy_forest.cpp
     src/frontend/keep_inputs.cpp
+    src/frontend/limit_own_writes.cpp
     src/frontend/field_folds.cpp
     src/frontend/cost_report.cpp
     src/frontend/delivery_cycles.cpp
@@ -248,6 +249,7 @@ add_library(cactus_interp STATIC
     src/backends/interp/fragment_check.cpp
     src/backends/interp/natives.cpp
     src/backends/interp/evaluator.cpp
+    src/backends/interp/passes.cpp
     src/backends/interp/interpreter.cpp
 )
 target_include_directories(cactus_interp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)

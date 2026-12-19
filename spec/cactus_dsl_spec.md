@@ -1009,7 +1009,7 @@ rule DetectBallContact:
 
 **Evaluation order is unspecified.** Because every predicate is pure, the compiler is free to reorder, combine, inline, or otherwise replace the predicate list with an equivalent restriction; no observable short-circuit behavior is guaranteed.
 
-**`where:` evaluates once per pass, against the already-selected domain.** It runs once per entity or tuple, at the start of that entity's or tuple's handler invocation, against the membership `each:`/`without:`/`pairs:` already snapshotted for the pass. It can only shrink that membership — never add to it — and is not re-evaluated mid-pass as a result of mutations, projections, or buffered structural commands from earlier invocations in the same pass. On a pair rule, rejected tuples never begin their handler body invocation, and the tuples that do remain keep the same left-binding-major relative order described in §3.8.1. A predicate whose inputs no invocation of the pass can change gives the same result at any point of the pass, so it may be evaluated once per activation (when it reads no binding) or once per binding member (when it reads one pair binding) instead; the entities or tuples that run, and their order, are the same.
+**`where:` evaluates once per pass, against the already-selected domain.** It runs once per entity or tuple. In a pass with `limit:` or `reduce:`, every member is evaluated before the first handler invocation, because those clauses must see all survivors before choosing or folding; otherwise each member is evaluated at the start of its own invocation. Either way it runs against the membership `each:`/`without:`/`pairs:` already snapshotted for the pass. It can only shrink that membership — never add to it — and is not re-evaluated mid-pass as a result of mutations, projections, or buffered structural commands from earlier invocations in the same pass. On a pair rule, rejected tuples never begin their handler body invocation, and the tuples that do remain keep the same left-binding-major relative order described in §3.8.1. A predicate whose inputs no invocation of the pass can change gives the same result at any point of the pass, so it may be evaluated once per activation (when it reads no binding) or once per binding member (when it reads one pair binding) instead; the entities or tuples that run, and their order, are the same.
 
 `where:` and a leading `if`/`return` in the handler body are equally valid, freely interchangeable ways to reject an entity or tuple: `where: body != wall` and `if body == wall: return` (§3.8.1) admit the same tuples. `where:` exists to make that rejection declarative and analyzable — the reads it touches fold into the handler's contract with the same precision as an equivalent body read.
 
@@ -1095,6 +1095,20 @@ rule AssignTasks:
 ```
 
 **The count expression is pure, `int`-typed, and narrowly scoped.** It has the same purity class as a `where:` predicate (§3.8.2) and must type-check as `int`. A global `limit:`'s count may reference only constants. A `limit ... per <binding>`'s count may additionally read `<binding>`'s own trait fields — evaluated once per distinct binding value — but must not reference the rule's other binding, whose value varies across the very tuples the count bounds.
+
+**A limited pass's filters can't see its own writes.** In a rule with `limit:`, a `where:` predicate or a limit count must not read a field that the rule's handler writes, unless the read and every handler write of that field go through the row's own entity: the selected entity of a unary rule, or one pair binding the limit makes writable. Such a read is a compile error at the read, naming the field and one write. The filters run before the first invocation (§3.8.2), so a live read would give a different answer than the same rule without `limit:`.
+
+```cactus
+rule Hit:
+    pairs:
+        a: Unit
+        b: Unit
+    where:
+        b[Unit].hp > 0       # error: the handler writes Unit.hp through a
+    limit: 1 per a
+    on tick:
+        a[Unit].hp = 0
+```
 
 **Selection is deterministic.** With `order by:`, sort keys are evaluated against the rule's snapshot and equal keys break ties by stable creation order. Without `order by:`, `limit:` takes the domain's existing stable iteration order — for a pair domain, the left-binding-major snapshot order of §3.8.1. Each partition of a `per` limit resolves independently of every other. A conforming backend's physical strategy must not change which rows this selects.
 

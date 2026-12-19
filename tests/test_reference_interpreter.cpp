@@ -212,24 +212,21 @@ TEST_CASE("An existing fixture runs by path: a lifecycle trigger no cycle delays
     CHECK_FALSE(run->has(run->entity("Front"), "Mark"));
 }
 
-TEST_CASE("Constructs outside the fragment are rejected with their locations", "[interp][fragment]") {
+TEST_CASE("Programs outside the fragment are rejected with their locations", "[interp][fragment]") {
     const auto run = load_file(fixture_dir() / "outside_fragment.cactus");
     INFO(run.diagnostics);
     CHECK(run.interpreter == nullptr);
     for (const auto* expected : {"outside_fragment.cactus:32: the hierarchy (`Parent`) is not supported",
-                                 "outside_fragment.cactus:39: a pair rule (`pairs:`) is not supported",
-                                 "outside_fragment.cactus:51: `order by:` is not supported",
-                                 "outside_fragment.cactus:52: `limit:` is not supported",
-                                 "outside_fragment.cactus:59: `reduce:` is not supported",
-                                 "outside_fragment.cactus:66: a call of `text.format` is not supported",
-                                 "outside_fragment.cactus:72: an accumulation into a clamped field is not supported",
-                                 "outside_fragment.cactus:76: a state is not supported",
-                                 "outside_fragment.cactus:84: a projected trait (`project`) is not supported",
-                                 "outside_fragment.cactus:93: `keep` is not supported",
-                                 "outside_fragment.cactus:99: an `extern rule` is not supported",
-                                 "outside_fragment.cactus:113: a call of `input.axis` is not supported",
-                                 "outside_fragment.cactus:121: an asset handle is not supported",
-                                 "outside_fragment.cactus:144: a lifecycle trigger binding (`as`) is not supported"}) {
+                                 "outside_fragment.cactus:46: a relation is not supported",
+                                 "outside_fragment.cactus:50: a call of `text.format` is not supported",
+                                 "outside_fragment.cactus:56: an accumulation into a clamped field is not supported",
+                                 "outside_fragment.cactus:60: a state is not supported",
+                                 "outside_fragment.cactus:68: a projected trait (`project`) is not supported",
+                                 "outside_fragment.cactus:77: `keep` is not supported",
+                                 "outside_fragment.cactus:83: an `extern rule` is not supported",
+                                 "outside_fragment.cactus:97: a call of `input.axis` is not supported",
+                                 "outside_fragment.cactus:105: an asset handle is not supported",
+                                 "outside_fragment.cactus:128: a lifecycle trigger binding (`as`) is not supported"}) {
         CHECK(run.diagnostics.contains(expected));
     }
 }
@@ -348,12 +345,183 @@ TEST_CASE("unload runs its handlers and drops the delayed queues", "[interp][hos
     CHECK(run->carriers("Beat").empty());
 }
 
-TEST_CASE("§10 F7: the model evaluates when: at the start of each row", "[interp][finding]") {
+TEST_CASE("§10 F7: closing the gate mid-pass does not stop the pass", "[interp][when]") {
     auto run = load("when_per_row");
     run->start();
     run->activate("tick");
     CHECK(as_int(run->field("A", "Unit", "hits")) == 1);
-    CHECK(as_int(run->field("B", "Unit", "hits")) == 0);
+    CHECK(as_int(run->field("B", "Unit", "hits")) == 1);
+    run->activate("tick");
+    CHECK(as_int(run->field("A", "Unit", "hits")) == 1);
+}
+
+namespace {
+
+// Posts a host event and runs it as its own activation.
+void send(Loaded& run, std::string_view event, std::uint64_t recipient = 0) {
+    run->post(event, {}, recipient);
+    run->drain_host();
+}
+
+std::uint64_t handle(const Value& value) {
+    return value.as<cactus::interp::EntityValue>().issue;
+}
+
+}  // namespace
+
+TEST_CASE("Order by sorts with stable ties", "[interp][pipeline]") {
+    auto run = load("pass_pipeline");
+    run->start();
+    send(run, "Sort");
+    CHECK(as_int(run->field("Book", "Log", "sorted")) == 213);
+}
+
+TEST_CASE("A global limit keeps the first rows in domain or sort order", "[interp][pipeline]") {
+    auto run = load("pass_pipeline");
+    run->start();
+    send(run, "Cap");
+    send(run, "CapSorted");
+    CHECK(as_int(run->field("Book", "Log", "capped")) == 12);
+    CHECK(as_int(run->field("Book", "Log", "capped_sorted")) == 13);
+}
+
+TEST_CASE("An unlimited where reads live values", "[interp][pipeline]") {
+    auto run = load("pass_pipeline");
+    run->start();
+    send(run, "Live");
+    CHECK(as_int(run->field("Book", "Log", "live")) == 1);
+    CHECK(as_int(run->field("Book", "Budget", "left")) == 0);
+}
+
+TEST_CASE("Global reductions fold every row before the handler", "[interp][reduce]") {
+    auto run = load("pass_pipeline");
+    run->start();
+    send(run, "Fold");
+    CHECK(as_int(run->field("Out", "Folded", "rows")) == 3);
+    CHECK(as_int(run->field("Out", "Folded", "sum_n")) == 7);
+    CHECK(as_float(run->field("Out", "Folded", "sum_f")) == 1.0F);
+    float product = 1.0F;
+    for (const float factor : {0.1F, 3.0F, 7.0F}) {
+        product *= factor;
+    }
+    CHECK(std::bit_cast<std::uint32_t>(as_float(run->field("Out", "Folded", "prod"))) ==
+          std::bit_cast<std::uint32_t>(product));
+    CHECK(as_int(run->field("Out", "Folded", "lo")) == -1);
+    CHECK(as_int(run->field("Out", "Folded", "hi")) == 5);
+    CHECK(run->field("Out", "Folded", "any_on").as<bool>());
+}
+
+TEST_CASE("An empty reduction gets identities and defaults", "[interp][reduce]") {
+    auto run = load("pass_pipeline");
+    run->start();
+    send(run, "FoldNone");
+    CHECK(as_int(run->field("Out", "Empty", "rows")) == 0);
+    CHECK(as_int(run->field("Out", "Empty", "sum_n")) == 0);
+    CHECK(as_int(run->field("Out", "Empty", "lo")) == -7);
+    CHECK_FALSE(run->field("Out", "Empty", "any_on").as<bool>());
+}
+
+TEST_CASE("A NaN input makes min and max NaN", "[interp][reduce]") {
+    auto run = load("pass_pipeline");
+    run->start();
+    send(run, "Spoil");
+    send(run, "FoldWild");
+    CHECK(std::isnan(as_float(run->field("Out", "WildOut", "lo"))));
+    CHECK(std::isnan(as_float(run->field("Out", "WildOut", "hi"))));
+}
+
+TEST_CASE("A pair pass runs the directed product; without excludes members", "[interp][pairs]") {
+    auto run = load("pair_passes");
+    run->start();
+    send(run, "Product");
+    CHECK(as_int(run->field("Book", "Log", "product")) == 11122122);
+    CHECK(as_int(run->field("Book", "Log", "unshielded")) == 1121);
+}
+
+TEST_CASE("Pair bindings and their aliases read live values", "[interp][pairs]") {
+    auto run = load("pair_passes");
+    run->start();
+    send(run, "Read");
+    CHECK(as_int(run->field("Book", "Log", "read")) == 30);
+}
+
+TEST_CASE("Pair limits: global, and one per binding after order by", "[interp][pairs]") {
+    auto run = load("pair_passes");
+    run->start();
+    send(run, "Capped");
+    CHECK(as_int(run->field("Book", "Log", "capped")) == 1112);
+    CHECK(as_int(run->field("Book", "Log", "per_a")) == 1222);
+}
+
+TEST_CASE("A two-sided limit picks a greedy matching and writes the provably-one binding", "[interp][pairs]") {
+    auto run = load("pair_passes");
+    run->start();
+    send(run, "Match");
+    CHECK(as_int(run->field("W1", "Worker", "job")) == 1);
+    CHECK(as_int(run->field("W2", "Worker", "job")) == 2);
+}
+
+TEST_CASE("A handler's write does not change an aggregate of its pass", "[interp][pairs][reduce]") {
+    auto run = load("pair_passes");
+    run->start();
+    send(run, "Gather");
+    CHECK(as_int(run->field("Red", "Team", "total")) == 3);
+    CHECK(as_int(run->field("Blue", "Team", "total")) == 3);
+}
+
+TEST_CASE("A reduced pass filters every row before its first handler", "[interp][pairs][reduce]") {
+    auto run = load("pair_passes");
+    run->start();
+    send(run, "Recheck");
+    CHECK(as_int(run->field("Alpha", "Squad", "seen")) == 1);
+    CHECK(as_int(run->field("Beta", "Squad", "seen")) == 1);
+    CHECK(as_int(run->field("Alpha", "Squad", "total")) == 11);
+}
+
+TEST_CASE("Reduce per binding: group and row filters, empty groups, best ties and NaN keys",
+          "[interp][pairs][reduce]") {
+    auto run = load("pair_passes");
+    run->start();
+    send(run, "Spoil");
+    send(run, "Staff");
+    CHECK(as_int(run->field("C1", "Crew", "size")) == 3);
+    CHECK(run->field("C1", "Crew", "busy").as<bool>());
+    CHECK(as_int(run->field("C1", "Crew", "lo")) == 1);
+    CHECK(handle(run->field("C1", "Crew", "top")) == run->entity("M1"));
+    CHECK(as_int(run->field("C2", "Crew", "size")) == 0);
+    CHECK_FALSE(run->field("C2", "Crew", "busy").as<bool>());
+    CHECK(as_int(run->field("C2", "Crew", "lo")) == -7);
+    CHECK(as_int(run->field("C3", "Crew", "size")) == -1);
+    CHECK(run->field("C3", "Crew", "busy").as<bool>());
+}
+
+TEST_CASE("A targeted occurrence runs the tuples that name its recipient", "[interp][pairs]") {
+    auto run = load("pair_passes");
+    run->start();
+    send(run, "Poke", run->entity("B"));
+    CHECK(as_int(run->field("Book", "Log", "poked")) == 122122);
+}
+
+TEST_CASE("Each repetition sees the previous one's writes", "[interp][repeat]") {
+    auto run = load("repeat_passes");
+    run->start();
+    run->activate("tick");
+    CHECK(as_int(run->field("P1", "Step", "x")) == 2);
+    CHECK(as_int(run->field("P2", "Step", "x")) == 2);
+    CHECK(as_int(run->field("L1", "Link", "x")) == 2);
+}
+
+TEST_CASE("Templates with parameters build entities", "[interp][templates]") {
+    auto run = load("template_params");
+    run->start();
+    CHECK(as_float(run->field("First", "Mover", "speed")) == 1.0F);
+    CHECK(as_int(run->field("First", "Mover", "label")) == 7);
+    CHECK(as_float(run->field("Second", "Mover", "speed")) == 2.5F);
+    send(run, "Make");
+    const auto movers = run->carriers("Mover");
+    REQUIRE(movers.size() == 3);
+    CHECK(as_float(run->field(movers.back(), "Mover", "speed")) == 3.0F);
+    CHECK(as_int(run->field(movers.back(), "Mover", "label")) == 7);
 }
 
 TEST_CASE("A program without std.core is outside the fragment", "[interp][fragment]") {

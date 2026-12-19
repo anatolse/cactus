@@ -1,0 +1,197 @@
+module pass_pipeline
+
+use std.core
+use std.math as math
+
+# Unary passes: order by, limit, a live where, and global reductions.
+
+pub extern event Sort
+pub extern event Cap
+pub extern event CapSorted
+pub extern event Live
+pub extern event Fold
+pub extern event FoldNone
+pub extern event Spoil
+pub extern event FoldWild
+
+trait Unit:
+    let id: int = 0
+    var key: int = 0
+
+trait Log:
+    var sorted: int = 0
+    var capped: int = 0
+    var capped_sorted: int = 0
+    var live: int = 0
+
+trait Budget:
+    var left: int = 1
+
+entity Book:
+    Log
+    Budget
+
+entity U1:
+    Unit:
+        id = 1
+        key = 2
+
+entity U2:
+    Unit:
+        id = 2
+        key = 1
+
+entity U3:
+    Unit:
+        id = 3
+        key = 2
+
+rule Sorted:
+    each:
+        Unit as u
+    order by:
+        u.key asc
+    on Sort:
+        Book[Log].sorted = Book[Log].sorted * 10 + u.id
+
+rule Capped:
+    each:
+        Unit as u
+    limit: 2
+    on Cap:
+        Book[Log].capped = Book[Log].capped * 10 + u.id
+
+rule CappedSorted:
+    each:
+        Unit as u
+    order by:
+        u.key desc
+    limit: 2
+    on CapSorted:
+        Book[Log].capped_sorted = Book[Log].capped_sorted * 10 + u.id
+
+rule Spend:
+    each:
+        Unit as u
+    where:
+        Book[Budget].left > 0
+    on Live:
+        Book[Budget].left -= 1
+        Book[Log].live = Book[Log].live * 10 + u.id
+
+trait Sample:
+    var n: int = 0
+    var f: float = 0.0
+    var p: float = 1.0
+    var lit: bool = false
+
+trait Folded:
+    var rows: int = -1
+    var sum_n: int = 0
+    var sum_f: float = 0.0
+    var prod: float = 0.0
+    var lo: int = 0
+    var hi: int = 0
+    var any_on: bool = false
+
+trait Empty:
+    var rows: int = -1
+    var sum_n: int = -1
+    var lo: int = 0
+    var any_on: bool = true
+
+trait Wild:
+    let id: int = 0
+    var v: float = 0.0
+
+trait WildOut:
+    var lo: float = 0.0
+    var hi: float = 0.0
+
+entity Out:
+    Folded
+    Empty
+    WildOut
+
+entity S1:
+    Sample:
+        n = 3
+        f = 100000000.0
+        p = 0.1
+
+entity S2:
+    Sample:
+        n = -1
+        f = 1.0
+        p = 3.0
+        lit = true
+
+entity S3:
+    Sample:
+        n = 5
+        f = -100000000.0
+        p = 7.0
+
+entity X1:
+    Wild:
+        id = 1
+        v = 1.0
+
+entity X2:
+    Wild:
+        id = 2
+        v = 2.0
+
+rule Folding:
+    each:
+        Sample as s
+    reduce:
+        rows = count()
+        sum_n = sum(s.n)
+        sum_f = sum(s.f)
+        prod = product(s.p)
+        lo = min(s.n, default = 0)
+        hi = max(s.n, default = 0)
+        any_on = any(s.lit)
+    on Fold:
+        Out[Folded].rows = rows
+        Out[Folded].sum_n = sum_n
+        Out[Folded].sum_f = sum_f
+        Out[Folded].prod = prod
+        Out[Folded].lo = lo
+        Out[Folded].hi = hi
+        Out[Folded].any_on = any_on
+
+rule FoldingNone:
+    each:
+        Sample as s
+    where:
+        s.n > 100
+    reduce:
+        rows = count()
+        sum_n = sum(s.n)
+        lo = min(s.n, default = -7)
+        any_on = any(s.lit)
+    on FoldNone:
+        Out[Empty].rows = rows
+        Out[Empty].sum_n = sum_n
+        Out[Empty].lo = lo
+        Out[Empty].any_on = any_on
+
+rule Spoiled:
+    each:
+        Wild as w
+    where:
+        w.id == 2
+    on Spoil:
+        w.v = math.sqrt(-1.0)
+
+rule FoldingWild:
+    each:
+        Wild as w
+    reduce:
+        lo = min(w.v, default = 0.0)
+        hi = max(w.v, default = 0.0)
+    on FoldWild:
+        Out[WildOut].lo = lo
+        Out[WildOut].hi = hi

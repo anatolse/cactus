@@ -19,7 +19,6 @@ enum Query:
     BothEnds
     LiveWhere
     LiveGoal
-    LiveLimited
     TestedPairs
     ReverseTestedPairs
     UnionPairs
@@ -373,29 +372,11 @@ rule LiveGoal:
             tile = route.next
             distance = route.distance
 
-rule LiveLimited:
-    pairs:
-        a: Walk
-        b: Walk
-    after: LiveGoal
-    where:
-        a.to == b.from
-        Settings[Control].seen < 1
-    limit: 2
-    when:
-        Settings[Control].query == Query.LiveLimited
-
-    on fixed_tick:
-        Settings[Control].seen += 1
-        emit PairSeen:
-            left = a.cost
-            right = b.cost
-
 rule TestedPairs:
     pairs:
         robot: Robot
         tile: Tile
-    after: LiveLimited
+    after: LiveGoal
     where:
         Located(robot, tile)
     when:

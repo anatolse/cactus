@@ -9291,6 +9291,7 @@ void SemanticAnalyzer::collect_rule_dependency(const RuleNode& rule, std::size_t
 
     std::vector<ResolvedHandlerTrigger> declared_triggers;
     const auto pair_scope = rule_scope(rule).value_or(PairScope{});
+    reject_limited_filter_own_writes(rule, pair_scope);
     // Rule-level, not per-handler: every handler on this rule shares the same
     // `pairs:`/`where:` domain, so eligibility is identical for each of them.
     const auto equality_join = rule.pairs.has_value() ? recognize_equality_join(rule, pair_scope) : std::nullopt;

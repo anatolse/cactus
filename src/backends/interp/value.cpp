@@ -1,8 +1,7 @@
 #include "backends/interp/value.hpp"
+#include "common/value_text.hpp"
 
 #include <bit>
-#include <cmath>
-#include <format>
 
 namespace cactus::interp {
 
@@ -10,25 +9,6 @@ namespace {
 
 bool floats_equal(float a, float b) {
     return std::bit_cast<std::uint32_t>(a) == std::bit_cast<std::uint32_t>(b);
-}
-
-std::string floats_text(std::initializer_list<float> parts) {
-    std::string text;
-    for (const float part : parts) {
-        text += (text.empty() ? "" : ", ") + exact_float_text(part);
-    }
-    return text;
-}
-
-std::string quoted(const std::string& text) {
-    std::string out = "\"";
-    for (const char c : text) {
-        if (c == '"' || c == '\\') {
-            out += '\\';
-        }
-        out += c;
-    }
-    return out + "\"";
 }
 
 }  // namespace
@@ -91,19 +71,6 @@ Value with_struct_field(const StructValue& value, const std::string& field, Valu
     return make_struct(value.type_name, std::move(fields));
 }
 
-std::string exact_float_text(float value) {
-    if (std::isnan(value)) {
-        return std::format("nan:{:08x}", std::bit_cast<std::uint32_t>(value));
-    }
-    auto text = std::format("{:a}", static_cast<double>(value));
-    if (std::isinf(value)) {
-        return text;
-    }
-    const auto digits = text.starts_with('-') ? std::size_t{1} : std::size_t{0};
-    text.insert(digits, "0x");
-    return text;
-}
-
 namespace {
 
 using IsLive = std::function<bool(std::uint64_t)>;
@@ -114,18 +81,15 @@ struct ValueText {
     std::string operator()(std::monostate /*unused*/) const { return "void"; }
     std::string operator()(bool v) const { return v ? "true" : "false"; }
     std::string operator()(int v) const { return std::to_string(v); }
-    std::string operator()(float v) const { return exact_float_text(v); }
-    std::string operator()(Vector2 v) const { return "vec2(" + floats_text({v.x, v.y}) + ")"; }
-    std::string operator()(Vector3 v) const { return "vec3(" + floats_text({v.x, v.y, v.z}) + ")"; }
-    std::string operator()(runtime::Quat v) const { return "quat(" + floats_text({v.x, v.y, v.z, v.w}) + ")"; }
-    std::string operator()(CactusColor v) const { return "color(" + floats_text({v.r, v.g, v.b, v.a}) + ")"; }
-    std::string operator()(Duration v) const { return std::to_string(v.units) + "u"; }
-    std::string operator()(const std::string& v) const { return quoted(v); }
+    std::string operator()(float v) const { return value_text::exact_float(v); }
+    std::string operator()(Vector2 v) const { return value_text::floats("vec2", {v.x, v.y}); }
+    std::string operator()(Vector3 v) const { return value_text::floats("vec3", {v.x, v.y, v.z}); }
+    std::string operator()(runtime::Quat v) const { return value_text::floats("quat", {v.x, v.y, v.z, v.w}); }
+    std::string operator()(CactusColor v) const { return value_text::floats("color", {v.r, v.g, v.b, v.a}); }
+    std::string operator()(Duration v) const { return value_text::duration(v); }
+    std::string operator()(const std::string& v) const { return value_text::quoted(v); }
     std::string operator()(EntityValue v) const {
-        if (v.issue == 0) {
-            return "none";
-        }
-        return "#" + std::to_string(v.issue) + ((*is_live)(v.issue) ? "" : " stale");
+        return value_text::identity(v.issue, v.issue != 0 && (*is_live)(v.issue));
     }
     std::string operator()(const EnumValue& v) const { return make_canonical_id(v.enum_id) + "." + v.member; }
     std::string operator()(const InputValue& v) const { return make_canonical_id(v.input); }

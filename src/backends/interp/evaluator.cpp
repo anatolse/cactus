@@ -3,6 +3,7 @@
 #include "common/color_channels.hpp"
 #include "common/numeric.hpp"
 
+#include <array>
 #include <charconv>
 #include <limits>
 #include <stdexcept>
@@ -969,6 +970,13 @@ Value Machine::builtin(Frame& frame, const std::string& name, const CallExpr& ca
     fail(call.location, "`" + name + "` with " + std::to_string(args.size()) + " arguments");
 }
 
+NativeContext Machine::native_context() const {
+    return NativeContext{.button = [this](const SymbolId& input) {
+        const auto found = buttons_.find(make_canonical_id(input));
+        return found == buttons_.end() ? ButtonState{} : found->second;
+    }};
+}
+
 Value Machine::call_function(Frame& caller, const SymbolId& func, const CallExpr& call) {
     const auto* resolved = index_.func(func);
     if (resolved->is_extern) {
@@ -978,11 +986,7 @@ Value Machine::call_function(Frame& caller, const SymbolId& func, const CallExpr
             const auto* given = argument(call, position, resolved->params[position].name);
             args.push_back(coerce(evaluate(caller, *given), resolved->params[position].type));
         }
-        const NativeContext context{.button = [this](const SymbolId& input) {
-            const auto found = buttons_.find(make_canonical_id(input));
-            return found == buttons_.end() ? ButtonState{} : found->second;
-        }};
-        return find_native(func)(args, context);
+        return find_native(func)(args, native_context());
     }
     const auto* node = index_.func_node(func);
     Frame callee;
@@ -1006,6 +1010,10 @@ Value Machine::call(Frame& frame, const CallExpr& call) {
     }
     if (call.resolved_callee_id.has_value()) {
         return call_function(frame, *call.resolved_callee_id, call);
+    }
+    if (const auto native = find_built_in_input(call)) {
+        const std::array args{evaluate(frame, *call.args.front())};
+        return native(args, native_context());
     }
     const auto* ident = std::get_if<IdentExpr>(&call.callee->expr);
     if (ident == nullptr) {

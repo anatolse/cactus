@@ -1082,6 +1082,28 @@ added `test_native_field_reads_headless_behavior`,
 `test_native_result_ordering` "Native field reads: …" cases and the codegen case "a
 native read of a buffered field flushes it on entry".
 
+**Differential comparison.** Every headless-behavior fixture also runs in the
+reference interpreter with one scenario: load, 120 frames at `dt = 1/60`, then unload.
+The two world dumps (entities by creation rank, fields as exact values, delayed
+occurrences with clock and recipient) must be equal after every step. This is
+whole-world evidence for R1–R12 and for the startup arrivals on each fixture compared:
+the test checks every field, not only the fields a test names. On the tree that added it,
+180 fixtures are attached. 24 are compared and equal at every step, among them
+`delivery_clocks`, `commit_notify_loop`, `exact_accumulation`, the two
+`lifecycle_route_*` orders, `lifecycle_without_delay`, `accumulation_per_cell`,
+`game_pace`, `phase_rate` and `frame_step`. 156 are skipped as outside the
+interpreter's fragment. The most common reasons are pair rules (39), template
+arguments (12), projected traits (13), `match` (13) and states (8). The 7 fixtures built
+with the linearization harness are not attached. No difference is listed in
+`tests/reference_diff_known.txt`. The first run found five kinds of difference. All
+five were interpreter or harness gaps, not backend bugs:
+- a root frame did not end with a host drain;
+- traits with asset handles were accepted;
+- `as` was accepted on a lifecycle trigger;
+- a program with no `use` was linked with std.core, which the compiler does not do;
+- `std.persistence` events were accepted, though only the native host answers them.
+  They are now outside the fragment.
+
 ## 10. Findings
 
 Each finding states the gap, a minimal witness, the evidence, the claim it limits,

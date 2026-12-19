@@ -1,5 +1,7 @@
 #include "backends/interp/natives.hpp"
 
+#include <algorithm>
+#include <array>
 #include <map>
 #include <string>
 
@@ -157,6 +159,16 @@ const std::map<std::string, Native>& natives() {
 Native find_native(const SymbolId& func) {
     const auto found = natives().find(make_canonical_id(func));
     return found == natives().end() ? nullptr : found->second;
+}
+
+Native find_built_in_input(const CallExpr& call) {
+    const auto* member = std::get_if<MemberExpr>(&call.callee->expr);
+    const auto* object = member == nullptr ? nullptr : std::get_if<IdentExpr>(&member->object->expr);
+    if (object == nullptr || object->name != "input" || call.args.size() != 1 ||
+        !std::ranges::contains(std::array{"pressed", "down", "released"}, std::string_view{member->member})) {
+        return nullptr;
+    }
+    return natives().at("std.input." + member->member);
 }
 
 }  // namespace cactus::interp

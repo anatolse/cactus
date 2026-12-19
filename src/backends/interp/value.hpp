@@ -14,6 +14,9 @@
 
 namespace cactus::interp {
 
+// Whether a dumped delayed entry names the handlers it waits for.
+enum class Consumers : std::uint8_t { Shown, Hidden };
+
 // An identity by issue number: the n-th identity the world issued is n. 0 is the null handle.
 struct EntityValue {
     std::uint64_t issue = 0;
@@ -84,8 +87,6 @@ struct Value {
 // A struct value with one field replaced.
 [[nodiscard]] Value with_struct_field(const StructValue& value, const std::string& field, Value replacement);
 
-// A float as text that reads back to the same bits: hex for numbers, `nan:<bits>` for NaN.
-[[nodiscard]] std::string exact_float_text(float value);
 
 // The dump form of a value; `is_live` decides whether an identity is written as stale.
 [[nodiscard]] std::string value_text(const Value& value, const std::function<bool(std::uint64_t)>& is_live);

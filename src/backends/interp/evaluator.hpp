@@ -110,9 +110,11 @@ public:
     }
     [[nodiscard]] std::size_t delayed_count(const std::string& clock) const;
     // `Δ` as dump lines, by clock name and then queue order.
-    [[nodiscard]] std::string delayed_text() const;
+    [[nodiscard]] std::string delayed_text(Consumers consumers) const;
     [[nodiscard]] std::uint64_t named_entity(const SymbolId& entity) const;
     void set_button(const SymbolId& input, ButtonState state);
+    // A field of the phase's last payload; none before its first activation.
+    [[nodiscard]] Value phase_field(const SymbolId& phase, const std::string& field) const;
 
     // The requests of §5.
     void arrive();
@@ -189,6 +191,7 @@ private:
     [[nodiscard]] Value identifier(Frame& frame, const ExprNode& expr, const IdentExpr& ident);
     [[nodiscard]] Value member(Frame& frame, const ExprNode& expr, const MemberExpr& member);
     [[nodiscard]] Value call(Frame& frame, const CallExpr& call);
+    [[nodiscard]] NativeContext native_context() const;
     [[nodiscard]] Value call_function(Frame& caller, const SymbolId& func, const CallExpr& call);
     [[nodiscard]] Value construct(Frame& frame, const CallExpr& call, const SymbolId& type);
     [[nodiscard]] Value builtin(Frame& frame, const std::string& name, const CallExpr& call);

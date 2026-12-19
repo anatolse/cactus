@@ -5,6 +5,7 @@
 #include "frontend/semantic_analyzer.hpp"
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -38,6 +39,9 @@ public:
     void stop();
     // One activation of a phase, with the payload fields the host gives it.
     void activate(std::string_view phase, const Fields& fields = {});
+    // One root `std.core.frame` with the given fields: the phases it reaches, by their cadence,
+    // then one host drain.
+    void frame(const Fields& root);
     // A host event waiting for the next drain; recipient 0 broadcasts.
     void post(std::string_view event, const Fields& fields = {}, std::uint64_t recipient = 0);
     void drain_host();
@@ -51,10 +55,20 @@ public:
     [[nodiscard]] Value field(std::string_view entity, std::string_view trait, std::string_view field) const;
     [[nodiscard]] std::size_t delayed(std::string_view clock) const;
     // The world, one line per fact, in creation order then canonical trait order.
-    [[nodiscard]] std::string dump() const;
+    [[nodiscard]] std::string dump(Consumers consumers = Consumers::Shown) const;
 
 private:
+    struct Cadence {
+        double accumulator = 0.0;
+        double alpha       = 0.0;
+    };
+
+    [[nodiscard]] Fields bound_fields(const PhasePlan& plan, const Fields& root) const;
+    void run_periodic(const PhasePlan& plan, float dt);
+    [[nodiscard]] double rate_of(const PhasePlan& plan) const;
+
     std::unique_ptr<Machine> machine_;
+    std::map<std::string, Cadence> cadences_;  // by periodic phase canonical id
 };
 
 }  // namespace cactus::interp

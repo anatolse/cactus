@@ -1,0 +1,50 @@
+module reference_dump
+
+use std.core
+
+# The native world dump: creation ranks, exact floats, an enum, a stale handle and a delayed entry.
+
+enum Mood:
+    Calm
+    Angry
+
+trait Victim
+
+trait Holder:
+    var target: entity_id
+    var level: float = 0.1
+    var mood: Mood = Mood.Angry
+    var hits: int = 2
+
+entity Doomed:
+    Victim
+
+entity Keeper:
+    Holder
+
+event Knock
+
+rule Aim:
+    each:
+        Holder as h
+    on load:
+        h.target = Doomed
+
+rule Kill:
+    each:
+        Holder
+    on tick:
+        destroy Doomed
+
+rule Start:
+    each:
+        Holder
+    on tick:
+        emit Knock to self
+
+rule Answer:
+    each:
+        Holder as h
+    on Knock:
+        h.hits = h.hits + 1
+        emit Knock to self

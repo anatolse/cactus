@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backends/interp/value.hpp"
+#include "frontend/ast.hpp"
 
 #include <functional>
 #include <span>
@@ -24,5 +25,8 @@ using Native = Value (*)(std::span<const Value> args, const NativeContext& conte
 // The reference implementation of an `extern func`, by symbol; null when the interpreter has none.
 // Each calls the same runtime function the native backend calls.
 [[nodiscard]] Native find_native(const SymbolId& func);
+
+// The `std.input` native a built-in `input.pressed(b)`, `input.down(b)` or `input.released(b)` call stands for.
+[[nodiscard]] Native find_built_in_input(const CallExpr& call);
 
 }  // namespace cactus::interp

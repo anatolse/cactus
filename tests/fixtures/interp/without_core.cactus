@@ -1,0 +1,8 @@
+module without_core
+
+# No `use`: the compiler builds it alone, without the std.core phases.
+
+trait Spare
+
+entity Other:
+    Spare

@@ -137,6 +137,7 @@ target_include_directories(cactus_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 # ── Reusable C++ Runtime Libraries ─────────────────────────────────────────────
 add_library(cactus_runtime_common STATIC
     src/common/cactus_runtime.cpp
+    src/common/value_text.cpp
     src/common/collider_physics.cpp
     src/common/persistence_document.cpp
     src/common/persistence_validation.cpp
@@ -469,6 +470,20 @@ function(cactus_add_headless_behavior_test TARGET_NAME)
     else()
         message(FATAL_ERROR
             "Unsupported Cactus headless behavior test backend '${CACTUS_HEADLESS_TEST_BACKEND}' for target ${TARGET_NAME}")
+    endif()
+
+    # Every headless fixture is also compared with the reference interpreter.
+    if(NOT CACTUS_HEADLESS_TEST_LINEARIZATION_HARNESS)
+        target_sources(${TARGET_NAME} PRIVATE "${CMAKE_SOURCE_DIR}/tests/reference_diff_test.cpp")
+        target_include_directories(${TARGET_NAME} PRIVATE "${CMAKE_SOURCE_DIR}/tests")
+        target_compile_definitions(${TARGET_NAME} PRIVATE
+            CACTUS_REFERENCE_DIFF
+            CACTUS_REFERENCE_DIFF_SOURCE="${cactus_source}"
+            CACTUS_REFERENCE_DIFF_TARGET="${TARGET_NAME}"
+            CACTUS_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+            CACTUS_TEST_BINARY_DIR="${CMAKE_BINARY_DIR}"
+        )
+        target_link_libraries(${TARGET_NAME} PRIVATE cactus_interp)
     endif()
 
     # Registered asset paths (e.g. model assets) are relative to the repo

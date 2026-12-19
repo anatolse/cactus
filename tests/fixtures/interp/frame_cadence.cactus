@@ -1,0 +1,55 @@
+module frame_cadence
+
+use std.core as core
+use std.input as inp
+
+# One root frame runs the std.core phases by their cadence.
+
+input Pause: button
+    key = inp.Key.P
+
+trait Log:
+    var order: int = 0
+    var fixed: int = 0
+    var ticks: int = 0
+    var last_dt: float = 0.0
+    var alpha: float = 0.0
+
+entity Book:
+    Log
+
+rule OnInput:
+    each:
+        Log as l
+    on input:
+        l.order = l.order * 10 + 1
+        if input.down(Pause):
+            core.Clock[Pace].scale = 0.0
+
+rule OnFixed:
+    each:
+        Log as l
+    on fixed_tick:
+        l.order = l.order * 10 + 2
+        l.fixed = l.fixed + 1
+
+rule OnTick:
+    each:
+        Log as l
+    on tick:
+        l.order = l.order * 10 + 3
+        l.ticks = l.ticks + 1
+        l.last_dt = tick.dt
+
+rule OnLate:
+    each:
+        Log as l
+    on late_tick:
+        l.order = l.order * 10 + 4
+
+rule OnRender:
+    each:
+        Log as l
+    on render:
+        l.order = l.order * 10 + 5
+        l.alpha = render.alpha

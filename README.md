@@ -79,6 +79,14 @@ To add a case, write `tests/fixtures/interp/<name>.cactus`, then add a
 `field("Entity", "Trait", "field")`. A program that uses a construct outside
 the interpreter's fragment fails to load with a located diagnostic.
 
+Every headless-behavior test also compares its fixture with the interpreter.
+It runs load, 120 frames and unload in both, and compares the two world dumps
+after each step. The first differing line fails the test. A fixture outside
+the fragment is skipped, and the skip names the construct. A difference that a
+recorded finding explains goes in `tests/reference_diff_known.txt`. Remove the
+entry once the finding is fixed: a listed difference that no longer occurs
+fails too.
+
 ## Status
 
 Early and unstable. Language and compiler are evolving together as I throw

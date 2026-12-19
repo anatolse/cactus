@@ -37,6 +37,10 @@ bool compute_handler_schedule(ExecutionGraph& graph,
                               const ReachabilityFacts* reachability,
                               ErrorReporter& errors);
 
+// The phases in the order one root occurrence activates them: dependencies first,
+// then declaration order, then canonical id.
+[[nodiscard]] std::vector<const PhasePlan*> phase_activation_order(const ExecutionGraph& graph);
+
 // Adds one ExplicitGroup edge per member handler for each of graph.group_orderings.
 // Run before compute_handler_schedule, on a module graph or on the linked program.
 void expand_group_orderings(ExecutionGraph& graph);

@@ -4,6 +4,7 @@
 #include "common/codegen_error.hpp"
 #include "common/joined.hpp"
 #include "frontend/delivery_cycles.hpp"
+#include "frontend/execution_graph_scheduler.hpp"
 #include "frontend/hierarchy_forest.hpp"
 #include "frontend/native_result_ordering.hpp"
 #include "frontend/projection_fusion.hpp"
@@ -223,62 +224,76 @@ std::string emit_output_activation(std::ostringstream& out, const DecoratedProgr
     return "generated_output_activation()";
 }
 
-// Harness-only: one hash of every entity's traits, entities in creation order
-// and traits in canonical order, so two worlds compare by value.
+// Harness-only: one walk of every entity's traits, entities in creation order and
+// traits in canonical order, for a hash and for the reference-diff text dump.
 std::string emit_world_digest(const DecoratedProgram& program) {
     std::ostringstream out;
-    out << "#if defined(CACTUS_LINEARIZATION_HARNESS) || defined(CACTUS_WORLD_DIGEST)\n";
+    out << "#if defined(CACTUS_LINEARIZATION_HARNESS) || defined(CACTUS_WORLD_DIGEST) || "
+           "defined(CACTUS_REFERENCE_DIFF)\n";
     out << "namespace cactus::runtime::entt_backend {\n";
+    out << "#if defined(CACTUS_LINEARIZATION_HARNESS) || defined(CACTUS_WORLD_DIGEST)\n";
     for (const auto* declaration : sorted_by_canonical_id(program.structs)) {
         out << "inline void digest_value(WorldDigest& digest, const "
             << cpp_type_ref(SymbolKind::Struct, declaration->module_name, declaration->name) << "& value) {\n";
         out << "    (void)digest;\n";
         for (const auto& field : declaration->fields) {
-            out << "    digest.add(value." << field.name << ");\n";
+            out << "    digest.add(value." << cpp_escaped(field.name) << ");\n";
         }
         out << "}\n";
     }
+    out << "#endif  // CACTUS_LINEARIZATION_HARNESS || CACTUS_WORLD_DIGEST\n";
     const auto traits = sorted_by_canonical_id(program.traits);
-    out << "std::uint64_t generated_world_digest(entt::registry& registry) {\n";
-    out << "    WorldDigest digest;\n";
+    out << "template <typename Sink>\n";
+    out << "void generated_visit_world(entt::registry& registry, Sink& sink) {\n";
     out << "    for (const auto entity : creation_ordered(registry, registry.view<CreationOrdinal>())) {\n";
-    out << "        digest.add(entt::to_integral(entity));\n";
+    out << "        sink.entity(entity);\n";
     for (std::size_t index = 0; index < traits.size(); ++index) {
         const auto& trait = *traits[index];
         const auto cpp    = cpp_type_ref(SymbolKind::Trait, trait.module_name, trait.name);
+        const auto opened = "sink.trait(" + std::to_string(index) + ", " +
+                            EnttCodegenUtils::string_literal_cpp(trait.canonical_id) + ", " +
+                            std::to_string(trait.fields.size()) + ");\n";
+        const auto fields = [&](const std::string& indent, const std::string& access) {
+            for (const auto& field : trait.fields) {
+                out << indent << "sink.field(" << EnttCodegenUtils::string_literal_cpp(field.name) << ", " << access
+                    << cpp_escaped(field.name) << ");\n";
+            }
+        };
         // A fused projection is computed from the row, as a stored build would have kept it.
         if (const auto* plan = trait.symbol_id.has_value() ? fusion_plan_of(program, *trait.symbol_id) : nullptr) {
             const auto entry = EnttSystemEmitter::fused_entry(*plan, program, "entity");
             out << "        if (" << entry.present << ") {\n";
             out << "            [[maybe_unused]] const " << cpp << " component = " << entry.value << ";\n";
-            out << "            digest.add(std::uint64_t{" << index << "});\n";
-            for (const auto& field : trait.fields) {
-                out << "            digest.add(component." << field.name << ");\n";
-            }
+            out << "            " << opened;
+            fields("            ", "component.");
             out << "        }\n";
             continue;
         }
         if (trait.fields.empty() && !trait.is_state_slot()) {
             out << "        if (registry.all_of<" << cpp << ">(entity)) {\n";
-            out << "            digest.add(std::uint64_t{" << index << "});\n";
+            out << "            " << opened;
             out << "        }\n";
             continue;
         }
         out << "        if (const auto* component = registry.try_get<" << cpp << ">(entity)) {\n";
-        out << "            digest.add(std::uint64_t{" << index << "});\n";
+        out << "            " << opened;
         if (trait.is_state_slot()) {
-            out << "            digest.add(component->index);\n";
+            out << "            sink.state(component->index);\n";
         }
-        for (const auto& field : trait.fields) {
-            out << "            digest.add(component->" << field.name << ");\n";
-        }
+        fields("            ", "component->");
         out << "        }\n";
     }
     out << "    }\n";
-    out << "    return digest.value();\n";
     out << "}\n";
-    out << "}  // namespace cactus::runtime::entt_backend\n";
+    out << "#if defined(CACTUS_LINEARIZATION_HARNESS) || defined(CACTUS_WORLD_DIGEST)\n";
+    out << "std::uint64_t generated_world_digest(entt::registry& registry) {\n";
+    out << "    WorldDigestSink sink;\n";
+    out << "    generated_visit_world(registry, sink);\n";
+    out << "    return sink.value();\n";
+    out << "}\n";
     out << "#endif  // CACTUS_LINEARIZATION_HARNESS || CACTUS_WORLD_DIGEST\n";
+    out << "}  // namespace cactus::runtime::entt_backend\n";
+    out << "#endif  // CACTUS_LINEARIZATION_HARNESS || CACTUS_WORLD_DIGEST || CACTUS_REFERENCE_DIFF\n";
     return out.str();
 }
 
@@ -1104,40 +1119,6 @@ std::string cpp_double_literal(double value) {
     return literal.str();
 }
 
-std::vector<const PhasePlan*> phase_activation_order(const DecoratedProgram& program) {
-    std::vector<const PhasePlan*> remaining;
-    remaining.reserve(program.execution_graph.phases.size());
-    for (const auto& phase : program.execution_graph.phases) {
-        remaining.push_back(&phase);
-    }
-    std::ranges::sort(remaining, [](const auto* left, const auto* right) {
-        if (left->declaration_order.declaration_index != right->declaration_order.declaration_index) {
-            return left->declaration_order.declaration_index < right->declaration_order.declaration_index;
-        }
-        return make_canonical_id(left->phase) < make_canonical_id(right->phase);
-    });
-
-    std::vector<const PhasePlan*> ordered;
-    std::unordered_set<SymbolId> completed;
-    while (!remaining.empty()) {
-        const auto ready = std::ranges::find_if(remaining, [&](const auto* phase) {
-            const bool completion_ready = std::ranges::all_of(
-                phase->completion_dependencies, [&](const auto& dependency) { return completed.contains(dependency); });
-            const bool source_ready = std::ranges::all_of(phase->source_dependencies, [&](const auto& dependency) {
-                return dependency.kind != HandlerTriggerKind::Phase || completed.contains(dependency.symbol);
-            });
-            return completion_ready && source_ready;
-        });
-        if (ready == remaining.end()) {
-            throw std::runtime_error("cpp-entt codegen received a cyclic phase activation graph");
-        }
-        ordered.push_back(*ready);
-        completed.insert((*ready)->phase);
-        remaining.erase(ready);
-    }
-    return ordered;
-}
-
 // The dispatched standard UI render rules: they paint in window space, so they
 // still run once in a frame where no viewport is active.
 std::vector<DetailName> window_space_render_callees(const DecoratedProgram& program) {
@@ -1422,27 +1403,22 @@ void emit_phase_batch(std::ostringstream& out,
     out << "    constexpr double interval = " << cpp_double_literal(interval) << ";\n";
     if (phase->rate.has_value()) {
         emit_phase_rate_read(out, program, phase->phase, *phase->rate);
-        out << "    phase.accumulator += static_cast<double>(root_event.dt) * rate;\n";
     } else {
-        out << "    phase.accumulator += static_cast<double>(root_event.dt);\n";
+        out << "    constexpr double rate = 1.0;\n";
     }
-    out << "    const auto due = static_cast<std::uint64_t>(std::floor(phase.accumulator / interval));\n";
+    out << "    const auto step = cactus::runtime::begin_cadence(phase.accumulator, root_event.dt, rate, interval, ";
     if (phase->max_repetitions.has_value()) {
-        out << "    constexpr std::uint64_t max_repetitions = " << *phase->max_repetitions << ";\n";
-        out << "    const auto repetitions = std::min(due, max_repetitions);\n";
+        out << *phase->max_repetitions;
     } else {
-        out << "    const auto repetitions = due;\n";
+        out << "std::numeric_limits<std::uint64_t>::max()";
     }
+    out << ");\n";
     out << "    phase.dt = static_cast<float>(interval);\n";
     out << "    phase.delta = cactus::Duration{" << phase->every_units.value_or(0) << "};\n";
-    out << "    for (std::uint64_t repetition = 0; repetition < repetitions; ++repetition) {\n";
+    out << "    for (std::uint64_t repetition = 0; repetition < step.repetitions; ++repetition) {\n";
     emit_activation("        ", "repetition");
     out << "    }\n";
-    out << "    phase.accumulator -= static_cast<double>(due) * interval;\n";
-    out << "    phase.accumulator = std::max(phase.accumulator, 0.0);\n";
-    out << "    if (phase.accumulator >= interval) { phase.accumulator = std::fmod(phase.accumulator, "
-           "interval); }\n";
-    out << "    phase.alpha = phase.accumulator / interval;\n";
+    out << "    cactus::runtime::end_cadence(phase.accumulator, phase.alpha, step.due, interval);\n";
     out << "    ++phase.completed_batches;\n";
     out << "}\n\n";
 }
@@ -2025,7 +2001,7 @@ std::string emit_graph_scheduler_state(const DecoratedProgram& program,
         out << "namespace cactus::runtime::entt_backend {\n\n";
     }
 
-    const auto phase_order = phase_activation_order(program);
+    const auto phase_order = phase_activation_order(program.execution_graph);
     for (const auto* phase : phase_order) {
         emit_phase_batch(out, program, delivery, phase, render_phase, emit_render_dispatch);
     }
@@ -4375,6 +4351,129 @@ const PhasePlan* find_render_phase(const DecoratedProgram& program) {
     return fallback;
 }
 
+// A record's dump text: its canonical name and each field, as the reference interpreter writes a struct.
+void emit_record_dump_text(std::ostringstream& out,
+                           const std::string& cpp_type,
+                           const std::string& canonical,
+                           const std::vector<ResolvedField>& fields) {
+    out << "inline std::string dump_text([[maybe_unused]] const DumpContext& context, [[maybe_unused]] const "
+        << cpp_type << "& value) {\n";
+    out << "    std::string text = " << EnttCodegenUtils::string_literal_cpp(canonical + "(") << ";\n";
+    for (std::size_t index = 0; index < fields.size(); ++index) {
+        out << "    text += " << EnttCodegenUtils::string_literal_cpp((index == 0 ? "" : ", ") + fields[index].name + " = ")
+            << " + dump_text(context, value." << cpp_escaped(fields[index].name) << ");\n";
+    }
+    out << "    return text + \")\";\n";
+    out << "}\n";
+}
+
+// Test only: the world as the reference interpreter's dump, and the four calls the
+// comparison drives, with external linkage so a second translation unit can call them.
+std::string emit_reference_diff(const DecoratedProgram& program, const DeliveryPlan& delivery) {
+    std::ostringstream out;
+    out << "#ifdef CACTUS_REFERENCE_DIFF\n";
+    out << "namespace cactus::runtime::entt_backend {\n";
+    for (const auto* declaration : sorted_by_canonical_id(program.enums)) {
+        // An enum raylib declares is dumped as its number.
+        if (!declaration->symbol_id.has_value() || EnttComponentEmitter::emit_enum(*declaration).empty()) {
+            continue;
+        }
+        out << "inline std::string dump_text(const DumpContext& /*context*/, " << cpp_type_ref(*declaration->symbol_id)
+            << " value) {\n";
+        out << "    static constexpr std::array<std::string_view, " << declaration->variants.size() << "> names{";
+        for (std::size_t index = 0; index < declaration->variants.size(); ++index) {
+            out << (index == 0 ? "" : ", ")
+                << EnttCodegenUtils::string_literal_cpp(declaration->canonical_id + "." + declaration->variants[index]);
+        }
+        out << "};\n";
+        out << "    return std::string(names.at(static_cast<std::size_t>(value)));\n";
+        out << "}\n";
+    }
+    for (const auto* declaration : sorted_by_canonical_id(program.structs)) {
+        emit_record_dump_text(out,
+                              cpp_type_ref(SymbolKind::Struct, declaration->module_name, declaration->name),
+                              declaration->canonical_id,
+                              declaration->fields);
+    }
+    for (const auto* event : sorted_events(program)) {
+        emit_record_dump_text(
+            out, event_runtime_cpp_type(program, *event->symbol_id), event->canonical_id, event->fields);
+    }
+    for (const auto& trigger : lifecycle_occurrence_triggers(program)) {
+        const auto text = std::string(trigger.kind == HandlerTriggerKind::TraitAdded ? "added " : "removed ") +
+                          make_canonical_id(trigger.symbol);
+        out << "inline std::string dump_text(const DumpContext& /*context*/, const "
+            << *EnttCodegenUtils::lifecycle_occurrence_cpp_type(trigger, program) << "& /*occurrence*/) {\n";
+        out << "    return " << EnttCodegenUtils::string_literal_cpp(text) << ";\n";
+        out << "}\n";
+    }
+
+    const bool has_phases = !program.execution_graph.phases.empty();
+    out << "std::string reference_diff_dump(entt::registry& registry, const EntityRanks& ranks) {\n";
+    out << "    WorldDumpText sink({.registry = &registry, .ranks = &ranks});\n";
+    out << "    generated_visit_world(registry, sink);\n";
+    std::vector<std::pair<std::string, std::string>> clocks;
+    for (const auto& phase : program.execution_graph.phases) {
+        if (delivery.phase_delays(phase.phase)) {
+            clocks.emplace_back(make_canonical_id(phase.phase), phase_delayed_queue(cpp_type_ref(phase.phase)));
+        }
+    }
+    if (has_phases && delivery.cyclic()) {
+        clocks.emplace_back("host", "scheduler.delayed_host");
+    }
+    std::ranges::sort(clocks);
+    if (!clocks.empty()) {
+        out << "    auto& scheduler = generated_scheduler_state();\n";
+    }
+    for (const auto& [clock, queue] : clocks) {
+        out << "    for (const auto& queued : " << queue << ") {\n";
+        out << "        sink.delayed(" << EnttCodegenUtils::string_literal_cpp(clock)
+            << ", queued.occurrence, queued.target);\n";
+        out << "    }\n";
+    }
+    out << "    return std::move(sink).text();\n";
+    out << "}\n";
+
+    const auto* frame_event  = find_external_frame_event(program);
+    const auto* load_event   = find_std_core_event(program, "load");
+    const auto* unload_event = find_std_core_event(program, "unload");
+    out << "void reference_diff_start(entt::registry& registry) {\n";
+    if (has_phases) {
+        out << "    generated_reset_scheduler_state();\n";
+    }
+    out << "    generated_init_project(registry);\n";
+    out << "    generated_load_project(registry);\n";
+    if (has_phases && load_event != nullptr) {
+        out << "    generated_run_boundary_activation(registry, " << event_runtime_cpp_type(program, *load_event->symbol_id)
+            << "{});\n";
+    }
+    out << "}\n";
+    out << "void reference_diff_frame([[maybe_unused]] entt::registry& registry, [[maybe_unused]] float dt) {\n";
+    if (has_phases && frame_event != nullptr) {
+        const bool has_delta =
+            std::ranges::any_of(frame_event->fields, [](const ResolvedField& field) { return field.name == "delta"; });
+        out << "    generated_inject_external_event(" << event_runtime_cpp_type(program, *frame_event->symbol_id)
+            << "{.dt = dt"
+            << (has_delta ? ", .delta = cactus::duration_from_seconds(cactus::runtime::clean_frame_dt(dt))" : "")
+            << "});\n";
+        out << "    generated_drain_external_events(registry);\n";
+    }
+    out << "}\n";
+    out << "void reference_diff_unload([[maybe_unused]] entt::registry& registry) {\n";
+    if (has_phases && unload_event != nullptr) {
+        out << "    generated_run_boundary_activation(registry, "
+            << event_runtime_cpp_type(program, *unload_event->symbol_id) << "{});\n";
+    }
+    if (has_phases) {
+        // Nothing runs after unload, so the occurrences still waiting are dropped.
+        out << "    generated_reset_scheduler_state();\n";
+    }
+    out << "}\n";
+    out << "}  // namespace cactus::runtime::entt_backend\n";
+    out << "#endif  // CACTUS_REFERENCE_DIFF\n";
+    return out.str();
+}
+
 std::string emit_backend_main(const DecoratedProgram& program) {
     std::ostringstream out;
     const auto* frame_event       = find_external_frame_event(program);
@@ -4477,6 +4576,9 @@ static void emit_headers(std::ostringstream& out, const DecoratedProgram& progra
     out << "#if defined(CACTUS_LINEARIZATION_HARNESS) || defined(CACTUS_WORLD_DIGEST)\n";
     out << "#include \"backends/cpp-entt/linearization_harness.hpp\"\n";
     out << "#endif  // CACTUS_LINEARIZATION_HARNESS || CACTUS_WORLD_DIGEST\n";
+    out << "#ifdef CACTUS_REFERENCE_DIFF\n";
+    out << "#include \"backends/cpp-entt/world_dump.hpp\"\n";
+    out << "#endif  // CACTUS_REFERENCE_DIFF\n";
     if (program.contract_audit) {
         out << "#include \"backends/cpp-entt/contract_audit.hpp\"\n";
     }
@@ -5585,6 +5687,7 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program, PassMethod
     out << "}\n";
     out << "\n}  // namespace cactus::runtime::entt_backend\n";
 
+    out << emit_reference_diff(program, delivery);
     out << emit_backend_main(program);
 
     auto code = out.str();

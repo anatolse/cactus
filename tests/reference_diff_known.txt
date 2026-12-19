@@ -1,0 +1,3 @@
+# Known differences between the native build and the reference interpreter.
+# One per line, tab-separated: test target, step, native line, interpreter line, finding.
+# A listed difference passes only exactly as listed; remove an entry once its finding is resolved.

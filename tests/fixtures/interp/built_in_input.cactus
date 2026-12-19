@@ -1,0 +1,28 @@
+module built_in_input
+
+use std.core
+use std.input as inp
+
+# The built-in input-state calls answer from the host button state.
+
+input Jump: button
+    key = inp.Key.Space
+
+trait Presses:
+    var pressed: int = 0
+    var down: int = 0
+    var released: int = 0
+
+entity Pad:
+    Presses
+
+rule Watch:
+    each:
+        Presses as p
+    on input:
+        if input.pressed(Jump):
+            p.pressed = p.pressed + 1
+        if input.down(Jump):
+            p.down = p.down + 1
+        if input.released(Jump):
+            p.released = p.released + 1

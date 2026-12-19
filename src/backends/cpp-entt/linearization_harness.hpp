@@ -288,6 +288,32 @@ void digest_value(WorldDigest& digest, const std::vector<T>& values) {
     }
 }
 
+// The world walk's hash sink.
+class WorldDigestSink {
+public:
+    template <typename Entity>
+    void entity(Entity entity) {
+        digest_.add(static_cast<std::underlying_type_t<Entity>>(entity));
+    }
+    void trait(std::size_t index, std::string_view /*canonical*/, std::size_t /*field_count*/) {
+        digest_.add(std::uint64_t{index});
+    }
+    void state(std::size_t variant) {
+        digest_.add(variant);
+    }
+    template <typename T>
+    void field(std::string_view /*name*/, const T& value) {
+        digest_.add(value);
+    }
+
+    [[nodiscard]] std::uint64_t value() const {
+        return digest_.value();
+    }
+
+private:
+    WorldDigest digest_;
+};
+
 // A column digests its stored cells in cell order, so equal tables digest equally.
 template <typename T, T Default, std::size_t DenseSize>
 void digest_value(WorldDigest& digest, const CellColumn<T, Default, DenseSize>& column) {

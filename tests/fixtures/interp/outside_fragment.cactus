@@ -2,6 +2,7 @@ module outside_fragment
 
 use std.core
 use std.text as text
+use std.input as inp
 
 # Constructs outside the interpreter's fragment, each in a reachable rule.
 
@@ -100,3 +101,45 @@ extern rule Push:
             Unit
         writes:
             Unit
+
+input Steer: axis
+    negative = inp.Key.A
+    positive = inp.Key.D
+
+rule Drive:
+    each:
+        Unit as u
+    on input:
+        u.x = input.axis(Steer)
+
+asset Icon: texture = "icon.png"
+
+trait Badge:
+    var icon: texture_id
+
+entity Shield:
+    Badge
+
+rule Wear:
+    each:
+        Badge as b
+    on tick:
+        b.icon = Icon
+
+trait Spent:
+    var left: float = 0.0
+
+entity Purse:
+    Spent
+
+rule Spend:
+    each:
+        Spent
+    on tick:
+        remove Spent
+
+rule Remember:
+    each:
+        Unit as u
+    on removed Spent as old:
+        u.x = old.left

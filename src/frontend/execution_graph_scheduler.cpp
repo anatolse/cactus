@@ -16,6 +16,7 @@
 #include <ranges>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
@@ -1324,6 +1325,40 @@ void validate_lifecycle_trigger_traits(const ExecutionGraph& graph, ErrorReporte
                              "' is projected");
         }
     }
+}
+
+std::vector<const PhasePlan*> phase_activation_order(const ExecutionGraph& graph) {
+    std::vector<const PhasePlan*> remaining;
+    remaining.reserve(graph.phases.size());
+    for (const auto& phase : graph.phases) {
+        remaining.push_back(&phase);
+    }
+    std::ranges::sort(remaining, [](const auto* left, const auto* right) {
+        if (left->declaration_order.declaration_index != right->declaration_order.declaration_index) {
+            return left->declaration_order.declaration_index < right->declaration_order.declaration_index;
+        }
+        return make_canonical_id(left->phase) < make_canonical_id(right->phase);
+    });
+
+    std::vector<const PhasePlan*> ordered;
+    std::unordered_set<SymbolId> completed;
+    while (!remaining.empty()) {
+        const auto ready = std::ranges::find_if(remaining, [&](const auto* phase) {
+            const bool completion_ready = std::ranges::all_of(
+                phase->completion_dependencies, [&](const auto& dependency) { return completed.contains(dependency); });
+            const bool source_ready = std::ranges::all_of(phase->source_dependencies, [&](const auto& dependency) {
+                return dependency.kind != HandlerTriggerKind::Phase || completed.contains(dependency.symbol);
+            });
+            return completion_ready && source_ready;
+        });
+        if (ready == remaining.end()) {
+            throw std::runtime_error("the phase activation graph has a cycle");
+        }
+        ordered.push_back(*ready);
+        completed.insert((*ready)->phase);
+        remaining.erase(ready);
+    }
+    return ordered;
 }
 
 }  // namespace cactus

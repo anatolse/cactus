@@ -23,6 +23,9 @@ public:
         , errors_(&errors) {}
 
     void run() {
+        if (!index_->find_named(SymbolKind::Event, "std.core.load").has_value()) {
+            reject(module_location(), "a program without the std.core phases");
+        }
         std::set<const RuleNode*> rules;
         for (const auto& handler : index_->handlers()) {
             if (rules.insert(handler.rule).second) {
@@ -38,6 +41,24 @@ public:
         for (const auto& entity : index_->entities()) {
             this->entity(*entity.node);
         }
+    }
+
+    // The native host answers these with file operations the interpreter does not model.
+    [[nodiscard]] static bool served_by_host(const SymbolId& event) {
+        return event.module.name == "std.persistence";
+    }
+
+    [[nodiscard]] SourceLocation module_location() const {
+        const auto* ast = index_->program().ast;
+        if (ast == nullptr) {
+            return {};
+        }
+        for (const auto& declaration : ast->declarations) {
+            if (const auto* module = std::get_if<ModuleNode>(&declaration)) {
+                return module->location;
+            }
+        }
+        return {};
     }
 
     [[nodiscard]] bool rejected() const {
@@ -90,6 +111,12 @@ private:
         if (handler.body->trigger_form == HandlerTriggerForm::Lost) {
             reject(handler.body->trigger_location, "`on lost`");
         }
+        if (handler.trigger().is_lifecycle() && handler.body->alias.has_value()) {
+            reject(handler.body->trigger_location, "a lifecycle trigger binding (`as`)");
+        }
+        if (handler.trigger().kind == HandlerTriggerKind::Event && served_by_host(handler.trigger().symbol)) {
+            reject(handler.body->trigger_location, "a std.persistence event");
+        }
         if (handler.trigger().kind == HandlerTriggerKind::RenderStage) {
             reject(handler.body->trigger_location, "a drawing rule");
         }
@@ -118,6 +145,11 @@ private:
                        return field.range.has_value();
                    })) {
             reject(location, "a ranged field");
+        } else if (std::ranges::any_of(trait->resolved->fields, [](const ResolvedField& field) {
+                       return field.type.is_asset_handle() ||
+                              (field.type.element != nullptr && field.type.element->is_asset_handle());
+                   })) {
+            reject(location, "an asset handle");
         }
     }
 
@@ -183,6 +215,10 @@ private:
             [&]<typename Node>(const Node& node) {
                 if constexpr (std::is_same_v<Node, MatchStmt>) {
                     reject(node.location, "a `match` statement");
+                } else if constexpr (std::is_same_v<Node, EmitStmt>) {
+                    if (node.resolved_event_id.has_value() && served_by_host(*node.resolved_event_id)) {
+                        reject(node.location, "a std.persistence event");
+                    }
                 } else if constexpr (std::is_same_v<Node, LoadStmt>) {
                     reject(node.location, "a scene `load`");
                 } else if constexpr (std::is_same_v<Node, ProjectTraitStmt>) {
@@ -253,6 +289,9 @@ private:
         }
         if (call.resolved_callee_id.has_value()) {
             function(*call.resolved_callee_id, call.location);
+            return;
+        }
+        if (find_built_in_input(call) != nullptr) {
             return;
         }
         const auto* name = std::get_if<IdentExpr>(&call.callee->expr);

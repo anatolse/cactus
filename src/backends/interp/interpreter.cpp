@@ -2,8 +2,11 @@
 
 #include "backends/interp/evaluator.hpp"
 #include "backends/interp/fragment_check.hpp"
+#include "common/cactus_runtime.hpp"
+#include "frontend/execution_graph_scheduler.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 #include <ranges>
 #include <tuple>
@@ -42,7 +45,19 @@ std::size_t Machine::delayed_count(const std::string& clock) const {
     return found == delayed_.end() ? 0 : found->second.size();
 }
 
-std::string Machine::delayed_text() const {
+namespace {
+
+std::string consumer_suffix(const QueueEntry& entry) {
+    std::string text;
+    for (const auto* consumer : entry.consumers) {
+        text += (consumer == entry.consumers.front() ? " for " : ", ") + consumer->graph->identity.canonical_id();
+    }
+    return text;
+}
+
+}  // namespace
+
+std::string Machine::delayed_text(Consumers consumers) const {
     const auto is_live = [this](std::uint64_t id) { return world_.is_live(id); };
     std::string text;
     for (const auto& [clock, entries] : delayed_) {
@@ -58,8 +73,8 @@ std::string Machine::delayed_text() const {
             if (occurrence.recipient != 0) {
                 text += " -> " + value_text(Value{EntityValue{.issue = occurrence.recipient}}, is_live);
             }
-            for (const auto* consumer : entry.consumers) {
-                text += (consumer == entry.consumers.front() ? " for " : ", ") + consumer->graph->identity.canonical_id();
+            if (consumers == Consumers::Shown) {
+                text += consumer_suffix(entry);
             }
             text += "\n";
         }
@@ -77,6 +92,15 @@ std::uint64_t Machine::named_entity(const SymbolId& entity) const {
 
 void Machine::set_button(const SymbolId& input, ButtonState state) {
     buttons_.insert_or_assign(make_canonical_id(input), state);
+}
+
+Value Machine::phase_field(const SymbolId& phase, const std::string& field) const {
+    const auto found = phase_payloads_.find(make_canonical_id(phase));
+    if (found == phase_payloads_.end()) {
+        return Value{};
+    }
+    const auto* value = struct_field(*found->second.as<std::shared_ptr<const StructValue>>(), field);
+    return value == nullptr ? Value{} : *value;
 }
 
 // ── Requests (§5) ───────────────────────────────────────────────────────────
@@ -393,6 +417,13 @@ void Machine::commit_round() {
 
 namespace {
 
+constexpr std::string_view kFrameEvent = "std.core.frame";
+
+std::optional<Value> given(const Fields& fields, std::string_view name) {
+    const auto found = std::ranges::find(fields, name, &Fields::value_type::first);
+    return found == fields.end() ? std::nullopt : std::optional(found->second);
+}
+
 SymbolId named(const ProgramIndex& index, SymbolKind kind, std::string_view name) {
     const auto symbol = index.find_named(kind, std::string(name));
     if (!symbol.has_value()) {
@@ -436,6 +467,76 @@ void Interpreter::stop() {
 
 void Interpreter::activate(std::string_view phase, const Fields& fields) {
     machine_->activate(named(machine_->index(), SymbolKind::Phase, phase), fields);
+}
+
+void Interpreter::frame(const Fields& root) {
+    const auto dt = given(root, "dt").value_or(Value{0.0F}).as<float>();
+    for (const auto* plan : phase_activation_order(machine_->index().program().execution_graph)) {
+        if (!plan->runtime_root.has_value() || make_canonical_id(*plan->runtime_root) != kFrameEvent) {
+            continue;
+        }
+        if (plan->every_seconds.has_value()) {
+            run_periodic(*plan, dt);
+            continue;
+        }
+        machine_->activate(plan->phase, bound_fields(*plan, root));
+    }
+    machine_->drain_host();
+}
+
+Fields Interpreter::bound_fields(const PhasePlan& plan, const Fields& root) const {
+    Fields fields;
+    for (const auto& field : plan.fields) {
+        if (!field.source_binding.has_value()) {
+            continue;
+        }
+        const auto& source = *field.source_binding;
+        if (source.kind == PhaseFieldSource::Kind::RootEvent) {
+            if (auto value = given(root, source.member)) {
+                fields.emplace_back(field.name, std::move(*value));
+            }
+            continue;
+        }
+        const auto cadence = cadences_.find(make_canonical_id(source.source));
+        if (source.member == "alpha" && cadence != cadences_.end()) {
+            fields.emplace_back(field.name, Value{static_cast<float>(cadence->second.alpha)});
+            continue;
+        }
+        fields.emplace_back(field.name, machine_->phase_field(source.source, source.member));
+    }
+    return fields;
+}
+
+void Interpreter::run_periodic(const PhasePlan& plan, float dt) {
+    auto& cadence             = cadences_[make_canonical_id(plan.phase)];
+    const auto interval       = *plan.every_seconds;
+    const auto max_repetitions = plan.max_repetitions.has_value() ? static_cast<std::uint64_t>(*plan.max_repetitions)
+                                                                  : std::numeric_limits<std::uint64_t>::max();
+    const auto step = runtime::begin_cadence(cadence.accumulator, dt, rate_of(plan), interval, max_repetitions);
+    Fields fields;
+    for (const auto& field : plan.fields) {
+        if (field.name == "dt") {
+            fields.emplace_back("dt", Value{static_cast<float>(interval)});
+        } else if (field.name == "delta") {
+            fields.emplace_back("delta", Value{Duration{plan.every_units.value_or(0)}});
+        }
+    }
+    for (std::uint64_t repetition = 0; repetition < step.repetitions; ++repetition) {
+        machine_->activate(plan.phase, fields);
+    }
+    runtime::end_cadence(cadence.accumulator, cadence.alpha, step.due, interval);
+}
+
+double Interpreter::rate_of(const PhasePlan& plan) const {
+    if (!plan.rate.has_value()) {
+        return 1.0;
+    }
+    const auto owner = machine_->named_entity(plan.rate->entity);
+    const auto trait = make_canonical_id(plan.rate->trait);
+    if (!machine_->world().is_live(owner) || !has(owner, trait)) {
+        return 0.0;
+    }
+    return runtime::clean_phase_rate(field(owner, trait, plan.rate->field).as<float>());
 }
 
 void Interpreter::post(std::string_view event, const Fields& fields, std::uint64_t recipient) {
@@ -492,8 +593,8 @@ std::size_t Interpreter::delayed(std::string_view clock) const {
     return machine_->delayed_count(make_canonical_id(named(machine_->index(), SymbolKind::Phase, clock)));
 }
 
-std::string Interpreter::dump() const {
-    return machine_->world().dump() + machine_->delayed_text();
+std::string Interpreter::dump(Consumers consumers) const {
+    return machine_->world().dump() + machine_->delayed_text(consumers);
 }
 
 }  // namespace cactus::interp

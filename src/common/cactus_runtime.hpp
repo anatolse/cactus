@@ -165,6 +165,32 @@ inline constexpr float kMaxPhaseRate = 1024.0F;
     return rate > 0.0F ? static_cast<double>(std::min(rate, kMaxPhaseRate)) : 0.0;
 }
 
+// One root frame of a periodic phase: `due` intervals have passed, `repetitions` of them run now.
+struct CadenceStep {
+    std::uint64_t due         = 0;
+    std::uint64_t repetitions = 0;
+};
+
+[[nodiscard]] inline CadenceStep begin_cadence(double& accumulator,
+                                               float dt,
+                                               double rate,
+                                               double interval,
+                                               std::uint64_t max_repetitions) noexcept {
+    accumulator += static_cast<double>(dt) * rate;
+    const auto due = static_cast<std::uint64_t>(std::floor(accumulator / interval));
+    return CadenceStep{.due = due, .repetitions = std::min(due, max_repetitions)};
+}
+
+// Drops the time of the due intervals, and any backlog `max_repetitions` left beyond one interval.
+inline void end_cadence(double& accumulator, double& alpha, std::uint64_t due, double interval) noexcept {
+    accumulator -= static_cast<double>(due) * interval;
+    accumulator = std::max(accumulator, 0.0);
+    if (accumulator >= interval) {
+        accumulator = std::fmod(accumulator, interval);
+    }
+    alpha = accumulator / interval;
+}
+
 template <typename Entry, typename Function>
 [[nodiscard]] auto memoize_relation_value(Function function) {
     using Value = std::remove_cvref_t<std::invoke_result_t<Function&, const Entry&>>;

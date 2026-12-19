@@ -90,7 +90,12 @@ static std::string without_blocks(const std::string& code,
 
 // The code a build without CACTUS_LINEARIZATION_HARNESS and CACTUS_WORLD_DIGEST compiles.
 static std::string without_linearization_harness(const std::string& code) {
-    const auto digest = without_blocks(code,
+    const auto walk = without_blocks(
+        code,
+        "#if defined(CACTUS_LINEARIZATION_HARNESS) || defined(CACTUS_WORLD_DIGEST) || defined(CACTUS_REFERENCE_DIFF)\n",
+        "#else  // CACTUS_LINEARIZATION_HARNESS || CACTUS_WORLD_DIGEST || CACTUS_REFERENCE_DIFF\n",
+        "#endif  // CACTUS_LINEARIZATION_HARNESS || CACTUS_WORLD_DIGEST || CACTUS_REFERENCE_DIFF\n");
+    const auto digest = without_blocks(walk,
                                        "#if defined(CACTUS_LINEARIZATION_HARNESS) || defined(CACTUS_WORLD_DIGEST)\n",
                                        "#else  // CACTUS_LINEARIZATION_HARNESS || CACTUS_WORLD_DIGEST\n",
                                        "#endif  // CACTUS_LINEARIZATION_HARNESS || CACTUS_WORLD_DIGEST\n");
@@ -5609,13 +5614,12 @@ TEST_CASE("Codegen EnTT: graph scheduler state owns typed events phases commands
     REQUIRE(input_batch != std::string::npos);
     REQUIRE(fixed_batch != std::string::npos);
     CHECK(input_batch < fixed_batch);
-    CHECK(code.contains("phase.accumulator += static_cast<double>(root_event.dt);"));
-    CHECK(code.contains("const auto due = static_cast<std::uint64_t>(std::floor(phase.accumulator / interval));"));
-    CHECK(code.contains("constexpr std::uint64_t max_repetitions = 2;"));
-    CHECK(code.contains("const auto repetitions = std::min(due, max_repetitions);"));
+    CHECK(code.contains("constexpr double rate = 1.0;"));
+    CHECK(code.contains(
+        "const auto step = cactus::runtime::begin_cadence(phase.accumulator, root_event.dt, rate, interval, 2);"));
+    CHECK(code.contains("repetition < step.repetitions;"));
     CHECK(code.contains("phase.dt = static_cast<float>(interval);"));
-    CHECK(code.contains("phase.accumulator -= static_cast<double>(due) * interval;"));
-    CHECK(code.contains("phase.alpha = phase.accumulator / interval;"));
+    CHECK(code.contains("cactus::runtime::end_cadence(phase.accumulator, phase.alpha, step.due, interval);"));
     CHECK(code.contains("++phase.completed_batches;"));
 
     const auto root_dispatch =
@@ -5771,7 +5775,7 @@ TEST_CASE("Codegen EnTT: declared phase fields are assigned from their resolved 
     REQUIRE(fixed_batch_decl < render_batch);
     const auto fixed_batch_body = code.substr(fixed_batch_decl, render_batch - fixed_batch_decl);
     CHECK(fixed_batch_body.contains("phase.dt = static_cast<float>(interval);"));
-    CHECK(fixed_batch_body.contains("phase.alpha = phase.accumulator / interval;"));
+    CHECK(fixed_batch_body.contains("cactus::runtime::end_cadence(phase.accumulator, phase.alpha, step.due, interval);"));
     CHECK(!fixed_batch_body.contains("phase.dt = static_cast<float>(root_event.dt);"));
 
     // This module never declares phases named input/fixed_tick/tick/late_tick — its
@@ -6081,7 +6085,7 @@ TEST_CASE("Codegen EnTT: graph structural commands commit after cascades and bet
     const auto fixed_batch = code.find("std::type_identity<::cactus_gen::game::commands::FixedTickPhase> tag) {");
     REQUIRE(fixed_batch != std::string::npos);
     const auto repetition =
-        code.find("for (std::uint64_t repetition = 0; repetition < repetitions; ++repetition)", fixed_batch);
+        code.find("for (std::uint64_t repetition = 0; repetition < step.repetitions; ++repetition)", fixed_batch);
     const auto cascade  = code.find("generated_drain_event_cascade(registry);", repetition);
     const auto commit   = code.find("generated_commit_activation(registry);", repetition);
     const auto inactive = code.find("scheduler.activation.active = false;", repetition);
@@ -9784,7 +9788,9 @@ TEST_CASE("Codegen EnTT: without the harness macro dispatch calls handlers in st
 TEST_CASE("Codegen EnTT: the harness digests every trait of every entity in creation order",
           "[codegen-entt][handler-execution-graph]") {
     const auto code   = linearization_codegen();
-    const auto digest = generated_function(code, "std::uint64_t generated_world_digest(entt::registry& registry)");
+    const auto entry = generated_function(code, "std::uint64_t generated_world_digest(entt::registry& registry)");
+    CHECK(entry.contains("generated_visit_world(registry, sink);"));
+    const auto digest = generated_function(code, "void generated_visit_world(entt::registry& registry, Sink& sink)");
     CHECK(digest.contains("creation_ordered(registry, registry.view<CreationOrdinal>())"));
     // Traits in canonical order; markers hash presence only.
     const auto burning = digest.find("registry.try_get<::cactus_gen::Burning>(entity)");
@@ -9795,7 +9801,7 @@ TEST_CASE("Codegen EnTT: the harness digests every trait of every entity in crea
     REQUIRE(enemy != std::string::npos);
     CHECK(burning < dying);
     CHECK(dying < enemy);
-    CHECK(digest.contains("digest.add(component->intensity);"));
+    CHECK(digest.contains("sink.field(\"intensity\", component->intensity);"));
 }
 
 // ── Creation-order iteration (dsl-rule-order-by) ────────────────────────────

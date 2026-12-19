@@ -1,12 +1,17 @@
 #include "backends/interp/interpreter.hpp"
 #include "backends/interp/world.hpp"
+#include "common/cactus_runtime.hpp"
 #include "linked_program.hpp"
+#include "reference_diff_known.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <bit>
+#include <cmath>
 #include <filesystem>
 
+using cactus::interp::Consumers;
 using cactus::interp::Fields;
 using cactus::interp::Interpreter;
 using cactus::interp::Value;
@@ -38,7 +43,7 @@ struct Loaded {
 Loaded load_file(const std::filesystem::path& path) {
     const auto build = std::filesystem::path(CACTUS_TEST_BINARY_DIR) / "interp" / path.stem();
     cactus_test::ProgramPipeline pipeline(build);
-    Loaded loaded{.linked = pipeline.link(path, {path.parent_path()}), .interpreter = nullptr, .diagnostics = {}};
+    Loaded loaded{.linked = pipeline.build(path, {path.parent_path()}), .interpreter = nullptr, .diagnostics = {}};
     loaded.diagnostics = loaded.linked.describe();
     if (loaded.linked.has_errors() || !loaded.linked.program.has_value()) {
         return loaded;
@@ -165,6 +170,7 @@ TEST_CASE("§8.5: a lifecycle cycle commits one change per activation", "[interp
     const auto heart = run->entity("Heart");
     CHECK(run->dump().ends_with("delayed std.core.tick: removed lifecycle_pulse.Pulse -> #2 for "
                                 "lifecycle_pulse.OnRemoved/on removed lifecycle_pulse.Pulse\n"));
+    CHECK(run->dump(Consumers::Hidden).ends_with("delayed std.core.tick: removed lifecycle_pulse.Pulse -> #2\n"));
     CHECK(as_int(run->field("Heart", "Beat", "adds")) == 1);
     CHECK(as_int(run->field("Heart", "Beat", "removes")) == 0);
     CHECK_FALSE(run->has(heart, "Pulse"));
@@ -210,17 +216,20 @@ TEST_CASE("Constructs outside the fragment are rejected with their locations", "
     const auto run = load_file(fixture_dir() / "outside_fragment.cactus");
     INFO(run.diagnostics);
     CHECK(run.interpreter == nullptr);
-    for (const auto* expected : {"outside_fragment.cactus:31: the hierarchy (`Parent`) is not supported",
-                                 "outside_fragment.cactus:38: a pair rule (`pairs:`) is not supported",
-                                 "outside_fragment.cactus:50: `order by:` is not supported",
-                                 "outside_fragment.cactus:51: `limit:` is not supported",
-                                 "outside_fragment.cactus:58: `reduce:` is not supported",
-                                 "outside_fragment.cactus:65: a call of `text.format` is not supported",
-                                 "outside_fragment.cactus:71: an accumulation into a clamped field is not supported",
-                                 "outside_fragment.cactus:75: a state is not supported",
-                                 "outside_fragment.cactus:83: a projected trait (`project`) is not supported",
-                                 "outside_fragment.cactus:92: `keep` is not supported",
-                                 "outside_fragment.cactus:98: an `extern rule` is not supported"}) {
+    for (const auto* expected : {"outside_fragment.cactus:32: the hierarchy (`Parent`) is not supported",
+                                 "outside_fragment.cactus:39: a pair rule (`pairs:`) is not supported",
+                                 "outside_fragment.cactus:51: `order by:` is not supported",
+                                 "outside_fragment.cactus:52: `limit:` is not supported",
+                                 "outside_fragment.cactus:59: `reduce:` is not supported",
+                                 "outside_fragment.cactus:66: a call of `text.format` is not supported",
+                                 "outside_fragment.cactus:72: an accumulation into a clamped field is not supported",
+                                 "outside_fragment.cactus:76: a state is not supported",
+                                 "outside_fragment.cactus:84: a projected trait (`project`) is not supported",
+                                 "outside_fragment.cactus:93: `keep` is not supported",
+                                 "outside_fragment.cactus:99: an `extern rule` is not supported",
+                                 "outside_fragment.cactus:113: a call of `input.axis` is not supported",
+                                 "outside_fragment.cactus:121: an asset handle is not supported",
+                                 "outside_fragment.cactus:144: a lifecycle trigger binding (`as`) is not supported"}) {
         CHECK(run.diagnostics.contains(expected));
     }
 }
@@ -345,4 +354,109 @@ TEST_CASE("§10 F7: the model evaluates when: at the start of each row", "[inter
     run->activate("tick");
     CHECK(as_int(run->field("A", "Unit", "hits")) == 1);
     CHECK(as_int(run->field("B", "Unit", "hits")) == 0);
+}
+
+TEST_CASE("A program without std.core is outside the fragment", "[interp][fragment]") {
+    const auto run = load_file(fixture_dir() / "without_core.cactus");
+    CHECK(run.interpreter == nullptr);
+    CHECK(run.diagnostics.contains("without_core.cactus:1: a program without the std.core phases is not supported"));
+}
+
+TEST_CASE("A std.persistence event is outside the fragment", "[interp][fragment]") {
+    const auto run = load_file(fixture_dir() / "persistence_request.cactus");
+    INFO(run.diagnostics);
+    CHECK(run.interpreter == nullptr);
+    CHECK(run.diagnostics.contains("persistence_request.cactus:18: a std.persistence event is not supported"));
+    CHECK(run.diagnostics.contains("persistence_request.cactus:25: a std.persistence event is not supported"));
+}
+
+TEST_CASE("Built-in input-state calls answer from the host button state", "[interp][input]") {
+    auto run = load("built_in_input");
+    run->start();
+    run->set_button("Jump", true, true, false);
+    run->activate("input");
+    run->set_button("Jump", false, true, false);
+    run->activate("input");
+    run->set_button("Jump", false, false, true);
+    run->activate("input");
+    CHECK(as_int(run->field("Pad", "Presses", "pressed")) == 1);
+    CHECK(as_int(run->field("Pad", "Presses", "down")) == 2);
+    CHECK(as_int(run->field("Pad", "Presses", "released")) == 1);
+}
+
+namespace {
+
+Fields frame_of(float dt) {
+    return Fields{{"dt", Value{dt}}, {"delta", Value{cactus::duration_from_seconds(cactus::runtime::clean_frame_dt(dt))}}};
+}
+
+}  // namespace
+
+TEST_CASE("A root frame runs the phases in dependency order", "[interp][frame]") {
+    auto run = load("frame_cadence");
+    run->start();
+    run->frame(frame_of(1.0F / 60.0F));
+    CHECK(as_int(run->field("Book", "Log", "order")) == 12345);
+    CHECK(as_float(run->field("Book", "Log", "last_dt")) == 1.0F / 60.0F);
+    double accumulator    = static_cast<double>(1.0F / 60.0F);
+    constexpr double step = 1.0 / 60.0;
+    const auto due        = std::floor(accumulator / step);
+    accumulator           = std::max(accumulator - (due * step), 0.0);
+    CHECK(as_float(run->field("Book", "Log", "alpha")) == static_cast<float>(accumulator / step));
+}
+
+TEST_CASE("A slow frame catches up to max", "[interp][frame]") {
+    auto run = load("frame_cadence");
+    run->start();
+    run->frame(frame_of(0.5F));
+    CHECK(as_int(run->field("Book", "Log", "fixed")) == 8);
+    CHECK(as_int(run->field("Book", "Log", "ticks")) == 1);
+}
+
+TEST_CASE("A root frame ends with one host drain", "[interp][frame]") {
+    auto run = load_existing("delivery_clocks_runtime.cactus");
+    run->start();
+    CHECK(as_int(run->field("Front", "Echoes", "hops")) == 1);
+    run->frame(frame_of(3.5F / 60.0F));
+    CHECK(as_int(run->field("Front", "Door", "knocks")) == 3);
+    CHECK(as_int(run->field("Front", "Echoes", "hops")) == 2);
+    run->frame(frame_of(0.0F));
+    CHECK(as_int(run->field("Front", "Echoes", "hops")) == 3);
+}
+
+TEST_CASE("The rate is read when the phase starts", "[interp][frame]") {
+    auto run = load("frame_cadence");
+    run->start();
+    run->set_button("Pause", false, true, false);
+    run->frame(frame_of(1.0F / 60.0F));
+    CHECK(as_int(run->field("Book", "Log", "fixed")) == 0);
+    CHECK(as_int(run->field("Book", "Log", "ticks")) == 1);
+    CHECK(as_int(run->field("Book", "Log", "order")) == 1345);
+}
+
+TEST_CASE("Known differences: a listed difference passes, a stale entry and an unlisted difference fail",
+          "[reference-diff]") {
+    namespace diff   = cactus_test::reference_diff;
+    const auto known = diff::parse_known("# target\tstep\tnative\tinterpreter\tfinding\n"
+                                         "test_a\tframe 3\t#2 m.T.x = 1\t#2 m.T.x = 2\t§10 F7\n"
+                                         "test_b\tload\t#1\t#1 m.T\t§10 F8\n");
+    REQUIRE(known.size() == 2);
+
+    const auto listed = diff::first_difference("frame 3", "#1\n#2 m.T.x = 1\n", "#1\n#2 m.T.x = 2\n");
+    CHECK(diff::judge("test_a", listed, known).passes);
+
+    const auto gone = diff::judge("test_b", std::nullopt, known);
+    CHECK_FALSE(gone.passes);
+    CHECK(gone.message.contains("no longer occurs"));
+
+    const auto moved = diff::judge("test_a", diff::first_difference("frame 4", "#2 m.T.x = 1", "#2 m.T.x = 2"), known);
+    CHECK_FALSE(moved.passes);
+    CHECK(moved.message.contains("moved"));
+
+    const auto unlisted = diff::judge("test_c", diff::first_difference("unload", "#1", "#1\n#2"), known);
+    CHECK_FALSE(unlisted.passes);
+    CHECK(unlisted.message.contains("interpreter: #2"));
+    CHECK(unlisted.message.contains("native:      <end>"));
+
+    CHECK(diff::judge("test_c", std::nullopt, known).passes);
 }

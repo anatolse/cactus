@@ -95,6 +95,33 @@ public:
         return std::move(linked_);
     }
 
+    // Builds `root` as the compiler does: a root with no `use` is analyzed alone, without std.core.
+    LinkedProgram build(const std::filesystem::path& root, const std::vector<std::filesystem::path>& search = {}) {
+        std::ifstream file(root);
+        std::stringstream source;
+        source << file.rdbuf();
+        cactus::ErrorReporter errors;
+        cactus::Lexer lexer(source.str(), root.string(), errors);
+        cactus::Parser parser(lexer.tokenize(), errors);
+        *linked_.ast = parser.parse_program();
+        const bool uses = std::ranges::any_of(linked_.ast->declarations, [](const auto& declaration) {
+            return std::holds_alternative<cactus::UseNode>(declaration);
+        });
+        if (uses || errors.has_errors()) {
+            linked_.ast->declarations.clear();
+            append(errors);
+            return errors.has_errors() ? std::move(linked_) : link(root, search);
+        }
+        cactus::SemanticAnalyzer analyzer(errors);
+        linked_.program      = analyzer.analyze(*linked_.ast);
+        linked_.program->ast = linked_.ast.get();
+        if (!errors.has_errors()) {
+            cactus::run_whole_program_passes(*linked_.program, errors);
+        }
+        append(errors);
+        return std::move(linked_);
+    }
+
     // Merges the declarations of every module like `link`, without the whole-program passes.
     LinkedProgram merge(const std::filesystem::path& root, const std::vector<std::filesystem::path>& search = {}) {
         if (!compile_all(root, search)) {

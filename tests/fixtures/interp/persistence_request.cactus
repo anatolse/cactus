@@ -1,0 +1,26 @@
+module persistence_request
+
+use std.core
+use std.persistence as storage
+
+# The host answers save requests; the interpreter has no such host.
+
+trait Status:
+    var failed: int = 0
+
+entity Tracker:
+    Status
+
+rule Request:
+    each:
+        Status
+    on load:
+        emit storage.SaveRequested:
+            slot = "slot1"
+            request_id = 1
+
+rule Observe:
+    each:
+        Status as status
+    on storage.SaveFailed:
+        status.failed += 1

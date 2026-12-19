@@ -3012,3 +3012,38 @@ TEST_CASE("duration arithmetic wraps and divides by int with floor", "[runtime][
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison,readability-function-cognitive-complexity,bugprone-unchecked-optional-access)
+
+TEST_CASE("Runtime stdlib: a periodic phase runs the due intervals up to max and keeps the remainder",
+          "[runtime][cadence]") {
+    constexpr double interval = 1.0 / 60.0;
+    double accumulator        = 0.0;
+    double alpha              = 0.0;
+
+    const auto one = cactus::runtime::begin_cadence(accumulator, 1.0F / 60.0F, 1.0, interval, 8);
+    CHECK(one.due == 1);
+    CHECK(one.repetitions == 1);
+    cactus::runtime::end_cadence(accumulator, alpha, one.due, interval);
+    CHECK(alpha == accumulator / interval);
+    CHECK(accumulator < interval);
+
+    const auto slow = cactus::runtime::begin_cadence(accumulator, 0.5F, 1.0, interval, 8);
+    CHECK(slow.due == 30);
+    CHECK(slow.repetitions == 8);
+    cactus::runtime::end_cadence(accumulator, alpha, slow.due, interval);
+    CHECK(accumulator < interval);
+
+    const auto paused = cactus::runtime::begin_cadence(accumulator, 1.0F, 0.0, interval, 8);
+    CHECK(paused.due == 0);
+    CHECK(paused.repetitions == 0);
+}
+
+TEST_CASE("Runtime stdlib: a backlog past one interval folds into the next interval", "[runtime][cadence]") {
+    constexpr double interval = 1.0;
+    double accumulator        = 0.0;
+    double alpha              = 0.0;
+    const auto step           = cactus::runtime::begin_cadence(accumulator, 2.5F, 1.0, interval, 1);
+    CHECK(step.repetitions == 1);
+    cactus::runtime::end_cadence(accumulator, alpha, 1, interval);
+    CHECK(accumulator == 0.5);
+    CHECK(alpha == 0.5);
+}

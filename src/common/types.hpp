@@ -62,6 +62,11 @@ struct TypeInfo {
                kind == TypeKind::Vec2 || kind == TypeKind::Vec3 || kind == TypeKind::Quat || kind == TypeKind::Color ||
                kind == TypeKind::EntityId || kind == TypeKind::Duration;
     }
+    [[nodiscard]] bool is_asset_handle() const {
+        return kind == TypeKind::MeshId || kind == TypeKind::ModelId || kind == TypeKind::TextureId ||
+               kind == TypeKind::SoundId || kind == TypeKind::MusicId || kind == TypeKind::FontId ||
+               kind == TypeKind::MaterialId;
+    }
 };
 
 inline TypeInfo make_type_info(TypeKind kind, std::string name) {

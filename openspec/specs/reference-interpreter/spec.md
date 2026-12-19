@@ -27,7 +27,7 @@ Each activation SHALL produce the configuration that the transition rules of `sp
 - **THEN** the committed value equals the value the exact accumulation rule of `dsl-numeric-semantics` gives, whatever the handler order
 
 ### Requirement: Time advances only by activation requests
-The interpreter SHALL change the world only when the host makes an activation request of §5: startup arrivals, `load`, `unload`, a phase activation with the values of the phase's fields, or a host event. It SHALL NOT model phase cadence: `every:`, `rate:`, `max:`, catch-up and `alpha` are the host's choice.
+The interpreter SHALL change the world only when the host makes an activation request of §5: startup arrivals, `load`, `unload`, a phase activation with the values of the phase's fields, or a host event. A root frame request is a sequence of phase activations and one host drain, made for the host. The §6 model SHALL NOT depend on phase cadence.
 
 #### Scenario: A phase activation carries its field values
 - **WHEN** the host requests a `tick` activation with `dt = 0.25`
@@ -36,6 +36,32 @@ The interpreter SHALL change the world only when the host makes an activation re
 #### Scenario: No request, no change
 - **WHEN** the host requests nothing between two dumps
 - **THEN** the two dumps are equal
+
+### Requirement: A root frame follows the phase cadence
+A root frame request with a given `dt` SHALL make exactly the phase activations, in the order and with the field values, that `phase-activation-model` defines for one root frame occurrence, including `every:` accumulation, `max:`, `rate:`, catch-up and `alpha`. After those activations the frame SHALL drain the host clock once, delivering the host occurrences delayed before the frame, as the native host drain does for the frame event.
+
+#### Scenario: A frame runs the phases in dependency order
+- **WHEN** a program uses the `std.core` phases and the host requests one frame with `dt = 1/60`
+- **THEN** `input`, `fixed_tick`, `tick`, `late_tick` and `render` each activate once, in that order, and `tick.dt` equals the frame's `dt`
+
+#### Scenario: A slow frame catches up to max
+- **WHEN** the host requests one frame with `dt = 0.5` and `fixed_tick` declares `every: 1s / 60` and `max: 8`
+- **THEN** `fixed_tick` activates 8 times in that frame
+
+#### Scenario: A frame ends with one host drain
+- **WHEN** a cycle started at `load` left one occurrence delayed on the host clock, and the host requests two frames
+- **THEN** the cycle advances one hop in each frame
+
+#### Scenario: The rate is read when the phase starts
+- **WHEN** `Clock[Pace].scale` is `0` before a frame
+- **THEN** `fixed_tick` does not activate in that frame, and `tick` still does
+
+### Requirement: Built-in input-state calls are in the fragment
+The interpreter SHALL accept the built-in calls `input.pressed`, `input.down` and `input.released` on a declared button input, and answer them from the host input state the same way it answers the `std.input` functions.
+
+#### Scenario: A built-in pressed call loads and answers
+- **WHEN** a program tests `input.pressed(Jump)` in an `on input:` handler and the host marks `Jump` as pressed before a frame
+- **THEN** the program loads, and the handler sees `true` in that frame
 
 ### Requirement: Constructs outside the fragment are rejected
 Before it runs anything, the interpreter SHALL reject a program whose reachable rules, handlers, statements or expressions use a construct outside the fragment of `spec/activation_semantics.md` §1. Each rejection SHALL be a diagnostic located at the construct, naming it and saying it is not supported by the reference interpreter. Stdlib rules the linked program records as unreachable SHALL NOT cause a rejection.

@@ -52,6 +52,10 @@ public:
     }
 
     [[nodiscard]] std::vector<std::uint64_t> live_entities() const;  // creation order
+    // 1 + the creation ordinal, also once destroyed; 0 for an identity that never went live.
+    [[nodiscard]] std::uint64_t rank(std::uint64_t id) const;
+    // `#rank`, `#rank stale` or `none`, as the native world dump writes a handle.
+    [[nodiscard]] std::string identity_text(std::uint64_t id) const;
     [[nodiscard]] std::vector<TraitIndex> traits_of(std::uint64_t id) const;  // canonical order
     [[nodiscard]] const std::vector<TraitSchema>& schemas() const {
         return schemas_;
@@ -63,6 +67,7 @@ public:
 private:
     std::vector<TraitSchema> schemas_;
     std::map<std::uint64_t, std::uint64_t> ordinals_;  // live identity -> creation ordinal
+    std::map<std::uint64_t, std::uint64_t> ranks_;     // every identity that went live -> its rank
     std::map<std::uint64_t, std::map<TraitIndex, Record>> traits_;
     std::uint64_t issued_       = 0;
     std::uint64_t next_ordinal_ = 0;

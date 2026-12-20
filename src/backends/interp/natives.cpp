@@ -2,8 +2,12 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <format>
 #include <map>
 #include <string>
+#include <type_traits>
+#include <variant>
 
 namespace cactus::interp {
 
@@ -154,6 +158,19 @@ const std::map<std::string, Native>& natives() {
     return table;
 }
 
+std::optional<std::string> format_field(const Value& value, const std::string& spec) {
+    return std::visit(
+        [&spec]<typename T>(const T& scalar) -> std::optional<std::string> {
+            if constexpr (std::is_same_v<T, int> || std::is_same_v<T, float> || std::is_same_v<T, bool> ||
+                          std::is_same_v<T, std::string>) {
+                return std::vformat(spec, std::make_format_args(scalar));
+            } else {
+                return std::nullopt;
+            }
+        },
+        value.data);
+}
+
 }  // namespace
 
 Native find_native(const SymbolId& func) {
@@ -169,6 +186,38 @@ Native find_built_in_input(const CallExpr& call) {
         return nullptr;
     }
     return natives().at("std.input." + member->member);
+}
+
+std::optional<std::string> format_text(std::string_view pattern, std::span<const Value> args) {
+    std::string text;
+    std::size_t automatic = 0;
+    for (std::size_t at = 0; at < pattern.size(); ++at) {
+        const char glyph = pattern[at];
+        if ((glyph == '{' || glyph == '}') && at + 1 < pattern.size() && pattern[at + 1] == glyph) {
+            text += glyph;
+            ++at;
+            continue;
+        }
+        if (glyph != '{') {
+            text += glyph;
+            continue;
+        }
+        const auto close    = pattern.find('}', at);
+        const auto field    = pattern.substr(at + 1, close - at - 1);
+        const auto colon    = field.find(':');
+        const auto position = field.substr(0, colon);
+        std::size_t index   = automatic++;
+        std::from_chars(position.data(), position.data() + position.size(), index);
+        const auto piece = format_field(args[index], colon == std::string_view::npos
+                                                         ? std::string{"{}"}
+                                                         : "{" + std::string{field.substr(colon)} + "}");
+        if (!piece.has_value()) {
+            return std::nullopt;
+        }
+        text += *piece;
+        at = close;
+    }
+    return text;
 }
 
 }  // namespace cactus::interp

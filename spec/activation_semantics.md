@@ -66,21 +66,34 @@ Excluding a construct restricts the propositions, not the language.
 - Triggers: phases, ordinary events (broadcast and targeted), host `extern` events,
   `load` and `unload`, `on added T` and `on removed T` on durable traits.
 - Statements: `let`, field assignment (`=`, `+=`, `-=`, other compound forms), `if`,
-  bounded `for x in list`, `return`, `emit` with or without `to`, `spawn` of a
-  template without children, with or without template arguments, `destroy`, `add`,
-  `remove`, `set`. A field assignment through a pair binding is in the fragment where
-  the program makes that binding writable (S4).
+  bounded `for x in list` and `for i in range(begin, end, step)`
+  (`dsl-bounded-foreach`), `return`, `emit` with or without `to`, `spawn` of a
+  template with or without template arguments, children and child overrides
+  (`dsl-hierarchical-entity-templates`), `destroy`, which takes the target's
+  descendants with it (`stdlib-hierarchical-transforms`: "stdlib extern rules delete
+  descendants recursively"), `add`, including `add Parent` (`hierarchy-forest`:
+  "Reparenting is a commit command that never forms a cycle"), `remove`, `set`. A
+  field assignment through a pair binding is in the fragment where the program makes
+  that binding writable (S4).
 - Expressions: literals, locals, field reads through aliases, through entity names and
   through pair bindings (`b[T].f`), arithmetic, comparison, logic, `exists`, calls to
-  user `func`s, calls to `extern func`s (as effect calls, §3.4).
+  user `func`s, calls to `extern func`s (as effect calls, §3.4), and `std.text.format`
+  over `int`, `float`, `bool` and `string` values (`stdlib-text`).
+- Archetypes: entity and template bodies with template uses (`dsl-templates`), template
+  parameters and `children:` nodes; the compiler composes them into one archetype per
+  node before the rules here apply. The `Parent` trait of `std.core`, whose `parent`
+  field is `let`, so it changes only when `Parent` is added (`hierarchy-forest`: "The
+  hierarchy is a forest").
 
 **Excluded from the propositions.** Relations, stored and derived: `R(x, y)` tests, row
 bindings, relation commands and endpoint limit keys; the `first_hit` reducer; `keep`
-and kept traits; projected and derived traits; states (`S.V`); hierarchy (`Parent`,
-children, cascaded destroy, hierarchy queries); trait-pattern `match`; the scene `load`
+and kept traits; projected and derived traits; states (`S.V`); hierarchy queries and
+other world queries; transform propagation; trait-pattern `match`; the scene `load`
 statement; persistence save and restore; render-pass stage handlers; `extern rule`
 handlers; native emitters and native consumers of events; cell bindings and required
-links; template uses and template children.
+links; `std.text.format` of an `entity_id` or an asset handle, whose text is a raw
+backend handle that `π` (§3.6) never relates; a `spawn` or `add` of a `single` trait,
+whose second carrier is a fault the model does not define.
 
 An `extern rule` handler could be added as a step whose effect is any terminating
 function that respects its declared contract. That needs the assumption that native
@@ -143,6 +156,12 @@ A world is `w = ⟨Iss, L, ord, M, V⟩`.
   A vector field is treated as one cell per component where accumulation needs it.
 
 A *cell* is a triple `(e, T, f)`.
+
+The *parent* of a live `e` is `par(e) = V(e, Parent, parent)` when `Parent ∈ M(e)` and
+that value is live; otherwise `e` is a *root*. A stale `parent` value makes `e` a root
+that still carries `Parent` (`hierarchy-forest`). The *descendants* `desc(e)` are the
+live entities from which following `par` reaches `e` in one or more steps. §7.1 shows
+that `par` never forms a cycle, so `desc(e)` is finite and never contains `e`.
 
 ### 3.2 Pending accumulation
 
@@ -239,9 +258,11 @@ These describe the compiler data the rules consume. Each is labeled.
   `ContractAuditNativeCoverageTests` fails when a summarized native never ran under the
   audit. Open: that a native reads only the summarized fields of a listed trait, which
   is checked by review; and accesses in programs outside the audited set.
-- **S3 (Code).** A spawn whose template the compiler cannot resolve is recorded as
-  adding every watched trait, so the lifecycle edges cover it (`delivery_cycles.cpp`:
-  `build_lifecycle_flows`).
+- **S3 (Code).** A spawn is recorded as adding the traits of every node of its
+  template's tree, `Parent` included for each child node (`delivery_cycles.cpp`:
+  `template_trait_lookup`). A spawn whose template the compiler cannot resolve is
+  recorded as adding every watched trait, so the lifecycle edges cover it
+  (`build_lifecycle_flows`).
 - **S4 (Tested).** A handler writes through a pair binding only when the binding is
   writable: named by a `limit:` part whose count is the constant `1`, or retained by
   `reduce per`. Then each value of that binding owns at most one row of the pass that
@@ -509,13 +530,29 @@ in order; each acts on the world left by the previous one:
 
 | Command | Effect when its target is live | Stale target |
 |---|---|---|
-| `spawn i Tmpl args vals` | `L += {i}`, `ord(i)` := next ordinal, `M(i)` := template traits, values from the trait defaults, then the template's values with its parameters bound to `args` or their defaults, then `vals` | n/a |
-| `destroy t` | `L −= {t}`; its traits and values go | no-op |
-| `add T to t: vals` | `M(t) += {T}`; `V(t, T, ·) := vals` (replaces a carried `T`) | no-op |
+| `spawn i Tmpl args vals` | `L += {i}`, `ord(i)` := next ordinal, `M(i)` := template traits, values from the trait defaults, then the template's values with its parameters bound to `args` or their defaults, then `vals`. Then each `children:` node of the template, in source order, as its own subtree: a fresh identity, the next ordinal, its node's traits and values, `Parent` with `parent` the entity of its parent node, then the spawn's override for that node | n/a |
+| `destroy t` | `L −= {t} ∪ desc(t)`, with `desc` taken in the world this command acts on; their traits and values go | no-op |
+| `add T to t: vals` | `M(t) += {T}`; `V(t, T, ·) := vals` (replaces a carried `T`). For `T = Parent` with `vals.parent = p`: no-op when `p = t` or `p ∈ desc(t)` | no-op |
 | `remove T from t` | when `T ∈ M(t)`: keep the old value as the snapshot, `M(t) −= {T}` | no-op |
 | `set T on t: vals` | when `T ∈ M(t)`: overwrite only the named fields | no-op |
 
-Sources: DSL spec §4.4 and §5.3, `dsl-deferred-set`, `dsl-entity-id-total-semantics`.
+Sources: DSL spec §4.4 and §5.3, `dsl-deferred-set`, `dsl-entity-id-total-semantics`;
+for children, `dsl-hierarchical-entity-templates` ("Hierarchical archetype creation
+SHALL create and initialize the parent before its children, then create descendants
+in source order recursively"); for the cascade, `stdlib-hierarchical-transforms`
+("stdlib extern rules delete descendants recursively"); for `add Parent`,
+`hierarchy-forest` ("Reparenting is a commit command that never forms a cycle").
+
+A spawned tree is one command: the order of its nodes is preorder, which is also the
+order of their first touch for the lifecycle changes below. The root's identity is
+reserved when the command is queued, like any spawn; the children get theirs when the
+command applies, since no handler can name them before. A no-op `add Parent` touches nothing, so it causes no lifecycle change.
+`destroy` removes a set, and destroyed entities fire nothing, so the order in which a
+backend releases them is not observable here (Code: `destroy_entity_recursive`,
+children before their parent and siblings oldest first; `reparent_would_cycle`).
+Declared entities with children are created the same way at load, after the
+declared-parent order of `hierarchy-forest` ("Declared entities form a forest and load
+parent-first").
 
 Then set `K := ε`, and run the *keep step*: when the activation is of a phase, run
 the passes (R2, R3) of its keep rules of depth `r + 1`, one after another in canonical
@@ -628,7 +665,12 @@ by A1, and `exists` and other handle operations by A4. A user call terminates by
 induction on the depth of the acyclic call graph (A2); a native call by A3. A row has
 no general loop or recursion (`language-philosophy`:
 "The declarative/restricted-imperative boundary"); each `for` iterates a finite list
-value, so the statement count is finite by induction on nesting.
+value, or a range whose bounds and step are evaluated once: a zero step or one that
+points away from `end` runs nothing, and otherwise the index moves strictly toward
+`end` and stops before passing it or the `int` limits, so it runs at most
+`|end − begin|` times (`dsl-bounded-foreach`). The statement count is finite by
+induction on nesting. `std.text.format` over `int`, `float`, `bool` and `string` is a
+total library function, like a native call under A3.
 
 The steps of R2 are total too. A clause expression is an expression of the fragment
 with no effect call (A5), so it has one value. Each reducer of R2a maps every finite
@@ -641,6 +683,31 @@ result; R2b counts over a finite sequence.
 **Limits.** Storage is unbounded in the model. Running out of memory, or out of entity
 handles (`dsl-entity-id-total-semantics`, scenario "Handle space exhaustion is an error"), is
 outside this claim.
+
+**Lemma (forest, Model).** In every world an activation of the fragment reaches, `par`
+has no cycle: following it from any live entity ends, after finitely many steps, at a
+root. So `desc(e)` is finite and `e ∉ desc(e)`, and the R8 rows for `destroy` and
+`add Parent` each have one result.
+
+*Proof.* By induction over the commands of R8 and the load-time creations. Base case:
+declared entities whose `Parent` entries name each other in a cycle are a compile error
+(`hierarchy-forest`: "Declared entities form a forest and load parent-first"), and
+`children:` nodes give each child the entity of its parent node, which already exists.
+Step, assuming `par` has no cycle before the command:
+
+- `spawn` adds fresh identities. Each new child's parent is the root or an earlier node
+  of the same tree, and nothing old gets a parent among them, so no cycle passes
+  through a new entity.
+- `destroy t` removes `{t} ∪ desc(t)`. A survivor whose parent was removed becomes a
+  root, since its `parent` value is now stale. Removing entities can't create a path.
+- `remove Parent` makes its target a root.
+- `add T` with `T ≠ Parent`, `set` and field writes don't change `par`: `Parent.parent`
+  is `let`, so a field write or `set` naming it is a compile error (`hierarchy-forest`).
+- `add Parent to t: parent = p` applies only when `p ≠ t` and `p ∉ desc(t)`. Then the
+  path up from `p` doesn't reach `t`, so the new edge `t → p` closes no cycle. Every
+  other entity's path is unchanged or now goes through `t → p`, which ends at a root.
+
+A stale `p` makes `t` a root. ∎
 
 ### 7.2 Activation termination
 
@@ -679,7 +746,10 @@ Dershowitz–Manna multiset order are well-founded. Group the steps into macro-s
    number), and no step raises that number. So compare pending work by the pair
    (keep steps left, `μ`), lexicographically; the order is well-founded, every other
    macro-step keeps the first part and lowers `μ`.
-4. *A commit round.* It removes every command. A delivery it queues for consumer `c`
+4. *A commit round.* It removes every command, and each command applies in finitely
+   many steps: a spawned tree has the finitely many nodes of its template, and
+   `destroy` and `add Parent` read `desc`, which is finite by the forest lemma (§7.1).
+   A delivery it queues for consumer `c`
    has `src = p`, the producer of the first command that touched `(e, T)`, and
    `p → c` immediate (R6). That first touch changed `T` in the direction of the net
    change: `T` was absent before a net addition and present before a net removal. So
@@ -1256,6 +1326,44 @@ Result: both totals are `3`. A fold run lazily, per group at its turn, would rea
 `Red.total = 3` for `Blue` and give `5`. `dsl-rule-reduce` excludes that: all aggregates
 come from one snapshot ("Reduction scope and deterministic pipeline").
 
+### 8.10 A reparent that would close a cycle, then a cascade
+
+```cactus
+trait Mark
+
+entity R:
+    Mark
+entity C:
+    Parent:
+        parent = R
+entity X:
+    Mark
+
+event Shuffle
+
+rule Move:
+    on Shuffle:
+        add Parent to C: parent = X
+        add Parent to X: parent = C
+        destroy R
+```
+
+Before: `par(C) = R`; `R` and `X` are roots; `desc(R) = {C}`.
+
+| Step | Rule | State after |
+|---|---|---|
+| 1 | R3 | `K = ⟨add Parent to C: X, add Parent to X: C, destroy R⟩`; the world is unchanged |
+| 2 | R8, first command | `X ∉ {C} ∪ desc(C) = {C}`, so it applies: `par(C) = X` |
+| 3 | R8, second command | `C ∈ desc(X) = {C}`, so it is a no-op and touches nothing |
+| 4 | R8, third command | `desc(R) = ∅` now, so `L −= {R}` |
+| 5 | R8, lifecycle | `C` carried `Parent` before and after; `X` gained nothing; `R` is destroyed and fires nothing: no change |
+
+Result: `C` survives under `X`, `X` stays a root, and only `R` is gone. Both checks
+read the world each command acts on. With the two `add Parent` commands in the other
+order, `par(X) = C` would apply first and `C`'s move would be the no-op; then
+`desc(R) = {C, X}`, and `destroy R` would take all three. Had `destroy R` come first, `C` would have been destroyed with it, and the later
+`add Parent to C` would act on a stale target and do nothing.
+
 ## 9. Correspondence
 
 | Model element | Normative requirement | Implementation | Reference interpreter | Evidence |
@@ -1279,6 +1387,9 @@ come from one snapshot ("Reduction scope and deterministic pipeline").
 | Generations | handler-execution-graph: "Occurrences are delivered in generations" | FIFO `event_queue` in `drain_event_cascade` | FIFO `queue_` in `Machine::run_activation` | Tested: `test_generations_headless_behavior` |
 | R7, R8 commit rounds | dsl-trait-lifecycle-triggers: "Net-change firing per commit round", "Deterministic delivery order", "Destroyed entities fire no lifecycle trigger"; DSL §5.3 | `commit_activation`, `LifecycleTrackers::deliver`, `LifecycleTracker::collect` (`runtime.hpp`) | `Machine::commit_round`, `Touches` | Tested: `test_runtime_activation_scheduler` "Lifecycle: …", `test_trait_lifecycle_headless_behavior`; causes of a net change: `test_runtime_activation_scheduler` "Lifecycle: a change with several causes …", "… whose causes all share …", "only commands in the net change's direction …", `test_lifecycle_route_*_first_headless_behavior` (F1) |
 | R8 command table | DSL §4.4, §5.3; dsl-deferred-set: "`set` ordering against other commands" | `StructuralCommand`, generated command lambdas | `Machine::apply`, `remove`, `set` | Tested: `test_deferred_set_headless_behavior`, `test_runtime_activation_scheduler` "commit_activation with no lifecycle trackers applies queued commands exactly once" |
+| R8 hierarchy rows | dsl-hierarchical-entity-templates: "Hierarchical archetype creation …"; stdlib-hierarchical-transforms: "stdlib extern rules delete descendants recursively"; hierarchy-forest: "Reparenting is a commit command that never forms a cycle" | `emit_spawn_child_expansion` (`system_emitter.cpp`); `destroy_entity_recursive`, `reparent_would_cycle` (`runtime.cpp`) | `Machine::spawn`, `Machine::apply` | Tested: `test_hierarchy_reparent_headless_behavior` "a reparent under its own descendant does nothing", "of two reparents forming a cycle in one commit, the second does nothing", "discarding a hand destroys the item it carries"; `test_runtime_hierarchy`; `test_reference_interpreter` "§8.10: …" |
+| §7.1 forest lemma | hierarchy-forest: "The hierarchy is a forest", "Declared entities form a forest and load parent-first" | the declared-cycle check (`test_hierarchy_forest`); `reparent_would_cycle` | `Machine::apply` | Tested: `test_hierarchy_forest`; the step cases: as the R8 hierarchy rows |
+| §7.1 range loops, `text.format` | dsl-bounded-foreach; stdlib-text | `emit_range_foreach_stmt`; `std::format` emission (`system_emitter.cpp`) | `Machine::run_statement`, the evaluator's `text.format` | Tested: `test_reference_interpreter` range and format cases; native: every headless fixture that uses them, through the differential harness |
 | R10 phase clock | philosophy: "Delayed occurrences belong to the producing clock" | `deliver_delayed_events`, `emit_phase_batch` | `Machine::run_activation` puts `delayed_[φ]` ahead of `Q` | Tested: `test_delivery_clocks_headless_behavior`, `test_runtime_activation_scheduler` "delayed occurrences keep production order and recipient" |
 | R11 host clock | same | `emit_host_clock_entry_points` (`generated_drain_external_events`) | `Machine::drain_host` | Tested: `test_delivery_clocks_headless_behavior` (load chain), `test_commit_notify_loop_headless_behavior`, codegen "a deferred internal event runs as its own activation with its target" |
 | R12 teardown | same | no drain after `unload` | `Interpreter::stop`, `Machine::discard_delayed` | Tested: `test_delivery_clocks_headless_behavior` (unload step) |
@@ -1299,6 +1410,7 @@ come from one snapshot ("Reduction scope and deterministic pipeline").
 | Trace 8.7 | as R5, R4 | — | `test_reference_interpreter` "§8.7: …" (both halves) | Stale drop Tested. Stale drop after a commit round: Probe, Missing test. Accumulation scope: Tested (`test_accumulation_per_cell_headless_behavior`) |
 | Trace 8.8 | as R2b, R2c | — | `test_reference_interpreter` "§8.8: …" | Tested by the reference interpreter; the backend's two-sided limit: `test_pairs_limit_headless_behavior` |
 | Trace 8.9 | as R2a | — | `test_reference_interpreter` "§8.9: …" | Tested: `test_team_score_reduce_headless_behavior` "aggregates come from the input snapshot, not from earlier handlers" |
+| Trace 8.10 | as R8 hierarchy rows | — | `test_reference_interpreter` "§8.10: …" | Tested: `test_hierarchy_reparent_headless_behavior` (the cycle no-op); the saved child: by the reference interpreter |
 
 Every test named above was run on the current tree while writing this document and
 passed: `test_delivery_cycles`, `test_runtime_activation_scheduler`,
@@ -1327,16 +1439,17 @@ The two world dumps (entities by creation rank, fields as exact values, delayed
 occurrences with clock and recipient) must be equal after every step. This is
 whole-world evidence for R1–R12 and for the startup arrivals on each fixture compared:
 the test checks every field, not only the fields a test names. 180 fixtures are
-attached. 36 are compared and equal at every step, among them `delivery_clocks`,
+attached. 43 are compared and equal at every step, among them `delivery_clocks`,
 `commit_notify_loop`, `exact_accumulation`, the two `lifecycle_route_*` orders,
 `lifecycle_without_delay`, `accumulation_per_cell`, `game_pace`, `phase_rate` and
-`frame_step`, and for pair passes, `reduce:`, `limit:`, `order by:` and `repeat:`
+`frame_step`; for pair passes, `reduce:`, `limit:`, `order by:` and `repeat:`
 `pairs_limit`, `pairs_order_by`, `spatial_join_tuples`, `pair_handler_return`,
 `team_score_reduce`, `order_by_total`, `deterministic_target_selection` and
-`rule_repeat`. 144 are skipped as outside the interpreter's fragment. The most common
-reasons are `keep` (26), projected traits (17), `match` (14), a template use in a
-template (10) and states (10). Relations (6), `first_hit` (3) and cell rules (2) are
-the pair-related reasons left. Fixtures built with the linearization harness, and
+`rule_repeat`; and for range loops, template uses and child trees `function_loops`,
+`parameterized_templates`, `persistence_hierarchy`, `cross_domain_spatial_join` and
+`parallel_handlers`. 137 are skipped as outside the interpreter's fragment. The most
+common reasons are `keep` (25), `match` (14), projected traits (13) and states (12).
+Relations (6), `first_hit` (3) and cell rules (2) are the pair-related reasons left. Fixtures built with the linearization harness, and
 the 4 headless tests that do not use the shared fixture function, are not attached. No difference is listed in
 `tests/reference_diff_known.txt`. The first run found five kinds of difference. All
 five were interpreter or harness gaps, not backend bugs:
@@ -1346,6 +1459,17 @@ five were interpreter or harness gaps, not backend bugs:
 - a program with no `use` was linked with std.core, which the compiler does not do;
 - `std.persistence` events were accepted, though only the native host answers them.
   They are now outside the fragment.
+
+Child trees brought three more, again none a backend bug:
+- the interpreter's dump named an identity by its issue number, the native one by its
+  creation rank; the two orders differ once a tree's children are issued at apply. Both
+  now write the creation rank;
+- a `spawn` or `add` that could make a second carrier of a `single` trait was accepted,
+  though the interpreter does not enforce `single`. It is now outside the fragment;
+- a fixture read an event payload as `ping.k`. The DSL binds only the event's name and
+  its alias, and the backend compiled the lowercase name only because it is the name of
+  its C++ parameter. The fixture now writes `Ping.k`; the frontend still accepts an
+  unknown name before a member access.
 
 ## 10. Findings
 

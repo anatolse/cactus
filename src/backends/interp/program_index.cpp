@@ -267,6 +267,31 @@ bool ProgramIndex::watched(TraitIndex trait) const {
     return watched_.at(trait);
 }
 
+bool ProgramIndex::is_text_format(const CallExpr& call) const {
+    if (call.resolved_callee_id.has_value() || call.resolved_struct_id.has_value() || program_->ast == nullptr) {
+        return false;
+    }
+    const auto imports_text = [this](const auto& accepts) {
+        return std::ranges::any_of(program_->ast->declarations, [&accepts](const Declaration& declaration) {
+            const auto* use = std::get_if<UseNode>(&declaration);
+            return use != nullptr && use->module_name == "std.text" && accepts(*use);
+        });
+    };
+    if (const auto* ident = std::get_if<IdentExpr>(&call.callee->expr)) {
+        return ident->name == "format" && imports_text([](const UseNode& use) { return !use.alias.has_value(); });
+    }
+    const auto* member = std::get_if<MemberExpr>(&call.callee->expr);
+    if (member == nullptr || member->member != "format") {
+        return false;
+    }
+    if (const auto* qualifier = std::get_if<IdentExpr>(&member->object->expr)) {
+        return imports_text([qualifier](const UseNode& use) { return use.alias == qualifier->name; });
+    }
+    const auto* path = std::get_if<MemberExpr>(&member->object->expr);
+    const auto* root = path == nullptr ? nullptr : std::get_if<IdentExpr>(&path->object->expr);
+    return root != nullptr && root->name == "std" && path->member == "text";
+}
+
 const std::string& ProgramIndex::module_of(const void* declaration) const {
     return modules_.at(declaration);
 }

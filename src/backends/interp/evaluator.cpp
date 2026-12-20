@@ -5,7 +5,9 @@
 
 #include <array>
 #include <charconv>
+#include <cstdint>
 #include <limits>
+#include <ranges>
 #include <stdexcept>
 
 namespace cactus::interp {
@@ -592,7 +594,7 @@ void Machine::run_statement(Frame& frame, const StmtNode& statement) {
             } else if constexpr (std::is_same_v<Node, EmitStmt>) {
                 emit(frame, node);
             } else if constexpr (std::is_same_v<Node, SpawnStmt>) {
-                (void)spawn(frame, node.resolved_template_id, node.arguments, node.overrides);
+                (void)spawn(frame, node.resolved_template_id, node.arguments, node.overrides, node.child_overrides);
             } else if constexpr (std::is_same_v<Node, DestroyStmt>) {
                 add_command(Command{.kind = CommandKind::Destroy, .target = target_of(frame, node.target_expr)});
             } else if constexpr (std::is_same_v<Node, AddTraitStmt>) {
@@ -648,12 +650,29 @@ void Machine::run_if(Frame& frame, const IfStmt& branch) {
 }
 
 void Machine::run_for(Frame& frame, const ForeachStmt& loop) {
+    const auto* range = std::get_if<CallExpr>(&loop.iterable->expr);
+    const auto* name  = range == nullptr ? nullptr : std::get_if<IdentExpr>(&range->callee->expr);
+    if (name != nullptr && name->name == "range" && !range->resolved_callee_id.has_value()) {
+        run_range(frame, loop, *range);
+        return;
+    }
     const auto list = evaluate(frame, *loop.iterable);
     for (const auto& element : *list.as<std::shared_ptr<const ListValue>>()) {
         if (frame.done) {
             return;
         }
         frame.locals.insert_or_assign(loop.var_name, element);
+        run_body(frame, loop.body);
+    }
+}
+
+void Machine::run_range(Frame& frame, const ForeachStmt& loop, const CallExpr& range) {
+    const std::int64_t begin = evaluate(frame, *range.args.at(0)).as<int>();
+    const std::int64_t end   = evaluate(frame, *range.args.at(1)).as<int>();
+    const std::int64_t step  = range.args.size() == 3 ? evaluate(frame, *range.args[2]).as<int>() : 1;
+    const auto more = [&](std::int64_t index) { return step > 0 ? index < end : step < 0 && index > end; };
+    for (std::int64_t index = begin; more(index) && !frame.done; index += step) {
+        frame.locals.insert_or_assign(loop.var_name, Value{static_cast<int>(index)});
         run_body(frame, loop.body);
     }
 }
@@ -791,29 +810,66 @@ Frame Machine::template_frame(Frame* caller, const std::vector<InitializerSlot>&
 std::uint64_t Machine::spawn(Frame& frame,
                              const std::optional<SymbolId>& template_id,
                              const TemplateArguments& arguments,
-                             const std::vector<ArchetypeTraitEntry>& overrides) {
+                             const std::vector<ArchetypeTraitEntry>& overrides,
+                             const std::vector<ChildOverrideNode>& child_overrides) {
     const auto* node = index_.template_node(*template_id);
-    auto building    = template_frame(&frame, arguments.bindings);
+    auto building     = template_frame(&frame, arguments.bindings);
+    for (const auto& slot : node->initializers) {
+        if (slot.value != nullptr && !building.slots.contains(slot.index)) {
+            building.slots.emplace(slot.index, coerce(evaluate(building, *slot.value), slot.type));
+        }
+    }
+    auto traits       = node_traits(building, node->traits, frame, overrides);
+    auto children     = spawn_nodes(building, node->children, frame, child_overrides);
+    const auto issued = world_.issue();
+    add_command(Command{
+        .kind = CommandKind::Spawn, .target = issued, .traits = std::move(traits), .children = std::move(children)});
+    return issued;
+}
+
+TraitRecords Machine::node_traits(Frame& building,
+                                  const std::vector<ArchetypeTraitEntry>& entries,
+                                  Frame& caller,
+                                  const std::vector<ArchetypeTraitEntry>& overrides) {
     std::map<TraitIndex, Record> traits;
-    for (const auto& entry : node->traits) {
+    for (const auto& entry : entries) {
         const auto trait = index_.trait(*entry.resolved_trait_id)->index;
         traits.insert_or_assign(trait, record_with(building, trait, entry.assignments));
     }
     for (const auto& entry : overrides) {
         const auto trait = index_.trait(*entry.resolved_trait_id)->index;
         if (auto found = traits.find(trait); found != traits.end()) {
-            apply_assignments(frame, trait, found->second, entry.assignments);
+            apply_assignments(caller, trait, found->second, entry.assignments);
         } else {
-            traits.emplace(trait, record_with(frame, trait, entry.assignments));
+            traits.emplace(trait, record_with(caller, trait, entry.assignments));
         }
     }
-    const auto issued = world_.issue();
-    Command command{.kind = CommandKind::Spawn, .target = issued};
-    for (auto& [trait, record] : traits) {
-        command.traits.emplace_back(trait, std::move(record));
+    return traits | std::ranges::to<TraitRecords>();
+}
+
+std::vector<SpawnNode> Machine::spawn_nodes(Frame& building,
+                                            const std::vector<ChildArchetypeNode>& nodes,
+                                            Frame& caller,
+                                            const std::vector<ChildOverrideNode>& overrides) {
+    static const std::vector<ArchetypeTraitEntry> no_traits;
+    static const std::vector<ChildOverrideNode> no_children;
+    std::vector<SpawnNode> spawned;
+    spawned.reserve(nodes.size());
+    for (const auto& node : nodes) {
+        const auto found      = std::ranges::find(overrides, node.role, &ChildOverrideNode::role);
+        const auto* override_ = found == overrides.end() ? nullptr : &*found;
+        spawned.push_back(SpawnNode{
+            .traits   = node_traits(building, node.traits, caller, override_ == nullptr ? no_traits : override_->traits),
+            .children = spawn_nodes(building, node.children, caller, override_ == nullptr ? no_children : override_->children)});
     }
-    add_command(std::move(command));
-    return issued;
+    return spawned;
+}
+
+std::pair<TraitIndex, Record> Machine::parent_record(std::uint64_t parent) {
+    const auto trait = index_.find_trait("std.core.Parent")->index;
+    auto record      = default_record(trait);
+    record[field_index(trait, "parent")] = Value{EntityValue{.issue = parent}};
+    return {trait, std::move(record)};
 }
 
 void Machine::add_command(Command command) {
@@ -1031,7 +1087,23 @@ Value Machine::call_function(Frame& caller, const SymbolId& func, const CallExpr
     return resolved->return_type.has_value() ? coerce(std::move(returned), *resolved->return_type) : returned;
 }
 
+Value Machine::text_format(Frame& frame, const CallExpr& call) {
+    std::vector<Value> args;
+    args.reserve(call.args.size());
+    for (const auto& arg : call.args | std::views::drop(1)) {
+        args.push_back(evaluate(frame, *arg));
+    }
+    auto text = format_text(evaluate(frame, *call.args.front()).as<std::string>(), args);
+    if (!text.has_value()) {
+        fail(call.location, "`text.format` of an entity handle");
+    }
+    return Value{*std::move(text)};
+}
+
 Value Machine::call(Frame& frame, const CallExpr& call) {
+    if (index_.is_text_format(call)) {
+        return text_format(frame, call);
+    }
     if (call.resolved_struct_id.has_value()) {
         return construct(frame, call, *call.resolved_struct_id);
     }
@@ -1107,7 +1179,7 @@ Value Machine::evaluate(Frame& frame, const ExprNode& expr) {
                 }
                 return make_list(std::move(elements));
             } else if constexpr (std::is_same_v<Node, SpawnExpr>) {
-                return Value{EntityValue{.issue = spawn(frame, node.resolved_template_id, node.arguments, node.overrides)}};
+                return Value{EntityValue{.issue = spawn(frame, node.resolved_template_id, node.arguments, node.overrides, node.child_overrides)}};
             } else if constexpr (std::is_same_v<Node, TraitAccessExpr>) {
                 if (expr.field_read.has_value() && expr.field_read->field.has_value()) {
                     return read_place(read_place_of(frame, expr, *expr.field_read));

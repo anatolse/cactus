@@ -88,7 +88,7 @@ struct Value {
 [[nodiscard]] Value with_struct_field(const StructValue& value, const std::string& field, Value replacement);
 
 
-// The dump form of a value; `is_live` decides whether an identity is written as stale.
-[[nodiscard]] std::string value_text(const Value& value, const std::function<bool(std::uint64_t)>& is_live);
+// The dump form of a value; `identity` writes an entity handle.
+[[nodiscard]] std::string value_text(const Value& value, const std::function<std::string(std::uint64_t)>& identity);
 
 }  // namespace cactus::interp

@@ -192,3 +192,65 @@ The interpreter SHALL build an entity declared from a template, and a `spawn` wi
 #### Scenario: An entity from a template takes the defaults
 - **WHEN** a program declares `entity First from Ball` with no arguments
 - **THEN** `First`'s `Mover.speed` is `1.0` after load
+
+### Requirement: Range loops run as the DSL defines them
+The interpreter SHALL run `for i in range(begin, end, step)` by evaluating the `int` bounds and step once, then counting from `begin` toward `end`, excluding `end`. It SHALL run the body zero times when the step is `0` or points away from `end`, and SHALL never step past the `int` limits.
+
+#### Scenario: A range loop sums its indices
+- **WHEN** a handler adds `i` to a field for each `i` in `range(0, 5)`, starting from `0`
+- **THEN** the field holds `10` after the activation
+
+#### Scenario: A stride stops before the int limit
+- **WHEN** a handler counts the iterations of `range(2147483640, 2147483647, 4)`
+- **THEN** the count is `2`
+
+#### Scenario: A zero or backward step runs nothing
+- **WHEN** a handler counts the iterations of `range(0, 5, 0)` and of `range(5, 0, 1)`
+- **THEN** both counts are `0`
+
+### Requirement: Text formatting matches the native backend
+The interpreter SHALL evaluate `std.text.format` over `int`, `float`, `bool` and `string` arguments to the same text the native backend produces, byte for byte. A call with an `entity_id` or asset-handle argument SHALL be outside the fragment and rejected at the call, because its text is a raw backend handle.
+
+#### Scenario: Scalars format like the native backend
+- **WHEN** a handler stores `text.format("{} {} {} {}", 3, 0.1, true, "x")` in a field
+- **THEN** the field holds the text the native backend's formatting produces for those values
+
+#### Scenario: An entity handle argument is rejected
+- **WHEN** a program calls `text.format("{}", e)` where `e` is an `entity_id`
+- **THEN** loading fails with a diagnostic at that call saying it is not supported by the reference interpreter
+
+### Requirement: Template uses build the composed archetype
+The interpreter SHALL build an entity whose entity or template body uses other templates from the composed archetype that the compiler produces: the used templates' traits, values and children, then the body's own entries.
+
+#### Scenario: A template that uses a template
+- **WHEN** template `Knight` uses template `Unit` and adds a trait of its own, and a handler spawns `Knight`
+- **THEN** the new entity carries `Unit`'s traits with their values and `Knight`'s own trait
+
+### Requirement: Child trees are created parent-first
+The interpreter SHALL create the entities of a `children:` tree, whether declared in an entity, a template or a `spawn` site with child overrides, parent first and then each child's subtree in source order. Each child SHALL get the next creation ordinal and a `Parent` whose `parent` is the entity created for its parent node, and SHALL take its node's override values.
+
+#### Scenario: A spawned tree gets ordinals in preorder
+- **WHEN** a handler spawns a template whose children are `left` (with a child `leaf`) and then `right`
+- **THEN** after commit the creation order is root, `left`, `leaf`, `right`, and each child's `Parent.parent` is the entity of its parent node
+
+#### Scenario: A child override sets a child's field
+- **WHEN** a spawn overrides child `left`'s `Size.value` to `5`
+- **THEN** after commit the `left` entity's `Size.value` is `5` and the other children keep their template values
+
+### Requirement: Destroy cascades to descendants
+At a commit round, the interpreter SHALL apply `destroy t` to `t` and every live descendant of `t` in the world at that command's position. A destroyed descendant SHALL fire no lifecycle trigger, and an entity that stopped being a descendant before the command SHALL survive.
+
+#### Scenario: A destroyed root takes its subtree
+- **WHEN** a handler destroys the root of a three-level tree
+- **THEN** after commit no entity of that tree is live, and every handle to them is stale
+
+#### Scenario: A reparent earlier in the round saves a child
+- **WHEN** one commit round applies `add Parent: parent = other` to child `c` of `r`, and then `destroy r`
+- **THEN** `c` is live after the round and its parent is `other`
+
+### Requirement: Reparenting never closes a cycle
+At a commit round, the interpreter SHALL apply `add Parent to e: parent = p` as an ordinary `add`, except that it SHALL do nothing when `p` is `e` or a descendant of `e` in the world at that command's position; such a command SHALL change no field and fire no lifecycle trigger.
+
+#### Scenario: The second of two crossing reparents does nothing
+- **WHEN** roots `A` and `B` are live and one commit round applies `add Parent to A: parent = B` and then `add Parent to B: parent = A`
+- **THEN** after the round `A`'s parent is `B`, and `B` is still a root

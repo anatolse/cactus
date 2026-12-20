@@ -65,6 +65,8 @@ public:
     [[nodiscard]] const ResolvedStruct* resolved_struct(const SymbolId& symbol) const;
     // A phase, event or entity by canonical id or, when unique, by local name.
     [[nodiscard]] std::optional<SymbolId> find_named(SymbolKind kind, const std::string& name) const;
+    // A call of the `std.text.format` intrinsic, through any import form.
+    [[nodiscard]] bool is_text_format(const CallExpr& call) const;
 
     [[nodiscard]] const std::vector<EntityDeclaration>& entities() const {
         return entities_;

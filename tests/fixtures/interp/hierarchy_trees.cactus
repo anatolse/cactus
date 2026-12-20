@@ -1,0 +1,170 @@
+module hierarchy_trees
+
+use std.core
+use std.text as text
+
+# Template uses, child trees from declarations and spawns, reparenting and cascaded destroy.
+
+pub extern event Grow
+pub extern event Shuffle
+pub extern event Cross
+pub extern event Fell
+pub extern event Loop
+pub extern event Strip
+
+trait Size:
+    var value: int = 1
+
+trait Tag:
+    let n: int = 0
+
+trait Knighted
+
+trait Banner:
+    let n: int = 0
+
+trait Watched
+
+trait Log:
+    var parented: int = 0
+    var arrivals: string = ""
+    var departures: int = 0
+
+entity Book:
+    Log
+
+template Unit(hp: int = 5):
+    Size:
+        value = hp
+    Tag:
+        n = 1
+
+template Knight:
+    use Unit(hp = 9)
+    Knighted
+
+template Tree:
+    Tag:
+        n = 10
+    children:
+        entity Left:
+            use Unit
+            children:
+                entity Leaf:
+                    Tag:
+                        n = 12
+        entity Right from Knight
+
+entity Squire:
+    use Knight
+    Banner:
+        n = 2
+
+entity Grove from Tree
+
+entity Late:
+    Parent:
+        parent = Early
+    Tag:
+        n = 31
+
+entity Early:
+    Tag:
+        n = 30
+
+entity R:
+    Tag:
+        n = 40
+
+entity C:
+    Parent:
+        parent = R
+    Tag:
+        n = 41
+
+entity X:
+    Tag:
+        n = 42
+
+entity A:
+    Watched
+    Tag:
+        n = 50
+
+entity B:
+    Tag:
+        n = 51
+
+entity Top:
+    Watched
+    Tag:
+        n = 60
+    children:
+        entity Middle:
+            Watched
+            Tag:
+                n = 61
+            children:
+                entity Bottom:
+                    Watched
+                    Tag:
+                        n = 62
+
+rule Grower:
+    on Grow:
+        spawn Tree:
+            children:
+                Left:
+                    Size:
+                        value = 5
+
+rule Shuffling:
+    on Shuffle:
+        add Parent to C:
+            parent = X
+        add Parent to X:
+            parent = C
+        destroy R
+
+rule Crossing:
+    on Cross:
+        add Parent to A:
+            parent = B
+        add Parent to B:
+            parent = A
+
+rule Felling:
+    on Fell:
+        destroy Top
+
+rule Looping:
+    on Loop:
+        add Parent to Early:
+            parent = Late
+
+rule Counting:
+    each:
+        Parent
+    on added Parent:
+        Book[Log].parented += 1
+
+rule SizeArrives:
+    each:
+        Size as s
+    on added Size:
+        Book[Log].arrivals += text.format("S{};", s.value)
+
+rule TagArrives:
+    each:
+        Tag as t
+    on added Tag:
+        Book[Log].arrivals += text.format("T{};", t.n)
+
+rule TagLeaves:
+    each: Watched
+    on removed Tag:
+        Book[Log].departures += 1
+
+rule Stripping:
+    on Strip:
+        remove Tag from A

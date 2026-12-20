@@ -47,7 +47,7 @@ rule Link:
 
 rule Label:
     on late_tick:
-        Tally[Count].label = text.format("{}", 1)
+        Tally[Count].label = text.format("{}", A)
 
 rule Fill:
     each:
@@ -127,3 +127,10 @@ rule Remember:
         Unit as u
     on removed Spent as old:
         u.x = old.left
+
+single trait Crown
+
+rule Crowning:
+    each: Unit
+    on tick:
+        add Crown

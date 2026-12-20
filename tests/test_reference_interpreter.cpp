@@ -10,6 +10,8 @@
 #include <bit>
 #include <cmath>
 #include <filesystem>
+#include <format>
+#include <string>
 
 using cactus::interp::Consumers;
 using cactus::interp::Fields;
@@ -104,6 +106,29 @@ TEST_CASE("World dump: identities, markers and exact floats", "[interp][dump]") 
           "#1\n"
           "#1 m.Pos.x = 0x1.99999ap-4\n"
           "#1 m.Pos.home = #2 stale\n");
+}
+
+TEST_CASE("World dump: identities are numbered by creation rank, not by issue", "[interp][dump]") {
+    cactus::interp::World world({{.canonical = "m.Pos", .fields = {"x", "home"}}});
+    const auto early  = world.issue();
+    const auto never  = world.issue();
+    const auto late   = world.issue();
+    const auto passed = world.issue();
+    world.make_live(late);
+    world.make_live(passed);
+    world.make_live(early);
+    world.destroy(passed);
+    world.put(late, 0, {Value{1.0F}, Value{cactus::interp::EntityValue{.issue = passed}}});
+    world.put(early, 0, {Value{2.0F}, Value{cactus::interp::EntityValue{.issue = never}}});
+    CHECK(world.dump() ==
+          "#1\n"
+          "#1 m.Pos.x = 0x1p+0\n"
+          "#1 m.Pos.home = #2 stale\n"
+          "#3\n"
+          "#3 m.Pos.x = 0x1p+1\n"
+          "#3 m.Pos.home = none\n");
+    CHECK(world.rank(early) == 3);
+    CHECK(world.rank(never) == 0);
 }
 
 TEST_CASE("§8.1: a reader sees the new value but the old membership", "[interp][trace]") {
@@ -216,9 +241,8 @@ TEST_CASE("Programs outside the fragment are rejected with their locations", "[i
     const auto run = load_file(fixture_dir() / "outside_fragment.cactus");
     INFO(run.diagnostics);
     CHECK(run.interpreter == nullptr);
-    for (const auto* expected : {"outside_fragment.cactus:32: the hierarchy (`Parent`) is not supported",
-                                 "outside_fragment.cactus:46: a relation is not supported",
-                                 "outside_fragment.cactus:50: a call of `text.format` is not supported",
+    for (const auto* expected : {"outside_fragment.cactus:46: a relation is not supported",
+                                 "outside_fragment.cactus:50: `text.format` of an entity handle is not supported",
                                  "outside_fragment.cactus:56: an accumulation into a clamped field is not supported",
                                  "outside_fragment.cactus:60: a state is not supported",
                                  "outside_fragment.cactus:68: a projected trait (`project`) is not supported",
@@ -226,7 +250,8 @@ TEST_CASE("Programs outside the fragment are rejected with their locations", "[i
                                  "outside_fragment.cactus:83: an `extern rule` is not supported",
                                  "outside_fragment.cactus:97: a call of `input.axis` is not supported",
                                  "outside_fragment.cactus:105: an asset handle is not supported",
-                                 "outside_fragment.cactus:128: a lifecycle trigger binding (`as`) is not supported"}) {
+                                 "outside_fragment.cactus:128: a lifecycle trigger binding (`as`) is not supported",
+                                 "outside_fragment.cactus:136: a spawn or `add` of a single trait is not supported"}) {
         CHECK(run.diagnostics.contains(expected));
     }
 }
@@ -522,6 +547,168 @@ TEST_CASE("Templates with parameters build entities", "[interp][templates]") {
     REQUIRE(movers.size() == 3);
     CHECK(as_float(run->field(movers.back(), "Mover", "speed")) == 3.0F);
     CHECK(as_int(run->field(movers.back(), "Mover", "label")) == 7);
+}
+
+TEST_CASE("Range loops count toward end and stop before the int limit", "[interp][loops]") {
+    auto run = load("loops_and_format");
+    run->start();
+    for (const auto* event : {"Sum", "Stride", "Still"}) {
+        send(run, event);
+    }
+    CHECK(as_int(run->field("Book", "Out", "total")) == 10);
+    CHECK(as_int(run->field("Book", "Out", "count")) == 2);
+    CHECK(as_int(run->field("Book", "Out", "still")) == 0);
+    CHECK(as_int(run->field("Book", "Out", "back")) == 0);
+}
+
+TEST_CASE("text.format matches std::format over the same C++ values", "[interp][format]") {
+    auto run = load("loops_and_format");
+    run->start();
+    send(run, "Format");
+    CHECK(run->field("Book", "Out", "line").as<std::string>() ==
+          std::format("{} {} {} {} {:>7.2f}|{{}}", 3, 0.1F, true, std::string{"x"}, 2.5F));
+    CHECK(run->field("Book", "Out", "swapped").as<std::string>() == std::format("{1}/{0}", -7, 0.0000001F));
+}
+
+namespace {
+
+// The live carrier of `Tag` whose `n` is `n`; 0 when none.
+std::uint64_t tagged(const Loaded& run, int n) {
+    for (const auto entity : run->carriers("Tag")) {
+        if (as_int(run->field(entity, "Tag", "n")) == n) {
+            return entity;
+        }
+    }
+    return 0;
+}
+
+std::vector<int> tag_order(const Loaded& run) {
+    std::vector<int> order;
+    for (const auto entity : run->carriers("Tag")) {
+        order.push_back(as_int(run->field(entity, "Tag", "n")));
+    }
+    return order;
+}
+
+std::uint64_t parent_of(const Loaded& run, std::uint64_t entity) {
+    return handle(run->field(entity, "Parent", "parent"));
+}
+
+bool carries(const Loaded& run, std::string_view trait, std::uint64_t entity) {
+    return std::ranges::contains(run->carriers(trait), entity);
+}
+
+}  // namespace
+
+TEST_CASE("Template uses build the composed archetype", "[interp][templates]") {
+    auto run = load("hierarchy_trees");
+    run->start();
+    const auto squire = run->entity("Squire");
+    CHECK(as_int(run->field(squire, "Size", "value")) == 9);
+    CHECK(as_int(run->field(squire, "Tag", "n")) == 1);
+    CHECK(as_int(run->field(squire, "Banner", "n")) == 2);
+    CHECK(carries(run, "Knighted", squire));
+    const auto leaf = tagged(run, 12);
+    REQUIRE(leaf != 0);
+    const auto left = parent_of(run, leaf);
+    CHECK(as_int(run->field(left, "Size", "value")) == 5);
+    CHECK(as_int(run->field(left, "Tag", "n")) == 1);
+}
+
+TEST_CASE("Declared trees load parent-first with their Parent links", "[interp][hierarchy]") {
+    auto run = load("hierarchy_trees");
+    run->start();
+    const auto order = tag_order(run);
+    const auto at    = [&order](int n) { return std::ranges::find(order, n) - order.begin(); };
+    CHECK(at(30) < at(31));
+    const auto grove_at = at(10);
+    REQUIRE(grove_at + 4 <= std::ssize(order));
+    CHECK(std::vector(order.begin() + grove_at, order.begin() + grove_at + 4) == std::vector{10, 1, 12, 1});
+    CHECK(at(60) + 1 == at(61));
+    CHECK(at(61) + 1 == at(62));
+    CHECK(parent_of(run, run->entity("Late")) == run->entity("Early"));
+    const auto grove = run->entity("Grove");
+    const auto leaf  = tagged(run, 12);
+    REQUIRE(leaf != 0);
+    CHECK(parent_of(run, parent_of(run, leaf)) == grove);
+    CHECK(parent_of(run, run->entity("C")) == run->entity("R"));
+}
+
+TEST_CASE("A spawned tree gets ordinals in preorder and its child overrides", "[interp][hierarchy]") {
+    auto run = load("hierarchy_trees");
+    run->start();
+    const auto before = run->carriers("Tag").size();
+    send(run, "Grow");
+    const auto all = run->carriers("Tag");
+    REQUIRE(all.size() == before + 4);
+    const std::vector spawned(all.end() - 4, all.end());
+    std::vector<int> tags;
+    for (const auto entity : spawned) {
+        tags.push_back(as_int(run->field(entity, "Tag", "n")));
+    }
+    CHECK(tags == std::vector{10, 1, 12, 1});
+    CHECK(parent_of(run, spawned[1]) == spawned[0]);
+    CHECK(parent_of(run, spawned[2]) == spawned[1]);
+    CHECK(parent_of(run, spawned[3]) == spawned[0]);
+    CHECK(as_int(run->field(spawned[1], "Size", "value")) == 5);
+    CHECK(as_int(run->field(spawned[3], "Size", "value")) == 9);
+    CHECK(carries(run, "Knighted", spawned[3]));
+}
+
+TEST_CASE("A spawned tree's lifecycle changes follow preorder, then trait order", "[interp][hierarchy]") {
+    auto run = load("hierarchy_trees");
+    run->start();
+    const auto before = run->field("Book", "Log", "arrivals").as<std::string>();
+    send(run, "Grow");
+    const auto after = run->field("Book", "Log", "arrivals").as<std::string>();
+    CHECK(after.substr(before.size()) == "T10;S5;T1;T12;S9;T1;");
+}
+
+TEST_CASE("§8.10: a reparent that would close a cycle does nothing, then a cascade", "[interp][trace][hierarchy]") {
+    auto run = load("hierarchy_trees");
+    run->start();
+    const auto c = run->entity("C");
+    const auto x = run->entity("X");
+    const auto counted = as_int(run->field("Book", "Log", "parented"));
+    send(run, "Shuffle");
+    CHECK_FALSE(carries(run, "Tag", run->entity("R")));
+    CHECK(carries(run, "Tag", c));
+    CHECK(parent_of(run, c) == x);
+    CHECK_FALSE(carries(run, "Parent", x));
+    CHECK(as_int(run->field("Book", "Log", "parented")) == counted);
+}
+
+TEST_CASE("Of two crossing reparents the second does nothing", "[interp][hierarchy]") {
+    auto run = load("hierarchy_trees");
+    run->start();
+    const auto counted = as_int(run->field("Book", "Log", "parented"));
+    send(run, "Cross");
+    CHECK(parent_of(run, run->entity("A")) == run->entity("B"));
+    CHECK_FALSE(carries(run, "Parent", run->entity("B")));
+    CHECK(as_int(run->field("Book", "Log", "parented")) == counted + 1);
+}
+
+TEST_CASE("A reparent under an own descendant fires nothing", "[interp][hierarchy]") {
+    auto run = load("hierarchy_trees");
+    run->start();
+    const auto counted = as_int(run->field("Book", "Log", "parented"));
+    send(run, "Loop");
+    CHECK_FALSE(carries(run, "Parent", run->entity("Early")));
+    CHECK(parent_of(run, run->entity("Late")) == run->entity("Early"));
+    CHECK(as_int(run->field("Book", "Log", "parented")) == counted);
+}
+
+TEST_CASE("Destroying a root takes its whole subtree and fires nothing", "[interp][hierarchy]") {
+    auto run = load("hierarchy_trees");
+    run->start();
+    send(run, "Fell");
+    for (const int n : {60, 61, 62}) {
+        CHECK(tagged(run, n) == 0);
+    }
+    CHECK(tagged(run, 50) != 0);
+    CHECK(as_int(run->field("Book", "Log", "departures")) == 0);
+    send(run, "Strip");
+    CHECK(as_int(run->field("Book", "Log", "departures")) == 1);
 }
 
 TEST_CASE("A program without std.core is outside the fragment", "[interp][fragment]") {

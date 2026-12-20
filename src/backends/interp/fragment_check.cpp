@@ -14,7 +14,8 @@ constexpr std::array kBuiltinCalls{std::string_view{"vec2"},
                                    std::string_view{"vec3"},
                                    std::string_view{"quat"},
                                    std::string_view{"color"},
-                                   std::string_view{"exists"}};
+                                   std::string_view{"exists"},
+                                   std::string_view{"range"}};
 
 class FragmentCheck {
 public:
@@ -189,8 +190,6 @@ private:
             reject(location, "a required link");
         } else if (trait->resolved->kept_by.has_value()) {
             reject(location, "a kept trait");
-        } else if (trait->resolved->canonical_id == "std.core.Parent") {
-            reject(location, "the hierarchy (`Parent`)");
         } else if (std::ranges::any_of(trait->resolved->fields, [](const ResolvedField& field) {
                        return field.range.has_value();
                    })) {
@@ -204,14 +203,23 @@ private:
     }
 
     void entity(const EntityNode& entity) {
-        if (!entity.children.empty() || !entity.child_overrides.empty()) {
-            reject(entity.location, "entity children");
-        }
-        if (!entity.template_uses.empty()) {
-            reject(entity.template_uses.front().location, "a template use in an entity");
-        }
         archetype_traits(entity.traits);
+        children(entity.children);
         initializers(entity.initializers);
+    }
+
+    void children(const std::vector<ChildArchetypeNode>& nodes) {
+        for (const auto& node : nodes) {
+            archetype_traits(node.traits);
+            children(node.children);
+        }
+    }
+
+    void child_overrides(const std::vector<ChildOverrideNode>& nodes) {
+        for (const auto& node : nodes) {
+            archetype_traits(node.traits);
+            child_overrides(node.children);
+        }
     }
 
     void initializers(const std::vector<InitializerSlot>& slots) {
@@ -231,13 +239,28 @@ private:
         }
     }
 
+    void single_carrier(const std::optional<SymbolId>& symbol, const SourceLocation& location) {
+        const auto* trait = symbol.has_value() ? index_->trait(*symbol) : nullptr;
+        if (trait != nullptr && trait->resolved->is_single) {
+            reject(location, "a spawn or `add` of a single trait");
+        }
+    }
+
+    void single_carriers(const std::vector<ArchetypeTraitEntry>& traits, const std::vector<ChildArchetypeNode>& nodes) {
+        for (const auto& trait : traits) {
+            single_carrier(trait.resolved_trait_id, trait.location);
+        }
+        for (const auto& node : nodes) {
+            single_carriers(node.traits, node.children);
+        }
+    }
+
     template <typename Spawn>
     void spawn(const Spawn& spawn) {
-        if (!spawn.child_overrides.empty()) {
-            reject(spawn.location, "child overrides in a spawn");
-        }
         initializers(spawn.arguments.bindings);
         archetype_traits(spawn.overrides);
+        child_overrides(spawn.child_overrides);
+        single_carriers(spawn.overrides, {});
         const auto* node =
             spawn.resolved_template_id.has_value() ? index_->template_node(*spawn.resolved_template_id) : nullptr;
         if (node == nullptr) {
@@ -247,13 +270,9 @@ private:
         if (!checked_templates_.insert(node).second) {
             return;
         }
-        if (!node->children.empty()) {
-            reject(node->location, "template children");
-        }
-        if (!node->template_uses.empty()) {
-            reject(node->template_uses.front().location, "a template use in a template");
-        }
         archetype_traits(node->traits);
+        children(node->children);
+        single_carriers(node->traits, node->children);
     }
 
     void statements(const std::vector<std::unique_ptr<StmtNode>>& body) {
@@ -280,8 +299,10 @@ private:
                     accumulation(node);
                 } else if constexpr (std::is_same_v<Node, SpawnStmt>) {
                     spawn(node);
-                } else if constexpr (std::is_same_v<Node, AddTraitStmt> || std::is_same_v<Node, RemoveTraitStmt> ||
-                                     std::is_same_v<Node, SetTraitStmt>) {
+                } else if constexpr (std::is_same_v<Node, AddTraitStmt>) {
+                    trait_use(node.resolved_trait_id, node.location);
+                    single_carrier(node.resolved_trait_id, node.location);
+                } else if constexpr (std::is_same_v<Node, RemoveTraitStmt> || std::is_same_v<Node, SetTraitStmt>) {
                     trait_use(node.resolved_trait_id, node.location);
                 }
             },
@@ -332,6 +353,13 @@ private:
     }
 
     void call(const CallExpr& call) {
+        if (index_->is_text_format(call)) {
+            const auto handle = std::ranges::find_if(call.args, [this](const auto& arg) { return handle_valued(*arg); });
+            if (handle != call.args.end()) {
+                reject((*handle)->location, "`text.format` of an entity handle");
+            }
+            return;
+        }
         if (call.resolved_struct_id.has_value()) {
             return;
         }
@@ -346,6 +374,19 @@ private:
         if (name == nullptr || !std::ranges::contains(kBuiltinCalls, std::string_view{name->name})) {
             reject(call.location, "a call of `" + expression_spelling(*call.callee, "?") + "`");
         }
+    }
+
+    [[nodiscard]] bool handle_valued(const ExprNode& arg) const {
+        const auto* ident = std::get_if<IdentExpr>(&arg.expr);
+        if (std::holds_alternative<SelfExpr>(arg.expr) || (ident != nullptr && ident->resolved_entity_id.has_value())) {
+            return true;
+        }
+        if (!arg.field_read.has_value() || !arg.field_read->field.has_value()) {
+            return false;
+        }
+        const auto* trait = index_->trait(arg.field_read->trait);
+        const auto* field = trait == nullptr ? nullptr : find_field(trait->resolved->fields, *arg.field_read->field);
+        return field != nullptr && (field->type.kind == TypeKind::EntityId || field->type.is_asset_handle());
     }
 
     void function(const SymbolId& symbol, const SourceLocation& location) {

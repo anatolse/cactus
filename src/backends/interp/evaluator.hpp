@@ -38,10 +38,19 @@ struct QueueEntry {
 
 enum class CommandKind : std::uint8_t { Spawn, Destroy, Add, Remove, Set };
 
+using TraitRecords = std::vector<std::pair<TraitIndex, Record>>;
+
+// A child node of a spawned tree: its traits without `Parent`, then its own children in source order.
+struct SpawnNode {
+    TraitRecords traits;
+    std::vector<SpawnNode> children;
+};
+
 struct Command {
     CommandKind kind     = CommandKind::Destroy;
     std::uint64_t target = 0;
-    std::vector<std::pair<TraitIndex, Record>> traits;  // Spawn: every trait; Add: the one trait
+    TraitRecords traits;              // Spawn: every trait of the root; Add: the one trait
+    std::vector<SpawnNode> children;  // Spawn: the child subtrees, each made live when the command applies
     TraitIndex trait = 0;                               // Remove and Set
     std::vector<std::pair<std::size_t, Value>> fields;  // Set: the named fields
     const HandlerEntry* producer = nullptr;
@@ -162,6 +171,17 @@ private:
     void commit_round();
     void apply(const Command& command, std::size_t index, Touches& touches);
     void remove(const Command& command, std::size_t index, Touches& touches);
+    void destroy(const Command& command, std::size_t index, Touches& touches);
+    void add(const Command& command, std::size_t index, Touches& touches);
+    // Makes each child live in preorder with its `Parent`; records lifecycle touches when `touches` is given.
+    void make_children(std::uint64_t parent,
+                       const std::vector<SpawnNode>& children,
+                       const HandlerEntry* producer,
+                       std::size_t index,
+                       Touches* touches);
+    // `{root} ∪ desc(root)` in the current world; empty for a stale root.
+    [[nodiscard]] std::vector<std::uint64_t> subtree(std::uint64_t root) const;
+    [[nodiscard]] std::optional<std::uint64_t> parent_of(std::uint64_t entity) const;
     void set(const Command& command);
     void split(Occurrence occurrence,
                const std::vector<const HandlerEntry*>& consumers,
@@ -192,13 +212,25 @@ private:
     void run_statement(Frame& frame, const StmtNode& statement);
     void run_if(Frame& frame, const IfStmt& branch);
     void run_for(Frame& frame, const ForeachStmt& loop);
+    void run_range(Frame& frame, const ForeachStmt& loop, const CallExpr& range);
     void assign(Frame& frame, const VarAssign& assign);
     void assign_local(Frame& frame, const VarAssign& assign);
     void emit(Frame& frame, const EmitStmt& emit);
     [[nodiscard]] std::uint64_t spawn(Frame& frame,
                                       const std::optional<SymbolId>& template_id,
                                       const TemplateArguments& arguments,
-                                      const std::vector<ArchetypeTraitEntry>& overrides);
+                                      const std::vector<ArchetypeTraitEntry>& overrides,
+                                      const std::vector<ChildOverrideNode>& child_overrides);
+    // A node's traits read in `building`, then the overrides read in `caller`.
+    [[nodiscard]] TraitRecords node_traits(Frame& building,
+                                           const std::vector<ArchetypeTraitEntry>& entries,
+                                           Frame& caller,
+                                           const std::vector<ArchetypeTraitEntry>& overrides);
+    [[nodiscard]] std::vector<SpawnNode> spawn_nodes(Frame& building,
+                                                     const std::vector<ChildArchetypeNode>& nodes,
+                                                     Frame& caller,
+                                                     const std::vector<ChildOverrideNode>& overrides);
+    [[nodiscard]] std::pair<TraitIndex, Record> parent_record(std::uint64_t parent);
     // A frame whose template slots hold `slots`: arguments read in `caller`, defaults and a null caller's in the template.
     [[nodiscard]] Frame template_frame(Frame* caller, const std::vector<InitializerSlot>& slots);
     void add_command(Command command);
@@ -221,6 +253,7 @@ private:
     [[nodiscard]] Value call_function(Frame& caller, const SymbolId& func, const CallExpr& call);
     [[nodiscard]] Value construct(Frame& frame, const CallExpr& call, const SymbolId& type);
     [[nodiscard]] Value builtin(Frame& frame, const std::string& name, const CallExpr& call);
+    [[nodiscard]] Value text_format(Frame& frame, const CallExpr& call);
     [[nodiscard]] Value binary(Frame& frame, const BinaryExpr& binary);
     [[nodiscard]] Value unary(Frame& frame, const UnaryExpr& unary);
     [[nodiscard]] Value constant(const SymbolId& symbol);

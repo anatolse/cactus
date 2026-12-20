@@ -1,5 +1,7 @@
 #include "backends/interp/world.hpp"
 
+#include "common/value_text.hpp"
+
 #include <algorithm>
 #include <ranges>
 #include <utility>
@@ -14,6 +16,7 @@ std::uint64_t World::issue() {
 }
 
 void World::make_live(std::uint64_t id) {
+    ranks_.emplace(id, next_ordinal_ + 1);
     ordinals_.emplace(id, next_ordinal_++);
     traits_.try_emplace(id);
 }
@@ -68,11 +71,20 @@ std::vector<TraitIndex> World::traits_of(std::uint64_t id) const {
     return found->second | std::views::keys | std::ranges::to<std::vector>();
 }
 
+std::uint64_t World::rank(std::uint64_t id) const {
+    const auto found = ranks_.find(id);
+    return found == ranks_.end() ? 0 : found->second;
+}
+
+std::string World::identity_text(std::uint64_t id) const {
+    return value_text::identity(rank(id), is_live(id));
+}
+
 std::string World::dump() const {
-    const auto is_live = [this](std::uint64_t id) { return this->is_live(id); };
+    const auto identity = [this](std::uint64_t id) { return identity_text(id); };
     std::string text;
     for (const auto id : live_entities()) {
-        const auto rank = "#" + std::to_string(id);
+        const auto rank = identity_text(id);
         text += rank + "\n";
         for (const auto& [trait, values] : traits_.at(id)) {
             const auto& schema = schemas_.at(trait);
@@ -81,7 +93,7 @@ std::string World::dump() const {
             }
             for (std::size_t field = 0; field < schema.fields.size(); ++field) {
                 text += rank + " " + schema.canonical + "." + schema.fields[field] + " = " +
-                        value_text(values.at(field), is_live) + "\n";
+                        value_text(values.at(field), identity) + "\n";
             }
         }
     }

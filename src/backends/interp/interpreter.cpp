@@ -4,9 +4,11 @@
 #include "backends/interp/fragment_check.hpp"
 #include "common/cactus_runtime.hpp"
 #include "frontend/execution_graph_scheduler.hpp"
+#include "frontend/hierarchy_forest.hpp"
 
 #include <algorithm>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <ranges>
 #include <tuple>
@@ -19,7 +21,7 @@ constexpr const char* kHostClock = "host";
 
 // A net lifecycle change of a round, with its delivery order key.
 struct Change {
-    std::tuple<std::size_t, int, TraitIndex> order;
+    std::tuple<std::size_t, std::size_t, int, TraitIndex> order;  // command, first touch of the entity in it, kind, trait
     Occurrence occurrence;
     std::vector<const HandlerEntry*> causes;
 };
@@ -53,7 +55,7 @@ std::string consumer_suffix(const QueueEntry& entry) {
 }  // namespace
 
 std::string Machine::delayed_text(Consumers consumers) const {
-    const auto is_live = [this](std::uint64_t id) { return world_.is_live(id); };
+    const auto identity = [this](std::uint64_t id) { return world_.identity_text(id); };
     std::string text;
     for (const auto& [clock, entries] : delayed_) {
         for (const auto& entry : entries) {
@@ -63,10 +65,10 @@ std::string Machine::delayed_text(Consumers consumers) const {
                 text += (occurrence.kind == OccurrenceKind::Added ? "added " : "removed ") +
                         make_canonical_id(occurrence.symbol);
             } else {
-                text += value_text(occurrence.payload, is_live);
+                text += value_text(occurrence.payload, identity);
             }
             if (occurrence.recipient != 0) {
-                text += " -> " + value_text(Value{EntityValue{.issue = occurrence.recipient}}, is_live);
+                text += " -> " + world_.identity_text(occurrence.recipient);
             }
             if (consumers == Consumers::Shown) {
                 text += consumer_suffix(entry);
@@ -101,18 +103,22 @@ Value Machine::phase_field(const SymbolId& phase, const std::string& field) cons
 // ── Requests (§5) ───────────────────────────────────────────────────────────
 
 void Machine::arrive() {
+    std::vector<const EntityNode*> nodes;
+    std::map<const EntityNode*, std::uint64_t> handles;
     for (const auto& entity : index_.entities()) {
         const auto issued = world_.issue();
-        world_.make_live(issued);
         named_.emplace(make_canonical_id(entity.symbol), issued);
+        nodes.push_back(entity.node);
+        handles.emplace(entity.node, issued);
     }
-    for (const auto& entity : index_.entities()) {
-        const auto issued = named_entity(entity.symbol);
-        auto building     = template_frame(nullptr, entity.node->initializers);
-        for (const auto& entry : entity.node->traits) {
-            const auto trait = index_.trait(*entry.resolved_trait_id)->index;
-            world_.put(issued, trait, record_with(building, trait, entry.assignments));
+    for (const auto* node : parent_first_order(nodes).order) {
+        const auto issued = handles.at(node);
+        auto building     = template_frame(nullptr, node->initializers);
+        world_.make_live(issued);
+        for (auto& [trait, record] : node_traits(building, node->traits, building, {})) {
+            world_.put(issued, trait, std::move(record));
         }
+        make_children(issued, spawn_nodes(building, node->children, building, {}), nullptr, 0, nullptr);
     }
     std::deque<QueueEntry> queue;
     for (const auto issued : world_.live_entities()) {
@@ -287,18 +293,13 @@ void Machine::apply(const Command& command, std::size_t index, Touches& touches)
             for (const auto& [trait, record] : command.traits) {
                 world_.put(command.target, trait, record);
             }
+            make_children(command.target, command.children, command.producer, index, &touches);
             return;
         case CommandKind::Destroy:
-            for (const auto trait : world_.traits_of(command.target) | std::views::filter(watched)) {
-                (void)touches.at(world_, command.target, trait, index);
-            }
-            world_.destroy(command.target);
+            destroy(command, index, touches);
             return;
         case CommandKind::Add:
-            if (world_.is_live(command.target) && watched(command.trait)) {
-                touches.at(world_, command.target, command.trait, index).adders.push_back(command.producer);
-            }
-            world_.put(command.target, command.trait, command.traits.front().second);
+            add(command, index, touches);
             return;
         case CommandKind::Remove:
             remove(command, index, touches);
@@ -307,6 +308,82 @@ void Machine::apply(const Command& command, std::size_t index, Touches& touches)
             set(command);
             return;
     }
+}
+
+void Machine::make_children(std::uint64_t parent,
+                            const std::vector<SpawnNode>& children,
+                            const HandlerEntry* producer,
+                            std::size_t index,
+                            Touches* touches) {
+    for (const auto& child : children) {
+        const auto issued = world_.issue();
+        auto traits       = child.traits;
+        traits.push_back(parent_record(parent));
+        std::ranges::sort(traits, {}, &std::pair<TraitIndex, Record>::first);
+        for (const auto trait : traits | std::views::keys) {
+            if (touches != nullptr && index_.watched(trait)) {
+                touches->at(world_, issued, trait, index).adders.push_back(producer);
+            }
+        }
+        world_.make_live(issued);
+        for (auto& [trait, record] : traits) {
+            world_.put(issued, trait, std::move(record));
+        }
+        make_children(issued, child.children, producer, index, touches);
+    }
+}
+
+void Machine::destroy(const Command& command, std::size_t index, Touches& touches) {
+    for (const auto doomed : subtree(command.target)) {
+        for (const auto trait : world_.traits_of(doomed)) {
+            if (index_.watched(trait)) {
+                (void)touches.at(world_, doomed, trait, index);
+            }
+        }
+        world_.destroy(doomed);
+    }
+}
+
+void Machine::add(const Command& command, std::size_t index, Touches& touches) {
+    const auto* hierarchy = index_.find_trait("std.core.Parent");
+    if (hierarchy != nullptr && command.trait == hierarchy->index) {
+        const auto parent = command.traits.front().second.at(field_index(command.trait, "parent")).as<EntityValue>().issue;
+        if (std::ranges::contains(subtree(command.target), parent)) {
+            return;
+        }
+    }
+    if (world_.is_live(command.target) && index_.watched(command.trait)) {
+        touches.at(world_, command.target, command.trait, index).adders.push_back(command.producer);
+    }
+    world_.put(command.target, command.trait, command.traits.front().second);
+}
+
+std::optional<std::uint64_t> Machine::parent_of(std::uint64_t entity) const {
+    const auto* hierarchy = index_.find_trait("std.core.Parent");
+    const auto* record    = hierarchy == nullptr ? nullptr : world_.record(entity, hierarchy->index);
+    if (record == nullptr) {
+        return std::nullopt;
+    }
+    const auto parent = record->at(field_index(hierarchy->index, "parent")).as<EntityValue>().issue;
+    return world_.is_live(parent) ? std::optional{parent} : std::nullopt;
+}
+
+std::vector<std::uint64_t> Machine::subtree(std::uint64_t root) const {
+    if (!world_.is_live(root)) {
+        return {};
+    }
+    std::vector<std::uint64_t> members{root};
+    for (bool grew = true; grew;) {
+        grew = false;
+        for (const auto entity : world_.live_entities()) {
+            const auto parent = parent_of(entity);
+            if (!std::ranges::contains(members, entity) && parent.has_value() && std::ranges::contains(members, *parent)) {
+                members.push_back(entity);
+                grew = true;
+            }
+        }
+    }
+    return members;
 }
 
 void Machine::remove(const Command& command, std::size_t index, Touches& touches) {
@@ -338,18 +415,20 @@ void Machine::commit_round() {
         apply(commands[index], index, touches);
     }
     std::vector<Change> changes;
+    std::map<std::pair<std::size_t, std::uint64_t>, std::size_t> first_touch;
     for (const auto& touch : touches.all()) {
+        const auto entity_rank = first_touch.try_emplace({touch.command, touch.entity}, first_touch.size()).first->second;
         const bool live    = world_.is_live(touch.entity);
         const bool carried = live && world_.has(touch.entity, touch.trait);
         const bool before  = touch.live_before && touch.carried_before;
         const auto& symbol = index_.trait_at(touch.trait).symbol;
         if (carried && !before) {
             changes.push_back(Change{
-                .order      = {touch.command, 1, touch.trait},
+                .order      = {touch.command, entity_rank, 1, touch.trait},
                 .occurrence = {.kind = OccurrenceKind::Added, .symbol = symbol, .recipient = touch.entity},
                 .causes     = touch.adders});
         } else if (live && !carried && before) {
-            changes.push_back(Change{.order      = {touch.command, 0, touch.trait},
+            changes.push_back(Change{.order      = {touch.command, entity_rank, 0, touch.trait},
                                      .occurrence = {.kind      = OccurrenceKind::Removed,
                                                     .symbol    = symbol,
                                                     .recipient = touch.entity,

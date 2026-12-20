@@ -1,0 +1,44 @@
+module loops_and_format
+
+use std.core
+use std.text as text
+
+# Range loops with their edge cases, and text formatting over scalars.
+
+pub extern event Sum
+pub extern event Stride
+pub extern event Still
+pub extern event Format
+
+trait Out:
+    var total: int = 0
+    var count: int = 0
+    var still: int = 0
+    var back: int = 0
+    var line: string = ""
+    var swapped: string = ""
+
+entity Book:
+    Out
+
+rule Summing:
+    on Sum:
+        for i in range(0, 5):
+            Book[Out].total += i
+
+rule Striding:
+    on Stride:
+        for i in range(2147483640, 2147483647, 4):
+            Book[Out].count += 1
+
+rule Stilling:
+    on Still:
+        for i in range(0, 5, 0):
+            Book[Out].still += 1
+        for i in range(5, 0, 1):
+            Book[Out].back += 1
+
+rule Formatting:
+    on Format:
+        Book[Out].line = text.format("{} {} {} {} {:>7.2f}|{{}}", 3, 0.1, true, "x", 2.5)
+        Book[Out].swapped = text.format("{1}/{0}", -7, 0.0000001)

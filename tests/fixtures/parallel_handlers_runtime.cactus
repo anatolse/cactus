@@ -134,7 +134,7 @@ rule Sparkle:
 rule CollectPings:
     each: Log as log
     on Ping:
-        log.events += ping.k
+        log.events += Ping.k
 
 rule CollectLit:
     each: Mover as m

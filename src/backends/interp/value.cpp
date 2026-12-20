@@ -73,10 +73,10 @@ Value with_struct_field(const StructValue& value, const std::string& field, Valu
 
 namespace {
 
-using IsLive = std::function<bool(std::uint64_t)>;
+using Identity = std::function<std::string(std::uint64_t)>;
 
 struct ValueText {
-    const IsLive* is_live;
+    const Identity* identity;
 
     std::string operator()(std::monostate /*unused*/) const { return "void"; }
     std::string operator()(bool v) const { return v ? "true" : "false"; }
@@ -88,22 +88,20 @@ struct ValueText {
     std::string operator()(CactusColor v) const { return value_text::floats("color", {v.r, v.g, v.b, v.a}); }
     std::string operator()(Duration v) const { return value_text::duration(v); }
     std::string operator()(const std::string& v) const { return value_text::quoted(v); }
-    std::string operator()(EntityValue v) const {
-        return value_text::identity(v.issue, v.issue != 0 && (*is_live)(v.issue));
-    }
+    std::string operator()(EntityValue v) const { return (*identity)(v.issue); }
     std::string operator()(const EnumValue& v) const { return make_canonical_id(v.enum_id) + "." + v.member; }
     std::string operator()(const InputValue& v) const { return make_canonical_id(v.input); }
     std::string operator()(const std::shared_ptr<const StructValue>& v) const {
         std::string text = v->type_name + "(";
         for (std::size_t i = 0; i < v->fields.size(); ++i) {
-            text += (i == 0 ? "" : ", ") + v->fields[i].first + " = " + value_text(v->fields[i].second, *is_live);
+            text += (i == 0 ? "" : ", ") + v->fields[i].first + " = " + value_text(v->fields[i].second, *identity);
         }
         return text + ")";
     }
     std::string operator()(const std::shared_ptr<const ListValue>& v) const {
         std::string text = "[";
         for (std::size_t i = 0; i < v->size(); ++i) {
-            text += (i == 0 ? "" : ", ") + value_text((*v)[i], *is_live);
+            text += (i == 0 ? "" : ", ") + value_text((*v)[i], *identity);
         }
         return text + "]";
     }
@@ -111,8 +109,8 @@ struct ValueText {
 
 }  // namespace
 
-std::string value_text(const Value& value, const std::function<bool(std::uint64_t)>& is_live) {
-    return std::visit(ValueText{.is_live = &is_live}, value.data);
+std::string value_text(const Value& value, const std::function<std::string(std::uint64_t)>& identity) {
+    return std::visit(ValueText{.identity = &identity}, value.data);
 }
 
 }  // namespace cactus::interp

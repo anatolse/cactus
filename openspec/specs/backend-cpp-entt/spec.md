@@ -1641,7 +1641,7 @@ The backend SHALL preserve the logical row orders, field values, filtering, sort
 
 ### Requirement: A keep pass queues its result as one batched command
 
-The cpp-entt backend SHALL queue the result of one keep pass as a single structural command per kind of change, not one command per kept row or kept entity. A relation keep pass SHALL queue one command that starts the keep run, keeps every row the pass selected, and drops the rows it did not keep. A trait keep pass SHALL queue at most one command that adds or updates every kept entity and at most one command that removes the trait from every leaving carrier, in that order. Batching SHALL NOT change what the program observes: the commit position of the keep run, the creation order of the rows it creates, field values, `one`-end checks, and the order of `on added` and `on removed` deliveries SHALL be the same as when each row or entity is applied by its own command.
+The cpp-entt backend SHALL queue the result of one keep pass as one structural command, not one per kept row or entity. A relation keep pass's command SHALL start the keep run, keep every row the pass selected and drop the rest. A trait keep pass's command SHALL add, update or remove the trait for each recipient and leaving carrier in their creation order. Batching SHALL NOT change what the program observes: the keep run's commit position, the creation order of its rows, field values, `one`-end checks and the order of `on added` and `on removed` deliveries SHALL equal those of one command per entity in creation order, or per row in tuple order.
 
 #### Scenario: Command count does not grow with kept rows
 - **WHEN** a `keep Neighbor(a, b)` pass over an 85×85 grid selects 28,564 rows in one activation
@@ -1654,6 +1654,10 @@ The cpp-entt backend SHALL queue the result of one keep pass as a single structu
 #### Scenario: Lifecycle order is unchanged
 - **WHEN** a trait keep pass adds a watched trait to entities `e2` and `e1`, in that tuple order, and removes it from `e3`
 - **THEN** `on removed` and `on added` deliveries arrive in the same order as when each change is its own command
+
+#### Scenario: Additions and removals interleave by creation order
+- **WHEN** a trait keep pass removes a watched trait from `e1` and adds it to `e2`, where `e1` is older than `e2`
+- **THEN** the `on removed` delivery for `e1` arrives before the `on added` delivery for `e2`
 
 #### Scenario: Batched keep commits in place
 - **WHEN** a keep pass runs between two handlers of the same activation that each queue `remove Tile` on different entities
@@ -1982,3 +1986,10 @@ The backend SHALL derive required rendering services from reachable operations a
 #### Scenario: Supported host entry points remain usable
 - **WHEN** a supported native host creates or modifies entities through its existing integration contract, or an external adapter captures and restores a world
 - **THEN** rendering permitted by that contract remains available, and the existing schema, snapshot and restore interfaces continue to work
+
+### Requirement: The world digest includes relation rows
+When the world digest is enabled it SHALL include the rows of every stored and kept relation in row position order, with each end and each field value. Derived relations SHALL NOT be included.
+
+#### Scenario: A row order difference changes the digest
+- **WHEN** two runs end with the same entities and the same kept rows in different position orders
+- **THEN** their world digests differ

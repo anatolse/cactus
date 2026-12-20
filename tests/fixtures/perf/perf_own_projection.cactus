@@ -6,7 +6,7 @@ use std.core
 # its own projection and runs its rows from a snapshot in creation order.
 
 trait Board:
-    let size: int = 85
+    let size: int = 16
 
 trait Mover:
     var x: float = 0.0

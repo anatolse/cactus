@@ -1,0 +1,53 @@
+module keep_order_runtime
+
+# One keep run ends a fact on one entity and starts it on another. Each lifecycle
+# handler emits a Note, and Notes append their kind to a log, so the log shows the
+# delivery order. The test moves health between ticks.
+
+use std.core
+
+trait Health:
+    var current: float = 100.0
+
+trait LowHealth
+
+trait Log:
+    var seq: int = 0
+
+entity Journal:
+    Log
+
+entity Old:
+    Health:
+        current = 10.0
+
+entity New:
+    Health
+
+event Note:
+    kind: int
+
+group facts:
+    phase: fixed_tick
+
+rule LowHealthFact:
+    each:
+        Health as hp
+    group: facts
+    where:
+        hp.current < 30.0
+    keep LowHealth
+
+rule Entered:
+    on added LowHealth:
+        emit Note:
+            kind = 1
+
+rule Left:
+    on removed LowHealth:
+        emit Note:
+            kind = 2
+
+rule Record:
+    on Note:
+        Journal[Log].seq = Journal[Log].seq * 10 + Note.kind

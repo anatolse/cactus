@@ -1,0 +1,161 @@
+module keep_runs
+
+use std.core
+
+# Trait keeps in every form, driven by a script step per tick: the F9 order witness, a
+# chain of keep rules that settles in one activation, pair and reduced keeps, a rewrite
+# that fires nothing, and a paused keeper.
+
+trait Health:
+    var current: float = 100.0
+
+trait LowHealth
+
+trait Weak
+
+trait Doomed
+
+trait Log:
+    var seq: int = 0
+    var step: int = 0
+    var totals_added: int = 0
+    var paused: bool = false
+
+trait Owner
+
+trait Tag:
+    let id: int = 0
+
+trait Item:
+    var owner_id: int = 0
+
+trait Total:
+    let count: int = 0
+
+trait Empty
+
+trait Holding
+
+event Note:
+    kind: int
+
+entity Journal:
+    Log
+
+entity Old:
+    Health:
+        current = 10.0
+
+entity New:
+    Health
+
+entity P1:
+    Owner
+    Tag:
+        id = 1
+
+entity P2:
+    Owner
+    Tag:
+        id = 2
+
+entity I1:
+    Item:
+        owner_id = 1
+
+entity I2:
+    Item:
+        owner_id = 1
+
+group facts:
+    phase: tick
+
+rule Script:
+    before: facts
+    on tick:
+        if Journal[Log].step == 1:
+            Old[Health].current = 100.0
+            New[Health].current = 10.0
+            I2[Item].owner_id = 2
+        else if Journal[Log].step == 2:
+            Journal[Log].paused = true
+            New[Health].current = 100.0
+        Journal[Log].step += 1
+
+rule LowHealthFact:
+    each:
+        Health as hp
+    group: facts
+    where:
+        hp.current < 30.0
+    keep LowHealth
+    when:
+        not Journal[Log].paused
+
+rule WeakFact:
+    each:
+        LowHealth
+    group: facts
+    keep Weak
+
+rule DoomedFact:
+    each:
+        Weak
+    group: facts
+    keep Doomed
+
+rule Entered:
+    on added LowHealth:
+        emit Note:
+            kind = 1
+
+rule Left:
+    on removed LowHealth:
+        emit Note:
+            kind = 2
+
+rule Record:
+    on Note:
+        Journal[Log].seq = Journal[Log].seq * 10 + Note.kind
+
+rule Totals:
+    pairs:
+        owner:
+            Owner
+            Tag
+        item: Item
+    group: facts
+    where:
+        item[Item].owner_id == owner[Tag].id
+    reduce per owner:
+        n = count()
+    keep Total on owner if true:
+        count = n
+
+rule EmptyFact:
+    pairs:
+        owner:
+            Owner
+            Tag
+        item: Item
+    group: facts
+    where:
+        item[Item].owner_id == owner[Tag].id
+    reduce per owner:
+        n = count()
+    keep Empty on owner if n == 0
+
+rule HoldingFact:
+    pairs:
+        owner:
+            Owner
+            Tag
+        item: Item
+    group: facts
+    where:
+        item[Item].owner_id == owner[Tag].id
+    keep Holding on owner
+
+rule CountTotals:
+    on added Total:
+        Journal[Log].totals_added += 1

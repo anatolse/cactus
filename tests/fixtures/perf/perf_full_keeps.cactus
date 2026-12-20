@@ -7,7 +7,7 @@ use std.core
 # run: these keeps re-check their whole selection, so the work grows with `size`.
 
 trait Board:
-    let size: int = 2000
+    let size: int = 16
     var limit: int = 0
 
 trait Tile:

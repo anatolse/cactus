@@ -18,12 +18,21 @@ struct TraitEntry {
     const TraitNode* node         = nullptr;
 };
 
+// A relation; `index` numbers the stored and kept ones in canonical order, as the world holds them.
+struct RelationEntry {
+    std::optional<RelationIndex> index;  // none for a derived relation
+    SymbolId symbol;
+    const ResolvedRelation* resolved = nullptr;
+    const RelationNode* node         = nullptr;
+};
+
 // One reachable Cactus handler and where its body is.
 struct HandlerEntry {
     std::size_t rank = 0;  // position in the stable topological order: the canonical linearization
     const HandlerNode* graph     = nullptr;
     const RuleNode* rule         = nullptr;
-    const EventHandlerNode* body = nullptr;
+    const EventHandlerNode* body = nullptr;  // none for a keep rule
+    std::uint32_t keep_depth     = 0;        // a keep rule above 0 runs in that commit round's keep step
 
     [[nodiscard]] const ResolvedHandlerTrigger& trigger() const {
         return graph->identity.trigger;
@@ -44,11 +53,14 @@ public:
         return *program_;
     }
     [[nodiscard]] std::vector<TraitSchema> schemas() const;
+    [[nodiscard]] std::vector<RelationSchema> relation_schemas() const;
 
     [[nodiscard]] const TraitEntry* trait(const SymbolId& symbol) const;
     [[nodiscard]] const TraitEntry& trait_at(TraitIndex index) const {
         return traits_.at(index);
     }
+    [[nodiscard]] const RelationEntry* relation(const SymbolId& symbol) const;
+    [[nodiscard]] const RelationEntry& relation_at(RelationIndex index) const;
     [[nodiscard]] const ResolvedEvent* event(const SymbolId& symbol) const;
     [[nodiscard]] const EventNode* event_node(const SymbolId& symbol) const;
     [[nodiscard]] const ResolvedFunc* func(const SymbolId& symbol) const;
@@ -75,8 +87,11 @@ public:
     [[nodiscard]] const std::vector<HandlerEntry>& handlers() const {
         return handlers_;
     }
-    // Reachable handlers that `trigger` activates, in the canonical linearization.
+    // Reachable handlers that `trigger` activates, in the canonical linearization; no keep rule of depth above 0.
     [[nodiscard]] std::vector<const HandlerEntry*> handlers_for(const ResolvedHandlerTrigger& trigger) const;
+    // The keep rules of `phase` at `depth`, in the canonical linearization.
+    [[nodiscard]] std::vector<const HandlerEntry*> keep_round(const SymbolId& phase, std::uint32_t depth) const;
+    [[nodiscard]] std::uint32_t deepest_keep(const SymbolId& phase) const;
     // Reachable handlers of every kind, extern ones included.
     [[nodiscard]] std::vector<const HandlerNode*> reachable_graph_handlers() const;
 
@@ -101,6 +116,9 @@ private:
     const DecoratedProgram* program_;
     std::vector<TraitEntry> traits_;
     std::map<std::string, TraitIndex> trait_by_id_;
+    std::vector<RelationEntry> relations_;  // canonical order
+    std::map<std::string, std::size_t> relation_by_id_;
+    std::vector<std::size_t> listed_;  // RelationIndex -> position in relations_
     std::map<std::string, const EventNode*> event_nodes_;
     std::map<std::string, const FuncNode*> func_nodes_;
     std::map<std::string, const TemplateNode*> templates_;

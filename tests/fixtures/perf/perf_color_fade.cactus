@@ -11,7 +11,7 @@ use std.render.picture as picture
 # With flash_every = n > 0, every n-th shape is also drawn moved and brightened.
 
 trait Board:
-    let size: int = 1000
+    let size: int = 16
     let flash_every: int = 0
 
 trait Flash

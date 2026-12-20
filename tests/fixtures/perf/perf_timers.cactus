@@ -7,7 +7,7 @@ use std.time as time
 # clocks. They last an hour, so none ends while the benchmark runs.
 
 trait Board:
-    let size: int = 85
+    let size: int = 16
 
 entity Field:
     Board

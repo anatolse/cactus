@@ -1,0 +1,110 @@
+module relation_reads
+
+use std.core
+
+# Reads of a stored relation in one tick: row passes in position order, an entity joined
+# with a row, end reads, two-row joins, endpoint limits and tests on the pass snapshot.
+
+trait Node:
+    let id: int = 0
+
+trait Log:
+    var rows: int = 0
+    var mixed: int = 0
+    var ends: int = 0
+    var chain: int = 0
+    var fork: int = 0
+    var picks: int = 0
+    var tests: int = 0
+
+relation Link:
+    from: Node
+    to: Node
+    let w: int = 0
+
+entity Journal:
+    Log
+
+entity A:
+    Node:
+        id = 1
+
+entity B:
+    Node:
+        id = 2
+
+entity C:
+    Node:
+        id = 3
+
+rule Setup:
+    on load:
+        add Link(B, C):
+            w = 1
+        add Link(A, B):
+            w = 2
+        add Link(C, A):
+            w = 3
+        add Link(A, C):
+            w = 4
+
+rule Rows:
+    each: Link as l
+    on tick:
+        Journal[Log].rows = Journal[Log].rows * 10 + l.w
+
+rule Mixed:
+    pairs:
+        n: Node
+        l: Link
+    after: Rows
+    where:
+        l.from == n
+    on tick:
+        Journal[Log].mixed = Journal[Log].mixed * 10 + l.w
+
+rule Ends:
+    each: Link as l
+    after: Mixed
+    where:
+        l.to[Node].id > l.from[Node].id
+    on tick:
+        Journal[Log].ends = Journal[Log].ends * 10 + l.w
+
+rule Chain:
+    pairs:
+        a: Link
+        b: Link
+    after: Ends
+    where:
+        a.to == b.from
+    on tick:
+        Journal[Log].chain = Journal[Log].chain * 100 + a.w * 10 + b.w
+
+rule Fork:
+    pairs:
+        a: Link
+        b: Link
+    after: Chain
+    where:
+        a.from == b.to
+    on tick:
+        Journal[Log].fork = Journal[Log].fork * 100 + a.w * 10 + b.w
+
+rule Picks:
+    each: Link as l
+    order by: l.w desc
+    limit: 1 per l.from, 1 per l.to
+    on tick:
+        Journal[Log].picks = Journal[Log].picks * 10 + l.w
+
+rule Loops:
+    pairs:
+        n: Node
+        m: Node
+    after: Picks
+    where:
+        not Link(n, _) or not Link(n, n)
+    on tick:
+        add Link(n, n)
+        Journal[Log].tests += 1

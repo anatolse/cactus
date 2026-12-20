@@ -7,7 +7,7 @@ use std.core
 # field between them.
 
 trait Board:
-    let size: int = 85
+    let size: int = 16
 
 trait Meter:
     let cap: float = 100.0

@@ -6,6 +6,7 @@
 #include <map>
 #include <numeric>
 #include <ranges>
+#include <set>
 #include <stdexcept>
 
 namespace cactus::interp {
@@ -71,6 +72,19 @@ void bind(Frame& frame, const PairBindingNode& binding, std::uint64_t entity) {
     }
 }
 
+void bind(Frame& frame, const PairBindingNode& binding, const BindingValue& value) {
+    if (value.row.has_value()) {
+        frame.locals.insert_or_assign(binding.name, *value.row);
+        return;
+    }
+    bind(frame, binding, value.entity);
+}
+
+std::uint64_t endpoint_of(const Frame& frame, const std::string& row_name, bool from) {
+    const auto& row = *frame.locals.at(row_name).as<std::shared_ptr<const StructValue>>();
+    return struct_field(row, from ? "from" : "to")->as<EntityValue>().issue;
+}
+
 std::uint64_t recipient_of(const Occurrence* occurrence) {
     return occurrence == nullptr || occurrence->is_lifecycle() ? 0 : occurrence->recipient;
 }
@@ -127,6 +141,7 @@ void Machine::run_pass(const HandlerEntry& handler, const Occurrence* occurrence
 }
 
 void Machine::run_once(const HandlerEntry& handler, const Occurrence* occurrence) {
+    derived_.clear();
     const auto& rule = *handler.rule;
     Frame gate{.handler = &handler, .occurrence = occurrence};
     if (!holds(gate, all_predicates(rule.when_clause))) {
@@ -135,6 +150,10 @@ void Machine::run_once(const HandlerEntry& handler, const Occurrence* occurrence
     const bool reduced = rule.reduce.has_value();
     const auto where   = where_predicates(rule, false);
     auto rows          = candidates(handler, occurrence, !reduced);
+    if (rule.keep.has_value()) {
+        keep_run(handler, occurrence, std::move(rows));
+        return;
+    }
     if (!reduced && !rule.limit.has_value()) {
         sort_rows(rows, rule.order_by);
         for (auto& row : rows) {
@@ -171,6 +190,18 @@ bool Machine::holds(Frame& frame, const std::vector<const ExprNode*>& predicates
 std::vector<Frame> Machine::candidates(const HandlerEntry& handler, const Occurrence* occurrence, bool targeted) {
     const auto& rule = *handler.rule;
     std::vector<Frame> rows;
+    if (rule.rows.has_value()) {
+        if (targeted && recipient_of(occurrence) != 0) {
+            return rows;
+        }
+        const auto& relation = *index_.relation(rule.rows->relation);
+        for (const auto& row : rows_of(relation)) {
+            Frame frame{.handler = &handler, .occurrence = occurrence};
+            frame.locals.insert_or_assign(rule.rows->alias, row_value(relation, row));
+            rows.push_back(std::move(frame));
+        }
+        return rows;
+    }
     if (!rule.pairs.has_value()) {
         for (const auto entity : unary_rows(rule, occurrence, targeted)) {
             rows.push_back(Frame{.handler = &handler, .row = entity, .occurrence = occurrence});
@@ -180,10 +211,11 @@ std::vector<Frame> Machine::candidates(const HandlerEntry& handler, const Occurr
     const auto& left      = rule.pairs->bindings.at(0);
     const auto& right     = rule.pairs->bindings.at(1);
     const auto recipient  = targeted ? recipient_of(occurrence) : 0;
-    const auto right_side = members(right);
-    for (const auto a : members(left)) {
-        for (const auto b : right_side) {
-            if (recipient != 0 && a != recipient && b != recipient) {
+    const auto left_side  = binding_values(left);
+    const auto right_side = binding_values(right);
+    for (const auto& a : left_side) {
+        for (const auto& b : right_side) {
+            if (recipient != 0 && a.entity != recipient && b.entity != recipient) {
                 continue;
             }
             Frame row{.handler = &handler, .occurrence = occurrence};
@@ -226,6 +258,98 @@ std::vector<std::uint64_t> Machine::members(const PairBindingNode& binding) cons
            std::ranges::to<std::vector>();
 }
 
+std::vector<BindingValue> Machine::binding_values(const PairBindingNode& binding) {
+    if (!binding.is_row()) {
+        return members(binding) |
+               std::views::transform([](std::uint64_t entity) { return BindingValue{.entity = entity}; }) |
+               std::ranges::to<std::vector>();
+    }
+    const auto& relation = *index_.relation(*binding.resolved_relation_id);
+    std::vector<BindingValue> values;
+    for (const auto& row : rows_of(relation)) {
+        values.push_back(BindingValue{.row = row_value(relation, row)});
+    }
+    return values;
+}
+
+// ── R2k: keep runs ──────────────────────────────────────────────────────────
+
+void Machine::keep_run(const HandlerEntry& handler, const Occurrence* occurrence, std::vector<Frame> rows) {
+    const auto& rule  = *handler.rule;
+    const auto where  = where_predicates(rule, false);
+    std::erase_if(rows, [&](Frame& row) { return !holds(row, where); });
+    auto kept = std::move(rows);
+    if (rule.reduce.has_value()) {
+        kept = fold(handler, occurrence, kept);
+    }
+    sort_rows(kept, rule.order_by);
+    if (rule.limit.has_value()) {
+        kept = select(std::move(kept), *rule.limit, rule);
+    }
+    if (rule.keep->resolved_target->kind == SymbolKind::Relation) {
+        keep_relation(rule, kept);
+    } else {
+        keep_trait(rule, kept);
+    }
+}
+
+// Each recipient that holds gets `add T` with its first witness's values; every other carrier loses `T`.
+// Walking every live entity by creation order issues the same commands as walking the domain and the carriers.
+void Machine::keep_trait(const RuleNode& rule, std::vector<Frame>& kept) {
+    const auto& keep = *rule.keep;
+    const auto trait = index_.trait(*keep.resolved_target)->index;
+    std::map<std::uint64_t, Record> recipients;
+    for (auto& frame : kept) {
+        const auto recipient = keep.binding.has_value() ? frame.bindings.at(*keep.binding) : frame.row;
+        if (keep.condition != nullptr && !evaluate(frame, *keep.condition).as<bool>()) {
+            continue;
+        }
+        if (!recipients.contains(recipient)) {
+            recipients.emplace(recipient, record_with(frame, trait, keep.fields));
+        }
+    }
+    for (const auto entity : world_.live_entities()) {
+        if (const auto found = recipients.find(entity); found != recipients.end()) {
+            add_command(Command{.kind = CommandKind::Add, .target = entity, .traits = {{trait, found->second}}, .trait = trait});
+        } else if (world_.has(entity, trait)) {
+            add_command(Command{.kind = CommandKind::Remove, .target = entity, .trait = trait});
+        }
+    }
+}
+
+// `add R` for each output pair at its first witness, then `remove R` for each row no witness gave.
+void Machine::keep_relation(const RuleNode& rule, std::vector<Frame>& kept) {
+    const auto& keep     = *rule.keep;
+    const auto relation  = *index_.relation(*keep.resolved_target)->index;
+    const auto key       = [&](const Frame& frame, const KeepArgument& argument) -> std::uint64_t {
+        if (argument.from_endpoint.has_value()) {
+            return endpoint_of(frame, argument.spelling, *argument.from_endpoint);
+        }
+        if (const auto bound = frame.bindings.find(argument.spelling); bound != frame.bindings.end()) {
+            return bound->second;
+        }
+        return frame.locals.at(argument.spelling).as<EntityValue>().issue;  // a `best` winner
+    };
+    std::set<std::pair<std::uint64_t, std::uint64_t>> given;
+    for (auto& frame : kept) {
+        const auto from = key(frame, keep.arguments.at(0));
+        const auto to   = key(frame, keep.arguments.at(1));
+        if (!world_.is_live(from) || !world_.is_live(to) || !given.emplace(from, to).second) {
+            continue;
+        }
+        add_command(Command{.kind     = CommandKind::AddRow,
+                            .target   = from,
+                            .relation = relation,
+                            .to       = to,
+                            .row      = row_with(frame, relation, keep.fields)});
+    }
+    for (const auto& row : world_.rows(relation)) {
+        if (!given.contains({row.from, row.to})) {
+            add_command(Command{.kind = CommandKind::RemoveRow, .target = row.from, .relation = relation, .to = row.to});
+        }
+    }
+}
+
 // ── R2a: fold ───────────────────────────────────────────────────────────────
 
 std::vector<Frame> Machine::fold(const HandlerEntry& handler, const Occurrence* occurrence, std::vector<Frame>& kept) {
@@ -245,6 +369,8 @@ std::vector<Frame> Machine::fold(const HandlerEntry& handler, const Occurrence* 
     const auto& per      = *std::ranges::find(bindings, *reduce.per_binding, &PairBindingNode::name);
     const auto recipient = recipient_of(occurrence);
     const auto group_filter = where_predicates(rule, true);
+    // A keep without a condition keeps only groups with rows; their aggregates may have no default.
+    const bool rows_only    = rule.keep.has_value() && rule.keep->condition == nullptr;
     std::vector<Frame> groups;
     for (const auto g : members(per)) {
         if (recipient != 0 && g != recipient) {
@@ -260,6 +386,9 @@ std::vector<Frame> Machine::fold(const HandlerEntry& handler, const Occurrence* 
             if (row.bindings.at(per.name) == g) {
                 rows.push_back(&row);
             }
+        }
+        if (rows_only && rows.empty()) {
+            continue;
         }
         aggregate(group, rows);
         groups.push_back(std::move(group));
@@ -394,7 +523,10 @@ std::vector<Frame> Machine::select(std::vector<Frame> rows, const LimitClause& l
         rows.resize(std::min(rows.size(), static_cast<std::size_t>(count)));
         return rows;
     }
-    const auto key_of = [&](const Frame& row, const LimitPart& part) {
+    const auto key_of = [&](const Frame& row, const LimitPart& part) -> std::uint64_t {
+        if (part.from_endpoint.has_value()) {
+            return endpoint_of(row, part.binding, *part.from_endpoint);
+        }
         return row.bindings.at(rule.pairs->bindings.at(part.resolved_key->binding_index).name);
     };
     std::vector<std::map<std::uint64_t, int>> capacity(limit.parts.size());

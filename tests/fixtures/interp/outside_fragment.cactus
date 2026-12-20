@@ -3,6 +3,8 @@ module outside_fragment
 use std.core
 use std.text as text
 use std.input as inp
+use std.transform.volume as tv
+use std.physics.volume as physics
 
 # Constructs outside the interpreter's fragment, each in a reachable rule.
 
@@ -35,15 +37,31 @@ entity B:
 entity Tally:
     Count
 
-relation Near:
-    from: Unit
-    to: Unit
+trait Shot:
+    var hit: bool = false
 
-rule Link:
-    each:
-        Unit as u
+entity Bullet:
+    tv.WorldTransform
+    physics.Collider
+    physics.SphereCollider
+    Shot
+
+entity Wall:
+    tv.WorldTransform
+    physics.Collider
+    physics.BoxCollider
+
+rule Sweep:
+    pairs:
+        shot:
+            Shot
+            tv.WorldTransform
+        target:
+            physics.Collider
+    reduce per shot:
+        first = first_hit(physics.sweep(shot, vec3(1.0, 0.0, 0.0), target))
     on tick:
-        add Near(A, B)
+        shot[Shot].hit = first.hit
 
 rule Label:
     on late_tick:

@@ -16,7 +16,7 @@ const:
 
 # half_angle: half the angle between a wedge's walls, in degrees
 trait Crowd:
-    let size: int = 20
+    let size: int = 16
     let half_angle: float = 45.0
     let walls: bool = true
 

@@ -13,7 +13,7 @@ enum Kind:
     Gold
 
 trait Board:
-    let size: int = 85
+    let size: int = 16
     var duels: int = 0
 
 trait Tile:

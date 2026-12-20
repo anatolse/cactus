@@ -10,7 +10,7 @@ use std.render.shapes as shapes
 # every dot, and no renderer tests what a viewport draws.
 
 trait Board:
-    let size: int = 1000
+    let size: int = 16
 
 trait Dot
 

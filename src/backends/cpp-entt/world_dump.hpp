@@ -120,7 +120,8 @@ std::string dump_text(const DumpContext& /*context*/, const T& /*value*/) {
     return "?";
 }
 
-// The world walk's text sink: one line per entity, per fieldless trait and per field.
+// The world walk's text sink: one line per entity, per fieldless trait, per relation row
+// and per field.
 class WorldDumpText {
 public:
     explicit WorldDumpText(DumpContext context) : context_(context) {}
@@ -130,17 +131,24 @@ public:
         text_ += rank_ + "\n";
     }
     void trait(std::size_t /*index*/, std::string_view canonical, std::size_t field_count) {
-        trait_ = canonical;
+        owner_ = rank_ + " " + std::string(canonical);
         if (field_count == 0) {
-            text_ += rank_ + " " + trait_ + "\n";
+            text_ += owner_ + "\n";
         }
     }
     void state(std::size_t variant) {
-        text_ += rank_ + " " + trait_ + " state " + std::to_string(variant) + "\n";
+        text_ += owner_ + " state " + std::to_string(variant) + "\n";
     }
     template <typename T>
     void field(std::string_view name, const T& value) {
-        text_ += rank_ + " " + trait_ + "." + std::string(name) + " = " + dump_text(context_, value) + "\n";
+        text_ += owner_ + "." + std::string(name) + " = " + dump_text(context_, value) + "\n";
+    }
+    void relation(std::size_t /*index*/, std::string_view canonical, std::size_t /*field_count*/) {
+        relation_ = canonical;
+    }
+    void row(entt::entity from, entt::entity to) {
+        owner_ = relation_ + "(" + dump_text(context_, from) + ", " + dump_text(context_, to) + ")";
+        text_ += owner_ + "\n";
     }
     template <typename Occurrence>
     void delayed(std::string_view clock, const Occurrence& occurrence, std::optional<entt::entity> target) {
@@ -162,7 +170,8 @@ public:
 private:
     DumpContext context_;
     std::string rank_;
-    std::string trait_;
+    std::string relation_;
+    std::string owner_;  // what a field line belongs to: `#rank trait` or `relation(#from, #to)`
     std::string text_;
 };
 

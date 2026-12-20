@@ -6,7 +6,7 @@ use std.ui as ui
 # A vertical stack of sized nodes, laid out by the standard UI rules.
 
 trait Board:
-    let size: int = 100
+    let size: int = 16
 
 entity Field:
     Board

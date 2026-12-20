@@ -26,6 +26,8 @@ normative sources are:
 | Pair domains, binding access | `openspec/specs/dsl-pair-relations/spec.md` |
 | `where:`, `when:`, clause stages | `openspec/specs/dsl-where-clause/spec.md`, `dsl-when-clause`, `expression-staging` |
 | `order by:`, `limit:`, `reduce:`, `repeat:` | `openspec/specs/dsl-rule-order-by/spec.md`, `dsl-rule-limit`, `dsl-rule-reduce`, `dsl-rule-repeat` |
+| Relations, row bindings, derived relations | `openspec/specs/dsl-relations/spec.md` |
+| Kept traits and relations, keep depths | `openspec/specs/dsl-rule-keep/spec.md`, `dsl-relations` |
 
 Each rule below names its source. When this text and a normative source disagree,
 the normative source wins, and the disagreement is listed in §10. When the
@@ -84,10 +86,17 @@ Excluding a construct restricts the propositions, not the language.
   node before the rules here apply. The `Parent` trait of `std.core`, whose `parent`
   field is `let`, so it changes only when `Parent` is added (`hierarchy-forest`: "The
   hierarchy is a forest").
+- Relations (`dsl-relations`): stored relations with `add R(x, y)` and
+  `remove R(x, y)`, `_` included; `R(x, y)` tests in `where:` and `when:`; unary row
+  domains (`each: R as r`) and one or two row bindings in `pairs:`, read through
+  `r.from`, `r.to`, `r.f` and `r.from[F].g`; direct endpoint limit keys
+  (`dsl-rule-limit`); and the derived relations `closure`, `shortest` and `components`.
+- `keep` in every form, on traits and on relations (`dsl-rule-keep`, `dsl-relations`),
+  with its depths (`dsl-rule-keep`: "Dependent keep rules read the current
+  activation"). A keep run is a derived form: R2k translates it into commands.
 
-**Excluded from the propositions.** Relations, stored and derived: `R(x, y)` tests, row
-bindings, relation commands and endpoint limit keys; the `first_hit` reducer; `keep`
-and kept traits; projected and derived traits; states (`S.V`); hierarchy queries and
+**Excluded from the propositions.** The `first_hit` reducer; projected and derived
+traits; states (`S.V`); hierarchy queries and
 other world queries; transform propagation; trait-pattern `match`; the scene `load`
 statement; persistence save and restore; render-pass stage handlers; `extern rule`
 handlers; native emitters and native consumers of events; cell bindings and required
@@ -157,6 +166,14 @@ A world is `w = ⟨Iss, L, ord, M, V⟩`.
 
 A *cell* is a triple `(e, T, f)`.
 
+`Rows(R)`, for each stored or kept relation `R`, is a finite sequence of rows
+`(a, b, vals)` with no two rows on one pair `(a, b)`. A row's *position* is its index in
+the sequence. Every row's ends are live and carry `R`'s end traits (`dsl-relations`: "A
+row is identified by its pair of ends", "A row lives only while both ends are valid").
+`Rows` is part of `w`, and `π` (§3.6) maps it like every other identity. A derived
+relation `N` is not stored: `der(N, w)` is the function of `Rows` and `M` that R2d
+gives.
+
 The *parent* of a live `e` is `par(e) = V(e, Parent, parent)` when `Parent ∈ M(e)` and
 that value is live; otherwise `e` is a *root*. A stale `parent` value makes `e` a root
 that still carries `Parent` (`hierarchy-forest`). The *descendants* `desc(e)` are the
@@ -208,9 +225,9 @@ During an activation the configuration also holds `Γ = ⟨κ, r, Q, K, X⟩`.
   running pass, its row sequence, cursor, local bindings and the statement
   continuation.
 
-There is no separate membership snapshot. No rule changes `L` or `M` inside a round
-(§6.6), so membership read from `w` during a round is the round's snapshot. Field
-values are not frozen: reads see the latest write (§6.3).
+There is no separate membership snapshot. No rule changes `L`, `M` or `Rows` inside a
+round (§6.6), so membership and rows read from `w` during a round are the round's
+snapshot. Field values are not frozen: reads see the latest write (§6.3).
 
 The full configuration is `⟨w, A, Δ, R, η, τ, Γ⟩`.
 
@@ -274,8 +291,9 @@ These describe the compiler data the rules consume. Each is labeled.
   `test_pairs_limit_headless_behavior`.
 - **S5 (Tested).** Clause expressions (`where:`, `when:`, sort keys, limit counts,
   reducer inputs) are pure and read no effect domain (`dsl-where-clause`: "`where:`
-  predicates SHALL be pure"). A `min` or `max` reducer has a default, since the
-  fragment has no `keep` (`dsl-rule-reduce`: "Typed reduction clauses"). Tested:
+  predicates SHALL be pure"). A `min` or `max` reducer has a default, or is read
+  only by a keep clause whose recipients are groups with at least one row, so no read
+  sees an empty group (`dsl-rule-reduce`: "Typed reduction clauses"). Tested:
   `test_semantic` "impure order by sort key is rejected", "impure limit count is
   rejected"; `test_semantic_reduce` "a global min or max always needs a default".
 - **S6 (Tested).** In a rule with `limit:`, a `where:` predicate or limit count that
@@ -341,6 +359,13 @@ fixed when it starts; field values change as rows run (R3).
      (left-binding-major);
    - pair `h`, `o` targeted at `e`: those tuples with `a = e` or `b = e`, in the same
      order. A pair rule has no lifecycle trigger.
+   - a row binding of a stored or kept `R` ranges over `Rows(R)` in position order; of a
+     derived `N`, over `der(N, w)` ordered by `ord` of `from`, then of `to`
+     (`dsl-relations`: "Relation rows as rule bindings"). A unary row `h` has one row per
+     relation row. A pair `h` with a row binding takes the directed product of its two
+     bindings' sequences, left-binding-major, as above. A row binding has no recipient,
+     so a targeted occurrence selects no tuple of a pair with two row bindings
+     ("Joined row passes preserve order and activation timing").
 
    A global reduction ignores a target and takes the whole domain; `reduce per X:`
    targeted at `e` keeps only the candidates whose `X` is `e` (`dsl-rule-reduce`:
@@ -397,7 +422,26 @@ part, fewer than `nᵢ` kept rows share its `Xᵢ` value; a skipped row uses no 
 A count `nᵢ` is a constant, or is read from the fields of each distinct `Xᵢ` value
 before the first row runs. A count at or below `0` keeps nothing (`dsl-rule-limit`:
 "Two-sided limit selects a greedy matching", "Limit count expressions are pure and
-scoped to available bindings").
+scoped to available bindings"). A part keyed by a direct row endpoint, `n per r.from`
+or `n per r.to`, takes that endpoint's entity as its `Xᵢ` value.
+
+**R2d. Relation reads.** `R(x, y)` is true when `Rows(R)`, or `der(R, w)` for a derived
+`R`, holds the pair `(x, y)`; `_` matches any entity. It reads `w`, which no rule changes
+inside a round, so it sees the rows as of the start of the pass ("Relation tests in
+`where:`"). For `N` derived from `R` whose ends name trait `E`, with `E`-carriers
+`C = { e ∈ L : E ∈ M(e) }` and the links `(a, b)` of `R`'s rows:
+
+- `closure(R)`: `(a, b)` for `a, b ∈ C` when a chain of links leads from `a` to `b`, the
+  empty chain included ("Closure rows are reachability");
+- `shortest(R, by = f)`: `(a, b)` for `b ≠ a` when some chain from `a` to `b` has exact
+  cost at most `2147483647`, where a link costs `max(f, 0)`, with `distance` the least
+  such cost and `next` the second entity of a least-cost chain, the one of lowest `ord`
+  on ties ("Shortest rows carry the first step and the cost");
+- `components(R)`: `(m, root)` for every `m ∈ C`, `root` the member of lowest `ord` in
+  `m`'s connected group of the links read both ways ("Components map every member to its
+  oldest member").
+
+Each is a finite computation over finite sets, so R2d is total (§7.1).
 
 **R2c. Sort.** Rows sort by their keys, the first key first, each `asc` or `desc`, in the
 total order of `dsl-rule-order-by`: `false` before `true`, `-0.0` equal to `0.0`, every
@@ -417,7 +461,9 @@ commit"), `dsl-pair-relations` ("Pair passes use deterministic membership snapsh
 **R3. Evaluate.** Expressions evaluate by structural induction to one value (§7.1).
 Reading cell `x` first applies `flush(x)` (R4) and then returns `V(x)`; a clamped cell
 is read without a flush (§6.4). A read through a pair binding, `b[T].f` or an alias of
-`b`, reads the cell `(b, T, f)`; a write through a writable binding (S4) writes it. A read sees the
+`b`, reads the cell `(b, T, f)`; a write through a writable binding (S4) writes it. A row binding `r` gives `r.from`,
+`r.to` and its row's field values, fixed when the pass started; `r.from[F].g` reads the
+cell `(r.from, F, g)`. A read sees the
 latest value written to that cell by any earlier step, in this pass or in an earlier
 one. Sources: `phase-activation-model` ("Activation commit boundary"), DSL spec §5.3.
 
@@ -531,17 +577,21 @@ in order; each acts on the world left by the previous one:
 | Command | Effect when its target is live | Stale target |
 |---|---|---|
 | `spawn i Tmpl args vals` | `L += {i}`, `ord(i)` := next ordinal, `M(i)` := template traits, values from the trait defaults, then the template's values with its parameters bound to `args` or their defaults, then `vals`. Then each `children:` node of the template, in source order, as its own subtree: a fresh identity, the next ordinal, its node's traits and values, `Parent` with `parent` the entity of its parent node, then the spawn's override for that node | n/a |
-| `destroy t` | `L −= {t} ∪ desc(t)`, with `desc` taken in the world this command acts on; their traits and values go | no-op |
+| `destroy t` | `L −= {t} ∪ desc(t)`, with `desc` taken in the world this command acts on; their traits and values go, and so does every row with one of them at an end | no-op |
 | `add T to t: vals` | `M(t) += {T}`; `V(t, T, ·) := vals` (replaces a carried `T`). For `T = Parent` with `vals.parent = p`: no-op when `p = t` or `p ∈ desc(t)` | no-op |
-| `remove T from t` | when `T ∈ M(t)`: keep the old value as the snapshot, `M(t) −= {T}` | no-op |
+| `remove T from t` | when `T ∈ M(t)`: keep the old value as the snapshot, `M(t) −= {T}`; every row with `t` at an end whose end trait is `T` goes | no-op |
 | `set T on t: vals` | when `T ∈ M(t)`: overwrite only the named fields | no-op |
+| `add R(a, b): vals` | when both ends carry their end traits: replace the fields of the row on `(a, b)` in place, or append a new row at the end of `Rows(R)`; fields `vals` leaves out take their defaults | no-op |
+| `remove R(a, b)` | delete every row of `R` that matches, `_` matching any entity | n/a: a stale end matches no row |
 
 Sources: DSL spec §4.4 and §5.3, `dsl-deferred-set`, `dsl-entity-id-total-semantics`;
 for children, `dsl-hierarchical-entity-templates` ("Hierarchical archetype creation
 SHALL create and initialize the parent before its children, then create descendants
 in source order recursively"); for the cascade, `stdlib-hierarchical-transforms`
 ("stdlib extern rules delete descendants recursively"); for `add Parent`,
-`hierarchy-forest` ("Reparenting is a commit command that never forms a cycle").
+`hierarchy-forest` ("Reparenting is a commit command that never forms a cycle"); for rows,
+`dsl-relations` ("Stored relation commands", "A row lives only while both ends are
+valid", "A row is identified by its pair of ends").
 
 A spawned tree is one command: the order of its nodes is preorder, which is also the
 order of their first touch for the lifecycle changes below. The root's identity is
@@ -601,6 +651,26 @@ which a phase activation sets before its commit; the compiler records the rounds
 `ExecutionGraph::keep_rounds` (`record_keep_rounds`). Tested:
 `test_keep_chains_headless_behavior`, `test_runtime_activation_scheduler` ("a keep round
 runs after its round applies and before its deliveries").
+
+**R2k. A keep run is a derived form.** A keep rule has no handler. Wherever it runs, in
+`D₀` at depth 0 or in a keep step, its pass runs R2 up to its rows (gate, candidates,
+`where:`, and `reduce:` with its condition), and then, instead of R3, appends commands
+to `K` with the rule as producer. They form one block at the rule's position. With
+`v(·)` the clause's field values for a row, and `k` the set of recipients that hold:
+
+| Form | Recipients that hold | Commands, in this order |
+|---|---|---|
+| `keep T` (unary) | the kept rows | for each `e ∈ mem(dom) ∪ { e ∈ L : T ∈ M(e) }` by increasing `ord`: `add T to e: v(e)` when `e ∈ k`; else `remove T from e` when `T ∈ M(e)` |
+| `keep T on b` | members of `b` with at least one kept tuple | the same over `mem(b) ∪` carriers of `T` |
+| `keep T on b`, `reduce per b:` | groups with a kept row, or, with `if c`, every group whose `c` holds | the same over the groups `∪` carriers of `T` |
+| `keep R(a, b)` | the kept tuples | `add R(a, b): v` for each kept tuple in candidate order; then `remove R(x, y)` for each row of `Rows(R)`, in position order, on a pair no kept tuple gave |
+| `keep R(k₁, k₂)` over rows | the distinct output pairs of the kept tuples | `add R` for each pair at its first witness in candidate order; then `remove R` as above |
+| `keep R(b, t)`, `reduce per b:` | groups whose `best` winner `t` is live | `add R(b, t): v` per such group by increasing `ord(b)`; then `remove R` as above |
+
+`dsl-rule-keep` ("A keep run is one creation-ordered sequence of commands") and
+`dsl-relations` ("A relation keep run is a sequence of row commands") state this
+translation. Every fact §7.5 proves about keep runs follows from it and R8; keep adds no
+command of its own.
 
 ### 6.7 Completion
 
@@ -727,7 +797,9 @@ A stale `p` makes `t` a root. ∎
 Let `μ` be the multiset of all ranks. Multisets of naturals ordered by the
 Dershowitz–Manna multiset order are well-founded. Group the steps into macro-steps:
 
-1. *A pass of `h`.* It has at most `|L|²` candidate rows (`L` is finite), its gate,
+1. *A pass of `h`.* It has finitely many candidate rows: at most `|L|²` for an entity
+   pair, and, since a relation holds at most `|L|²` rows, at most `|L|⁴` for two row
+   bindings. Its derived reads are finite (R2d), its gate,
    filter, fold, sort and selection each take finitely many steps, and each row is
    finite (§7.1), so it ends. It removes `2·ht(h)` and adds finitely many entries and
    commands. An entry it adds to `Q` holds only consumers `c` with `h → c` immediate
@@ -953,6 +1025,88 @@ producer. Each rejected declaration can never run, so these checks are sound for
 
 No general semantic non-vacuity theorem is claimed here. A declaration that passes
 these checks is *structurally live*: it is not proven to affect the result.
+
+### 7.5 Keep runs
+
+**Domain.** One keep run in the sense of R2k: the block `B = ⟨c₁, …, cₙ⟩` of commands it
+appends to `K`, applied by R8 in a commit round.
+
+**Assumptions.** R8; S2 and S3 for the producers of the other commands of the round;
+"Only the keep rule changes a kept trait" and "a program has at most one keep clause
+per relation" (`dsl-rule-keep`, `dsl-relations`), so no other command of the round adds
+or removes the kept trait `T`, or adds or removes rows of the kept relation `R`.
+
+The *cell* of a command of `B` is `(e, T)` for `add T to e` and `remove T from e`, and
+`(R, a, b)` for `add R(a, b)` and `remove R(a, b)`.
+
+**L1 (what the order inside a block does not change).** *Claim (Model).*
+
+- (a) A trait keep block: for every permutation `σ` of `B`, applying
+  `c_σ(1), …, c_σ(n)` to a world `w` gives the same world as applying `B`.
+- (b) A relation keep block: every permutation that keeps the relative order of the
+  block's `add`s gives the same world. Any permutation gives the same world up to the
+  positions of the rows the block appends.
+
+*Proof.* A block holds only trait commands on one `T` (a trait keep) or only row
+commands on one `R` (a relation keep). Its cells are pairwise distinct: R2k issues at
+most one command per recipient or carrier, its `add` pairs are distinct, and a `remove`
+names a pair that no `add` of the block names.
+
+(a) `add T to e` reads the liveness of `e`, and writes `(e, T)`. `remove T from e` reads
+and writes `(e, T)`, and drops the rows that have `e` at an end whose trait is `T`. None
+of these reads or writes touches another command's entity, so the commands commute.
+
+(b) A row command reads the liveness and end traits of its two ends, which no row
+command changes, and writes only the row on its own pair. Deleting a row keeps the
+relative order of the others, so a `remove` commutes with every other command. Two
+`add`s of pairs that already have rows replace fields in place and commute. An `add`
+of a new pair appends, so two such `add`s commute up to the order of their positions. ∎
+
+So a keep run sets its extension in one step: after `B`, `T` is carried exactly by the
+recipients that hold and are live and not destroyed earlier in the round, with this
+run's values, and `Rows(R)` holds exactly the kept pairs whose ends are valid. Only the
+positions of new rows and the order of lifecycle changes are left to define.
+
+**L2 (the order of a block's changes is observable).** *Claim (Model).* There are
+programs and worlds where two orders of `B` give configurations that are not `≈_ord`.
+
+*Proof.* R8 orders the round's lifecycle changes by the first command that touched
+each `(e, T)`, and R5 delivers the queue `Q` first in first out, one entry at a time,
+each running its dispatch set to the end. Take `keep LowHealth` with an `on added`
+handler that emits `Note(kind = 1)`, an `on removed` handler that emits
+`Note(kind = 2)`, and an `on Note` handler that sets `seq = seq * 10 + kind`, and a run
+in which an older entity `e₁` leaves the fact and a newer `e₂` enters it (§8.11). With
+`B = ⟨remove from e₁, add to e₂⟩` the two `Note`s reach `Q` as 2, then 1, and `seq` goes
+from `1` to `121`. With `B` reversed it ends at `112`. The worlds differ in a field. ∎
+
+The compiler accepts this program. A form whose two lifecycle handlers each spawn one
+template is rejected by the spawn-order check (`archetype-reachability`: "Observable
+spawn order must be defined"), and no `after:` can satisfy it, since the two handlers
+never share a dispatch set; the event form has no such check.
+
+Row positions are observable too: a row binding runs in position order (R2). By L2
+and that, the order inside a block belongs to the semantics and needs a definition.
+R2k gives it: creation order of the recipients for trait keeps, candidate order of the
+tuples for relation keeps. That is the order of R2's own rows, so a keep run orders its
+changes the way its rule orders its rows. By L1, an implementation may apply a block in
+any order that gives the same order of lifecycle changes and of appended rows. Rows fire
+no trigger, so the order of a relation block's `remove`s never matters.
+
+**Corollaries (Model).** From R2k and the `add R` row of R8:
+
+1. *Entity-only kept rows are created in tuple order.* A kept tuple whose pair has no row
+   appends a row; appends follow candidate order.
+2. *A reduced keep row whose winner is unchanged keeps its position.* Its `add R(b, t)`
+   names a pair that already has a row, so R8 replaces the fields in place. Only a
+   changed winner removes a row and appends one.
+3. *Projected rows are created in first-witness order, and a pair that stays keeps its
+   position.* R2k issues one `add` per pair, at its first witness.
+
+`dsl-rule-keep` ("Changes SHALL be applied in creation order of the recipients") and
+`dsl-relations` ("New pairs SHALL be created in the order of their first witness") were
+stated as separate rules. Here they are consequences of R2k. §10 F9 records that the
+backend applied a trait keep block as two commands, all additions before all removals,
+against L2.
 
 ## 8. Worked traces
 
@@ -1364,6 +1518,68 @@ order, `par(X) = C` would apply first and `C`'s move would be the no-op; then
 `desc(R) = {C, X}`, and `destroy R` would take all three. Had `destroy R` come first, `C` would have been destroyed with it, and the later
 `add Parent to C` would act on a stale target and do nothing.
 
+### 8.11 A keep run that ends one fact and starts another
+
+```cactus
+trait Health:
+    var current: float = 100.0
+trait LowHealth
+trait Log:
+    var seq: int = 0
+
+entity Journal:
+    Log
+entity Old:
+    Health:
+        current = 10.0
+entity New:
+    Health
+
+event Note:
+    kind: int
+
+group facts:
+    phase: fixed_tick
+
+rule LowHealthFact:
+    each:
+        Health as hp
+    group: facts
+    where:
+        hp.current < 30.0
+    keep LowHealth
+
+rule Entered:
+    on added LowHealth:
+        emit Note:
+            kind = 1
+
+rule Left:
+    on removed LowHealth:
+        emit Note:
+            kind = 2
+
+rule Record:
+    on Note:
+        Journal[Log].seq = Journal[Log].seq * 10 + Note.kind
+```
+
+Before the second `fixed_tick` activation: `Old` was created before `New`; the first
+activation gave `Old` its `LowHealth` and set `seq = 1`; then the host set `Old` to
+`100.0` and `New` to `10.0`.
+
+| Step | Rule | State after |
+|---|---|---|
+| 1 | R2k candidates | `mem(dom) ∪` carriers `= {Old, New}`, by `ord`; `New` holds, `Old` does not |
+| 2 | R2k commands | `K = ⟨remove LowHealth from Old, add LowHealth to New⟩` |
+| 3 | R8, commands | `Old` loses `LowHealth`, `New` gains it |
+| 4 | R8, lifecycle | changes ordered by first touch: `removed LowHealth` on `Old`, then `added LowHealth` on `New`; `Q = ⟨(removed, Left), (added, Entered)⟩` |
+| 5 | R5, R6 | `Left` emits `Note(2)`, delivered to `Record`: `seq = 12`; then `Entered` emits `Note(1)`: `seq = 121` |
+
+Result: `seq = 121`. Applying the two changes as two commands, all additions first,
+gives `Q = ⟨(added, Entered), (removed, Left)⟩` and `seq = 112`: that is F9 (§10), and the
+witness of L2 (§7.5). The fixture is `tests/fixtures/keep_order_runtime.cactus`.
+
 ## 9. Correspondence
 
 | Model element | Normative requirement | Implementation | Reference interpreter | Evidence |
@@ -1411,6 +1627,11 @@ order, `par(X) = C` would apply first and `C`'s move would be the no-op; then
 | Trace 8.8 | as R2b, R2c | — | `test_reference_interpreter` "§8.8: …" | Tested by the reference interpreter; the backend's two-sided limit: `test_pairs_limit_headless_behavior` |
 | Trace 8.9 | as R2a | — | `test_reference_interpreter` "§8.9: …" | Tested: `test_team_score_reduce_headless_behavior` "aggregates come from the input snapshot, not from earlier handlers" |
 | Trace 8.10 | as R8 hierarchy rows | — | `test_reference_interpreter` "§8.10: …" | Tested: `test_hierarchy_reparent_headless_behavior` (the cycle no-op); the saved child: by the reference interpreter |
+| §3.1 `Rows`, R8 row commands | dsl-relations: "A row is identified by its pair of ends", "A row lives only while both ends are valid", "Stored relation commands" | `RelationStore` (`relation_store.hpp`): creation-ordered vector, `add` in place, `erase_from`/`erase_to` on end loss | `World` relation rows | Tested: `test_relations_headless_behavior` |
+| R2 row domains, R2d tests | dsl-relations: "Relation rows as rule bindings", "Relation tests in `where:`", "Two relation rows join by their endpoints", "Joined row passes preserve order and activation timing" | row plans in `pass_plan.cpp`, `for_each_live` | `Machine::candidates` over rows | Tested: `test_relation_row_joins_headless_behavior`, `test_relation_endpoint_limits_headless_behavior`, `test_relation_end_reads_headless_behavior` |
+| R2d derived relations | dsl-relations: "Closure rows are reachability", "Shortest rows carry the first step and the cost", "Components map every member to its oldest member", "Derived relations are current, unsaved and bounded" | `ClosureCache`, `RouteCache`, `ComponentCache` (`derived_relations.hpp`), repaired per read key | recomputed from the snapshot once per pass | Tested: `test_derived_relations_headless_behavior`; repair: `incremental-shortest-relations` check build |
+| R2k keep runs, §7.5 | dsl-rule-keep: "Kept trait presence follows rows", "A keep run is one creation-ordered sequence of commands"; dsl-relations: "A relation keep run is a sequence of row commands" | one structural command per keep pass (`emit_keep_batch_command`, `apply_keep_block`); `RelationStore::keep`, `drop_unstamped` | the translation of R2k, run in full | Tested: `test_generalized_keep_headless_behavior`, `test_keep_order_headless_behavior` (F9), `test_relation_keeps_headless_behavior`, `test_reduced_relation_keep_headless_behavior`, `test_relation_row_projection_headless_behavior` |
+| Trace 8.11 | as R2k, R8, R5 | — | `test_reference_interpreter` "§8.11: …" | Tested: `test_keep_order_headless_behavior` |
 
 Every test named above was run on the current tree while writing this document and
 passed: `test_delivery_cycles`, `test_runtime_activation_scheduler`,
@@ -1438,18 +1659,25 @@ reference interpreter with one scenario: load, 120 frames at `dt = 1/60`, then u
 The two world dumps (entities by creation rank, fields as exact values, delayed
 occurrences with clock and recipient) must be equal after every step. This is
 whole-world evidence for R1–R12 and for the startup arrivals on each fixture compared:
-the test checks every field, not only the fields a test names. 180 fixtures are
-attached. 43 are compared and equal at every step, among them `delivery_clocks`,
+the test checks every field, not only the fields a test names. 184 headless fixtures
+and 46 perf benchmarks are attached. 60 headless fixtures and 17 benchmarks are compared
+and equal at every step, among them `delivery_clocks`,
 `commit_notify_loop`, `exact_accumulation`, the two `lifecycle_route_*` orders,
 `lifecycle_without_delay`, `accumulation_per_cell`, `game_pace`, `phase_rate` and
 `frame_step`; for pair passes, `reduce:`, `limit:`, `order by:` and `repeat:`
 `pairs_limit`, `pairs_order_by`, `spatial_join_tuples`, `pair_handler_return`,
 `team_score_reduce`, `order_by_total`, `deterministic_target_selection` and
-`rule_repeat`; and for range loops, template uses and child trees `function_loops`,
+`rule_repeat`; for range loops, template uses and child trees `function_loops`,
 `parameterized_templates`, `persistence_hierarchy`, `cross_domain_spatial_join` and
-`parallel_handlers`. 137 are skipped as outside the interpreter's fragment. The most
-common reasons are `keep` (25), `match` (14), projected traits (13) and states (12).
-Relations (6), `first_hit` (3) and cell rules (2) are the pair-related reasons left. Fixtures built with the linearization harness, and
+`parallel_handlers`; and for relations and keep `relation_row_joins`,
+`relation_endpoint_limits`, `relation_end_reads`, `relation_keeps`,
+`reduced_relation_keep`, `relation_row_projection`, `generalized_keep`, `keep_chains`,
+`incremental_keep`, `keep_order` and the three churn fixtures `keep_churn`,
+`relation_churn` and `route_churn`, whose seeded drivers make kept facts, rows and
+repaired routes change every few frames. 124 headless fixtures are skipped as outside
+the interpreter's fragment. The most common reasons are native calls (21), projected
+traits (21), `match` (17), ranged fields (13), states (13) and `extern rule` (9).
+Fixtures built with the linearization harness, and
 the 4 headless tests that do not use the shared fixture function, are not attached. No difference is listed in
 `tests/reference_diff_known.txt`. The first run found five kinds of difference. All
 five were interpreter or harness gaps, not backend bugs:
@@ -1479,6 +1707,7 @@ its own proposal. `list-activation-semantics-gaps` listed F1 and F2 as known gap
 resolved F4 and F5. `flush-accumulation-per-cell` resolved F3.
 `route-merged-lifecycle-changes` resolved F1. `declare-native-field-reads` resolved F2.
 `order-projected-membership-observers` resolved F6. `add-reference-interpreter` found F7. `add-pair-passes-to-reference-model` resolved F7, and found and resolved F8.
+`add-relations-and-keep-to-reference-model` found and resolved F9.
 
 ### F1. One net lifecycle change from two producers takes the first producer's route
 
@@ -1866,6 +2095,38 @@ and costs a check per tuple.
 same rows (§7.3, Lemma), so R2 uses the snapshot and the backend may stage. `LiveLimited`
 became a compile-error test (Tested: `test_semantic` "[limit-own-writes]").
 `dsl-where-clause` now states both timings.
+
+### F9. A trait keep run delivered all additions before all removals
+
+**Gap.** `dsl-rule-keep` said a keep run's changes apply "in creation order of the
+recipients". `backend-cpp-entt` ("A keep pass queues its result as one batched command")
+asked for two commands, additions then removals, "in that order", and also for delivery
+"the same as when each entity is applied by its own command". The backend queued the two
+commands (`emit_keep_batch_command` with `apply_kept_batch`, then `apply_unkept_batch`).
+`LifecycleTracker::deliver` orders the round's changes by command first, so every
+`on added T` of a run reached `Q` before every `on removed T`.
+
+**Witness (Tested, before the fix).** §8.11: an older entity leaves `LowHealth` and a
+newer one enters it in one run, and the two lifecycle handlers each emit a `Note` that
+one consumer folds into `seq`. Creation order gives `seq = 121`; the backend gave `112`
+(`test_keep_order_headless_behavior`).
+
+**Claim it limits.** Determinacy of keep (L2, §7.5): the two texts gave two orders, and
+the order is observable.
+
+**Options.** (a) Define the order as the backend's two batches. (b) Define a keep run by
+translation into commands (R2k) and make the backend apply its block in creation order.
+(c) Keep the creation-order text and claim the batches are unobservable.
+
+**Impact.** (a) has no principle behind it: it is not the order of the rule's rows, and
+it reverses R8's removal-before-addition tie-break across entities. (c) is false by L2.
+(b) changes only programs whose `on added` and `on removed` handlers of one kept trait
+both act within one run, and costs a linear merge of two already sorted lists.
+
+**Resolved.** `add-relations-and-keep-to-reference-model` took option (b):
+`dsl-rule-keep` "A keep run is one creation-ordered sequence of commands", and one
+structural command per trait keep pass that applies the block in creation order (Tested:
+`test_keep_order_headless_behavior`).
 
 ### Note on the known gaps list
 

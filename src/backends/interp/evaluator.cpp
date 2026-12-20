@@ -608,6 +608,22 @@ void Machine::run_statement(Frame& frame, const StmtNode& statement) {
                 add_command(Command{.kind   = CommandKind::Remove,
                                     .target = target_of(frame, node.target_expr),
                                     .trait  = index_.trait(*node.resolved_trait_id)->index});
+            } else if constexpr (std::is_same_v<Node, AddRelationStmt>) {
+                const auto relation = *index_.relation(*node.resolved_relation_id)->index;
+                add_command(Command{.kind     = CommandKind::AddRow,
+                                    .target   = handle_of(evaluate(frame, *node.from)),
+                                    .relation = relation,
+                                    .to       = handle_of(evaluate(frame, *node.to)),
+                                    .row      = row_with(frame, relation, node.args)});
+            } else if constexpr (std::is_same_v<Node, RemoveRelationStmt>) {
+                const bool any_from = is_wildcard_pattern(*node.from);
+                const bool any_to   = is_wildcard_pattern(*node.to);
+                add_command(Command{.kind     = CommandKind::RemoveRow,
+                                    .target   = any_from ? 0 : handle_of(evaluate(frame, *node.from)),
+                                    .relation = *index_.relation(*node.resolved_relation_id)->index,
+                                    .to       = any_to ? 0 : handle_of(evaluate(frame, *node.to)),
+                                    .any_from = any_from,
+                                    .any_to   = any_to});
             } else if constexpr (std::is_same_v<Node, SetTraitStmt>) {
                 const auto trait = index_.trait(*node.resolved_trait_id)->index;
                 Command command{.kind = CommandKind::Set, .target = handle_of(evaluate(frame, *node.target_expr)), .trait = trait};
@@ -795,13 +811,34 @@ Record Machine::record_with(Frame& frame, TraitIndex trait, const std::vector<Fi
     return record;
 }
 
-Frame Machine::template_frame(Frame* caller, const std::vector<InitializerSlot>& slots) {
+Record Machine::row_with(Frame& frame, RelationIndex relation, const std::vector<FieldAssignment>& assignments) {
+    const auto& entry = index_.relation_at(relation);
+    Record record;
+    for (const auto& field : entry.resolved->fields) {
+        record.push_back(field_default(entry.node == nullptr ? nullptr : &entry.node->fields, field));
+    }
+    for (const auto& assignment : assignments) {
+        const auto* field = entry.resolved->find_field(assignment.name);
+        record.at(static_cast<std::size_t>(field - entry.resolved->fields.data())) =
+            coerce(evaluate(frame, *assignment.value), field->type);
+    }
+    return record;
+}
+
+Frame Machine::template_frame(Frame* caller,
+                              const std::vector<InitializerSlot>& slots,
+                              const std::vector<FieldAssignment>* written) {
     Frame building;
-    for (const auto& slot : slots) {
+    for (std::size_t position = 0; position < slots.size(); ++position) {
+        const auto& slot = slots[position];
         if (slot.value == nullptr) {
             continue;
         }
-        auto value = evaluate(slot.is_default || caller == nullptr ? building : *caller, *slot.value);
+        // A slot's copy was taken before field reads were annotated; the written argument carries them.
+        const auto& source = written != nullptr && !slot.is_default && position < written->size()
+                                 ? *(*written)[position].value
+                                 : *slot.value;
+        auto value = evaluate(slot.is_default || caller == nullptr ? building : *caller, source);
         building.slots.insert_or_assign(slot.index, coerce(std::move(value), slot.type));
     }
     return building;
@@ -813,7 +850,7 @@ std::uint64_t Machine::spawn(Frame& frame,
                              const std::vector<ArchetypeTraitEntry>& overrides,
                              const std::vector<ChildOverrideNode>& child_overrides) {
     const auto* node = index_.template_node(*template_id);
-    auto building     = template_frame(&frame, arguments.bindings);
+    auto building     = template_frame(&frame, arguments.bindings, &arguments.values);
     for (const auto& slot : node->initializers) {
         if (slot.value != nullptr && !building.slots.contains(slot.index)) {
             building.slots.emplace(slot.index, coerce(evaluate(building, *slot.value), slot.type));
@@ -1180,6 +1217,14 @@ Value Machine::evaluate(Frame& frame, const ExprNode& expr) {
                 return make_list(std::move(elements));
             } else if constexpr (std::is_same_v<Node, SpawnExpr>) {
                 return Value{EntityValue{.issue = spawn(frame, node.resolved_template_id, node.arguments, node.overrides, node.child_overrides)}};
+            } else if constexpr (std::is_same_v<Node, RelationTestExpr>) {
+                const auto end = [&](const std::unique_ptr<ExprNode>& argument) -> std::optional<std::uint64_t> {
+                    if (argument == nullptr || is_wildcard_pattern(*argument)) {
+                        return std::nullopt;
+                    }
+                    return handle_of(evaluate(frame, *argument));
+                };
+                return Value{related(*index_.relation(node.relation), end(node.from), end(node.to))};
             } else if constexpr (std::is_same_v<Node, TraitAccessExpr>) {
                 if (expr.field_read.has_value() && expr.field_read->field.has_value()) {
                     return read_place(read_place_of(frame, expr, *expr.field_read));

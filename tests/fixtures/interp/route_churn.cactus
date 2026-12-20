@@ -1,0 +1,101 @@
+module route_churn
+
+use std.core
+use std.random as random
+
+# A seeded driver adds and removes links between ten tiles while walkers follow
+# shortest routes to the goal, reach is counted through closure, and each tile
+# records its components root.
+
+trait Tile:
+    let id: int = 0
+    var root: int = 0
+
+trait Walker:
+    var at: entity_id
+
+trait Log:
+    var frame: int = 0
+    var reach: int = 0
+    var steps: int = 0
+
+relation Walk:
+    from: Tile
+    to: Tile
+    let cost: int = 1
+
+relation Reach = closure(Walk)
+
+relation Route = shortest(Walk, by = cost)
+
+relation Room = components(Walk)
+
+entity Journal:
+    Log
+
+entity Goal:
+    Tile:
+        id = 100
+
+template Cell(id: int):
+    Tile:
+        id = id
+
+template Mover(start: entity_id):
+    Walker:
+        at = start
+
+rule Fill:
+    on load:
+        for id in range(0, 9):
+            let cell = spawn Cell(id = id)
+            if id % 3 == 0:
+                spawn Mover(start = cell)
+
+rule Advance:
+    before: Drive
+    on fixed_tick:
+        Journal[Log].frame += 1
+        Journal[Log].reach = 0
+
+rule Drive:
+    pairs:
+        a: Tile
+        b: Tile
+    on fixed_tick:
+        let rng = random.seeded(Journal[Log].frame * 1013 + a[Tile].id * 37 + b[Tile].id)
+        if random.chance(rng, 0.015):
+            add Walk(a, b):
+                cost = random.sample_int(random.advance(rng), random.uniform_int(-1, 6))
+        else if random.chance(random.advance(random.advance(rng)), 0.1):
+            remove Walk(a, b)
+
+rule Step:
+    pairs:
+        w: Walker
+        route: Route
+    after: Drive
+    where:
+        route.from == w[Walker].at
+        route.to == Goal
+    on fixed_tick:
+        set Walker on w:
+            at = route.next
+        Journal[Log].steps += 1
+
+rule Count:
+    pairs:
+        a: Tile
+        b: Tile
+    after: Step
+    where:
+        Reach(a, b)
+    on fixed_tick:
+        Journal[Log].reach += 1
+
+rule Rooms:
+    each: Room as r
+    after: Count
+    on fixed_tick:
+        set Tile on r.from:
+            root = r.to[Tile].id

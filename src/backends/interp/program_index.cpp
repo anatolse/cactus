@@ -46,6 +46,23 @@ ProgramIndex::ProgramIndex(const DecoratedProgram& program)
                                      .node     = nullptr});
         trait_by_id_.emplace(canonical, index);
     }
+    std::vector<const ResolvedRelation*> relations;
+    for (const auto& [_, relation] : program_->relations) {
+        relations.push_back(&relation);
+    }
+    std::ranges::sort(relations, {}, &ResolvedRelation::canonical_id);
+    for (const auto* relation : relations) {
+        std::optional<RelationIndex> listed;
+        if (!relation->derivation.has_value()) {
+            listed = listed_.size();
+            listed_.push_back(relations_.size());
+        }
+        relation_by_id_.emplace(relation->canonical_id, relations_.size());
+        relations_.push_back(RelationEntry{.index    = listed,
+                                           .symbol   = make_symbol_id(SymbolKind::Relation, relation->module_name, relation->name),
+                                           .resolved = relation,
+                                           .node     = nullptr});
+    }
     index_declarations();
     index_handlers();
 }
@@ -67,6 +84,11 @@ void ProgramIndex::index_declarations() {
                     if (const auto found = trait_by_id_.find(make_canonical_id(module, node.name));
                         found != trait_by_id_.end()) {
                         traits_[found->second].node = &node;
+                    }
+                } else if constexpr (std::is_same_v<Node, RelationNode>) {
+                    if (const auto found = relation_by_id_.find(make_canonical_id(module, node.name));
+                        found != relation_by_id_.end()) {
+                        relations_[found->second].node = &node;
                     }
                 } else if constexpr (std::is_same_v<Node, EventNode>) {
                     event_nodes_.emplace(make_canonical_id(module, node.name), &node);
@@ -119,7 +141,14 @@ void ProgramIndex::index_handlers() {
             continue;
         }
         const auto* body = rule_handler(*rule->second, identity.trigger);
-        handlers_.push_back(HandlerEntry{.rank = rank, .graph = &*node, .rule = rule->second, .body = body});
+        std::uint32_t depth = 0;
+        for (const auto& round : graph.keep_rounds) {
+            if (std::ranges::contains(round.handlers, identity)) {
+                depth = round.depth;
+            }
+        }
+        handlers_.push_back(
+            HandlerEntry{.rank = rank, .graph = &*node, .rule = rule->second, .body = body, .keep_depth = depth});
         if (const auto* trait = this->trait(identity.trigger.symbol); trait != nullptr && identity.trigger.is_lifecycle()) {
             watched_[trait->index] = true;
         }
@@ -135,6 +164,29 @@ std::vector<TraitSchema> ProgramIndex::schemas() const {
                                                 std::ranges::to<std::vector>()});
     }
     return schemas;
+}
+
+std::vector<RelationSchema> ProgramIndex::relation_schemas() const {
+    std::vector<RelationSchema> schemas;
+    schemas.reserve(listed_.size());
+    for (const auto position : listed_) {
+        const auto& relation = *relations_[position].resolved;
+        schemas.push_back(RelationSchema{
+            .canonical  = relation.canonical_id,
+            .fields     = relation.fields | std::views::transform(&ResolvedField::name) | std::ranges::to<std::vector>(),
+            .from_trait = trait(relation.from.trait)->index,
+            .to_trait   = trait(relation.to.trait)->index});
+    }
+    return schemas;
+}
+
+const RelationEntry* ProgramIndex::relation(const SymbolId& symbol) const {
+    const auto found = relation_by_id_.find(make_canonical_id(symbol));
+    return found == relation_by_id_.end() ? nullptr : &relations_[found->second];
+}
+
+const RelationEntry& ProgramIndex::relation_at(RelationIndex index) const {
+    return relations_.at(listed_.at(index));
 }
 
 const TraitEntry* ProgramIndex::trait(const SymbolId& symbol) const {
@@ -230,9 +282,30 @@ std::optional<SymbolId> ProgramIndex::find_named(SymbolKind kind, const std::str
 }
 
 std::vector<const HandlerEntry*> ProgramIndex::handlers_for(const ResolvedHandlerTrigger& trigger) const {
-    return handlers_ | std::views::filter([&](const HandlerEntry& handler) { return handler.trigger() == trigger; }) |
+    return handlers_ | std::views::filter([&](const HandlerEntry& handler) {
+               return handler.trigger() == trigger && handler.keep_depth == 0;
+           }) |
            std::views::transform([](const HandlerEntry& handler) { return &handler; }) |
            std::ranges::to<std::vector>();
+}
+
+std::vector<const HandlerEntry*> ProgramIndex::keep_round(const SymbolId& phase, std::uint32_t depth) const {
+    return handlers_ | std::views::filter([&](const HandlerEntry& handler) {
+               return handler.keep_depth == depth && handler.trigger().kind == HandlerTriggerKind::Phase &&
+                      handler.trigger().symbol == phase;
+           }) |
+           std::views::transform([](const HandlerEntry& handler) { return &handler; }) |
+           std::ranges::to<std::vector>();
+}
+
+std::uint32_t ProgramIndex::deepest_keep(const SymbolId& phase) const {
+    std::uint32_t deepest = 0;
+    for (const auto& round : program_->execution_graph.keep_rounds) {
+        if (round.phase == phase) {
+            deepest = std::max(deepest, round.depth);
+        }
+    }
+    return deepest;
 }
 
 std::vector<const HandlerNode*> ProgramIndex::reachable_graph_handlers() const {

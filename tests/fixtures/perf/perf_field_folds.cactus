@@ -8,7 +8,7 @@ use std.core
 # what changed, not the size of the grid.
 
 trait Board:
-    let size: int = 85
+    let size: int = 16
     let owned_every: int = 2
     let room_every: int = 50
 

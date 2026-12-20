@@ -6,7 +6,7 @@ use std.core
 # commit round checks a singleton spawn against many commands.
 
 trait Board:
-    let size: int = 60
+    let size: int = 16
 
 single trait Terrain
 

@@ -15,7 +15,7 @@ const:
     BLOCK = vec3(1.0, 1.0, 1.0)
 
 trait Board:
-    let size: int = 100
+    let size: int = 16
     let units: int = 4
 
 trait Cell

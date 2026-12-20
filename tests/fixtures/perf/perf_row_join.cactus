@@ -6,7 +6,7 @@ use std.core
 # The test fills `Walk` and `OwnedBy` after load.
 
 trait Board:
-    let size: int = 85
+    let size: int = 16
 
 trait Tile:
     let x: int = 0

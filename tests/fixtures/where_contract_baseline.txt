@@ -888,6 +888,16 @@ keep_evaluation_runtime.cactus fixtures keep_evaluation_runtime.SpottedTiles/on 
     named_writes:
     named_requirements:
     iteration_order: free
+keep_order_runtime.cactus fixtures keep_order_runtime.LowHealthFact/on std.core.fixed_tick
+    reads: keep_order_runtime.Health
+    read_fields: keep_order_runtime.Health{current}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: creation
 main.cactus bouncy-balls-3d main.DetectBallContact/on std.core.fixed_tick
     reads: main.Ball main.SphereCollider std.transform.volume.WorldTransform
     read_fields: main.Ball{velocity} main.SphereCollider{radius} std.transform.volume.WorldTransform{position}

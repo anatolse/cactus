@@ -481,24 +481,33 @@ struct Glow {
 };
 }  // namespace
 
-TEST_CASE("Kept trait batches add, patch and remove in buffer order", "[runtime][keep]") {
-    using cactus::runtime::entt_backend::apply_kept_batch;
-    using cactus::runtime::entt_backend::apply_unkept_batch;
+TEST_CASE("A keep block applies its adds and removals merged in creation order", "[runtime][keep]") {
+    using cactus::runtime::entt_backend::apply_keep_block;
+    using cactus::runtime::entt_backend::CreationOrdinal;
     entt::registry registry;
-    const auto e = make_entities(registry, 3);
-    std::vector<entt::entity> added;
-    registry.on_construct<Lit>().connect<[](std::vector<entt::entity>& into, entt::registry&, entt::entity entity) {
-        into.push_back(entity);
-    }>(added);
-    apply_kept_batch<Lit, false>(registry, std::vector<entt::entity>{e[2], e[0], e[2]});
-    CHECK(added == std::vector<entt::entity>{e[2], e[0]});
-    apply_unkept_batch<Lit, false>(registry, std::vector<entt::entity>{e[0], e[1]});
-    CHECK(registry.all_of<Lit>(e[2]));
-    CHECK_FALSE(registry.all_of<Lit>(e[0]));
+    const auto e = make_entities(registry, 4);
+    for (std::uint64_t index = 0; index < e.size(); ++index) {
+        registry.emplace<CreationOrdinal>(e[index], index);
+    }
+    std::vector<std::pair<bool, entt::entity>> changes;
+    registry.on_construct<Lit>().connect<[](std::vector<std::pair<bool, entt::entity>>& into, entt::registry&, entt::entity entity) {
+        into.emplace_back(true, entity);
+    }>(changes);
+    registry.on_destroy<Lit>().connect<[](std::vector<std::pair<bool, entt::entity>>& into, entt::registry&, entt::entity entity) {
+        into.emplace_back(false, entity);
+    }>(changes);
+    registry.emplace<Lit>(e[0]);
+    registry.emplace<Lit>(e[2]);
+    changes.clear();
+    apply_keep_block<Lit, false>(registry, std::vector<entt::entity>{e[1], e[3]}, std::vector<entt::entity>{e[0], e[2]});
+    CHECK(changes == std::vector<std::pair<bool, entt::entity>>{{false, e[0]}, {true, e[1]}, {false, e[2]}, {true, e[3]}});
 
     registry.emplace<Glow>(e[1], Glow{.level = 1});
-    apply_kept_batch<Glow, false>(registry, std::vector<std::pair<entt::entity, Glow>>{{e[1], Glow{.level = 4}}, {e[0], Glow{.level = 2}}});
-    CHECK(registry.get<Glow>(e[1]).level == 4);
+    registry.destroy(e[3]);
+    apply_keep_block<Glow, false>(registry,
+                                  std::vector<std::pair<entt::entity, Glow>>{{e[0], Glow{.level = 2}}, {e[1], Glow{.level = 4}}, {e[3], Glow{.level = 5}}},
+                                  std::vector<entt::entity>{});
     CHECK(registry.get<Glow>(e[0]).level == 2);
+    CHECK(registry.get<Glow>(e[1]).level == 4);
 }
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison,readability-function-cognitive-complexity)

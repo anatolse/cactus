@@ -7,7 +7,7 @@ use std.core
 # their work should follow what changed, not the size of the grid.
 
 trait Board:
-    let size: int = 85
+    let size: int = 16
     let markers: int = 4
     let timers: int = 100
 

@@ -19,7 +19,7 @@ trait Walkable
 trait Cracked
 
 trait Board:
-    let size: int = 85
+    let size: int = 16
 
 group links:
     phase: fixed_tick

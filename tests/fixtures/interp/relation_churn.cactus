@@ -1,0 +1,133 @@
+module relation_churn
+
+use std.core
+use std.random as random
+
+# A seeded driver adds and removes stored rows, moves nodes, takes their end trait away
+# and back, and destroys and respawns them, while kept, projected and reduced relation
+# keeps follow.
+
+trait Node:
+    let id: int = 0
+    var x: int = 0
+
+trait Spare:
+    let id: int = 0
+
+trait Log:
+    var frame: int = 0
+
+relation Link:
+    from: Node
+    to: Node
+    let w: int = 0
+
+relation Close:
+    from: Node
+    to: Node
+    let d: int = 0
+
+relation Back:
+    from: Node
+    to: Node
+
+relation Best:
+    from: Node one
+    to: Node
+    let x: int = 0
+
+entity Journal:
+    Log
+
+template Point(id: int):
+    Node:
+        id = id
+        x = id % 5
+
+rule Fill:
+    on load:
+        for id in range(0, 10):
+            spawn Point(id = id)
+
+rule Drive:
+    pairs:
+        a: Node
+        b: Node
+    on fixed_tick:
+        let rng = random.seeded(Journal[Log].frame * 1009 + a[Node].id * 31 + b[Node].id)
+        if random.chance(rng, 0.04):
+            add Link(a, b):
+                w = random.sample_int(random.advance(rng), random.uniform_int(0, 9))
+        else if random.chance(random.advance(random.advance(rng)), 0.03):
+            remove Link(a, b)
+
+rule Move:
+    each:
+        Node as n
+    after: Drive
+    on fixed_tick:
+        let rng = random.seeded(Journal[Log].frame * 7 + n.id + 500)
+        if random.chance(rng, 0.15):
+            n.x = random.sample_int(random.advance(rng), random.uniform_int(0, 5))
+
+rule Shed:
+    each:
+        Node as n
+    after: Move
+    on fixed_tick:
+        let id = n.id
+        let rng = random.seeded(Journal[Log].frame * 13 + id + 900)
+        if random.chance(rng, 0.02):
+            remove Node from self
+            add Spare to self:
+                id = id
+        else if random.chance(random.advance(rng), 0.02):
+            destroy self
+            spawn Point(id = n.id)
+
+rule Regain:
+    each:
+        Spare as s
+    after: Shed
+    on fixed_tick:
+        remove Spare from self
+        add Node to self:
+            id = s.id
+
+group facts:
+    phase: fixed_tick
+
+rule CloseFact:
+    pairs:
+        a: Node
+        b: Node
+    group: facts
+    where:
+        a[Node].x - b[Node].x <= 1
+        b[Node].x - a[Node].x <= 1
+        a[Node].id != b[Node].id
+    keep Close(a, b):
+        d = b[Node].x - a[Node].x
+
+rule BackFact:
+    each: Link as l
+    group: facts
+    keep Back(l.to, l.from)
+
+rule BestFact:
+    pairs:
+        a: Node
+        b: Node
+    group: facts
+    where:
+        Link(a, b)
+    reduce per a:
+        top = best(b, by = b[Node].x)
+        hi = max(b[Node].x)
+    keep Best(a, top):
+        x = hi
+
+rule Advance:
+    before: Drive
+    on fixed_tick:
+        Journal[Log].frame += 1

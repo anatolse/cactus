@@ -5,7 +5,7 @@ use std.core
 # Units see every tile within six cells of them.
 
 trait Board:
-    let size: int = 85
+    let size: int = 16
 
 trait Tile:
     let board: entity_id

@@ -227,9 +227,8 @@ struct World {
 };
 
 // Ids in creation order: tile i of the load loop has id (i * 7) % 15; Goal (15) comes first.
-int created_before(int left, int right) {
-    const auto position = [](int id) { return id == 15 ? -1 : (id * 13) % 15; };
-    return position(left) < position(right) ? left : right;
+int creation_position(int id) {
+    return id == 15 ? -1 : (id * 13) % 15;
 }
 
 }  // namespace
@@ -260,7 +259,7 @@ TEST_CASE("keep evaluation: batched keeps, planned folds and cached membership",
         CHECK(many == few);
     }
 
-    {  // lifecycle deliveries keep per-entity command order: adds by tuple order, then removals
+    {  // one keep run's adds and removals are delivered in the recipients' creation order
         world.set_weights(0);
         world.tick();
         world.registry.patch<game::Tile>(world.tiles.at(3), [&](game::Tile& cactus_value) { cactus_value.weight = 1; });
@@ -268,9 +267,13 @@ TEST_CASE("keep evaluation: batched keeps, planned folds and cached membership",
         world.registry.patch<game::Tile>(world.tiles.at(3), [&](game::Tile& cactus_value) { cactus_value.weight = 0; });
         world.registry.patch<game::Tile>(world.tiles.at(2), [&](game::Tile& cactus_value) { cactus_value.weight = 1; });
         world.registry.patch<game::Tile>(world.tiles.at(9), [&](game::Tile& cactus_value) { cactus_value.weight = 1; });
-        const int first  = created_before(2, 9);
-        const int second = first == 2 ? 9 : 2;
-        CHECK(world.traced_tick() == "+L" + std::to_string(first) + ";+L" + std::to_string(second) + ";-L3;");
+        std::vector<std::pair<int, std::string>> changes{{2, "+L2;"}, {3, "-L3;"}, {9, "+L9;"}};
+        std::ranges::sort(changes, {}, [](const auto& change) { return creation_position(change.first); });
+        std::string expected;
+        for (const auto& change : changes) {
+            expected += change.second;
+        }
+        CHECK(world.traced_tick() == expected);
     }
 
     {  // the keep run commits between the removals queued before and after it

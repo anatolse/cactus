@@ -12,7 +12,7 @@ use std.render.effects.flat as fx
 # and a pop at once. The spans are long, so every frame folds the same rows.
 
 trait Board:
-    let size: int = 2000
+    let size: int = 16
     let burst_every: int = 4
 
 entity Field:

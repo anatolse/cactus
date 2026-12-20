@@ -1,0 +1,92 @@
+module relation_keep_runs
+
+use std.core
+
+# Relation keeps driven by a script step per tick: new rows in tuple order, changed
+# fields in place, a destroyed end, and a reduced keep whose winner changes.
+
+trait Node:
+    var x: int = 0
+
+trait Player
+
+trait Point:
+    var order: int = 0
+
+trait Log:
+    var step: int = 0
+
+relation Next:
+    from: Node
+    to: Node
+    let gap: int = 0
+
+relation At:
+    from: Player one
+    to: Point
+    let seen: int = 0
+
+entity Journal:
+    Log
+
+entity A:
+    Node:
+        x = 1
+
+entity B:
+    Node:
+        x = 2
+
+entity C:
+    Node:
+        x = 5
+
+entity P:
+    Player
+
+entity Q1:
+    Point:
+        order = 1
+
+entity Q2:
+    Point:
+        order = 2
+
+group facts:
+    phase: tick
+
+rule Script:
+    before: facts
+    on tick:
+        if Journal[Log].step == 1:
+            C[Node].x = 3
+        else if Journal[Log].step == 2:
+            A[Node].x = 4
+            Q1[Point].order = 3
+        else if Journal[Log].step == 3:
+            destroy A
+            Q2[Point].order = 0
+        Journal[Log].step += 1
+
+rule Links:
+    pairs:
+        a: Node
+        b: Node
+    group: facts
+    where:
+        b[Node].x > a[Node].x
+    keep Next(a, b):
+        gap = b[Node].x - a[Node].x
+
+rule Checkpoint:
+    pairs:
+        player: Player
+        point: Point
+    group: facts
+    where:
+        point[Point].order > 0
+    reduce per player:
+        top = best(point, by = point[Point].order)
+        n = count()
+    keep At(player, top):
+        seen = n

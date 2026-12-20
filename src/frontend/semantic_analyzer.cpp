@@ -2220,6 +2220,11 @@ void SemanticAnalyzer::resolve_trait_references(ProgramNode& program) {
                             resolve_expr(*predicate);
                         }
                     }
+                    if (node.when_clause.has_value()) {
+                        for (auto& predicate : node.when_clause->predicates) {
+                            resolve_expr(*predicate);
+                        }
+                    }
                     for (auto& key : node.order_by) {
                         resolve_expr(*key.expression);
                     }

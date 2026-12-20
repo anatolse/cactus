@@ -7,7 +7,7 @@ use std.core
 # The test fills `Step`, `Located` and `CanWork` after load.
 
 trait Board:
-    let size: int = 85
+    let size: int = 16
     let units: int = 64
 
 trait Tile:

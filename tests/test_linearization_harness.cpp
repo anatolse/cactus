@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -91,4 +92,20 @@ TEST_CASE("a pair swap leaves sets without both handlers in stable order", "[lin
     CHECK(run_order() == std::vector<std::size_t>{0, 1, 2, 3, 4});
 }
 
+
+TEST_CASE("the world digest sees relation rows and their order", "[linearization-harness]") {
+    using cactus::runtime::entt_backend::WorldDigestSink;
+    enum class Entity : std::uint32_t {};
+    const auto digest = [](Entity first, Entity second) {
+        WorldDigestSink sink;
+        sink.relation(0, "m.R", 0);
+        sink.row(first, second);
+        sink.row(second, first);
+        return sink.value();
+    };
+    WorldDigestSink empty;
+    empty.relation(0, "m.R", 0);
+    CHECK(digest(Entity{1}, Entity{2}) != digest(Entity{2}, Entity{1}));
+    CHECK(digest(Entity{1}, Entity{2}) != empty.value());
+}
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison)

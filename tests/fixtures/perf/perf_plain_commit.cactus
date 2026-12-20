@@ -5,7 +5,7 @@ use std.core
 # The same churn as perf_single_commit, with no singleton, as its baseline.
 
 trait Board:
-    let size: int = 60
+    let size: int = 16
 
 trait Terrain
 

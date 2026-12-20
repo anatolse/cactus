@@ -10,7 +10,7 @@ use std.core
 
 trait Config:
     let form: int = 0
-    let units: int = 1000
+    let units: int = 24
     let period: int = 2
     let share: int = 1
     let step: int = 1

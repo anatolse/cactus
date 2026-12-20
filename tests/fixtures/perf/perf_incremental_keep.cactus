@@ -7,7 +7,7 @@ use std.core
 # follow what changed, not the number of movers.
 
 trait Board:
-    let size: int = 4096
+    let size: int = 16
     var moving: int = 0
 
 trait Mover:

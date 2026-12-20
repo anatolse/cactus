@@ -5,7 +5,7 @@ use std.core
 # A plain per-entity update: every mover steps by its velocity.
 
 trait Board:
-    let size: int = 85
+    let size: int = 16
 
 trait Mover:
     var x: float = 0.0

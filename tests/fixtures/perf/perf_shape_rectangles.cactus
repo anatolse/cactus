@@ -8,7 +8,7 @@ use std.render.shapes as shapes
 # renderer can never draw, so it must do no work.
 
 trait Board:
-    let size: int = 1000
+    let size: int = 16
 
 entity Field:
     Board

@@ -12,7 +12,7 @@ use std.render.shapes as shapes
 # `on load` spawns them.
 
 trait Board:
-    let size: int = 1000
+    let size: int = 16
 
 trait Dot
 

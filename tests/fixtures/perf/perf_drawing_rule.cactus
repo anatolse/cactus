@@ -14,7 +14,7 @@ asset Moss: texture = "moss.png"
 asset Sand: texture = "sand.png"
 
 trait Board:
-    let size: int = 1000
+    let size: int = 16
     var scale: float = 4.0
 
 trait Particle:

@@ -1172,6 +1172,30 @@ cactus_add_headless_behavior_test(test_generalized_keep_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_generalized_keep_headless_behavior.cpp
 )
 
+cactus_add_headless_behavior_test(test_keep_order_headless_behavior
+    CACTUS_SOURCE tests/fixtures/keep_order_runtime.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_keep_order_headless_behavior.cpp
+)
+
+cactus_add_headless_behavior_test(test_keep_churn_headless_behavior
+    CACTUS_SOURCE tests/fixtures/interp/keep_churn.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_keep_churn_headless_behavior.cpp
+)
+
+cactus_add_headless_behavior_test(test_relation_churn_headless_behavior
+    CACTUS_SOURCE tests/fixtures/interp/relation_churn.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_relation_churn_headless_behavior.cpp
+)
+
+cactus_add_headless_behavior_test(test_route_churn_headless_behavior
+    CACTUS_SOURCE tests/fixtures/interp/route_churn.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_route_churn_headless_behavior.cpp
+)
+
 # Every keep run is also evaluated fully and compared (CACTUS_INCREMENTAL_CHECK).
 cactus_add_headless_behavior_test(test_incremental_keep_headless_behavior
     CACTUS_SOURCE tests/fixtures/incremental_keep_runtime.cactus
@@ -2225,6 +2249,9 @@ cactus_add_headless_behavior_test(test_keep_evaluation_row_stage_headless_behavi
 foreach(incremental_check_target IN ITEMS
         test_rule_keep_headless_behavior test_keep_chains_headless_behavior
         test_generalized_keep_headless_behavior test_reduced_relation_keep_headless_behavior
+        test_keep_order_headless_behavior
+        test_keep_churn_headless_behavior test_relation_churn_headless_behavior
+        test_route_churn_headless_behavior
         test_relations_headless_behavior test_derived_relations_headless_behavior
         test_relation_row_joins_headless_behavior test_relation_row_projection_headless_behavior
         test_neighbor_joins_headless_behavior test_neighbor_joins_unindexed_headless_behavior

@@ -1,0 +1,141 @@
+module keep_churn
+
+use std.core
+use std.random as random
+
+# A seeded driver changes keep inputs most frames, so unary, pair, reduced and
+# conditional trait keeps add and remove facts while lifecycle handlers log the order.
+
+trait Unit:
+    let id: int = 0
+    var hp: int = 50
+    var zone: int = 0
+
+trait Zone:
+    let id: int = 0
+
+trait Low
+
+trait Near
+
+trait Crowd:
+    let n: int = 0
+
+trait Quiet
+
+trait Log:
+    var frame: int = 0
+    var seq: int = 0
+    var adds: int = 0
+    var removes: int = 0
+
+event Note:
+    kind: int
+
+entity Journal:
+    Log
+
+template Soldier(id: int):
+    Unit:
+        id = id
+        zone = id % 4
+
+template Area(id: int):
+    Zone:
+        id = id
+
+rule Fill:
+    on load:
+        for id in range(0, 12):
+            spawn Soldier(id = id)
+        for id in range(0, 5):
+            spawn Area(id = id)
+
+group facts:
+    phase: fixed_tick
+
+rule Drive:
+    each:
+        Unit as u
+    before: facts
+    on fixed_tick:
+        let rng = random.seeded(Journal[Log].frame * 131 + u.id)
+        if random.chance(rng, 0.3):
+            u.hp = random.sample_int(random.advance(rng), random.uniform_int(0, 100))
+        if random.chance(random.advance(random.advance(rng)), 0.2):
+            u.zone = random.sample_int(random.advance(random.advance(random.advance(rng))), random.uniform_int(0, 5))
+
+rule LowFact:
+    each:
+        Unit as u
+    group: facts
+    where:
+        u.hp < 30
+    keep Low
+
+rule NearFact:
+    pairs:
+        u: Unit
+        z: Zone
+    group: facts
+    after: LowFact
+    where:
+        u[Unit].zone == z[Zone].id
+        z[Zone].id < 2
+    keep Near on u
+
+rule CrowdFact:
+    pairs:
+        z: Zone
+        u: Unit
+    group: facts
+    where:
+        u[Unit].zone == z[Zone].id
+    reduce per z:
+        n = count()
+    keep Crowd on z:
+        n = n
+
+rule QuietFact:
+    pairs:
+        z: Zone
+        u: Unit
+    group: facts
+    where:
+        u[Unit].zone == z[Zone].id
+    reduce per z:
+        n = count()
+    keep Quiet on z if n == 0
+
+rule LowAdded:
+    on added Low:
+        emit Note:
+            kind = 1
+
+rule LowRemoved:
+    on removed Low:
+        emit Note:
+            kind = 2
+
+rule NearAdded:
+    on added Near:
+        emit Note:
+            kind = 3
+
+rule NearRemoved:
+    on removed Near:
+        emit Note:
+            kind = 4
+
+rule Record:
+    on Note:
+        Journal[Log].seq = (Journal[Log].seq * 7 + Note.kind) % 1000003
+        if Note.kind % 2 == 1:
+            Journal[Log].adds += 1
+        else:
+            Journal[Log].removes += 1
+
+rule Advance:
+    after: facts
+    on fixed_tick:
+        Journal[Log].frame += 1

@@ -80,9 +80,7 @@ private:
     }
 
     void rule(const RuleNode& rule) {
-        reject_clause(rule.rows, "a rule over relation rows");
         reject_clause(rule.cells, "a rule over trait cells");
-        reject_clause(rule.keep, "`keep`");
         for (const auto* clause : {&rule.filter, &rule.exclude}) {
             filter_traits(*clause);
         }
@@ -105,6 +103,14 @@ private:
         if (rule.reduce.has_value()) {
             reduce(*rule.reduce);
         }
+        if (rule.keep.has_value()) {
+            for (const auto& field : rule.keep->fields) {
+                expression(*field.value);
+            }
+            if (rule.keep->condition != nullptr) {
+                expression(*rule.keep->condition);
+            }
+        }
     }
 
     void filter_traits(const FilterClause& clause) {
@@ -115,9 +121,7 @@ private:
 
     void pair_bindings(const PairClause& pairs) {
         for (const auto& binding : pairs.bindings) {
-            if (binding.is_row()) {
-                reject(binding.location, "a rule over relation rows");
-            } else if (binding.cell) {
+            if (binding.cell) {
                 reject(binding.location, "a rule over trait cells");
             }
             for (const auto& entry : binding.traits) {
@@ -132,9 +136,6 @@ private:
             expression(*limit.count);
         }
         for (const auto& part : limit.parts) {
-            if (part.from_endpoint.has_value()) {
-                reject(part.location, "a relation endpoint limit");
-            }
             if (part.count != nullptr) {
                 expression(*part.count);
             }
@@ -156,7 +157,9 @@ private:
 
     void handler(const HandlerEntry& handler) {
         if (handler.body == nullptr) {
-            reject(handler.graph->location, "a handler without a body");
+            if (!handler.rule->keep.has_value()) {
+                reject(handler.graph->location, "a handler without a body");
+            }
             return;
         }
         if (handler.body->trigger_form == HandlerTriggerForm::Lost) {
@@ -188,8 +191,6 @@ private:
             reject(location, "a dimensioned trait");
         } else if (trait->resolved->lost_link.has_value()) {
             reject(location, "a required link");
-        } else if (trait->resolved->kept_by.has_value()) {
-            reject(location, "a kept trait");
         } else if (std::ranges::any_of(trait->resolved->fields, [](const ResolvedField& field) {
                        return field.range.has_value();
                    })) {
@@ -293,8 +294,6 @@ private:
                     reject(node.location, "a scene `load`");
                 } else if constexpr (std::is_same_v<Node, ProjectTraitStmt>) {
                     reject(node.location, "a projected trait (`project`)");
-                } else if constexpr (std::is_same_v<Node, AddRelationStmt> || std::is_same_v<Node, RemoveRelationStmt>) {
-                    reject(node.location, "a relation");
                 } else if constexpr (std::is_same_v<Node, VarAssign>) {
                     accumulation(node);
                 } else if constexpr (std::is_same_v<Node, SpawnStmt>) {
@@ -331,8 +330,6 @@ private:
                     reject(node.location, "a world query");
                 } else if constexpr (std::is_same_v<Node, MatchExpr>) {
                     reject(node.location, "a `match` expression");
-                } else if constexpr (std::is_same_v<Node, RelationTestExpr>) {
-                    reject(node.location, "a relation");
                 } else if constexpr (std::is_same_v<Node, SpawnExpr>) {
                     spawn(node);
                 } else if constexpr (std::is_same_v<Node, TraitAccessExpr>) {
@@ -346,7 +343,8 @@ private:
 
     void trait_access(const TraitAccessExpr& access) {
         const bool named_or_binding = access.resolved_entity_id.has_value() || access.pair_binding_index.has_value();
-        if (access.cell || !named_or_binding || access.link_target.has_value()) {
+        const bool relation_end     = access.link_target.has_value() && !access.link_holder.has_value();
+        if (access.cell || (!named_or_binding && !relation_end) || access.link_holder.has_value()) {
             reject(access.location, "a trait access through a link, an entity_id or a cell");
         }
         trait_use(access.resolved_trait_id, access.location);

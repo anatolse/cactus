@@ -81,6 +81,33 @@ int as_int(const Value& value) {
     return value.as<int>();
 }
 
+// The dump's lines that start with `prefix`, in order.
+std::vector<std::string> lines_with(const std::string& text, std::string_view prefix) {
+    std::vector<std::string> lines;
+    for (std::size_t at = 0; at < text.size();) {
+        const auto end = text.find('\n', at);
+        const auto line = text.substr(at, end - at);
+        if (line.starts_with(prefix)) {
+            lines.push_back(line);
+        }
+        at = end == std::string::npos ? text.size() : end + 1;
+    }
+    return lines;
+}
+
+// A relation's rows as `(from, to) w` from the dump, in position order.
+std::vector<std::string> link_rows(const Interpreter& run, std::string_view relation) {
+    std::vector<std::string> rows;
+    for (const auto& line : lines_with(run.dump(), std::string(relation) + "(")) {
+        if (line.contains(").")) {
+            rows.back() += " " + line.substr(line.find(" = ") + 3);
+        } else {
+            rows.push_back(line.substr(relation.size()));
+        }
+    }
+    return rows;
+}
+
 }  // namespace
 
 TEST_CASE("World dump: identities, markers and exact floats", "[interp][dump]") {
@@ -241,17 +268,16 @@ TEST_CASE("Programs outside the fragment are rejected with their locations", "[i
     const auto run = load_file(fixture_dir() / "outside_fragment.cactus");
     INFO(run.diagnostics);
     CHECK(run.interpreter == nullptr);
-    for (const auto* expected : {"outside_fragment.cactus:46: a relation is not supported",
-                                 "outside_fragment.cactus:50: `text.format` of an entity handle is not supported",
-                                 "outside_fragment.cactus:56: an accumulation into a clamped field is not supported",
-                                 "outside_fragment.cactus:60: a state is not supported",
-                                 "outside_fragment.cactus:68: a projected trait (`project`) is not supported",
-                                 "outside_fragment.cactus:77: `keep` is not supported",
-                                 "outside_fragment.cactus:83: an `extern rule` is not supported",
-                                 "outside_fragment.cactus:97: a call of `input.axis` is not supported",
-                                 "outside_fragment.cactus:105: an asset handle is not supported",
-                                 "outside_fragment.cactus:128: a lifecycle trigger binding (`as`) is not supported",
-                                 "outside_fragment.cactus:136: a spawn or `add` of a single trait is not supported"}) {
+    for (const auto* expected : {"outside_fragment.cactus:62: `first_hit` is not supported",
+                                 "outside_fragment.cactus:68: `text.format` of an entity handle is not supported",
+                                 "outside_fragment.cactus:74: an accumulation into a clamped field is not supported",
+                                 "outside_fragment.cactus:78: a state is not supported",
+                                 "outside_fragment.cactus:86: a projected trait (`project`) is not supported",
+                                 "outside_fragment.cactus:101: an `extern rule` is not supported",
+                                 "outside_fragment.cactus:115: a call of `input.axis` is not supported",
+                                 "outside_fragment.cactus:123: an asset handle is not supported",
+                                 "outside_fragment.cactus:146: a lifecycle trigger binding (`as`) is not supported",
+                                 "outside_fragment.cactus:154: a spawn or `add` of a single trait is not supported"}) {
         CHECK(run.diagnostics.contains(expected));
     }
 }
@@ -814,4 +840,133 @@ TEST_CASE("Known differences: a listed difference passes, a stale entry and an u
     CHECK(unlisted.message.contains("native:      <end>"));
 
     CHECK(diff::judge("test_c", std::nullopt, known).passes);
+}
+
+TEST_CASE("Stored relation commands apply at their commit positions", "[interp][relations]") {
+    auto run = load("stored_relations");
+    run->start();
+    const auto rows = [&] { return link_rows(*run, "stored_relations.Link"); };
+    using Rows      = std::vector<std::string>;
+    run->activate("tick");
+    CHECK(rows() == Rows{"(#3, #4) 1", "(#4, #5) 2"});
+    run->activate("tick");  // a replace keeps its position, a new pair appends
+    CHECK(rows() == Rows{"(#3, #4) 5", "(#4, #5) 2", "(#5, #3) 3"});
+    run->activate("tick");  // added then removed in one round
+    CHECK(rows() == Rows{"(#3, #4) 5", "(#4, #5) 2", "(#5, #3) 3"});
+    run->activate("tick");  // remove Link(_, C)
+    CHECK(rows() == Rows{"(#3, #4) 5", "(#5, #3) 3"});
+    run->activate("tick");  // D was destroyed earlier in the commit
+    CHECK(rows() == Rows{"(#3, #4) 5", "(#5, #3) 3"});
+    CHECK_FALSE(run->dump().contains("#6"));
+    run->activate("tick");  // C loses its end trait
+    CHECK(rows() == Rows{"(#3, #4) 5", "(#4, #3) 7"});
+    run->activate("tick");  // B is destroyed
+    CHECK(rows().empty());
+}
+
+TEST_CASE("Row passes, joins, end reads, endpoint limits and tests on the pass snapshot", "[interp][relations]") {
+    auto run = load("relation_reads");
+    run->start();
+    run->activate("tick");
+    const auto log = [&](std::string_view field) { return as_int(run->field("Journal", "Log", field)); };
+    CHECK(log("rows") == 1234);            // position order, not entity order
+    CHECK(log("mixed") == 2413);           // entities, then rows for each
+    CHECK(log("ends") == 124);             // r.to[Node].id > r.from[Node].id
+    CHECK(log("chain") == 1321323443);     // a.to == b.from, left rows then right rows
+    CHECK(log("fork") == 1223313443);      // a.from == b.to
+    CHECK(log("picks") == 43);             // one per from, one per to, after order by
+    CHECK(log("tests") == 9);              // the adds of earlier tuples are not seen
+    CHECK(link_rows(*run, "relation_reads.Link").size() == 7);
+}
+
+TEST_CASE("Derived relations are computed from the pass snapshot", "[interp][relations][derived]") {
+    auto run = load("derived_reads");
+    run->start();
+    const auto log = [&](std::string_view field) { return as_int(run->field("Journal", "Log", field)); };
+    run->activate("tick");
+    CHECK(log("reach") == 16);          // chains plus every Node reaching itself
+    CHECK(log("reach_other") == 0);     // no reflexive row without the end trait
+    // From A, by next: B gives B (1), D (2) and E (2, a tie won by the older B); C gives C (1);
+    // F gives F (a negative cost counts as 0). No (A, A) row.
+    CHECK(log("route") == 2142523160);
+    CHECK(log("room") == 1224467);
+    run->activate("tick");  // Link(C, D) merges two groups under the older root B
+    CHECK(log("room") == 1222267);
+    run->activate("tick");  // removing it splits them again
+    CHECK(log("room") == 1224467);
+    CHECK_FALSE(run->dump().contains("derived_reads.Reach("));
+}
+
+TEST_CASE("Trait keeps translate to creation-ordered commands and settle in one activation", "[interp][keep]") {
+    auto run = load("keep_runs");
+    run->start();
+    const auto log    = [&](std::string_view field) { return as_int(run->field("Journal", "Log", field)); };
+    const auto has    = [&](std::string_view entity, std::string_view trait) { return run->has(run->entity(entity), trait); };
+    const auto total  = [&](std::string_view owner) { return as_int(run->field(owner, "Total", "count")); };
+    const auto chain  = [&](std::string_view entity) {
+        return has(entity, "LowHealth") && has(entity, "Weak") && has(entity, "Doomed");
+    };
+    run->activate("tick");
+    CHECK(chain("Old"));  // three keep rules, one per depth, in one activation
+    CHECK_FALSE(has("New", "LowHealth"));
+    CHECK(log("seq") == 1);
+    CHECK(total("P1") == 2);
+    CHECK(total("P2") == 0);  // `if true` keeps a group with no rows
+    CHECK(has("P2", "Empty"));
+    CHECK_FALSE(has("P1", "Empty"));
+    CHECK(has("P1", "Holding"));
+    CHECK_FALSE(has("P2", "Holding"));
+    CHECK(log("totals_added") == 2);
+
+    run->activate("tick");
+    CHECK_FALSE(has("Old", "LowHealth"));
+    CHECK_FALSE(has("Old", "Weak"));
+    CHECK_FALSE(has("Old", "Doomed"));
+    CHECK(chain("New"));
+    CHECK(log("seq") == 121);  // §8.11: the older entity's removal is delivered first
+    CHECK(total("P1") == 1);
+    CHECK(total("P2") == 1);
+    CHECK_FALSE(has("P2", "Empty"));
+    CHECK(has("P2", "Holding"));
+    CHECK(log("totals_added") == 2);  // a rewrite fires nothing
+
+    run->activate("tick");  // a paused keeper keeps what it kept
+    CHECK(chain("New"));
+    CHECK(log("seq") == 121);
+}
+
+TEST_CASE("Relation keeps add in tuple order, rewrite in place and drop the rest", "[interp][keep][relations]") {
+    auto run = load("relation_keep_runs");
+    run->start();
+    using Rows      = std::vector<std::string>;
+    const auto next = [&] { return link_rows(*run, "relation_keep_runs.Next"); };
+    const auto at   = [&] { return link_rows(*run, "relation_keep_runs.At"); };
+    run->activate("tick");
+    CHECK(next() == Rows{"(#3, #4) 1", "(#3, #5) 4", "(#4, #5) 3"});
+    CHECK(at() == Rows{"(#6, #8) 2"});
+    run->activate("tick");  // new field values keep their positions
+    CHECK(next() == Rows{"(#3, #4) 1", "(#3, #5) 2", "(#4, #5) 1"});
+    run->activate("tick");  // new pairs append in tuple order; the winner changes
+    CHECK(next() == Rows{"(#4, #5) 1", "(#4, #3) 2", "(#5, #3) 1"});
+    CHECK(at() == Rows{"(#6, #7) 2"});
+    run->activate("tick");  // A is destroyed before the keep's adds apply; the same winner is rewritten
+    CHECK(next() == Rows{"(#4, #5) 1"});
+    CHECK(at() == Rows{"(#6, #7) 1"});
+}
+
+TEST_CASE("Relation keeps follow stored rows that churn", "[interp][keep][relations]") {
+    auto run = load("relation_churn");
+    run->start();
+    for (int frame = 0; frame < 120; ++frame) {
+        run->frame(frame_of(1.0F / 60.0F));
+    }
+    CHECK_FALSE(link_rows(*run, "relation_churn.Back").empty());
+}
+
+TEST_CASE("A `when:` of a rule without a selection reads enum members", "[interp]") {
+    auto run = load("when_enum");
+    run->start();
+    run->activate("tick");
+    run->activate("input");
+    CHECK(as_int(run->field("Settings", "Control", "hits")) == 11);
 }

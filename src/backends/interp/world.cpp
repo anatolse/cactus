@@ -8,8 +8,10 @@
 
 namespace cactus::interp {
 
-World::World(std::vector<TraitSchema> schemas)
-    : schemas_(std::move(schemas)) {}
+World::World(std::vector<TraitSchema> schemas, std::vector<RelationSchema> relations)
+    : schemas_(std::move(schemas))
+    , relations_(std::move(relations))
+    , rows_(relations_.size()) {}
 
 std::uint64_t World::issue() {
     return ++issued_;
@@ -28,6 +30,9 @@ bool World::is_live(std::uint64_t id) const {
 void World::destroy(std::uint64_t id) {
     ordinals_.erase(id);
     traits_.erase(id);
+    for (auto& rows : rows_) {
+        std::erase_if(rows, [&](const RelationRow& row) { return row.from == id || row.to == id; });
+    }
 }
 
 bool World::has(std::uint64_t id, TraitIndex trait) const {
@@ -50,7 +55,29 @@ std::optional<Record> World::take(std::uint64_t id, TraitIndex trait) {
     if (node.empty()) {
         return std::nullopt;
     }
+    for (std::size_t relation = 0; relation < relations_.size(); ++relation) {
+        const auto& schema = relations_[relation];
+        std::erase_if(rows_[relation], [&](const RelationRow& row) {
+            return (row.from == id && schema.from_trait == trait) || (row.to == id && schema.to_trait == trait);
+        });
+    }
     return std::move(node.mapped());
+}
+
+void World::put_row(RelationIndex relation, std::uint64_t from, std::uint64_t to, Record values) {
+    auto& rows       = rows_.at(relation);
+    const auto found = std::ranges::find_if(rows, [&](const RelationRow& row) { return row.from == from && row.to == to; });
+    if (found != rows.end()) {
+        found->values = std::move(values);
+        return;
+    }
+    rows.push_back(RelationRow{.from = from, .to = to, .values = std::move(values)});
+}
+
+void World::erase_rows(RelationIndex relation, std::optional<std::uint64_t> from, std::optional<std::uint64_t> to) {
+    std::erase_if(rows_.at(relation), [&](const RelationRow& row) {
+        return (!from.has_value() || row.from == *from) && (!to.has_value() || row.to == *to);
+    });
 }
 
 std::vector<std::uint64_t> World::live_entities() const {
@@ -94,6 +121,16 @@ std::string World::dump() const {
             for (std::size_t field = 0; field < schema.fields.size(); ++field) {
                 text += rank + " " + schema.canonical + "." + schema.fields[field] + " = " +
                         value_text(values.at(field), identity) + "\n";
+            }
+        }
+    }
+    for (std::size_t relation = 0; relation < relations_.size(); ++relation) {
+        const auto& schema = relations_[relation];
+        for (const auto& row : rows_[relation]) {
+            const auto owner = schema.canonical + "(" + identity_text(row.from) + ", " + identity_text(row.to) + ")";
+            text += owner + "\n";
+            for (std::size_t field = 0; field < schema.fields.size(); ++field) {
+                text += owner + "." + schema.fields[field] + " = " + value_text(row.values.at(field), identity) + "\n";
             }
         }
     }

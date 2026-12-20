@@ -6,7 +6,7 @@ use std.core
 # folds its effects: gains multiply, flashes add.
 
 trait Board:
-    let size: int = 85
+    let size: int = 16
 
 trait Body:
     let lane: int = 0

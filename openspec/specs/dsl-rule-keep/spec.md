@@ -293,3 +293,15 @@ However a backend evaluates a keep rule, the result of each run SHALL equal the 
 #### Scenario: Check mode catches a stale keep
 - **WHEN** the check mode runs and an incremental run misses a changed row
 - **THEN** the test fails and names the keep rule and the row
+
+### Requirement: A keep run is one creation-ordered sequence of commands
+A run of a trait keep SHALL be equivalent to one pass, in creation order, over its recipients and the carriers of `T`, issuing at the rule's position among the activation's commands `add T` with this run's values for each recipient and `remove T` for each other carrier. Additions, rewrites and removals SHALL form that one sequence, and the run's `on added T` and `on removed T` occurrences SHALL be delivered in it.
+
+#### Scenario: An exit and an entry in one run follow creation order
+- **GIVEN** `keep LowHealth`, an `on added LowHealth` handler that emits `Note(kind = 1)`, an `on removed LowHealth` handler that emits `Note(kind = 2)`, and an `on Note` handler that sets `seq = seq * 10 + kind` from `seq = 1`
+- **WHEN** in one run an older entity rises above 30 and a newer one drops below it
+- **THEN** `seq` is `121`: the older entity's removal is delivered before the newer one's addition
+
+#### Scenario: A rewrite fires nothing
+- **WHEN** a carrier stays in the fact and its kept field changes
+- **THEN** its field holds this run's value after the commit and no trigger fires for it

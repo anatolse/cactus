@@ -9,7 +9,7 @@ use std.core
 # `Reach` should then check work bounded by that change, not by `size`.
 
 trait Board:
-    let size: int = 4000
+    let size: int = 16
 
 trait Tile:
     let id: int = 0

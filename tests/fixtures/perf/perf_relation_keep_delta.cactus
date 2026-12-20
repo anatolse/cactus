@@ -6,7 +6,7 @@ use std.core
 # Walk should re-evaluate only the tiles at that row's ends, not every tile.
 
 trait Board:
-    let size: int = 10000
+    let size: int = 16
 
 trait Tile:
     let id: int = 0

@@ -11560,10 +11560,10 @@ TEST_CASE("Codegen EnTT: an unconditional reduced keep has no boolean literal gu
         "  n = count()\n    keep Total on owner if true:\n        count = n\n";
     const auto body = emit_named_rule(source, "Count");
     CHECK_FALSE(body.contains("if (!true)"));
-    CHECK(body.contains("apply_kept_batch<"));
+    CHECK(body.contains("apply_keep_block<"));
 }
 
-TEST_CASE("Codegen EnTT: a keep pass queues one command per kind of change", "[codegen-entt][keep]") {
+TEST_CASE("Codegen EnTT: a keep pass queues one command", "[codegen-entt][keep]") {
     const std::string prelude = R"(pub extern event frame:
     dt: float
 pub phase tick:
@@ -11614,10 +11614,9 @@ group links:
     keep Near on a
 )",
                                           "Close");
-        CHECK(count(body, "generated_queue_structural_command") == 2);
-        CHECK(body.contains("apply_kept_batch<"));
-        CHECK(body.contains("apply_unkept_batch<"));
-        CHECK(body.find("Kind::Add") < body.find("Kind::Remove"));
+        CHECK(count(body, "generated_queue_structural_command") == 1);
+        CHECK(body.contains("apply_keep_block<"));
+        CHECK_FALSE(body.contains("Kind::Remove"));
     }
 }
 

@@ -169,4 +169,41 @@ TEST_CASE("relations: kept and stored relations", "[runtime][relations]") {
         CHECK_FALSE(world.rows<game::Claim>().has_from(slots.Middle));
     }
 }
+TEST_CASE("relations: the reference dump lists stored and kept rows in position order",
+          "[runtime][relations][reference-diff]") {
+    namespace backend = cactus::runtime::entt_backend;
+    entt::registry registry;
+    const backend::EntityRanks ranks(registry);
+    cactus_headless_test::init_and_load(registry);
+    for (int frame = 0; frame < 2; ++frame) {
+        cactus_headless_test::drive_frame(registry, kDt);
+    }
+    const backend::DumpContext context{.registry = &registry, .ranks = &ranks};
+    const auto row = [&](std::string_view relation, const auto& entry) {
+        return std::string(relation) + "(" + backend::dump_text(context, entry.from) + ", " +
+               backend::dump_text(context, entry.to) + ")";
+    };
+    std::string claims;
+    for (const auto& entry : relation_store<game::Claim>(registry).rows()) {
+        claims += row("relations.Claim", entry) + "\n" + row("relations.Claim", entry) +
+                  ".done_at = " + std::to_string(entry.row.done_at) + "\n";
+    }
+    std::string walks;
+    for (const auto& entry : relation_store<game::Walk>(registry).rows()) {
+        walks += row("relations.Walk", entry) + "\n";
+    }
+    const auto dump = backend::reference_diff_dump(registry, ranks);
+    REQUIRE(relation_store<game::Claim>(registry).size() == 2);
+    CHECK(dump.contains(claims));
+    std::string walk_lines;
+    for (std::size_t at = dump.find("relations.Walk("); at != std::string::npos; at = dump.find("relations.Walk(", at + 1)) {
+        const auto end = dump.find('\n', at);
+        const auto line = dump.substr(at, end - at);
+        if (!line.contains(".cost")) {
+            walk_lines += line + "\n";
+        }
+    }
+    CHECK(walk_lines == walks);
+    CHECK_FALSE(dump.contains("relations.Bridge("));
+}
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison,readability-function-cognitive-complexity)

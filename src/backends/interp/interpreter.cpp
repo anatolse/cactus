@@ -35,7 +35,7 @@ bool lifecycle_holds(const World& world, const ProgramIndex& index, const Occurr
 
 Machine::Machine(const DecoratedProgram& program)
     : index_(program)
-    , world_(index_.schemas()) {}
+    , world_(index_.schemas(), index_.relation_schemas()) {}
 
 std::size_t Machine::delayed_count(const std::string& clock) const {
     const auto found = delayed_.find(clock);
@@ -156,7 +156,7 @@ void Machine::activate(const SymbolId& phase, const std::vector<std::pair<std::s
                                 .payload = payload_of(plan->fields, canonical, fields, nullptr)};
     phase_payloads_.insert_or_assign(canonical, occurrence.payload);
     const auto first = index_.handlers_for(ResolvedHandlerTrigger{.kind = HandlerTriggerKind::Phase, .symbol = phase});
-    run_activation(canonical, first, &occurrence, {});
+    run_activation(canonical, first, &occurrence, {}, &phase);
 }
 
 void Machine::post(const SymbolId& event,
@@ -198,7 +198,8 @@ void Machine::discard_delayed() {
 void Machine::run_activation(const std::string& clock,
                              const std::vector<const HandlerEntry*>& first,
                              const Occurrence* first_occurrence,
-                             std::deque<QueueEntry> queue) {
+                             std::deque<QueueEntry> queue,
+                             const SymbolId* phase) {
     active_ = true;
     clock_  = clock;
     queue_  = std::move(queue);
@@ -207,7 +208,8 @@ void Machine::run_activation(const std::string& clock,
         auto waiting = std::exchange(delayed_[clock], {});
         queue_.insert(queue_.begin(), std::make_move_iterator(waiting.begin()), std::make_move_iterator(waiting.end()));
     }
-    while (true) {
+    const auto deepest = phase == nullptr ? 0 : index_.deepest_keep(*phase);
+    for (std::uint32_t round = 0;; ++round) {
         while (!queue_.empty()) {
             auto entry = std::move(queue_.front());
             queue_.pop_front();
@@ -216,10 +218,10 @@ void Machine::run_activation(const std::string& clock,
             }
         }
         flush_all();
-        if (commands_.empty()) {
+        if (commands_.empty() && round >= deepest) {
             break;
         }
-        commit_round();
+        commit_round(phase, round, first_occurrence);
     }
     active_ = false;
 }
@@ -307,6 +309,21 @@ void Machine::apply(const Command& command, std::size_t index, Touches& touches)
         case CommandKind::Set:
             set(command);
             return;
+        case CommandKind::AddRow:
+            add_row(command);
+            return;
+        case CommandKind::RemoveRow:
+            world_.erase_rows(command.relation,
+                              command.any_from ? std::nullopt : std::optional{command.target},
+                              command.any_to ? std::nullopt : std::optional{command.to});
+            return;
+    }
+}
+
+void Machine::add_row(const Command& command) {
+    const auto& schema = world_.relations().at(command.relation);
+    if (world_.has(command.target, schema.from_trait) && world_.has(command.to, schema.to_trait)) {
+        world_.put_row(command.relation, command.target, command.to, command.row);
     }
 }
 
@@ -408,11 +425,14 @@ void Machine::set(const Command& command) {
     }
 }
 
-void Machine::commit_round() {
+void Machine::commit_round(const SymbolId* phase, std::uint32_t round, const Occurrence* occurrence) {
     const auto commands = std::exchange(commands_, {});
     Touches touches;
     for (std::size_t index = 0; index < commands.size(); ++index) {
         apply(commands[index], index, touches);
+    }
+    if (phase != nullptr) {
+        run_set(index_.keep_round(*phase, round + 1), occurrence);
     }
     std::vector<Change> changes;
     std::map<std::pair<std::size_t, std::uint64_t>, std::size_t> first_touch;

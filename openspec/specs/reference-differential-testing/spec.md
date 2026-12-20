@@ -56,3 +56,24 @@ The repository SHALL keep a list of known differences. Each entry SHALL name the
 #### Scenario: A fixed difference asks to remove its entry
 - **WHEN** a fixture has an entry but both sides now give equal observations
 - **THEN** the comparison test case fails and says the entry is stale and should be removed
+
+### Requirement: Relation rows are part of the observation
+Both sides SHALL write the rows of every stored and kept relation in row position order, each end as a creation rank and each field exactly, as part of the canonical world dump. Derived relations SHALL NOT be observed, so that observing does not change which derived results the native side keeps.
+
+#### Scenario: Row positions are compared
+- **WHEN** the native side holds a kept relation's rows in a different position order than the interpreter
+- **THEN** the comparison fails at the first step where the orders differ and shows both rows
+
+### Requirement: Perf fixtures are compared at a small declared size
+Every perf fixture SHALL declare a world size small enough for the reference interpreter to run the comparison scenario, with each changed input still below a quarter of its keep domain. A perf benchmark SHALL set the size it measures from the host before `load` and SHALL NOT depend on the declared default.
+
+#### Scenario: A benchmark keeps its measured size
+- **WHEN** a perf fixture declares `size = 16` and its benchmark measures `4096` movers
+- **THEN** the benchmark sets `4096` before `load`, and the comparison runs the fixture with `16`
+
+### Requirement: Churn fixtures change keep inputs every frame
+The repository SHALL provide fixtures whose own rules change the inputs of kept traits, kept relations and derived relations in most frames from a seeded generator, without host input, so that the comparison scenario reaches runs after the first one. Together they SHALL change trait fields, add and remove stored rows, and spawn and destroy relation ends.
+
+#### Scenario: A kept fact changes after the first run
+- **WHEN** a churn fixture runs the comparison scenario
+- **THEN** at least one kept trait is added or removed after frame 1, and both sides agree in every frame

@@ -6,7 +6,7 @@ use std.core
 # rule reads or writes what another writes.
 
 trait Board:
-    let size: int = 85
+    let size: int = 16
 
 trait A:
     var x: float = 1.0

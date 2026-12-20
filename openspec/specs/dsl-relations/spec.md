@@ -521,7 +521,7 @@ Every existing relation-keep restriction SHALL remain in force except the explic
 - **THEN** compilation rejects the cycle and names its keepers
 ### Requirement: Reduced relation keeps follow the winner
 
-`keep R(b, t)` or `keep R(t, b)` on a pair rule with `reduce per b:`, where `t` is a `best` reducer over the other binding, SHALL keep relation `R`. `b` SHALL select the end trait of the end it fills, and the binding `t` ranges over SHALL select the end trait of the other end. At each run, `R` SHALL hold exactly one row for each group whose `t` names an entity, between `b` and that entity, with the field values the clause assigns from the aggregates, `b`, constants and named entity fields. A group whose `t` is stale SHALL hold no row. When a group's winner changes, its old row SHALL be removed and the new row added at the run's commit. A row whose winner and fields are unchanged SHALL keep its position. Changes SHALL apply in creation order of the `per` entities. Every other kept relation rule (one keeper, `group:`, `when:`, no handler, unsaved rows) SHALL apply.
+`keep R(b, t)` or `keep R(t, b)` on a pair rule with `reduce per b:`, where `t` is a `best` reducer over the other binding, SHALL keep relation `R`. `b` SHALL select the end trait of the end it fills, and the binding `t` ranges over SHALL select the end trait of the other end. At each run, `R` SHALL hold exactly one row for each group whose `t` names an entity, between `b` and that entity, with the field values the clause assigns from the aggregates, `b`, constants and named entity fields. A group whose `t` is stale SHALL hold no row. When a group's winner changes, its old row SHALL be removed and the new row added at the run's commit. A row whose winner is unchanged SHALL keep its position. Changes SHALL apply in creation order of the `per` entities. Every other kept relation rule (one keeper, `group:`, `when:`, no handler, unsaved rows) SHALL apply.
 
 #### Scenario: Winner row
 - **WHEN** a player touches checkpoints with orders 1 and 3
@@ -534,3 +534,19 @@ Every existing relation-keep restriction SHALL remain in force except the explic
 #### Scenario: Empty group
 - **WHEN** the player touches no checkpoint
 - **THEN** `AtCheckpoint` holds no row from that player
+
+#### Scenario: Same winner with new fields
+- **WHEN** a player's winner stays the checkpoint with order 3 while the kept `touches` field changes from 1 to 2, and another player's row was created after it
+- **THEN** the first player's row keeps its position before the other row and holds `touches = 2`
+
+### Requirement: A relation keep run is a sequence of row commands
+A run of a relation keep SHALL be equivalent to `add R` of each supporting tuple's pair in logical tuple order, then `remove R` of each row no passing tuple supports, at the rule's position among the activation's commands. A row that stays SHALL keep its position with this run's fields; a row the run creates SHALL take its position in the order of its first supporting tuple.
+
+#### Scenario: New rows follow tuple order
+- **GIVEN** tiles `A`, `B`, `C` created in that order, and an empty kept `Walk`
+- **WHEN** one run of `keep Walk(a, b)` finds the passing tuples `(B, C)` and `(A, B)`
+- **THEN** `Walk` holds `(A, B)` before `(B, C)`, because `A` comes first in left-binding-major order
+
+#### Scenario: A row whose fields change keeps its position
+- **WHEN** `Walk` holds `(A, B)` then `(B, C)`, and a run changes the `cost` of `(A, B)` only
+- **THEN** `Walk` still holds `(A, B)` before `(B, C)`, with the new cost

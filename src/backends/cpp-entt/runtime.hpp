@@ -1213,25 +1213,45 @@ void apply_unkept(entt::registry& registry, entt::entity target) {
     }
 }
 
-// One keep pass's adds or removals, in tuple order, as one commit command.
-template <typename Trait, bool Tracked>
-void apply_kept_batch(entt::registry& registry, std::span<const entt::entity> targets) {
-    for (const auto target : targets) {
-        apply_kept<Trait, Tracked>(registry, target);
-    }
-}
-
-template <typename Trait, bool Tracked>
-void apply_kept_batch(entt::registry& registry, std::span<const std::pair<entt::entity, Trait>> targets) {
-    for (const auto& [target, value] : targets) {
-        apply_kept<Trait, Tracked>(registry, target, value);
-    }
-}
-
-template <typename Trait, bool Tracked>
-void apply_unkept_batch(entt::registry& registry, std::span<const entt::entity> targets) {
-    for (const auto target : targets) {
-        apply_unkept<Trait, Tracked>(registry, target);
+// One keep run as one commit command: `kept` and `leaving` are each oldest first, and
+// their changes apply merged in creation order, so lifecycle deliveries follow it too.
+template <typename Trait, bool Tracked, typename Kept>
+void apply_keep_block(entt::registry& registry, const std::vector<Kept>& kept, const std::vector<entt::entity>& leaving) {
+    const auto target_of = [](const Kept& entry) {
+        if constexpr (std::is_same_v<Kept, entt::entity>) {
+            return entry;
+        } else {
+            return entry.first;
+        }
+    };
+    const auto keep = [&](const Kept& entry) {
+        if constexpr (std::is_same_v<Kept, entt::entity>) {
+            apply_kept<Trait, Tracked>(registry, entry);
+        } else {
+            apply_kept<Trait, Tracked>(registry, entry.first, entry.second);
+        }
+    };
+    std::size_t next_kept    = 0;
+    std::size_t next_leaving = 0;
+    while (next_kept < kept.size() || next_leaving < leaving.size()) {
+        // An entity destroyed earlier in the commit takes no change, so it needs no place in the order.
+        if (next_kept < kept.size() && !registry.valid(target_of(kept[next_kept]))) {
+            ++next_kept;
+            continue;
+        }
+        if (next_leaving < leaving.size() && !registry.valid(leaving[next_leaving])) {
+            ++next_leaving;
+            continue;
+        }
+        const bool take_kept =
+            next_leaving == leaving.size() ||
+            (next_kept < kept.size() && creation_ordinal(registry, target_of(kept[next_kept])) <
+                                            creation_ordinal(registry, leaving[next_leaving]));
+        if (take_kept) {
+            keep(kept[next_kept++]);
+        } else {
+            apply_unkept<Trait, Tracked>(registry, leaving[next_leaving++]);
+        }
     }
 }
 

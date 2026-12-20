@@ -224,8 +224,32 @@ std::string emit_output_activation(std::ostringstream& out, const DecoratedProgr
     return "generated_output_activation()";
 }
 
+// The rows of every stored and kept relation, relations in canonical order and rows in
+// position order. Derived relations are left out: reading one would fill its cache.
+void emit_visit_relation_rows(std::ostringstream& out, const DecoratedProgram& program) {
+    std::size_t index = 0;
+    for (const auto* relation : sorted_by_canonical_id(program.relations)) {
+        if (!relation->symbol_id.has_value() || relation->derivation.has_value()) {
+            continue;
+        }
+        out << "    sink.relation(" << index++ << ", " << EnttCodegenUtils::string_literal_cpp(relation->canonical_id)
+            << ", " << relation->fields.size() << ");\n";
+        out << "    if (const auto* store = registry.ctx().find<RelationStore<"
+            << EnttCodegenUtils::relation_cpp_name(*relation->symbol_id) << ">>()) {\n";
+        out << "        store->for_each_live([&](const auto& entry) {\n";
+        out << "            sink.row(entry.from, entry.to);\n";
+        for (const auto& field : relation->fields) {
+            out << "            sink.field(" << EnttCodegenUtils::string_literal_cpp(field.name) << ", entry.row."
+                << cpp_escaped(field.name) << ");\n";
+        }
+        out << "        });\n";
+        out << "    }\n";
+    }
+}
+
 // Harness-only: one walk of every entity's traits, entities in creation order and
-// traits in canonical order, for a hash and for the reference-diff text dump.
+// traits in canonical order, then every stored relation's rows, for a hash and for
+// the reference-diff text dump.
 std::string emit_world_digest(const DecoratedProgram& program) {
     std::ostringstream out;
     out << "#if defined(CACTUS_LINEARIZATION_HARNESS) || defined(CACTUS_WORLD_DIGEST) || "
@@ -284,6 +308,7 @@ std::string emit_world_digest(const DecoratedProgram& program) {
         out << "        }\n";
     }
     out << "    }\n";
+    emit_visit_relation_rows(out, program);
     out << "}\n";
     out << "#if defined(CACTUS_LINEARIZATION_HARNESS) || defined(CACTUS_WORLD_DIGEST)\n";
     out << "std::uint64_t generated_world_digest(entt::registry& registry) {\n";

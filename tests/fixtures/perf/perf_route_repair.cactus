@@ -7,7 +7,7 @@ use std.core
 # `Step` between frames: walls open, doors close and open, cells block.
 
 trait Board:
-    let size: int = 85
+    let size: int = 16
     let walkers: int = 8
 
 trait Tile:

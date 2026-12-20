@@ -1,0 +1,134 @@
+module derived_reads
+
+use std.core
+
+# Derived relations read from the pass snapshot: closure, shortest and components.
+
+trait Node:
+    let id: int = 0
+
+trait Other
+
+trait Log:
+    var reach: int = 0
+    var reach_other: int = 0
+    var route: int = 0
+    var room: int = 0
+    var step: int = 0
+
+relation Walk:
+    from: Node
+    to: Node
+    let cost: int = 1
+
+relation Reach = closure(Walk)
+
+relation Route = shortest(Walk, by = cost)
+
+relation Link:
+    from: Node
+    to: Node
+
+relation Room = components(Link)
+
+entity Journal:
+    Log
+
+entity A:
+    Node:
+        id = 1
+
+entity B:
+    Node:
+        id = 2
+
+entity C:
+    Node:
+        id = 3
+
+entity D:
+    Node:
+        id = 4
+
+entity E:
+    Node:
+        id = 5
+
+entity F:
+    Node:
+        id = 6
+
+entity G:
+    Node:
+        id = 7
+
+entity X:
+    Other
+
+rule Setup:
+    on load:
+        add Walk(A, B)
+        add Walk(B, D)
+        add Walk(A, C)
+        add Walk(C, D):
+            cost = 5
+        add Walk(B, E)
+        add Walk(C, E)
+        add Walk(A, F):
+            cost = -3
+        add Link(B, C)
+        add Link(E, D)
+
+rule Reaches:
+    pairs:
+        a: Node
+        b: Node
+    where:
+        Reach(a, b)
+    when:
+        Journal[Log].step == 0
+    on tick:
+        Journal[Log].reach += 1
+
+rule ReachesOther:
+    pairs:
+        x: Other
+        y: Other
+    where:
+        Reach(x, y)
+    when:
+        Journal[Log].step == 0
+    on tick:
+        Journal[Log].reach_other += 1
+
+rule Routes:
+    pairs:
+        n: Node
+        route: Route
+    where:
+        route.from == A
+        route.next == n
+    when:
+        Journal[Log].step == 0
+    on tick:
+        let goal = route.to[Node].id
+        Journal[Log].route = Journal[Log].route * 100 + goal * 10 + route.distance
+
+rule Clear:
+    on tick:
+        Journal[Log].room = 0
+
+rule Rooms:
+    each: Room as r
+    after: Clear
+    on tick:
+        Journal[Log].room = Journal[Log].room * 10 + r.to[Node].id
+
+rule Script:
+    after: Rooms, Reaches, ReachesOther, Routes
+    on tick:
+        if Journal[Log].step == 0:
+            add Link(C, D)
+        else if Journal[Log].step == 1:
+            remove Link(C, D)
+        Journal[Log].step += 1

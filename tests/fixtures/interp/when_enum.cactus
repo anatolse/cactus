@@ -1,0 +1,26 @@
+module when_enum
+
+use std.core
+
+enum Mode:
+    A
+    B
+
+trait Control:
+    var mode: Mode = Mode.B
+    var hits: int = 0
+
+entity Settings:
+    Control
+
+rule OnTick:
+    when:
+        Settings[Control].mode == Mode.B
+    on tick:
+        Settings[Control].hits += 1
+
+rule OnInput:
+    when:
+        Settings[Control].mode == Mode.B
+    on input:
+        Settings[Control].hits += 10

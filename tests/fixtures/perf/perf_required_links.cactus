@@ -7,7 +7,7 @@ use std.core
 # link, go idle in `on lost`, and link to the new prey on the next tick.
 
 trait Board:
-    let size: int = 70
+    let size: int = 16
     var frame: int = 0
 
 trait Prey:

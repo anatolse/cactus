@@ -36,7 +36,7 @@ struct QueueEntry {
     bool delayed = false;  // it waited on a delayed queue
 };
 
-enum class CommandKind : std::uint8_t { Spawn, Destroy, Add, Remove, Set };
+enum class CommandKind : std::uint8_t { Spawn, Destroy, Add, Remove, Set, AddRow, RemoveRow };
 
 using TraitRecords = std::vector<std::pair<TraitIndex, Record>>;
 
@@ -53,6 +53,11 @@ struct Command {
     std::vector<SpawnNode> children;  // Spawn: the child subtrees, each made live when the command applies
     TraitIndex trait = 0;                               // Remove and Set
     std::vector<std::pair<std::size_t, Value>> fields;  // Set: the named fields
+    RelationIndex relation = 0;                         // AddRow and RemoveRow; `target` is the from end
+    std::uint64_t to       = 0;
+    bool any_from          = false;  // RemoveRow: `_`
+    bool any_to            = false;
+    Record row;  // AddRow: the row's values
     const HandlerEntry* producer = nullptr;
 };
 
@@ -97,6 +102,13 @@ public:
 private:
     std::map<std::pair<std::uint64_t, TraitIndex>, std::size_t> index_;
     std::vector<Touch> touches_;
+};
+
+// The value a pair binding takes in one tuple: an entity, or a relation row as a struct value
+// with `from`, `to` and the row's fields.
+struct BindingValue {
+    std::uint64_t entity = 0;
+    std::optional<Value> row;
 };
 
 // The bindings of one row of a pass, or of one function call.
@@ -147,10 +159,12 @@ public:
 
 private:
     // Activations and commit rounds (interpreter.cpp).
+    // `phase` is set for a phase activation, whose commit rounds run its keep steps.
     void run_activation(const std::string& clock,
                         const std::vector<const HandlerEntry*>& first,
                         const Occurrence* first_occurrence,
-                        std::deque<QueueEntry> queue);
+                        std::deque<QueueEntry> queue,
+                        const SymbolId* phase = nullptr);
     void run_set(const std::vector<const HandlerEntry*>& handlers, const Occurrence* occurrence);
     [[nodiscard]] bool matches(const RuleNode& rule, std::uint64_t entity) const;
 
@@ -159,8 +173,22 @@ private:
     void run_once(const HandlerEntry& handler, const Occurrence* occurrence);
     [[nodiscard]] bool holds(Frame& frame, const std::vector<const ExprNode*>& predicates);
     [[nodiscard]] std::vector<Frame> candidates(const HandlerEntry& handler, const Occurrence* occurrence, bool targeted);
+    // R2k: a keep run's rows, translated into commands.
+    void keep_run(const HandlerEntry& handler, const Occurrence* occurrence, std::vector<Frame> rows);
+    void keep_trait(const RuleNode& rule, std::vector<Frame>& kept);
+    void keep_relation(const RuleNode& rule, std::vector<Frame>& kept);
     [[nodiscard]] std::vector<std::uint64_t> unary_rows(const RuleNode& rule, const Occurrence* occurrence, bool targeted) const;
     [[nodiscard]] std::vector<std::uint64_t> members(const PairBindingNode& binding) const;
+    [[nodiscard]] std::vector<BindingValue> binding_values(const PairBindingNode& binding);
+
+    // Relations (relations.cpp).
+    // A relation's rows in position order; a derived relation's are computed once per pass.
+    [[nodiscard]] const std::vector<RelationRow>& rows_of(const RelationEntry& relation);
+    [[nodiscard]] Value row_value(const RelationEntry& relation, const RelationRow& row) const;
+    [[nodiscard]] bool related(const RelationEntry& relation,
+                               std::optional<std::uint64_t> from,
+                               std::optional<std::uint64_t> to);
+    [[nodiscard]] std::vector<RelationRow> derive(const RelationEntry& relation);
     [[nodiscard]] std::vector<Frame> fold(const HandlerEntry& handler,
                                           const Occurrence* occurrence,
                                           std::vector<Frame>& kept);
@@ -168,7 +196,7 @@ private:
     void sort_rows(std::vector<Frame>& rows, const std::vector<SortKey>& keys);
     [[nodiscard]] std::vector<Frame> select(std::vector<Frame> rows, const LimitClause& limit, const RuleNode& rule);
     [[nodiscard]] bool deliverable(const QueueEntry& entry) const;
-    void commit_round();
+    void commit_round(const SymbolId* phase, std::uint32_t round, const Occurrence* occurrence);
     void apply(const Command& command, std::size_t index, Touches& touches);
     void remove(const Command& command, std::size_t index, Touches& touches);
     void destroy(const Command& command, std::size_t index, Touches& touches);
@@ -183,6 +211,7 @@ private:
     [[nodiscard]] std::vector<std::uint64_t> subtree(std::uint64_t root) const;
     [[nodiscard]] std::optional<std::uint64_t> parent_of(std::uint64_t entity) const;
     void set(const Command& command);
+    void add_row(const Command& command);
     void split(Occurrence occurrence,
                const std::vector<const HandlerEntry*>& consumers,
                const std::vector<const HandlerEntry*>& causes);
@@ -232,10 +261,14 @@ private:
                                                      const std::vector<ChildOverrideNode>& overrides);
     [[nodiscard]] std::pair<TraitIndex, Record> parent_record(std::uint64_t parent);
     // A frame whose template slots hold `slots`: arguments read in `caller`, defaults and a null caller's in the template.
-    [[nodiscard]] Frame template_frame(Frame* caller, const std::vector<InitializerSlot>& slots);
+    // `written`, when given, holds the caller's arguments in the order of the first slots.
+    [[nodiscard]] Frame template_frame(Frame* caller,
+                                       const std::vector<InitializerSlot>& slots,
+                                       const std::vector<FieldAssignment>* written = nullptr);
     void add_command(Command command);
     [[nodiscard]] std::uint64_t target_of(Frame& frame, const std::optional<std::unique_ptr<ExprNode>>& target);
     [[nodiscard]] Record record_with(Frame& frame, TraitIndex trait, const std::vector<FieldAssignment>& assignments);
+    [[nodiscard]] Record row_with(Frame& frame, RelationIndex relation, const std::vector<FieldAssignment>& assignments);
     void apply_assignments(Frame& frame,
                            TraitIndex trait,
                            Record& record,
@@ -271,6 +304,7 @@ private:
     std::map<std::string, std::uint64_t> named_;             // declared entity canonical id -> identity
     std::map<std::string, Value> constants_;
     std::map<TraitIndex, Record> defaults_;
+    std::map<const RelationEntry*, std::vector<RelationRow>> derived_;  // this pass's derived rows
 
     // The running activation: its clock, K and Q.
     bool active_ = false;

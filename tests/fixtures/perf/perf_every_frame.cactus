@@ -6,7 +6,7 @@ use std.core
 # write path should mark no single entity for any reader.
 
 trait Board:
-    let size: int = 4096
+    let size: int = 16
     var total: float = 0.0
 
 trait Mover:

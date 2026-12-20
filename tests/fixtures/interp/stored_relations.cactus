@@ -1,0 +1,62 @@
+module stored_relations
+
+use std.core
+
+# Stored relation commands, one script step per tick: append, replace in place,
+# add then remove, wildcard remove, a stale end, and rows lost with their ends.
+
+trait Node
+
+trait Script:
+    var step: int = 0
+
+relation Link:
+    from: Node
+    to: Node
+    let w: int = 0
+
+entity Clock:
+    Script
+
+entity A:
+    Node
+
+entity B:
+    Node
+
+entity C:
+    Node
+
+entity D:
+    Node
+
+rule Steps:
+    on tick:
+        let step = Clock[Script].step
+        if step == 0:
+            add Link(A, B):
+                w = 1
+            add Link(B, C):
+                w = 2
+        else if step == 1:
+            add Link(A, B):
+                w = 5
+            add Link(C, A):
+                w = 3
+        else if step == 2:
+            add Link(A, C):
+                w = 9
+            remove Link(A, C)
+        else if step == 3:
+            remove Link(_, C)
+        else if step == 4:
+            destroy D
+            add Link(A, D):
+                w = 4
+        else if step == 5:
+            remove Node from C
+            add Link(B, A):
+                w = 7
+        else if step == 6:
+            destroy B
+        Clock[Script].step += 1

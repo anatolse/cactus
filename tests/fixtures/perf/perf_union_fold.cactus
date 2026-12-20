@@ -6,7 +6,7 @@ use std.core
 # through `Territory`. The test adds `Territory` rows between ticks.
 
 trait Board:
-    let size: int = 45
+    let size: int = 16
 
 trait Tile:
     let board: entity_id

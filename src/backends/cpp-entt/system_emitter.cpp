@@ -7773,13 +7773,12 @@ static HandlerBodyCodegen* delta_keep_body() {
     return delta ? body : nullptr;
 }
 
-// `apply_kept_batch<T, tracked>` or `apply_unkept_batch<T, tracked>`, as the queued command calls it.
-static std::string kept_command(const char* function, const KeepClause& keep, const DecoratedProgram& program) {
+// `apply_keep_block<T, tracked>`, as the queued command calls it.
+static std::string keep_block_command(const KeepClause& keep, const DecoratedProgram& program) {
     const auto cpp = EnttCodegenUtils::trait_cpp_name(keep.resolved_target, keep.target_name, program);
     const bool tracked =
         EnttPersistenceEmitter::structural_site_tracks_construction(program, keep.resolved_target, keep.target_name);
-    return std::string("cactus::runtime::entt_backend::") + function + "<" + cpp + ", " + (tracked ? "true" : "false") +
-           ">";
+    return "cactus::runtime::entt_backend::apply_keep_block<" + cpp + ", " + (tracked ? "true" : "false") + ">";
 }
 
 // With no assigned fields the value is all defaults, so a present trait needs no patch.
@@ -7817,18 +7816,19 @@ static void emit_keep_add(std::ostringstream& out,
     out << ind << "cactus_kept_targets.emplace_back(" << recipient << ", cactus_value);\n";
 }
 
-// Queues `targets` as one `kind` command running `function` at the activation's commit.
-static void emit_keep_batch_command(std::ostringstream& out,
+// Queues the run's adds in `added` and its removals in `cactus_leaving` as one command
+// that applies them merged in creation order at the activation's commit.
+static void emit_keep_block_command(std::ostringstream& out,
                                     const KeepClause& keep,
-                                    const char* kind,
-                                    const char* function,
-                                    const std::string& targets,
+                                    const std::string& added,
                                     const DecoratedProgram& program) {
-    out << "    if (!" << targets << ".empty()) {\n";
+    out << "    if (!" << added << ".empty() || !cactus_leaving.empty()) {\n";
     out << "        cactus::runtime::entt_backend::generated_queue_structural_command(\n";
-    out << "            cactus::runtime::entt_backend::StructuralCommand::Kind::" << kind << ",\n";
-    out << "            [cactus_batch = std::move(" << targets << ")](entt::registry& registry) {\n";
-    out << "                " << kept_command(function, keep, program) << "(registry, cactus_batch);\n";
+    out << "            cactus::runtime::entt_backend::StructuralCommand::Kind::Add,\n";
+    out << "            [cactus_kept_block = std::move(" << added
+        << "), cactus_leaving_block = std::move(cactus_leaving)](entt::registry& registry) {\n";
+    out << "                " << keep_block_command(keep, program)
+        << "(registry, cactus_kept_block, cactus_leaving_block);\n";
     const auto* plan = KeepSlotScope::active();
     if (plan != nullptr && keep_patches(keep) && keep.resolved_target.has_value()) {
         if (const auto slot = plan->trait_slot(*keep.resolved_target)) {
@@ -7892,8 +7892,8 @@ static void emit_kept_check(std::ostringstream& out,
     out << "#endif\n";
 }
 
-// Queues every add buffered in `added`, then the removal of `T` from every
-// carrier `cactus_is_kept` rejects, oldest first: two commands at most.
+// Queues every add buffered in `added` and the removal of `T` from every
+// carrier `cactus_is_kept` rejects as one command, in creation order.
 static void emit_keep_removals(std::ostringstream& out,
                                const KeepClause& keep,
                                const DecoratedProgram& program,
@@ -7910,8 +7910,7 @@ static void emit_keep_removals(std::ostringstream& out,
         out << "            : cactus::runtime::entt_backend::leaving_carriers<" << cpp << ">(registry, cactus_is_kept);\n";
     }
     emit_kept_check(out, keep, program, added);
-    emit_keep_batch_command(out, keep, "Add", "apply_kept_batch", added, program);
-    emit_keep_batch_command(out, keep, "Remove", "apply_unkept_batch", "cactus_leaving", program);
+    emit_keep_block_command(out, keep, added, program);
 }
 
 // `keep T on b [if c]`: every group with rows, or whose condition holds, gets

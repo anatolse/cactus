@@ -18,7 +18,7 @@ use std.render.textures as textures
 asset Moss: texture = "moss.png"
 
 trait Board:
-    let size: int = 1000
+    let size: int = 16
     let kind: int = 0
     var frame: int = 0
 

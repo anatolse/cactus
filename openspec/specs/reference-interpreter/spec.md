@@ -63,17 +63,6 @@ The interpreter SHALL accept the built-in calls `input.pressed`, `input.down` an
 - **WHEN** a program tests `input.pressed(Jump)` in an `on input:` handler and the host marks `Jump` as pressed before a frame
 - **THEN** the program loads, and the handler sees `true` in that frame
 
-### Requirement: Programs outside the fragment are rejected
-Before it runs anything, the interpreter SHALL reject a program whose reachable rules, handlers, statements or expressions use a construct outside the fragment of `spec/activation_semantics.md` §1. Each rejection SHALL be a diagnostic located at the construct, naming it and saying it is not supported by the reference interpreter. Stdlib rules the linked program records as unreachable SHALL NOT cause a rejection.
-
-#### Scenario: A relation is rejected
-- **WHEN** a program contains a reachable rule whose handler runs `add R(a, b)` for a declared relation `R`
-- **THEN** loading it fails with a diagnostic at that statement saying relations are not supported by the reference interpreter, and no activation runs
-
-#### Scenario: Unreachable stdlib rules are ignored
-- **WHEN** a program uses `std.core` and contains only fragment constructs
-- **THEN** it loads, and stdlib rules outside the fragment that no archetype of the program reaches cause no diagnostic
-
 ### Requirement: Math and random natives match the native backend bit for bit
 Calls to `extern func`s of `std.math`, `std.math.vec2`, `std.math.vec3`, `std.math.quat` and `std.random` SHALL return the same bits as the native backend returns for the same arguments, under the same floating-point mode.
 
@@ -93,7 +82,7 @@ Calls to `extern func`s of `std.math`, `std.math.vec2`, `std.math.vec3`, `std.ma
 - **THEN** a handler that tests `input.pressed` for that button sees `true`
 
 ### Requirement: The world dump is canonical
-The interpreter SHALL write the world at an activation boundary as text determined by the `≈_ord` observation of §3.6: live entities in creation order with their traits and field values, every identity written as its creation rank with stale handles marked, floats written exactly, and the delayed entries of each clock. Raw handle values SHALL NOT appear.
+The interpreter SHALL write the world at an activation boundary as text determined by the `≈_ord` observation of §3.6: live entities in creation order with their traits and field values, the rows of every stored and kept relation in row position order with their ends and field values, every identity written as its creation rank with stale handles marked, floats written exactly, and the delayed entries of each clock. Raw handle values SHALL NOT appear. Derived relations SHALL NOT be written.
 
 #### Scenario: Two runs give the same dump
 - **WHEN** the same program is run twice with the same activation requests
@@ -106,6 +95,10 @@ The interpreter SHALL write the world at an activation boundary as text determin
 #### Scenario: Floats are exact
 - **WHEN** a field holds a float that has no short decimal form
 - **THEN** the dump writes a form that reads back to the same bits
+
+#### Scenario: Relation rows are written in position order
+- **WHEN** a stored relation holds rows `(B, C)` then `(A, B)` in creation position order, where `A` is older than `B`
+- **THEN** the dump writes `(B, C)` before `(A, B)`, with each end as its creation rank
 
 ### Requirement: Interpreter tests are data
 The repository SHALL provide one test executable that loads `.cactus` fixtures from the source tree at run time and checks them through the interpreter. Adding or changing a fixture SHALL NOT require building any C++.
@@ -254,3 +247,95 @@ At a commit round, the interpreter SHALL apply `add Parent to e: parent = p` as 
 #### Scenario: The second of two crossing reparents does nothing
 - **WHEN** roots `A` and `B` are live and one commit round applies `add Parent to A: parent = B` and then `add Parent to B: parent = A`
 - **THEN** after the round `A`'s parent is `B`, and `B` is still a root
+
+### Requirement: Programs outside the fragment are rejected before they run
+Before it runs anything, the interpreter SHALL reject a program whose reachable rules, handlers, statements or expressions use a construct outside the fragment of `spec/activation_semantics.md` §1. Each rejection SHALL be a diagnostic located at the construct, naming it and saying it is not supported by the reference interpreter. Stdlib rules the linked program records as unreachable SHALL NOT cause a rejection.
+
+#### Scenario: A first_hit reducer is rejected
+- **WHEN** a program contains a reachable rule whose `reduce:` uses `first_hit`
+- **THEN** loading it fails with a diagnostic at that reducer saying `first_hit` is not supported by the reference interpreter, and no activation runs
+
+#### Scenario: Unreachable stdlib rules are ignored
+- **WHEN** a program uses `std.core` and contains only fragment constructs
+- **THEN** it loads, and stdlib rules outside the fragment that no archetype of the program reaches cause no diagnostic
+
+### Requirement: Stored relation commands apply at their commit position
+The interpreter SHALL apply `add R(x, y)` and `remove R(x, y)` as commit commands in command order. An `add` of a new pair SHALL append a row with the next position; an `add` of an existing pair SHALL replace its fields and keep its position; an `add` with a stale end or an end without its end trait SHALL do nothing. A `remove` SHALL delete every matching row, `_` matching any entity.
+
+#### Scenario: A replaced row keeps its position
+- **WHEN** one round adds `Walk(a, b)` with `cost = 1`, a later round adds `Walk(c, d)`, and a third round adds `Walk(a, b)` with `cost = 3`
+- **THEN** `Walk` holds `(a, b)` with `cost = 3` before `(c, d)`
+
+#### Scenario: Add then remove in one round
+- **WHEN** one handler adds `Claim(r, t)` and a later handler of the same activation removes `Claim(r, t)`
+- **THEN** after the commit `Claim` holds no row `(r, t)`
+
+### Requirement: A row ends with its ends
+At the position of a command that destroys an entity, the interpreter SHALL delete every row with that entity or one of its destroyed descendants at either end. At the position of a command that removes a relation's end trait from an entity, it SHALL delete every row with that entity at that end.
+
+#### Scenario: Losing the end trait removes the row
+- **WHEN** a commit removes `DigTask` from `t` while `Claim` holds `(r, t)`
+- **THEN** after that commit `Claim` holds no row for `t`
+
+#### Scenario: A later add in the same round sees the removal
+- **WHEN** one command destroys `t` and a later command of the same round adds `Claim(r, t)`
+- **THEN** the add does nothing
+
+### Requirement: Relation tests read the pass snapshot
+The interpreter SHALL evaluate `R(x, y)` in `where:` and `when:` against the rows as of the start of the pass, `_` matching any entity. Commands queued during the pass SHALL NOT change the result.
+
+#### Scenario: A queued add is not seen in the same pass
+- **WHEN** an early tuple of a pass adds `Claim(r, t)` and a later tuple tests `Claim(r, _)`
+- **THEN** the later test is false
+
+### Requirement: Row bindings run in row order
+The interpreter SHALL run a unary row rule once per row of its relation snapshot, and a pair rule with row bindings over the directed product in left-binding-major order. Stored and kept rows SHALL be taken in position order, derived rows in creation order of `from`, then of `to`. A row binding SHALL expose `from`, `to`, its fields and the end trait reads `r.from[F].g`.
+
+#### Scenario: A unary row rule follows positions
+- **WHEN** `Claim` holds `(r2, t1)` then `(r1, t2)` in position order and a rule `each: Claim as c` records `c.from`
+- **THEN** it records `r2`, then `r1`
+
+#### Scenario: Two row bindings join by an endpoint
+- **WHEN** a pair rule binds `w: Walk` and `d: Door` with `where: w.to == d.from`
+- **THEN** its handler runs once for each ordered pair of rows whose named ends are equal, left-row-major
+
+### Requirement: Endpoint limit keys allocate rows
+The interpreter SHALL apply a `limit:` part keyed by a direct row endpoint, `n per r.from` or `n per r.to`, with the allocation of `dsl-rule-limit`, counting rows per end entity in the pass's sorted order.
+
+#### Scenario: Each end takes at most one row
+- **WHEN** a unary row rule with `limit: 1 per c.from, 1 per c.to` sees rows `(r1, t1)`, `(r1, t2)`, `(r2, t1)`, `(r2, t2)` in that order
+- **THEN** its handler runs for `(r1, t1)` and `(r2, t2)` only
+
+### Requirement: Derived relations are computed from the snapshot
+The interpreter SHALL compute `closure`, `shortest` and `components` rows from the source relation's snapshot rows and the end trait's carriers, as `dsl-relations` defines them, so that every read in one pass sees the same derived rows.
+
+#### Scenario: A closure sees a committed row
+- **WHEN** a keep run adds `Walk(b, c)` and a later activation's rule tests `Reach(a, c)` while `Walk` holds `(a, b)`
+- **THEN** the test is true
+
+#### Scenario: Shortest breaks ties by creation order
+- **WHEN** two chains from `a` to `d` cost the same, one through `b` and one through `c`, and `b` is older than `c`
+- **THEN** a row binding of `Route(a, d)` reads `next` as `b`
+
+#### Scenario: Components name the oldest member
+- **WHEN** a link joins a group whose oldest member is `t3` with a group whose oldest member is `t9`
+- **THEN** every member of both groups maps to `t3`
+
+### Requirement: A keep run is a creation-ordered pass of commands
+The interpreter SHALL run `keep T` as a pass over the domain's recipients and the carriers of `T` in creation order, issuing at the keeper's position `add T` with this run's values for each recipient that holds and `remove T` for each carrier that does not. A relation keep SHALL issue `add R` per supporting tuple in logical order, then `remove R` for each row with no support.
+
+#### Scenario: An exit before an entry follows creation order
+- **GIVEN** `keep LowHealth`, whose `on added` handler emits `Note(kind = 1)` and whose `on removed` handler emits `Note(kind = 2)`, and an `on Note` handler that sets `seq = seq * 10 + kind` from `seq = 1`
+- **WHEN** in one run an older entity leaves the fact and a newer one enters it
+- **THEN** `seq` is `121`
+
+#### Scenario: A paused keeper changes nothing
+- **WHEN** a keeper's `when:` is false and its inputs changed
+- **THEN** no command is issued, and every kept trait and row keeps its presence, values and position
+
+### Requirement: Keep rules run at their depth
+The interpreter SHALL run a keep rule of depth 0 in its group's place, and a keep rule of depth `d >= 1` in the keep step of commit round `d` of the same activation, after that round's commands and before its lifecycle deliveries, using the depths the compiler records for the phase.
+
+#### Scenario: A chain settles in one activation
+- **WHEN** `HeldFact` keeps `Held(m, root)` over roots with `Anchored`, and `FloatingFact` keeps `Floating` where `not Held(self, _)`, in one phase, and every cell is joined to bedrock
+- **THEN** after the first activation no cell carries `Floating`, and `on added Floating` has fired for no cell

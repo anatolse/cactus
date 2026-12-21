@@ -161,6 +161,7 @@ public:
     // Some entity may carry the declared `trait`: a rule projects it, or reachability can't rule it out.
     static bool                 may_be_present(const DecoratedProgram& program, const SymbolId& trait);
     static const ResolvedEnum*   find_enum(const DecoratedProgram& program, const std::string& simple_name);
+    static const ResolvedEnum*   find_enum(const DecoratedProgram& program, const SymbolId& symbol);
     static const ResolvedStruct* find_struct(const DecoratedProgram& program, const std::string& simple_name);
     static const ResolvedStruct* find_struct(const DecoratedProgram& program, const SymbolId& symbol);
     static const ResolvedFunc*   find_func(const DecoratedProgram& program, const SymbolId& symbol);

@@ -857,10 +857,14 @@ std::uint64_t Machine::spawn(Frame& frame,
         }
     }
     auto traits       = node_traits(building, node->traits, frame, overrides);
-    auto children     = spawn_nodes(building, node->children, frame, child_overrides);
+    const auto origin = make_canonical_id(*template_id);
+    auto children     = spawn_nodes(building, origin, node->children, frame, child_overrides);
     const auto issued = world_.issue();
-    add_command(Command{
-        .kind = CommandKind::Spawn, .target = issued, .traits = std::move(traits), .children = std::move(children)});
+    add_command(Command{.kind     = CommandKind::Spawn,
+                        .target   = issued,
+                        .traits   = std::move(traits),
+                        .children = std::move(children),
+                        .origin   = origin});
     return issued;
 }
 
@@ -885,6 +889,7 @@ TraitRecords Machine::node_traits(Frame& building,
 }
 
 std::vector<SpawnNode> Machine::spawn_nodes(Frame& building,
+                                            const std::string& origin,
                                             const std::vector<ChildArchetypeNode>& nodes,
                                             Frame& caller,
                                             const std::vector<ChildOverrideNode>& overrides) {
@@ -895,9 +900,12 @@ std::vector<SpawnNode> Machine::spawn_nodes(Frame& building,
     for (const auto& node : nodes) {
         const auto found      = std::ranges::find(overrides, node.role, &ChildOverrideNode::role);
         const auto* override_ = found == overrides.end() ? nullptr : &*found;
+        auto path = origin + "/" + node.role;
         spawned.push_back(SpawnNode{
+            .origin   = path,
             .traits   = node_traits(building, node.traits, caller, override_ == nullptr ? no_traits : override_->traits),
-            .children = spawn_nodes(building, node.children, caller, override_ == nullptr ? no_children : override_->children)});
+            .children = spawn_nodes(
+                building, path, node.children, caller, override_ == nullptr ? no_children : override_->children)});
     }
     return spawned;
 }

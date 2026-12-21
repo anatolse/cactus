@@ -27,7 +27,7 @@ Each activation SHALL produce the configuration that the transition rules of `sp
 - **THEN** the committed value equals the value the exact accumulation rule of `dsl-numeric-semantics` gives, whatever the handler order
 
 ### Requirement: Time advances only by activation requests
-The interpreter SHALL change the world only when the host makes an activation request of §5: startup arrivals, `load`, `unload`, a phase activation with the values of the phase's fields, or a host event. A root frame request is a sequence of phase activations and one host drain, made for the host. The §6 model SHALL NOT depend on phase cadence.
+The interpreter SHALL change the world only when the host makes an activation request of §5: startup arrivals, `load`, `unload`, a phase activation with the values of the phase's fields, a host event, or a host edit. A root frame request is a sequence of phase activations and one host drain, made for the host. The §6 model SHALL NOT depend on phase cadence.
 
 #### Scenario: A phase activation carries its field values
 - **WHEN** the host requests a `tick` activation with `dt = 0.25`
@@ -339,3 +339,28 @@ The interpreter SHALL run a keep rule of depth 0 in its group's place, and a kee
 #### Scenario: A chain settles in one activation
 - **WHEN** `HeldFact` keeps `Held(m, root)` over roots with `Anchored`, and `FloatingFact` keeps `Floating` where `not Held(self, _)`, in one phase, and every cell is joined to bedrock
 - **THEN** after the first activation no cell carries `Floating`, and `on added Floating` has fired for no cell
+
+### Requirement: Host edits run as host-clock activations
+The interpreter SHALL accept a host edit, a list of `set`, `add T:`, `remove T`, `add R` and `remove R` commands naming entities by creation rank, and queue it in `R` after any host event already queued. At the next host drain it SHALL run each queued edit as its own activation: an empty first dispatch set, the edit's commands as the first commit round in the given order, then lifecycle delivery and the cascade as §6 defines.
+
+#### Scenario: Commands apply in the given order
+- **WHEN** one host edit adds `Mark` to `e` and then removes `Mark` from `e`
+- **THEN** after the drain `e` lacks `Mark`, and no lifecycle trigger for `Mark` fires on `e`
+
+#### Scenario: An edit and an event keep their order
+- **WHEN** the host posts event `Ping`, then submits a host edit that sets `Counter.n = 5`, then drains, and `on Ping` adds 1 to `Counter.n`
+- **THEN** `Counter.n` is `5` after the drain
+
+### Requirement: Illegal host edits are rejected
+The interpreter SHALL reject, before running any of it, a host edit that `set`s a `let` field, writes a kept, projected or derived trait or relation, or names a trait, field, relation or entity the program does not have.
+
+#### Scenario: A let write is rejected
+- **WHEN** a host edit sets a `let` field
+- **THEN** the interpreter reports that a `let` field changes only by `add T:` and runs nothing
+
+### Requirement: The host can read the world's structure
+The interpreter SHALL let the host list the live entities in creation order with each entity's creation rank, origin and carried traits, read any field of a carried trait, and list the rows of every stored and kept relation in position order. Reading SHALL NOT change the world or any later result.
+
+#### Scenario: An entity's origin is its template
+- **WHEN** a handler spawns `Lane(lane = 2)` and the host lists the entities
+- **THEN** the new entity is listed after every older entity, with origin `Lane` and the traits that template gives

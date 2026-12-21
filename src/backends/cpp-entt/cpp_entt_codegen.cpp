@@ -4392,8 +4392,144 @@ void emit_record_dump_text(std::ostringstream& out,
     out << "}\n";
 }
 
-// Test only: the world as the reference interpreter's dump, and the four calls the
-// comparison drives, with external linkage so a second translation unit can call them.
+// A field a host edit can write: a plain value, or an enum the program declares.
+bool host_editable_field(const DecoratedProgram& program, const ResolvedField& field) {
+    switch (field.type.kind) {
+        case TypeKind::Bool:
+        case TypeKind::Int:
+        case TypeKind::Float:
+        case TypeKind::EntityId:
+        case TypeKind::Duration:
+        case TypeKind::Vec2:
+        case TypeKind::Vec3:
+        case TypeKind::Color:
+            return true;
+        case TypeKind::Enum: {
+            const auto* declaration = field.type.symbol_id.has_value()
+                                          ? EnttCodegenUtils::find_enum(program, *field.type.symbol_id)
+                                          : nullptr;
+            return declaration != nullptr && !EnttComponentEmitter::emit_enum(*declaration).empty();
+        }
+        default:
+            return false;
+    }
+}
+
+void emit_host_fields(std::ostringstream& out,
+                      const DecoratedProgram& program,
+                      const std::string& cpp_type,
+                      const std::string& canonical,
+                      const std::vector<ResolvedField>& fields) {
+    out << "inline void host_fields([[maybe_unused]] const EntityRanks& ranks, const HostFields& fields, "
+        << "[[maybe_unused]] " << cpp_type << "& value) {\n";
+    out << "    for (const auto& [name, given] : fields) {\n";
+    for (const auto& field : fields) {
+        if (!host_editable_field(program, field)) {
+            continue;
+        }
+        out << "        if (name == " << EnttCodegenUtils::string_literal_cpp(field.name) << ") {\n";
+        out << "            assign_host_value(ranks, given, value." << cpp_escaped(field.name) << ");\n";
+        out << "            continue;\n";
+        out << "        }\n";
+    }
+    out << "        throw std::invalid_argument(" << EnttCodegenUtils::string_literal_cpp("a host edit can't write " + canonical + ".")
+        << " + name);\n";
+    out << "    }\n";
+    out << "}\n\n";
+}
+
+// Test only: a host edit by names and creation ranks, run as one host-clock activation.
+void emit_reference_diff_host_edit(std::ostringstream& out, const DecoratedProgram& program, const DeliveryPlan& delivery) {
+    for (const auto* declaration : sorted_by_canonical_id(program.enums)) {
+        if (!declaration->symbol_id.has_value() || EnttComponentEmitter::emit_enum(*declaration).empty()) {
+            continue;
+        }
+        out << "inline void assign_host_value(const EntityRanks& /*ranks*/, const HostValue& value, "
+            << cpp_type_ref(*declaration->symbol_id) << "& out) {\n";
+        out << "    static constexpr std::array<std::string_view, " << declaration->variants.size() << "> names{";
+        for (std::size_t index = 0; index < declaration->variants.size(); ++index) {
+            out << (index == 0 ? "" : ", ") << EnttCodegenUtils::string_literal_cpp(declaration->variants[index]);
+        }
+        out << "};\n";
+        out << "    const auto& member = std::get<EnumMember>(value).name;\n";
+        out << "    const auto found = std::ranges::find(names, member);\n";
+        out << "    if (found == names.end()) {\n";
+        out << "        throw std::invalid_argument(\"no enum member \" + member);\n";
+        out << "    }\n";
+        out << "    out = static_cast<" << cpp_type_ref(*declaration->symbol_id) << ">(found - names.begin());\n";
+        out << "}\n\n";
+    }
+    std::vector<std::pair<const ResolvedTrait*, std::string>> traits;
+    for (const auto* trait : sorted_by_canonical_id(program.traits)) {
+        if (trait->is_stdlib || trait->state.has_value() || trait->is_dimensioned() || !trait->symbol_id.has_value()) {
+            continue;
+        }
+        traits.emplace_back(trait, cpp_type_ref(SymbolKind::Trait, trait->module_name, trait->name));
+        if (!trait->fields.empty()) {
+            emit_host_fields(out, program, traits.back().second, trait->canonical_id, trait->fields);
+        }
+    }
+    std::vector<const ResolvedRelation*> relations;
+    for (const auto* relation : sorted_by_canonical_id(program.relations)) {
+        if (!relation->symbol_id.has_value() || relation->derivation.has_value()) {
+            continue;
+        }
+        relations.push_back(relation);
+        emit_host_fields(out,
+                         program,
+                         EnttCodegenUtils::relation_cpp_name(*relation->symbol_id),
+                         relation->canonical_id,
+                         relation->fields);
+    }
+    const bool has_phases = !program.execution_graph.phases.empty();
+    out << "void reference_diff_host_command([[maybe_unused]] const EntityRanks& ranks, const HostCommand& command) {\n";
+    if (has_phases) {
+        out << "    [[maybe_unused]] const auto queue = [](StructuralCommand::Kind kind, std::function<void(entt::registry&)> apply) {\n";
+        out << "        generated_queue_structural_command(kind, std::move(apply));\n";
+        out << "    };\n";
+        for (const auto& [trait, cpp] : traits) {
+            out << "    if (command.trait == " << EnttCodegenUtils::string_literal_cpp(trait->canonical_id) << ") {\n";
+            out << "        queue_host_trait_command<" << cpp << ">(ranks, command, queue);\n";
+            out << "        return;\n";
+            out << "    }\n";
+        }
+        for (const auto* relation : relations) {
+            out << "    if (command.relation == " << EnttCodegenUtils::string_literal_cpp(relation->canonical_id) << ") {\n";
+            out << "        queue_host_row_command<" << EnttCodegenUtils::relation_cpp_name(*relation->symbol_id)
+                << ">(ranks, command, queue);\n";
+            out << "        return;\n";
+            out << "    }\n";
+        }
+    }
+    out << "    throw std::invalid_argument(\"a host edit can't change \" + command.trait + command.relation);\n";
+    out << "}\n\n";
+    out << "void reference_diff_host_edit(entt::registry& registry, const EntityRanks& ranks, const "
+           "std::vector<HostCommand>& commands) {\n";
+    if (has_phases) {
+        out << "    if (!commands.empty()) {\n";
+        out << "        auto& activation = generated_scheduler_state().activation;\n";
+        out << "        activation.active = true;\n";
+        if (delivery.cyclic()) {
+            out << "        activation.current_delayed = &generated_scheduler_state().delayed_host;\n";
+        }
+        out << "        for (const auto& command : commands) {\n";
+        out << "            reference_diff_host_command(ranks, command);\n";
+        out << "        }\n";
+        out << "        generated_commit_activation(registry);\n";
+        out << "        activation.active = false;\n";
+        out << "    }\n";
+        out << "    generated_drain_external_events(registry);\n";
+    } else {
+        out << "    (void)registry;\n";
+        out << "    for (const auto& command : commands) {\n";
+        out << "        reference_diff_host_command(ranks, command);\n";
+        out << "    }\n";
+    }
+    out << "}\n\n";
+}
+
+// Test only: the world as the reference interpreter's dump, and the calls the comparison
+// drives, with external linkage so a second translation unit can call them.
 std::string emit_reference_diff(const DecoratedProgram& program, const DeliveryPlan& delivery) {
     std::ostringstream out;
     out << "#ifdef CACTUS_REFERENCE_DIFF\n";
@@ -4493,7 +4629,8 @@ std::string emit_reference_diff(const DecoratedProgram& program, const DeliveryP
         // Nothing runs after unload, so the occurrences still waiting are dropped.
         out << "    generated_reset_scheduler_state();\n";
     }
-    out << "}\n";
+    out << "}\n\n";
+    emit_reference_diff_host_edit(out, program, delivery);
     out << "}  // namespace cactus::runtime::entt_backend\n";
     out << "#endif  // CACTUS_REFERENCE_DIFF\n";
     return out.str();
@@ -4602,6 +4739,7 @@ static void emit_headers(std::ostringstream& out, const DecoratedProgram& progra
     out << "#include \"backends/cpp-entt/linearization_harness.hpp\"\n";
     out << "#endif  // CACTUS_LINEARIZATION_HARNESS || CACTUS_WORLD_DIGEST\n";
     out << "#ifdef CACTUS_REFERENCE_DIFF\n";
+    out << "#include \"backends/cpp-entt/host_edit.hpp\"\n";
     out << "#include \"backends/cpp-entt/world_dump.hpp\"\n";
     out << "#endif  // CACTUS_REFERENCE_DIFF\n";
     if (program.contract_audit) {

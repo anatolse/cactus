@@ -1,6 +1,7 @@
 #include "backends/interp/interpreter.hpp"
 #include "backends/interp/world.hpp"
 #include "common/cactus_runtime.hpp"
+#include "common/persistence_metadata.hpp"
 #include "linked_program.hpp"
 #include "reference_diff_known.hpp"
 
@@ -969,4 +970,233 @@ TEST_CASE("A `when:` of a rule without a selection reads enum members", "[interp
     run->activate("tick");
     run->activate("input");
     CHECK(as_int(run->field("Settings", "Control", "hits")) == 11);
+}
+
+namespace {
+
+using cactus::interp::HostCommand;
+using cactus::interp::HostCommandKind;
+using cactus::interp::HostEdit;
+
+std::uint64_t rank_of(const Loaded& run, std::string_view name) {
+    const auto entities = run->entities();
+    const auto found    = std::ranges::find(entities, run->entity(name), &cactus::interp::EntityView::identity);
+    REQUIRE(found != entities.end());
+    return found->rank;
+}
+
+int journal(const Loaded& run, std::string_view field) {
+    return as_int(run->field("Journal", "Log", field));
+}
+
+HostCommand add_trait(std::uint64_t rank, std::string trait, Fields fields = {}) {
+    return HostCommand{.kind = HostCommandKind::Add, .rank = rank, .trait = std::move(trait), .fields = std::move(fields)};
+}
+
+HostCommand set_fields(std::uint64_t rank, std::string trait, Fields fields) {
+    return HostCommand{.kind = HostCommandKind::Set, .rank = rank, .trait = std::move(trait), .fields = std::move(fields)};
+}
+
+HostCommand remove_trait(std::uint64_t rank, std::string trait) {
+    return HostCommand{.kind = HostCommandKind::Remove, .rank = rank, .trait = std::move(trait)};
+}
+
+HostCommand add_row(std::uint64_t from, std::uint64_t to, Fields fields) {
+    return HostCommand{.kind     = HostCommandKind::AddRow,
+                       .rank     = from,
+                       .fields   = std::move(fields),
+                       .relation = "Link",
+                       .to_rank  = to};
+}
+
+}  // namespace
+
+TEST_CASE("§8.12: a host edit behind a waiting host event", "[interp][trace][host-edit]") {
+    auto run = load("host_edits");
+    run->start();
+    run->post("Ping");
+    run->submit(HostEdit{add_trait(rank_of(run, "Torch"), "Burning")});
+    CHECK_FALSE(run->has(run->entity("Torch"), "Burning"));
+    run->drain_host();
+    CHECK(run->has(run->entity("Torch"), "Burning"));
+    CHECK(journal(run, "seq") == 21);  // the add's cascade runs in its own activation
+    CHECK(as_int(run->field("Journal", "Counter", "n")) == 1);
+
+    auto reversed = load("host_edits");
+    reversed->start();
+    reversed->submit(HostEdit{add_trait(rank_of(reversed, "Torch"), "Burning")});
+    reversed->post("Ping");
+    reversed->drain_host();
+    CHECK(journal(reversed, "seq") == 12);
+}
+
+TEST_CASE("A host replace and a host set fire nothing; a host remove fires", "[interp][host-edit]") {
+    auto run = load("host_edits");
+    run->start();
+    const auto added = journal(run, "added");
+    CHECK(added == 2);  // startup arrival of Torch and Stone
+    run->submit(HostEdit{add_trait(rank_of(run, "Torch"), "Tile", Fields{{"kind", Value{7}}, {"weight", Value{4}}})});
+    run->submit(HostEdit{set_fields(rank_of(run, "Stone"), "Tile", Fields{{"weight", Value{9}}})});
+    run->drain_host();
+    CHECK(as_int(run->field("Torch", "Tile", "kind")) == 7);
+    CHECK(as_int(run->field("Torch", "Tile", "weight")) == 4);
+    CHECK(as_int(run->field("Stone", "Tile", "weight")) == 9);
+    CHECK(journal(run, "added") == added);
+    CHECK(journal(run, "removed") == 0);
+
+    run->submit(HostEdit{remove_trait(rank_of(run, "Stone"), "Tile")});
+    run->drain_host();
+    CHECK_FALSE(run->has(run->entity("Stone"), "Tile"));
+    CHECK(journal(run, "removed") == 1);
+}
+
+TEST_CASE("A host edit's commands apply in order: add then remove fires nothing", "[interp][host-edit]") {
+    auto run = load("host_edits");
+    run->start();
+    run->submit(HostEdit{add_trait(rank_of(run, "Stone"), "Mark"), remove_trait(rank_of(run, "Stone"), "Mark")});
+    run->drain_host();
+    CHECK_FALSE(run->has(run->entity("Stone"), "Mark"));
+    CHECK(journal(run, "added") == 2);
+    CHECK(journal(run, "removed") == 0);
+
+    run->submit(HostEdit{set_fields(rank_of(run, "Torch"), "Tile", Fields{{"weight", Value{1}}}),
+                         add_trait(rank_of(run, "Torch"), "Tile", Fields{{"kind", Value{1}}, {"weight", Value{8}}})});
+    run->drain_host();
+    CHECK(as_int(run->field("Torch", "Tile", "weight")) == 8);  // the add replaces the set's value
+}
+
+TEST_CASE("A host edit and a host event keep their submit order", "[interp][host-edit]") {
+    auto run = load("host_edits");
+    run->start();
+    run->post("Ping");
+    run->submit(HostEdit{set_fields(rank_of(run, "Journal"), "Counter", Fields{{"n", Value{5}}})});
+    run->drain_host();
+    CHECK(as_int(run->field("Journal", "Counter", "n")) == 5);
+}
+
+TEST_CASE("Illegal host edits are rejected before any of it runs", "[interp][host-edit]") {
+    auto run = load("host_edits");
+    run->start();
+    const auto before = run->dump();
+    try {
+        run->submit(HostEdit{set_fields(rank_of(run, "Torch"), "Tile", Fields{{"weight", Value{3}}}),
+                             set_fields(rank_of(run, "Torch"), "Tile", Fields{{"kind", Value{3}}})});
+        FAIL("a let write was accepted");
+    } catch (const std::invalid_argument& error) {
+        CHECK(std::string(error.what()).contains("add"));
+    }
+    CHECK_THROWS_AS(run->submit(HostEdit{add_trait(rank_of(run, "Torch"), "Nothing")}), std::invalid_argument);
+    CHECK_THROWS_AS(run->submit(HostEdit{set_fields(rank_of(run, "Torch"), "Tile", Fields{{"depth", Value{1}}})}),
+                    std::invalid_argument);
+    CHECK_THROWS_AS(run->submit(HostEdit{add_trait(99, "Mark")}), std::invalid_argument);
+    run->drain_host();
+    CHECK(run->dump() == before);
+
+    auto kept = load("keep_runs");
+    kept->start();
+    CHECK_THROWS_AS(kept->submit(HostEdit{add_trait(rank_of(kept, "Old"), "LowHealth")}), std::invalid_argument);
+    CHECK_THROWS_AS(kept->submit(HostEdit{remove_trait(rank_of(kept, "Old"), "LowHealth")}), std::invalid_argument);
+
+    auto kept_rows = load("relation_keep_runs");
+    kept_rows->start();
+    auto next = add_row(rank_of(kept_rows, "A"), rank_of(kept_rows, "B"), {});
+    next.relation = "Next";
+    CHECK_THROWS_AS(kept_rows->submit(HostEdit{next}), std::invalid_argument);
+
+    auto routes = load("route_churn");
+    routes->start();
+    auto reach = add_row(rank_of(routes, "Goal"), rank_of(routes, "Goal"), {});
+    reach.relation = "Reach";
+    CHECK_THROWS_AS(routes->submit(HostEdit{reach}), std::invalid_argument);
+    auto walk = reach;
+    walk.relation = "Walk";
+    CHECK_NOTHROW(routes->submit(HostEdit{walk}));
+}
+
+TEST_CASE("Host edits add and remove stored relation rows", "[interp][host-edit][relations]") {
+    auto run = load("host_edits");
+    run->start();
+    using Rows = std::vector<std::string>;
+    run->submit(HostEdit{add_row(rank_of(run, "Torch"), rank_of(run, "Stone"), Fields{{"w", Value{3}}}), add_row(rank_of(run, "Stone"), rank_of(run, "Torch"), Fields{{"w", Value{4}}})});
+    run->drain_host();
+    const auto torch = "#" + std::to_string(rank_of(run, "Torch"));
+    const auto stone = "#" + std::to_string(rank_of(run, "Stone"));
+    CHECK(link_rows(*run, "host_edits.Link") == Rows{"(" + torch + ", " + stone + ") 3", "(" + stone + ", " + torch + ") 4"});
+    run->submit(HostEdit{HostCommand{.kind = HostCommandKind::RemoveRow, .rank = rank_of(run, "Torch"), .relation = "Link", .to_rank = rank_of(run, "Stone")}});
+    run->drain_host();
+    CHECK(link_rows(*run, "host_edits.Link") == Rows{"(" + stone + ", " + torch + ") 4"});
+
+    const auto rows = run->rows("Link");
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].from == run->entity("Stone"));
+    CHECK(rows[0].to == run->entity("Torch"));
+    CHECK(as_int(rows[0].values.at(0).second) == 4);
+}
+
+TEST_CASE("The host lists entities with ranks, origins and traits", "[interp][host-edit]") {
+    auto run = load("host_edits");
+    run->start();
+    run->post("Grow");
+    run->drain_host();
+    const auto entities = run->entities();
+    REQUIRE(entities.size() >= 5);
+    for (std::size_t at = 0; at < entities.size(); ++at) {
+        CHECK(entities[at].rank == at + 1);
+    }
+    const auto& torch = entities.at(rank_of(run, "Torch") - 1);
+    CHECK(torch.identity == run->entity("Torch"));
+    CHECK(torch.origin == "host_edits.Torch");
+    CHECK(torch.traits == std::vector<std::string>{"host_edits.Node", "host_edits.Tile"});
+    const auto& lane = entities[entities.size() - 2];  // spawned last, then its child
+    CHECK(lane.origin == "host_edits.Lane");
+    CHECK(lane.traits == std::vector<std::string>{"host_edits.Node", "host_edits.Tile"});
+    CHECK(as_int(run->field(lane.identity, "Tile", "weight")) == 2);
+    CHECK(entities.back().origin == "host_edits.Lane/Pennant");
+    CHECK(entities.back().traits == std::vector<std::string>{"host_edits.Flag", "std.core.Parent"});
+
+    std::vector<std::string> origins;
+    for (const auto& origin : run.linked.program->reachability.origins) {
+        origins.push_back(cactus::canonical_node_string(origin.node));
+    }
+    for (const auto& entity : entities) {
+        CHECK(std::ranges::contains(origins, entity.origin));
+    }
+    CHECK(run->dump() == run->dump());
+}
+
+TEST_CASE("A handler that names a destroyed or stripped entity does not run", "[interp][named-entity]") {
+    auto run = load_file(std::filesystem::path(CACTUS_TEST_SOURCE_DIR) / "examples" / "named_entity_access.cactus");
+    INFO(run.diagnostics);
+    REQUIRE(run.interpreter != nullptr);
+    run->start();
+    run->activate("tick");
+    const auto passes = as_int(run->field("Switch", "Probe", "match_passes"));
+    const auto stats  = as_int(run->field("Switch", "Probe", "stats_passes"));
+
+    SECTION("destroyed") {
+        run->submit(HostEdit{set_fields(rank_of(run, "Switch"), "Control", Fields{{"destroy_game", Value{true}}})});
+        run->drain_host();
+        run->activate("tick");
+        REQUIRE(std::ranges::none_of(run->entities(), [&](const auto& entity) {
+            return entity.identity == run->entity("Game");
+        }));
+        run->activate("tick");
+        CHECK(as_int(run->field("Switch", "Probe", "match_passes")) == passes + 1);
+        CHECK(as_int(run->field("Switch", "Probe", "stats_passes")) == stats + 1);
+    }
+    SECTION("its trait removed") {
+        run->submit(HostEdit{set_fields(rank_of(run, "Switch"), "Control", Fields{{"strip_match", Value{true}}})});
+        run->drain_host();
+        run->activate("tick");
+        run->activate("tick");
+        CHECK(as_int(run->field("Switch", "Probe", "match_passes")) == passes + 1);
+        CHECK(as_int(run->field("Switch", "Probe", "stats_passes")) == stats + 2);
+    }
+    SECTION("destroyed, then read in the same pass") {
+        run->submit(HostEdit{set_fields(rank_of(run, "Switch"), "Control", Fields{{"destroy_then_read", Value{true}}})});
+        run->drain_host();
+        run->activate("tick");
+        run->activate("tick");
+        CHECK(as_int(run->field("Switch", "Control", "read_after_destroy")) == 0);
+    }
 }

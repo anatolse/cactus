@@ -917,6 +917,10 @@ const ResolvedRelation* EnttCodegenUtils::find_relation(const DecoratedProgram& 
     return find_decl_by_symbol(program.relations, relation);
 }
 
+const ResolvedEnum* EnttCodegenUtils::find_enum(const DecoratedProgram& program, const SymbolId& symbol) {
+    return find_decl_by_symbol(program.enums, symbol);
+}
+
 std::string EnttCodegenUtils::relation_reader_cpp(const DecoratedProgram& program, const SymbolId& relation) {
     const auto* declaration = find_relation(program, relation);
     if (declaration == nullptr || !declaration->derivation.has_value()) {

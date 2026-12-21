@@ -131,6 +131,9 @@ bool improves(const Value& key, const Value& best, bool seen) {
 // ── R2: a pass ──────────────────────────────────────────────────────────────
 
 void Machine::run_pass(const HandlerEntry& handler, const Occurrence* occurrence) {
+    if (!named_requirements_hold(handler)) {
+        return;
+    }
     producer_         = &handler;
     const auto& rule  = *handler.rule;
     const auto passes = rule.repeat.has_value() ? rule.repeat->passes : 1;
@@ -138,6 +141,15 @@ void Machine::run_pass(const HandlerEntry& handler, const Occurrence* occurrence
         run_once(handler, occurrence);
     }
     producer_ = nullptr;
+}
+
+// Destroy and remove wait for the commit, so a requirement that holds here holds for the whole pass.
+bool Machine::named_requirements_hold(const HandlerEntry& handler) const {
+    return std::ranges::all_of(handler.graph->contract.named_requirements, [&](const NamedRequirement& requirement) {
+        const auto entity = named_entity(requirement.entity);
+        const auto* trait = index_.trait(requirement.trait);
+        return world_.is_live(entity) && trait != nullptr && world_.has(entity, trait->index);
+    });
 }
 
 void Machine::run_once(const HandlerEntry& handler, const Occurrence* occurrence) {

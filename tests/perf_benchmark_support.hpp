@@ -7,6 +7,7 @@
 // only in optimized, uninstrumented builds: absolute limits scale by
 // CACTUS_PERF_SCALE, growth ratios never do.
 
+#include "environment.hpp"
 #include "fake_raylib/headless_frame_driver.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -35,19 +36,7 @@ constexpr int kMeasuredFrames = 41;
 }
 
 [[nodiscard]] inline double time_scale() {
-    std::string value;
-#ifdef _WIN32
-    char* buffer     = nullptr;
-    std::size_t size = 0;
-    if (_dupenv_s(&buffer, &size, "CACTUS_PERF_SCALE") == 0 && buffer != nullptr) {
-        value = buffer;
-    }
-    std::free(buffer);  // NOLINT(cppcoreguidelines-no-malloc) -- _dupenv_s allocates with malloc
-#else
-    if (const char* found = std::getenv("CACTUS_PERF_SCALE")) {  // NOLINT(concurrency-mt-unsafe) -- read before frames run
-        value = found;
-    }
-#endif
+    const auto value = cactus_test::environment_value("CACTUS_PERF_SCALE");
     const double scale = value.empty() ? 1.0 : std::strtod(value.c_str(), nullptr);
     return scale > 0.0 ? scale : 1.0;
 }

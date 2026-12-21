@@ -1993,3 +1993,14 @@ When the world digest is enabled it SHALL include the rows of every stored and k
 #### Scenario: A row order difference changes the digest
 - **WHEN** two runs end with the same entities and the same kept rows in different position orders
 - **THEN** their world digests differ
+
+### Requirement: Differential builds apply host edits as host-clock activations
+In a build with the reference comparison enabled, the cpp-entt backend SHALL generate an entry point that applies a host edit given by names, creation ranks and values. It SHALL run the edit as one host-clock activation: its commands in the given order as the first commit round, then the commit, lifecycle delivery and cascade of a handler's commands, then the host drain's delayed entries. Builds without the reference comparison SHALL contain none of this code.
+
+#### Scenario: A host add fires its trigger natively
+- **WHEN** the harness applies a host edit that adds a watched trait to an entity in a differential build
+- **THEN** the `on added` handler runs in that activation, and the world dump equals the interpreter's after the same edit
+
+#### Scenario: A stale rank stays stale
+- **WHEN** a host edit sets an `entity_id` field to the creation rank of a destroyed entity
+- **THEN** the native field holds a handle that is not valid, and the dump writes that rank marked stale

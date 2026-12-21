@@ -651,6 +651,14 @@ target_compile_definitions(test_reference_interpreter PRIVATE
 )
 add_test(NAME ReferenceInterpreterTests COMMAND test_reference_interpreter)
 
+add_executable(test_reference_diff_host test_reference_diff_host.cpp)
+target_link_libraries(test_reference_diff_host PRIVATE cactus_interp Catch2::Catch2WithMain)
+target_compile_definitions(test_reference_diff_host PRIVATE
+    CACTUS_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    CACTUS_TEST_BINARY_DIR="${CMAKE_BINARY_DIR}"
+)
+add_test(NAME ReferenceDiffHostTests COMMAND test_reference_diff_host)
+
 # Multi-module integration tests
 add_executable(test_multi_module_integration test_multi_module_integration.cpp)
 target_link_libraries(test_multi_module_integration PRIVATE cactus_frontend cactus_backend_cpp_entt Catch2::Catch2WithMain)
@@ -1176,6 +1184,12 @@ cactus_add_headless_behavior_test(test_keep_order_headless_behavior
     CACTUS_SOURCE tests/fixtures/keep_order_runtime.cactus
     BACKEND cpp-entt
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_keep_order_headless_behavior.cpp
+)
+
+cactus_add_headless_behavior_test(test_host_edits_headless_behavior
+    CACTUS_SOURCE tests/fixtures/interp/host_edits.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_host_edits_headless_behavior.cpp
 )
 
 cactus_add_headless_behavior_test(test_keep_churn_headless_behavior

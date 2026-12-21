@@ -1,5 +1,6 @@
 #pragma once
 
+#include "backends/interp/interpreter.hpp"
 #include "backends/interp/natives.hpp"
 #include "backends/interp/program_index.hpp"
 #include "backends/interp/world.hpp"
@@ -42,6 +43,7 @@ using TraitRecords = std::vector<std::pair<TraitIndex, Record>>;
 
 // A child node of a spawned tree: its traits without `Parent`, then its own children in source order.
 struct SpawnNode {
+    std::string origin;  // canonical node string
     TraitRecords traits;
     std::vector<SpawnNode> children;
 };
@@ -51,6 +53,7 @@ struct Command {
     std::uint64_t target = 0;
     TraitRecords traits;              // Spawn: every trait of the root; Add: the one trait
     std::vector<SpawnNode> children;  // Spawn: the child subtrees, each made live when the command applies
+    std::string origin;               // Spawn: the template's canonical id
     TraitIndex trait = 0;                               // Remove and Set
     std::vector<std::pair<std::size_t, Value>> fields;  // Set: the named fields
     RelationIndex relation = 0;                         // AddRow and RemoveRow; `target` is the from end
@@ -59,6 +62,12 @@ struct Command {
     bool any_to            = false;
     Record row;  // AddRow: the row's values
     const HandlerEntry* producer = nullptr;
+};
+
+// A request of `R`: a host event, or a host edit's commands.
+struct HostRequest {
+    std::optional<QueueEntry> event;
+    std::vector<Command> edit;
 };
 
 // One field of one entity's trait, or of the snapshot a `removed` handler reads.
@@ -154,6 +163,8 @@ public:
     void boundary(const SymbolId& event);
     void activate(const SymbolId& phase, const std::vector<std::pair<std::string, Value>>& fields);
     void post(const SymbolId& event, const std::vector<std::pair<std::string, Value>>& fields, std::uint64_t recipient);
+    // Throws std::invalid_argument, and queues nothing, when a command is not one a rule could issue.
+    void submit(const HostEdit& edit);
     void drain_host();
     void discard_delayed();
 
@@ -166,10 +177,18 @@ private:
                         std::deque<QueueEntry> queue,
                         const SymbolId* phase = nullptr);
     void run_set(const std::vector<const HandlerEntry*>& handlers, const Occurrence* occurrence);
+    [[nodiscard]] QueueEntry host_event(const SymbolId& event,
+                                        const std::vector<std::pair<std::string, Value>>& fields,
+                                        std::uint64_t recipient);
+    [[nodiscard]] Command host_command(const HostCommand& command);
+    [[nodiscard]] std::uint64_t ranked(std::uint64_t rank) const;
+    [[nodiscard]] const TraitEntry& editable_trait(const std::string& name) const;
+    [[nodiscard]] std::pair<std::size_t, Value> host_field(TraitIndex trait, const std::pair<std::string, Value>& given) const;
     [[nodiscard]] bool matches(const RuleNode& rule, std::uint64_t entity) const;
 
     // Passes (passes.cpp).
     void run_pass(const HandlerEntry& handler, const Occurrence* occurrence);
+    [[nodiscard]] bool named_requirements_hold(const HandlerEntry& handler) const;
     void run_once(const HandlerEntry& handler, const Occurrence* occurrence);
     [[nodiscard]] bool holds(Frame& frame, const std::vector<const ExprNode*>& predicates);
     [[nodiscard]] std::vector<Frame> candidates(const HandlerEntry& handler, const Occurrence* occurrence, bool targeted);
@@ -256,6 +275,7 @@ private:
                                            Frame& caller,
                                            const std::vector<ArchetypeTraitEntry>& overrides);
     [[nodiscard]] std::vector<SpawnNode> spawn_nodes(Frame& building,
+                                                     const std::string& origin,
                                                      const std::vector<ChildArchetypeNode>& nodes,
                                                      Frame& caller,
                                                      const std::vector<ChildOverrideNode>& overrides);
@@ -298,7 +318,7 @@ private:
     ProgramIndex index_;
     World world_;
     std::map<std::string, std::deque<QueueEntry>> delayed_;  // Δ, by clock
-    std::vector<QueueEntry> host_requests_;                  // R
+    std::vector<HostRequest> host_requests_;                 // R
     std::map<std::string, ButtonState> buttons_;             // by input canonical id
     std::map<std::string, Value> phase_payloads_;            // the last payload of each phase
     std::map<std::string, std::uint64_t> named_;             // declared entity canonical id -> identity

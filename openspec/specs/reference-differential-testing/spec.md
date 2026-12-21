@@ -15,11 +15,19 @@ Each headless-behavior test executable, except one built with the linearization 
 - **THEN** the comparison test case passes
 
 ### Requirement: One scenario drives every fixture
-The comparison SHALL use one scenario for every fixture: startup arrivals and `load`, then 120 frames with `dt = 1/60` s, then `unload`. Each frame SHALL activate the program's phases as `phase-activation-model` defines for one root frame. No input is pressed and no host event is posted.
+The comparison SHALL use one scenario for every fixture: startup arrivals and `load`, then 120 frames with `dt = 1/60` s, then `unload`. Each frame SHALL activate the program's phases as `phase-activation-model` defines for one root frame. Before each frame after the first, the harness SHALL decide from the fixture's seed whether to submit one host edit of one to three commands to both sides, then drain the host on both sides, then run the frame. No input is pressed and no host event is posted.
 
 #### Scenario: Steps are compared in order
 - **WHEN** the comparison runs
 - **THEN** the observations are compared after `load`, after each of the 120 frames and after `unload`, in that order
+
+#### Scenario: The first frame is quiet
+- **WHEN** the comparison runs any fixture
+- **THEN** no host edit is submitted before frame 1
+
+#### Scenario: Host edits reach most fixtures
+- **WHEN** a fixture has at least one entity carrying a trait the fixture declares
+- **THEN** at least one host edit is submitted during the 120 frames
 
 ### Requirement: The observation is the canonical world dump
 Both sides SHALL be observed as the canonical world dump of the reference interpreter: live entities in creation order with their traits and field values, identities written as creation ranks with stale handles marked, floats written exactly, and the delayed entries of each clock with their occurrence and recipient. A handle to a destroyed entity SHALL be written with the rank that entity had.
@@ -77,3 +85,28 @@ The repository SHALL provide fixtures whose own rules change the inputs of kept 
 #### Scenario: A kept fact changes after the first run
 - **WHEN** a churn fixture runs the comparison scenario
 - **THEN** at least one kept trait is added or removed after frame 1, and both sides agree in every frame
+
+### Requirement: Host edits stay within what the compiler relies on
+The harness SHALL build each host edit only from commands a rule of the fixture could legally issue, on traits and relations the fixture's own modules declare. It SHALL NOT write a kept, projected or derived trait or relation, write a `let` field except by `add T:`, give a `single` trait a second carrier, add a second row at a `one` end, or leave an entity with a trait set its origin cannot reach.
+
+#### Scenario: A kept trait is never edited
+- **WHEN** a fixture keeps `LowHealth` and carriers of `Health` exist
+- **THEN** no host edit adds, removes or sets `LowHealth`, while edits may set `Health.current`
+
+#### Scenario: An unreachable trait set is never made
+- **WHEN** no origin of the fixture can carry `Tile` and `Player` together
+- **THEN** no host edit adds `Player` to a carrier of `Tile`
+
+### Requirement: Host edit values look like the fixture's own
+A value in a host edit SHALL come from the same field, trait or relation of another entity or row where one exists, and otherwise from a small change of the current value.
+
+#### Scenario: A copied value
+- **WHEN** two carriers of `Tile` hold `weight` 2 and 5 and the harness sets the first one's `weight`
+- **THEN** the new value is 5 or a small change of 2
+
+### Requirement: The host edit sequence is reproducible
+The harness SHALL derive each fixture's seed from its test name, and SHALL use a seed from the environment instead when one is set. The same seed and fixture SHALL give the same host edits on every run and platform. A failing comparison SHALL report the seed and every host edit submitted before the first difference.
+
+#### Scenario: A failure can be replayed
+- **WHEN** a comparison fails after host edits
+- **THEN** the failure message names the seed, and running the test again with that seed in the environment reproduces the same difference

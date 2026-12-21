@@ -104,21 +104,21 @@ Value Machine::phase_field(const SymbolId& phase, const std::string& field) cons
 
 void Machine::arrive() {
     std::vector<const EntityNode*> nodes;
-    std::map<const EntityNode*, std::uint64_t> handles;
+    std::map<const EntityNode*, std::pair<std::uint64_t, std::string>> handles;
     for (const auto& entity : index_.entities()) {
         const auto issued = world_.issue();
         named_.emplace(make_canonical_id(entity.symbol), issued);
         nodes.push_back(entity.node);
-        handles.emplace(entity.node, issued);
+        handles.emplace(entity.node, std::pair{issued, make_canonical_id(entity.symbol)});
     }
     for (const auto* node : parent_first_order(nodes).order) {
-        const auto issued = handles.at(node);
-        auto building     = template_frame(nullptr, node->initializers);
-        world_.make_live(issued);
+        const auto& [issued, origin] = handles.at(node);
+        auto building                = template_frame(nullptr, node->initializers);
+        world_.make_live(issued, origin);
         for (auto& [trait, record] : node_traits(building, node->traits, building, {})) {
             world_.put(issued, trait, std::move(record));
         }
-        make_children(issued, spawn_nodes(building, node->children, building, {}), nullptr, 0, nullptr);
+        make_children(issued, spawn_nodes(building, origin, node->children, building, {}), nullptr, 0, nullptr);
     }
     std::deque<QueueEntry> queue;
     for (const auto issued : world_.live_entities()) {
@@ -138,11 +138,7 @@ void Machine::arrive() {
 }
 
 void Machine::boundary(const SymbolId& event) {
-    post(event, {}, 0);
-    auto requests = std::exchange(host_requests_, {});
-    run_activation(kHostClock, {}, nullptr, {requests.back()});
-    requests.pop_back();
-    host_requests_ = std::move(requests);
+    run_activation(kHostClock, {}, nullptr, {host_event(event, {}, 0)});
 }
 
 void Machine::activate(const SymbolId& phase, const std::vector<std::pair<std::string, Value>>& fields) {
@@ -162,12 +158,18 @@ void Machine::activate(const SymbolId& phase, const std::vector<std::pair<std::s
 void Machine::post(const SymbolId& event,
                    const std::vector<std::pair<std::string, Value>>& fields,
                    std::uint64_t recipient) {
+    host_requests_.push_back(HostRequest{.event = host_event(event, fields, recipient), .edit = {}});
+}
+
+QueueEntry Machine::host_event(const SymbolId& event,
+                               const std::vector<std::pair<std::string, Value>>& fields,
+                               std::uint64_t recipient) {
     const auto* resolved = index_.event(event);
     if (resolved == nullptr) {
         throw std::runtime_error("no event " + make_canonical_id(event));
     }
     const auto* node = index_.event_node(event);
-    host_requests_.push_back(QueueEntry{
+    return QueueEntry{
         .occurrence = Occurrence{.kind      = OccurrenceKind::Event,
                                  .symbol    = event,
                                  .payload   = payload_of(resolved->fields,
@@ -175,14 +177,121 @@ void Machine::post(const SymbolId& event,
                                                        fields,
                                                        node == nullptr ? nullptr : &node->fields),
                                  .recipient = recipient},
-        .consumers  = index_.handlers_for(ResolvedHandlerTrigger{.kind = HandlerTriggerKind::Event, .symbol = event})});
+        .consumers  = index_.handlers_for(ResolvedHandlerTrigger{.kind = HandlerTriggerKind::Event, .symbol = event})};
+}
+
+void Machine::submit(const HostEdit& edit) {
+    std::vector<Command> commands;
+    commands.reserve(edit.size());
+    for (const auto& command : edit) {
+        commands.push_back(host_command(command));
+    }
+    host_requests_.push_back(HostRequest{.event = std::nullopt, .edit = std::move(commands)});
+}
+
+std::uint64_t Machine::ranked(std::uint64_t rank) const {
+    const auto identity = world_.identity_of_rank(rank);
+    if (identity == 0) {
+        throw std::invalid_argument("no entity of creation rank " + std::to_string(rank));
+    }
+    return identity;
+}
+
+const TraitEntry& Machine::editable_trait(const std::string& name) const {
+    const auto* trait = index_.find_trait(name);
+    if (trait == nullptr) {
+        throw std::invalid_argument("no single trait named `" + name + "`");
+    }
+    if (trait->resolved->kept_by.has_value() || index_.program().projection_phase.contains(trait->symbol)) {
+        throw std::invalid_argument("trait `" + name + "` is kept or projected; only its rule changes it");
+    }
+    return *trait;
+}
+
+std::pair<std::size_t, Value> Machine::host_field(TraitIndex trait, const std::pair<std::string, Value>& given) const {
+    const auto& fields = index_.trait_at(trait).resolved->fields;
+    const auto found   = std::ranges::find(fields, given.first, &ResolvedField::name);
+    if (found == fields.end()) {
+        throw std::invalid_argument("trait " + index_.trait_at(trait).resolved->canonical_id + " has no field `" +
+                                    given.first + "`");
+    }
+    return {static_cast<std::size_t>(found - fields.begin()), coerce(given.second, found->type)};
+}
+
+Command Machine::host_command(const HostCommand& command) {
+    switch (command.kind) {
+        case HostCommandKind::Set: {
+            const auto& trait = editable_trait(command.trait);
+            Command set{.kind = CommandKind::Set, .target = ranked(command.rank), .trait = trait.index};
+            for (const auto& given : command.fields) {
+                auto field = host_field(trait.index, given);
+                if (field_decl(trait.index, field.first).is_let) {
+                    throw std::invalid_argument("`" + given.first + "` is a `let` field: it changes only by `add " +
+                                                command.trait + ":`");
+                }
+                set.fields.push_back(std::move(field));
+            }
+            return set;
+        }
+        case HostCommandKind::Add: {
+            const auto& trait = editable_trait(command.trait);
+            auto record       = default_record(trait.index);
+            std::vector<std::size_t> given;
+            for (const auto& value : command.fields) {
+                auto [field, coerced] = host_field(trait.index, value);
+                record[field]         = std::move(coerced);
+                given.push_back(field);
+            }
+            for (const auto field : given) {
+                record[field] = clamp_value(trait.index, field, record, record[field]);
+            }
+            return Command{.kind   = CommandKind::Add,
+                           .target = ranked(command.rank),
+                           .traits = {{trait.index, std::move(record)}},
+                           .trait  = trait.index};
+        }
+        case HostCommandKind::Remove:
+            return Command{
+                .kind = CommandKind::Remove, .target = ranked(command.rank), .trait = editable_trait(command.trait).index};
+        case HostCommandKind::AddRow:
+        case HostCommandKind::RemoveRow:
+            break;
+    }
+    const auto* relation = index_.find_relation(command.relation);
+    if (relation == nullptr) {
+        throw std::invalid_argument("no single relation named `" + command.relation + "`");
+    }
+    if (!relation->index.has_value() || relation->resolved->kept_by.has_value()) {
+        throw std::invalid_argument("relation `" + command.relation + "` is kept or derived; only its rule changes it");
+    }
+    Command row{.kind     = command.kind == HostCommandKind::AddRow ? CommandKind::AddRow : CommandKind::RemoveRow,
+                .target   = ranked(command.rank),
+                .relation = *relation->index,
+                .to       = ranked(command.to_rank)};
+    const auto& fields = relation->resolved->fields;
+    for (const auto& field : fields) {
+        row.row.push_back(field_default(relation->node == nullptr ? nullptr : &relation->node->fields, field));
+    }
+    for (const auto& [name, value] : command.fields) {
+        const auto found = std::ranges::find(fields, name, &ResolvedField::name);
+        if (found == fields.end()) {
+            throw std::invalid_argument("relation `" + command.relation + "` has no field `" + name + "`");
+        }
+        row.row.at(static_cast<std::size_t>(found - fields.begin())) = coerce(value, found->type);
+    }
+    return row;
 }
 
 void Machine::drain_host() {
     auto pending  = std::exchange(delayed_[kHostClock], {});
     auto requests = std::exchange(host_requests_, {});
     for (auto& request : requests) {
-        run_activation(kHostClock, {}, nullptr, {std::move(request)});
+        if (request.event.has_value()) {
+            run_activation(kHostClock, {}, nullptr, {std::move(*request.event)});
+            continue;
+        }
+        commands_ = std::move(request.edit);
+        run_activation(kHostClock, {}, nullptr, {});
     }
     for (auto& entry : pending) {
         run_activation(kHostClock, {}, nullptr, {std::move(entry)});
@@ -291,7 +400,7 @@ void Machine::apply(const Command& command, std::size_t index, Touches& touches)
                     touches.at(world_, command.target, trait, index).adders.push_back(command.producer);
                 }
             }
-            world_.make_live(command.target);
+            world_.make_live(command.target, command.origin);
             for (const auto& [trait, record] : command.traits) {
                 world_.put(command.target, trait, record);
             }
@@ -342,7 +451,7 @@ void Machine::make_children(std::uint64_t parent,
                 touches->at(world_, issued, trait, index).adders.push_back(producer);
             }
         }
-        world_.make_live(issued);
+        world_.make_live(issued, child.origin);
         for (auto& [trait, record] : traits) {
             world_.put(issued, trait, std::move(record));
         }
@@ -598,6 +707,10 @@ void Interpreter::post(std::string_view event, const Fields& fields, std::uint64
     machine_->post(named(machine_->index(), SymbolKind::Event, event), fields, recipient);
 }
 
+void Interpreter::submit(const HostEdit& edit) {
+    machine_->submit(edit);
+}
+
 void Interpreter::drain_host() {
     machine_->drain_host();
 }
@@ -646,6 +759,44 @@ std::size_t Interpreter::delayed(std::string_view clock) const {
         return machine_->delayed_count(kHostClock);
     }
     return machine_->delayed_count(make_canonical_id(named(machine_->index(), SymbolKind::Phase, clock)));
+}
+
+std::vector<EntityView> Interpreter::entities() const {
+    const auto& world = machine_->world();
+    std::vector<EntityView> views;
+    for (const auto entity : world.live_entities()) {
+        EntityView view{.rank = world.rank(entity), .identity = entity, .origin = world.origin(entity), .traits = {}};
+        for (const auto trait : world.traits_of(entity)) {
+            view.traits.push_back(world.schemas().at(trait).canonical);
+        }
+        views.push_back(std::move(view));
+    }
+    return views;
+}
+
+std::vector<RowView> Interpreter::rows(std::string_view relation) const {
+    const auto* entry = machine_->index().find_relation(std::string(relation));
+    if (entry == nullptr || !entry->index.has_value()) {
+        throw std::invalid_argument("no stored or kept relation named `" + std::string(relation) + "`");
+    }
+    const auto& names = machine_->world().relations().at(*entry->index).fields;
+    std::vector<RowView> views;
+    for (const auto& row : machine_->world().rows(*entry->index)) {
+        RowView view{.from = row.from, .to = row.to, .values = {}};
+        for (std::size_t field = 0; field < names.size(); ++field) {
+            view.values.emplace_back(names[field], row.values.at(field));
+        }
+        views.push_back(std::move(view));
+    }
+    return views;
+}
+
+std::uint64_t Interpreter::identity(std::uint64_t rank) const {
+    return machine_->world().identity_of_rank(rank);
+}
+
+std::uint64_t Interpreter::rank(std::uint64_t identity) const {
+    return machine_->world().rank(identity);
 }
 
 std::string Interpreter::dump(Consumers consumers) const {

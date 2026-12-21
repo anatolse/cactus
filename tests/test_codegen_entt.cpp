@@ -12458,3 +12458,23 @@ TEST_CASE("Codegen EnTT: a field fold starts at its members and reports net chan
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison,readability-function-cognitive-complexity,bugprone-unchecked-optional-access)
+
+TEST_CASE("Codegen EnTT: host edits are generated only for the reference comparison",
+          "[codegen-entt][host-edit]") {
+    const auto code = linearization_codegen();
+    const auto entry =
+        "void reference_diff_host_edit(entt::registry& registry, const EntityRanks& ranks, const "
+        "std::vector<HostCommand>& commands)";
+    REQUIRE(code.contains(entry));
+    const auto speed = generated_function(code, "::Speed& value) {");
+    CHECK(speed.contains("if (name == \"value\")"));
+    CHECK(code.contains("if (command.trait == \"test.Speed\")"));
+
+    const auto plain = without_blocks(without_linearization_harness(code),
+                                      "#ifdef CACTUS_REFERENCE_DIFF\n",
+                                      "#else  // CACTUS_REFERENCE_DIFF\n",
+                                      "#endif  // CACTUS_REFERENCE_DIFF\n");
+    CHECK_FALSE(plain.contains("reference_diff_host_edit"));
+    CHECK_FALSE(plain.contains("host_fields"));
+    CHECK_FALSE(plain.contains("HostCommand"));
+}

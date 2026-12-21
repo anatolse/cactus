@@ -17,10 +17,12 @@ std::uint64_t World::issue() {
     return ++issued_;
 }
 
-void World::make_live(std::uint64_t id) {
+void World::make_live(std::uint64_t id, std::string origin) {
     ranks_.emplace(id, next_ordinal_ + 1);
+    by_rank_.push_back(id);
     ordinals_.emplace(id, next_ordinal_++);
     traits_.try_emplace(id);
+    origins_.insert_or_assign(id, std::move(origin));
 }
 
 bool World::is_live(std::uint64_t id) const {
@@ -101,6 +103,14 @@ std::vector<TraitIndex> World::traits_of(std::uint64_t id) const {
 std::uint64_t World::rank(std::uint64_t id) const {
     const auto found = ranks_.find(id);
     return found == ranks_.end() ? 0 : found->second;
+}
+
+std::uint64_t World::identity_of_rank(std::uint64_t rank) const {
+    return rank == 0 || rank > by_rank_.size() ? 0 : by_rank_[rank - 1];
+}
+
+const std::string& World::origin(std::uint64_t id) const {
+    return origins_.at(id);
 }
 
 std::string World::identity_text(std::uint64_t id) const {

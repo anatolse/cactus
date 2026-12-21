@@ -255,6 +255,12 @@ const TraitEntry* ProgramIndex::find_trait(const std::string& name) const {
     return symbol.has_value() ? trait(*symbol) : nullptr;
 }
 
+const RelationEntry* ProgramIndex::find_relation(const std::string& name) const {
+    const auto symbol =
+        spelled(relations_ | std::views::transform(&RelationEntry::symbol) | std::ranges::to<std::vector>(), name);
+    return symbol.has_value() ? relation(*symbol) : nullptr;
+}
+
 std::optional<SymbolId> ProgramIndex::input(const std::string& name) const {
     return spelled(inputs_, name);
 }

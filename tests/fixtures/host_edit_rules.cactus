@@ -1,0 +1,95 @@
+module host_edit_rules
+
+use std.core
+
+# What a host edit may change: a kept, a projected and a single trait, a `one` end, a
+# derived relation, a `let` field and traits no origin carries together.
+
+pub extern event Poke
+
+enum Phase:
+    Calm
+    Alert
+
+single trait Crown
+
+trait Health:
+    var current: float = 100.0
+
+trait LowHealth
+
+trait Lit
+
+trait Node
+
+trait Tile:
+    let kind: int = 0
+    var weight: int = 0
+    var mode: Phase = Phase.Calm
+
+trait Player
+
+trait Aim:
+    var target: entity_id
+
+relation Owns:
+    from: Node one
+    to: Node
+    let w: int = 0
+
+relation Linked = closure(Owns)
+
+entity A:
+    Health:
+        current = 10.0
+    Node
+    Tile:
+        kind = 1
+        weight = 2
+    Crown
+    Aim
+
+entity B:
+    Health
+    Node
+    Tile:
+        kind = 3
+        weight = 5
+        mode = Phase.Alert
+    Aim:
+        target = A
+
+entity P:
+    Player
+    Node
+
+group facts:
+    phase: tick
+
+rule LowFact:
+    each:
+        Health as hp
+    group: facts
+    where:
+        hp.current < 30.0
+    keep LowHealth
+
+rule Shine:
+    each:
+        Health
+    on tick:
+        project Lit
+
+rule Pass:
+    on Poke:
+        remove Crown from A
+        add Crown to B
+
+rule Own:
+    each:
+        Node as n
+    where:
+        not Owns(self, _)
+    on tick:
+        add Owns(self, P):
+            w = 1

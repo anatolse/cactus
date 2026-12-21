@@ -45,7 +45,8 @@ public:
 
     // A fresh identity; it is not live until make_live.
     [[nodiscard]] std::uint64_t issue();
-    void make_live(std::uint64_t id);
+    // `origin` is the canonical node string of the declaration or template node that made it.
+    void make_live(std::uint64_t id, std::string origin = {});
     [[nodiscard]] bool is_live(std::uint64_t id) const;
     // A stale handle is a no-op. The entity's relation rows go with it.
     void destroy(std::uint64_t id);
@@ -71,6 +72,9 @@ public:
     [[nodiscard]] std::vector<std::uint64_t> live_entities() const;  // creation order
     // 1 + the creation ordinal, also once destroyed; 0 for an identity that never went live.
     [[nodiscard]] std::uint64_t rank(std::uint64_t id) const;
+    // The identity that went live with this rank; 0 for a rank never given.
+    [[nodiscard]] std::uint64_t identity_of_rank(std::uint64_t rank) const;
+    [[nodiscard]] const std::string& origin(std::uint64_t id) const;
     // `#rank`, `#rank stale` or `none`, as the native world dump writes a handle.
     [[nodiscard]] std::string identity_text(std::uint64_t id) const;
     [[nodiscard]] std::vector<TraitIndex> traits_of(std::uint64_t id) const;  // canonical order
@@ -100,6 +104,8 @@ private:
     std::vector<std::vector<RelationRow>> rows_;
     std::map<std::uint64_t, std::uint64_t> ordinals_;  // live identity -> creation ordinal
     std::map<std::uint64_t, std::uint64_t> ranks_;     // every identity that went live -> its rank
+    std::vector<std::uint64_t> by_rank_;               // rank - 1 -> identity
+    std::map<std::uint64_t, std::string> origins_;
     std::map<std::uint64_t, std::map<TraitIndex, Record>> traits_;
     std::uint64_t issued_       = 0;
     std::uint64_t next_ordinal_ = 0;

@@ -1,0 +1,116 @@
+module host_edits
+
+use std.core
+
+# Host edits: lifecycle triggers, replaces, field writes, order with host events and
+# stored rows (activation semantics §5, §7.6, §8.12).
+
+pub extern event Ping
+pub extern event Spark
+pub extern event Grow
+pub extern event Cull
+
+event Smoke
+
+trait Burning
+
+trait Mark
+
+trait Log:
+    var seq: int = 0
+    var added: int = 0
+    var removed: int = 0
+
+trait Counter:
+    var n: int = 0
+
+trait Tile:
+    let kind: int = 0
+    var weight: int = 0
+
+trait Node
+
+trait Flag
+
+trait Aim:
+    var target: entity_id
+
+relation Link:
+    from: Node
+    to: Node
+    let w: int = 0
+
+template Lane(lane: int = 0):
+    Node
+    Tile:
+        weight = lane
+    children:
+        entity Pennant:
+            Flag
+
+entity Journal:
+    Log
+    Counter
+    Aim
+
+entity Torch:
+    Node
+    Tile:
+        kind = 1
+        weight = 2
+
+entity Stone:
+    Node
+    Tile:
+        kind = 3
+        weight = 5
+
+entity Ember:
+    Node
+
+rule Lit:
+    on added Burning:
+        emit Smoke
+
+rule Record:
+    on Smoke:
+        Journal[Log].seq = Journal[Log].seq * 10 + 1
+
+rule Pinged:
+    on Ping:
+        Journal[Log].seq = Journal[Log].seq * 10 + 2
+        Journal[Counter].n += 1
+
+rule Ignite:
+    on Spark:
+        add Burning to Torch
+        add Mark to Stone
+        remove Mark from Stone
+        remove Tile from Stone
+        add Link(Torch, Stone):
+            w = 1
+        remove Link(Torch, Stone)
+
+rule Seed:
+    on Grow:
+        spawn Lane(lane = 2)
+
+rule Douse:
+    on Cull:
+        destroy Ember
+
+rule TileAdded:
+    on added Tile:
+        Journal[Log].added += 1
+
+rule TileRemoved:
+    on removed Tile:
+        Journal[Log].removed += 1
+
+rule MarkAdded:
+    on added Mark:
+        Journal[Log].added += 100
+
+rule MarkRemoved:
+    on removed Mark:
+        Journal[Log].removed += 100

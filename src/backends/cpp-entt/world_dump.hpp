@@ -43,16 +43,26 @@ public:
         return static_cast<std::uint64_t>(std::distance(issued_.begin(), issued_.find(found->second))) + 1;
     }
 
+    // The handle made with this rank, kept once destroyed so that it stays stale; null for a rank never given.
+    [[nodiscard]] entt::entity entity(std::uint64_t rank) const {
+        if (rank == 0 || rank > issued_.size()) {
+            return entt::null;
+        }
+        return entities_.at(*std::next(issued_.begin(), static_cast<std::ptrdiff_t>(rank - 1)));
+    }
+
 private:
     void record(entt::registry& registry, entt::entity entity) {
         const auto ordinal = registry.get<CreationOrdinal>(entity).value;
         ordinals_.insert_or_assign(entity, ordinal);
         issued_.insert(ordinal);
+        entities_.insert_or_assign(ordinal, entity);
     }
 
     entt::registry* registry_;
     std::map<entt::entity, std::uint64_t> ordinals_;
     std::set<std::uint64_t> issued_;
+    std::map<std::uint64_t, entt::entity> entities_;  // by ordinal
 };
 
 struct DumpContext {

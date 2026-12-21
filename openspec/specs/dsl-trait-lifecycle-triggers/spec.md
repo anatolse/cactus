@@ -202,3 +202,22 @@ lifecycle trigger SHALL be tracked.
 #### Scenario: Unwatched traits are not tracked
 - **WHEN** a program declares only `on added Dying`
 - **THEN** adding or removing any other trait does no lifecycle tracking work at commit
+
+### Requirement: A host edit fires triggers like a rule's commands
+A host edit is a list of commands the host submits between activations: `set` of a `var` field, `add T:`, `remove T`, and `add R` / `remove R` on a stored relation. It SHALL run as its own host-clock activation at the next host drain, its commands forming the first commit round. Every rule of this capability SHALL apply to that round as to a round of handler commands. World restore SHALL still fire no lifecycle trigger.
+
+#### Scenario: A host adds a watched trait
+- **GIVEN** a rule `on added Burning` that emits `Smoke`
+- **WHEN** the host submits a host edit that adds `Burning` to an entity that lacks it
+- **THEN** at the next host drain the `on added Burning` handler runs once for that entity, and `Smoke` is delivered in the same activation
+
+#### Scenario: A host field write fires nothing
+- **WHEN** a host edit sets a `var` field of a watched trait
+- **THEN** the field holds the new value after the drain, and no lifecycle trigger runs
+
+### Requirement: A host edit changes a let field only by replacing its trait
+A host edit SHALL NOT `set` a `let` field. It changes one only with `add T:` on a carrier of `T`, which replaces `T` whole and, since the entity carried `T` before and after the round, fires no lifecycle trigger.
+
+#### Scenario: A host replaces a carried trait
+- **WHEN** the host submits `add Tile:` with a new `kind` to an entity that already carries `Tile`
+- **THEN** after the drain the entity's `Tile.kind` holds the new value, and no `on added Tile` or `on removed Tile` handler runs

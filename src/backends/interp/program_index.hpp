@@ -72,6 +72,8 @@ public:
     [[nodiscard]] const PhasePlan* phase(const SymbolId& symbol) const;
     // A trait by canonical id or, when unique, by local name.
     [[nodiscard]] const TraitEntry* find_trait(const std::string& name) const;
+    // A relation by canonical id or, when unique, by local name.
+    [[nodiscard]] const RelationEntry* find_relation(const std::string& name) const;
     // A declared input by canonical id or, when unique, by local name.
     [[nodiscard]] std::optional<SymbolId> input(const std::string& name) const;
     [[nodiscard]] const ResolvedStruct* resolved_struct(const SymbolId& symbol) const;

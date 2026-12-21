@@ -94,6 +94,9 @@ Excluding a construct restricts the propositions, not the language.
 - `keep` in every form, on traits and on relations (`dsl-rule-keep`, `dsl-relations`),
   with its depths (`dsl-rule-keep`: "Dependent keep rules read the current
   activation"). A keep run is a derived form: R2k translates it into commands.
+- Host edits (§5): a word of `set` of a `var` field, `add T`, `remove T`, `add R` and
+  `remove R` on a stored relation, within `Legal(P)` (§7.6)
+  (`dsl-trait-lifecycle-triggers`: "A host edit fires triggers like a rule's commands").
 
 **Excluded from the propositions.** The `first_hit` reducer; projected and derived
 traits; states (`S.V`); hierarchy queries and
@@ -200,7 +203,8 @@ A *queue entry* is a pair `(o, C)` of an occurrence and the set `C ⊆ 𝓗` of 
 it may still reach.
 
 `Δ(κ)` is the sequence of delayed entries for clock `κ`. `R` is the sequence of host
-events waiting for the next host drain. Both survive between activations.
+events and host edits waiting for the next host drain, in the order the host submitted
+them. Both survive between activations.
 
 ### 3.4 Effects
 
@@ -211,7 +215,7 @@ is `⟨h, d, op, args, resp⟩`: handler, domain, operation, arguments, response
 and its response depends only on `η` and its arguments. A call that acts on `d` changes
 `η` and returns a response, both determined by `η` and its arguments. Every native
 call terminates. Inputs from outside the program, such as device state, enter only
-through `η` between activations and through host events in `R`.
+through `η` between activations and through host events and host edits in `R`.
 
 ### 3.5 Activation state
 
@@ -314,11 +318,15 @@ dispatch set `D₀`.
 | `load` / `unload` boundary | host | consumers of `load` / `unload` |
 | Startup arrival | host | `D₀ = ∅`; `Q` holds `added T` for every placed entity and watched trait it carries, in creation order, then canonical trait order |
 | Host-delayed entry `(o, C)` | host | after the check of §6.5, the passes of `C` for `o` |
+| Host edit `H` from `R` | host | `D₀ = ∅`, `Q = ε`; `K` is `H`'s commands in the given order, with the host as producer |
 
 Sources: `phase-activation-model` ("Activation commit boundary"),
 `dsl-trait-lifecycle-triggers` ("Load-time entities fire added before load"),
 `language-philosophy` ("Delayed occurrences belong to the producing clock"), DSL spec
-§5.2.
+§5.2; for host edits, `dsl-trait-lifecycle-triggers` ("A host edit fires triggers like a
+rule's commands"). A host edit names its targets by identity, like a handler's commands.
+The host is a source with only immediate edges (R6), so every change a host edit makes is
+delivered in its own activation. §7.6 states what a host edit may contain.
 
 ## 6. Transition rules
 
@@ -687,8 +695,9 @@ wait for the next activation of `φ`. A batch with no repetition of a periodic p
 untouched.
 
 **R11. Host clock.** At a host drain, set `Δ' := Δ(host)` and `Δ(host) := ε`. First
-process each host event of `R`, in order: an event that roots phases starts their
-batches (outside the model, §1), and any other event runs as its own activation. Then
+process each request of `R`, in order: a host event that roots phases starts their
+batches (outside the model, §1), any other host event runs as its own activation, and a
+host edit runs as its own activation (§5). Then
 run each entry of `Δ'` as its own activation, in order (§5). Delays produced during
 the drain go to the new `Δ(host)`, so one drain always ends.
 
@@ -1107,6 +1116,77 @@ no trigger, so the order of a relation block's `remove`s never matters.
 stated as separate rules. Here they are consequences of R2k. §10 F9 records that the
 backend applied a trait keep block as two commands, all additions before all removals,
 against L2.
+
+### 7.6 Host edits
+
+**Domain.** The host edit request of §5 and the worlds it acts on.
+
+**Model.** Let `W` be the set of worlds of §3.1 and `C` the command table of R8. A
+command `c ∈ C` is one of `set(e, T.f, v)`, `add(e, T, ν)`, `remove(e, T)`,
+`addrow(R, x, y, ν)` or `removerow(R, x, y)`. A host edit is a finite word `H ∈ C*`.
+Let `commit : W × C* → W × Δ` apply a word in order (R8) and return the world and the
+round's net lifecycle changes (R8). Let `cascade : W × Δ → W` deliver them and run the
+activation to its end (R5–R9). Then
+
+```text
+edit(w, H) = cascade(commit(w, H))
+```
+
+with `D₀ = ∅`, `K = H` and the host clock. `C*` is the free monoid on `C`, with
+concatenation and the empty word `ε`. On the world part, `commit` is a monoid action:
+`commit(w, H·H')` and `commit(commit(w, H), H')` give the same world. On the change
+part they do not: the net change of `H·H'` is taken from `w` to the end, not summed.
+
+A rule's handler can issue only the commands its contract allows. `Legal(P)` is that
+subset of `C` for program `P`: no `set` of a `let` field; no command on a kept,
+projected or derived trait or relation; and only commands that keep the static facts
+`F(P)` true. `F(P)` says that each entity's trait set is covered by a reachable set of
+its origin (`traits ⊆ S ⊆ traits ∪ free`, `archetype-reachability`), that a `single`
+trait has at most one carrier, and that a `one` end has at most one row.
+
+**T1 (no new semantics).** *Claim (Model).* For `H ∈ Legal(P)*`, let `P_H` be `P` plus
+one fresh host event `e_H` and one handler `h` on `e_H` whose body issues exactly `H`'s
+commands, in order. Then `edit(w, H)` and the host-event activation of `e_H` in `P_H`
+reach the same world, and their observations agree.
+
+*Proof.* The `e_H` activation starts with `D₀ = {h}`. `h` reads nothing that changes its
+commands, so `K = H` when `D₀` has run, and `h` emits nothing, so `Q = ε`. From there
+both activations run R7 and R8 on the same world with the same `K`, and every other
+handler is the same in `P` and `P_H`. The producer differs: `h` against the host. `h` is
+on no delivery cycle, since nothing emits `e_H`, so every edge from `h` is immediate,
+like every edge from the host (R6). `e_H` is consumed and not observed (§3.6). ∎
+
+*Consequence.* Every proposition proved for handler commands holds for host edits:
+termination (§7.2), L1 and L2 (§7.5), the net-change rule of R8 and schedule
+independence (§7.3). A host edit's `add T` fires `on added T` because a handler's does. A direct write to
+the native registry is no request of §5: it stays outside the model and fires nothing.
+
+*Condition.* T1 needs `F(P_H) = F(P)`. Otherwise `P_H` compiles to other plans, or not
+at all: a rule that adds `T` to an origin that cannot carry it widens that origin's
+reachable sets, and a second writer of a kept trait is a compile error. That is what
+`Legal(P)` excludes, so the restrictions on a host edit are T1's hypothesis, not a list
+of heuristics.
+
+**T2 (the empty edit).** *Claim (Model).* `edit(w, ε) = w`, and it fires nothing.
+
+*Proof.* With `K = ε` and `Q = ε`, R7 finds no command and, in a host activation, no
+keep rule, so R9 ends the activation. No commit round runs, so no lifecycle change is
+computed and nothing reaches `Q` or `Δ`. ∎
+
+**T3 (one edit, two runs).** *Claim (Model).* Let two configurations be `≈_ord` (§3.6),
+and let `H` be computed from the first alone, with every entity named by its creation
+rank. Then `H` names the same commands in both.
+
+*Proof.* `π` preserves `ord`, so it maps each identity that ever became live, stale
+ones included, to the identity of the same creation rank. Field values and row
+positions are equal under `π`. ∎ So a comparison of two runs may apply one edit to
+both while they agree, and stops at the first step where they differ.
+
+**T4 (order inside an edit).** *Claim (Model).* `set(e, T.f, 1)·add(e, T, ν)` and
+`add(e, T, ν)·set(e, T.f, 1)` give different values of `T.f` when `ν.f ≠ 1`.
+
+*Proof.* R8 applies `K` in order, and `add` replaces `T` whole. ∎ So a host edit is a
+word, not a set: both runs apply it in the order given.
 
 ## 8. Worked traces
 
@@ -1580,6 +1660,65 @@ Result: `seq = 121`. Applying the two changes as two commands, all additions fir
 gives `Q = ⟨(added, Entered), (removed, Left)⟩` and `seq = 112`: that is F9 (§10), and the
 witness of L2 (§7.5). The fixture is `tests/fixtures/keep_order_runtime.cactus`.
 
+### 8.12 A host edit behind a waiting host event
+
+```cactus
+pub extern event Ping
+pub extern event Spark
+
+event Smoke
+
+trait Burning
+trait Node
+trait Log:
+    var seq: int = 0
+trait Counter:
+    var n: int = 0
+
+entity Journal:
+    Log
+    Counter
+entity Torch:
+    Node
+
+rule Lit:
+    on added Burning:
+        emit Smoke
+
+rule Record:
+    on Smoke:
+        Journal[Log].seq = Journal[Log].seq * 10 + 1
+
+rule Pinged:
+    on Ping:
+        Journal[Log].seq = Journal[Log].seq * 10 + 2
+        Journal[Counter].n += 1
+
+rule Ignite:
+    on Spark:
+        add Burning to Torch
+```
+
+`Ignite` only makes `Burning` reachable on `Torch` (§7.6, T1's condition); `Spark` is never
+posted. At the start `seq = 0` and `Torch` lacks `Burning`. The host posts `Ping`, then
+submits `H = ⟨add Burning to Torch⟩`, then drains: `R = ⟨Ping, H⟩`.
+
+| Step | Rule | State after |
+|---|---|---|
+| 1 | R11 | `Δ' := Δ(host) = ε`; the first request of `R` is `Ping` |
+| 2 | §5, R1 | host activation of `Ping`: `D₀ = {Pinged}`; `seq = 2`, `n = 1` |
+| 3 | R7, R9 | `Q = ε`, `K = ε`: the activation ends |
+| 4 | R11, §5 | the next request is `H`: host activation with `D₀ = ∅`, `Q = ε`, `K = ⟨add Burning to Torch⟩`, producer the host |
+| 5 | R7 | nothing to deliver; `K ≠ ε`, so a commit round runs |
+| 6 | R8, commands | `Torch` gains `Burning` |
+| 7 | R8, lifecycle | `added Burning` on `Torch`, causes `{host}`; R6: the host's edges are immediate, so `Q = ⟨(added Burning → Torch, {Lit})⟩`; `r = 1` |
+| 8 | R5, R6 | `Lit` emits `Smoke`: `Q = ⟨(Smoke, {Record})⟩`; `Record` sets `seq = 21` |
+| 9 | R7, R9 | `Q = ε`, `K = ε`: the activation ends; `Δ' = ε`, so the drain ends |
+
+Result: `seq = 21`, `n = 1`. Submitting `H` before posting `Ping` gives `seq = 12`: `R` keeps
+the host's order, and each request is its own activation. The fixture is
+`tests/fixtures/interp/host_edits.cactus`.
+
 ## 9. Correspondence
 
 | Model element | Normative requirement | Implementation | Reference interpreter | Evidence |
@@ -1632,6 +1771,9 @@ witness of L2 (§7.5). The fixture is `tests/fixtures/keep_order_runtime.cactus`
 | R2d derived relations | dsl-relations: "Closure rows are reachability", "Shortest rows carry the first step and the cost", "Components map every member to its oldest member", "Derived relations are current, unsaved and bounded" | `ClosureCache`, `RouteCache`, `ComponentCache` (`derived_relations.hpp`), repaired per read key | recomputed from the snapshot once per pass | Tested: `test_derived_relations_headless_behavior`; repair: `incremental-shortest-relations` check build |
 | R2k keep runs, §7.5 | dsl-rule-keep: "Kept trait presence follows rows", "A keep run is one creation-ordered sequence of commands"; dsl-relations: "A relation keep run is a sequence of row commands" | one structural command per keep pass (`emit_keep_batch_command`, `apply_keep_block`); `RelationStore::keep`, `drop_unstamped` | the translation of R2k, run in full | Tested: `test_generalized_keep_headless_behavior`, `test_keep_order_headless_behavior` (F9), `test_relation_keeps_headless_behavior`, `test_reduced_relation_keep_headless_behavior`, `test_relation_row_projection_headless_behavior` |
 | Trace 8.11 | as R2k, R8, R5 | — | `test_reference_interpreter` "§8.11: …" | Tested: `test_keep_order_headless_behavior` |
+| §5 host edit, R11 | dsl-trait-lifecycle-triggers: "A host edit fires triggers like a rule's commands", "A host edit changes a let field only by replacing its trait"; reference-interpreter: "Host edits run as host-clock activations", "Illegal host edits are rejected" | differential builds only: generated `reference_diff_host_edit` (`emit_reference_diff_host_edit`), `HostCommand` (`host_edit.hpp`), `EntityRanks::entity` | `Machine::submit`, `Machine::drain_host`, `Machine::host_command` | Tested: `test_reference_interpreter` "[host-edit]"; native: `test_host_edits_headless_behavior` |
+| §7.6 `Legal(P)` | reference-differential-testing: "Host edits stay within what the compiler relies on" | — | the generator in `tests/reference_diff_host.hpp` builds only legal words; `Machine::host_command` rejects the rest | Tested: `test_reference_diff_host` |
+| Trace 8.12 | as §5, R11, R8, R5 | — | `test_reference_interpreter` "§8.12: …" | Tested: `test_host_edits_headless_behavior` (native) |
 
 Every test named above was run on the current tree while writing this document and
 passed: `test_delivery_cycles`, `test_runtime_activation_scheduler`,
@@ -1656,12 +1798,16 @@ native read of a buffered field flushes it on entry".
 
 **Differential comparison.** Every headless-behavior fixture also runs in the
 reference interpreter with one scenario: load, 120 frames at `dt = 1/60`, then unload.
-The two world dumps (entities by creation rank, fields as exact values, delayed
-occurrences with clock and recipient) must be equal after every step. This is
-whole-world evidence for R1–R12 and for the startup arrivals on each fixture compared:
-the test checks every field, not only the fields a test names. 184 headless fixtures
-and 46 perf benchmarks are attached. 60 headless fixtures and 17 benchmarks are compared
-and equal at every step, among them `delivery_clocks`,
+Before each frame from the second on, with probability 1/4, the harness submits one
+seeded host edit of 1–3 commands within `Legal(P)` (§7.6) to both sides. The seed is
+derived from the test target's name, or taken from `CACTUS_REFERENCE_DIFF_SEED`, and a
+failure prints it with every edit submitted. The two world dumps (entities by creation
+rank, fields as exact values, delayed occurrences with clock and recipient) must be
+equal after every step. This is whole-world evidence for R1–R12, for the startup
+arrivals and for host edits (§7.6) on each fixture compared: the test checks every
+field, not only the fields a test names. 185 headless fixtures and 46 perf benchmarks
+are attached. 61 headless fixtures and 17 benchmarks are compared and equal at every
+step, each with 20 to 38 host edits (about 29 on average), among them `delivery_clocks`,
 `commit_notify_loop`, `exact_accumulation`, the two `lifecycle_route_*` orders,
 `lifecycle_without_delay`, `accumulation_per_cell`, `game_pace`, `phase_rate` and
 `frame_step`; for pair passes, `reduce:`, `limit:`, `order by:` and `repeat:`
@@ -1674,7 +1820,7 @@ and equal at every step, among them `delivery_clocks`,
 `reduced_relation_keep`, `relation_row_projection`, `generalized_keep`, `keep_chains`,
 `incremental_keep`, `keep_order` and the three churn fixtures `keep_churn`,
 `relation_churn` and `route_churn`, whose seeded drivers make kept facts, rows and
-repaired routes change every few frames. 124 headless fixtures are skipped as outside
+repaired routes change every few frames, and `host_edits` (Trace 8.12). 124 headless fixtures are skipped as outside
 the interpreter's fragment. The most common reasons are native calls (21), projected
 traits (21), `match` (17), ranged fields (13), states (13) and `extern rule` (9).
 Fixtures built with the linearization harness, and
@@ -1698,6 +1844,13 @@ Child trees brought three more, again none a backend bug:
   its alias, and the backend compiled the lowercase name only because it is the name of
   its C++ parameter. The fixture now writes `Ping.k`; the frontend still accepts an
   unknown name before a member access.
+
+Host edits brought one more, in `named_entity_access` and `persistence_named_entity`,
+again not a backend bug: the interpreter ran a handler that names `Game[Match]` after
+`Game` was destroyed, and failed on the read. A handler runs a pass only while each
+entity it names is alive and carries the named trait (dsl-named-entity-access), and the
+interpreter now checks this before each pass. Only an edit reached it: the fixtures' own
+scenario never sets the flags that destroy `Game`.
 
 ## 10. Findings
 

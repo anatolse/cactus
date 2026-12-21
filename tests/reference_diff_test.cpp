@@ -2,26 +2,33 @@
 // -- Catch2 assertion macros intentionally expand through do-while and expression decomposition.
 
 // Added to every headless-behavior executable: runs its fixture natively and in the
-// reference interpreter with one scenario and compares the worlds after each step.
+// reference interpreter with one scenario and seeded host edits, and compares the worlds
+// after each step.
 
+#include "backends/cpp-entt/host_edit.hpp"
 #include "backends/cpp-entt/world_dump.hpp"
 #include "backends/interp/interpreter.hpp"
 #include "linked_program.hpp"
+#include "reference_diff_host.hpp"
 #include "reference_diff_known.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <exception>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace cactus::runtime::entt_backend {
 void reference_diff_start(entt::registry& registry);
 void reference_diff_frame(entt::registry& registry, float dt);
 void reference_diff_unload(entt::registry& registry);
 std::string reference_diff_dump(entt::registry& registry, const EntityRanks& ranks);
+void reference_diff_host_edit(entt::registry& registry, const EntityRanks& ranks, const std::vector<HostCommand>& commands);
 }  // namespace cactus::runtime::entt_backend
 
 namespace {
@@ -70,7 +77,92 @@ private:
     std::optional<diff::Difference> difference_;
 };
 
-void run_scenario(Comparison& comparison, cactus::interp::Interpreter& interpreter, entt::registry& registry) {
+// The interpreter's value as the native entry point takes it; an `entity_id` by creation rank.
+backend::HostValue native_value(const cactus::interp::Value& value, const cactus::interp::Interpreter& interpreter) {
+    return std::visit(
+        [&]<typename T>(const T& held) -> backend::HostValue {
+            if constexpr (std::is_same_v<T, int>) {
+                return std::int64_t{held};
+            } else if constexpr (std::is_same_v<T, float>) {
+                return double{held};
+            } else if constexpr (std::is_same_v<T, cactus::interp::EntityValue>) {
+                return backend::EntityRank{.rank = interpreter.rank(held.issue)};
+            } else if constexpr (std::is_same_v<T, cactus::interp::EnumValue>) {
+                return backend::EnumMember{.name = held.member};
+            } else if constexpr (std::is_constructible_v<backend::HostValue, T>) {
+                return held;
+            } else {
+                throw std::invalid_argument("a host edit value of a type the native entry point does not take");
+            }
+        },
+        value.data);
+}
+
+std::vector<backend::HostCommand> native_edit(const cactus::interp::HostEdit& edit,
+                                              const cactus::interp::Interpreter& interpreter) {
+    std::vector<backend::HostCommand> commands;
+    for (const auto& command : edit) {
+        backend::HostCommand native{.kind     = static_cast<backend::HostCommand::Kind>(command.kind),
+                                    .rank     = command.rank,
+                                    .trait    = command.trait,
+                                    .fields   = {},
+                                    .relation = command.relation,
+                                    .to_rank  = command.to_rank};
+        for (const auto& [name, value] : command.fields) {
+            native.fields.emplace_back(name, native_value(value, interpreter));
+        }
+        commands.push_back(std::move(native));
+    }
+    return commands;
+}
+
+// The seeded host edits of one run, and what they were, for a failure report.
+class HostEdits {
+public:
+    HostEdits(const cactus::DecoratedProgram& program, std::uint64_t seed)
+        : generator_(diff::host_facts(program), seed) {}
+
+    // Submits the frame's edit, possibly empty, to both sides, then drains the host on both.
+    void before_frame(int frame,
+                      cactus::interp::Interpreter& interpreter,
+                      entt::registry& registry,
+                      const backend::EntityRanks& ranks) {
+        cactus::interp::HostEdit edit;
+        if (generator_.edits_before(frame)) {
+            edit = generator_.edit(diff::view_of(interpreter, generator_.facts()));
+        }
+        if (!edit.empty()) {
+            ++count_;
+            log_ += "before frame " + std::to_string(frame) + ":\n" +
+                    diff::describe(edit, [&](std::uint64_t id) { return "#" + std::to_string(interpreter.rank(id)); });
+        }
+        backend::reference_diff_host_edit(registry, ranks, native_edit(edit, interpreter));
+        if (!edit.empty()) {
+            interpreter.submit(edit);
+        }
+        interpreter.drain_host();
+    }
+
+    [[nodiscard]] std::size_t count() const {
+        return count_;
+    }
+    [[nodiscard]] std::string report() const {
+        const auto seed = std::to_string(generator_.seed());
+        return "host edit seed " + seed + " (replay with " + diff::kSeedVariable + "=" + seed + "), " +
+               std::to_string(count_) + " edits\n" + log_;
+    }
+
+private:
+    diff::HostEditGenerator generator_;
+    std::size_t count_ = 0;
+    std::string log_;
+};
+
+void run_scenario(Comparison& comparison,
+                  cactus::interp::Interpreter& interpreter,
+                  entt::registry& registry,
+                  const backend::EntityRanks& ranks,
+                  HostEdits& edits) {
     backend::reference_diff_start(registry);
     interpreter.start();
     if (!comparison.compare("load")) {
@@ -80,6 +172,9 @@ void run_scenario(Comparison& comparison, cactus::interp::Interpreter& interpret
     const cactus::interp::Fields frame{{"dt", cactus::interp::Value{dt}},
                                        {"delta", cactus::interp::Value{cactus::duration_from_seconds(dt)}}};
     for (int index = 1; index <= kFrames; ++index) {
+        if (index >= diff::HostEditGenerator::kFirstEditFrame) {
+            edits.before_frame(index, interpreter, registry, ranks);
+        }
         backend::reference_diff_frame(registry, kFrame);
         interpreter.frame(frame);
         if (!comparison.compare("frame " + std::to_string(index))) {
@@ -112,12 +207,18 @@ TEST_CASE("The native build agrees with the reference interpreter", "[reference-
     entt::registry registry;
     const backend::EntityRanks ranks(registry);
     Comparison comparison(*interpreter, registry, ranks);
-    run_scenario(comparison, *interpreter, registry);
+    HostEdits edits(*linked.program, diff::seed_for(CACTUS_REFERENCE_DIFF_TARGET));
+    try {
+        run_scenario(comparison, *interpreter, registry, ranks, edits);
+    } catch (const std::exception& error) {
+        FAIL(std::string(error.what()) + "\n" + edits.report());
+    }
+    std::cout << CACTUS_REFERENCE_DIFF_TARGET << ": " << edits.count() << " host edits\n";
 
     const auto verdict = diff::judge(CACTUS_REFERENCE_DIFF_TARGET, comparison.difference(), diff::parse_known(known_list_text()));
     INFO(comparison.context());
     if (!verdict.passes) {
-        FAIL(verdict.message);
+        FAIL(verdict.message + "\n" + edits.report());
     }
     SUCCEED(verdict.message);
 }

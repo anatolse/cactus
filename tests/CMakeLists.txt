@@ -1729,6 +1729,27 @@ cactus_add_headless_behavior_test(test_projection_patches_headless_behavior
     CONTRACT_AUDIT
 )
 
+cactus_add_headless_behavior_test(test_projection_change_readers_headless_behavior
+    CACTUS_SOURCE tests/fixtures/projection_change_readers.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_projection_change_readers_headless_behavior.cpp
+    CONTRACT_AUDIT
+)
+
+cactus_add_headless_behavior_test(test_projection_field_orders_headless_behavior
+    CACTUS_SOURCE tests/fixtures/projection_field_orders.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_projection_field_orders_headless_behavior.cpp
+    CONTRACT_AUDIT
+)
+
+cactus_add_headless_behavior_test(test_linearization_projections_headless_behavior
+    CACTUS_SOURCE tests/fixtures/projection_field_orders.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_linearization_projections_headless_behavior.cpp
+    LINEARIZATION_HARNESS
+)
+
 cactus_add_headless_behavior_test(test_fused_projection_changes_headless_behavior
     CACTUS_SOURCE tests/fixtures/fused_projection_changes.cactus
     BACKEND cpp-entt

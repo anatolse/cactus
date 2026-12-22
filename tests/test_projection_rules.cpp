@@ -67,6 +67,35 @@ std::string error_naming(const LinkedProgram& linked, const std::string& trait) 
     return found;
 }
 
+// Whether `before` has a schedule edge to `after`, by canonical rule name.
+bool runs_before(const LinkedProgram& linked, const std::string& before, const std::string& after) {
+    return std::ranges::any_of(linked.program->execution_graph.schedule_edges, [&](const ScheduleEdge& edge) {
+        return make_canonical_id(edge.before.rule) == before && make_canonical_id(edge.after.rule) == after;
+    });
+}
+
+std::string tint_program(bool flat_entity) {
+    return std::string{
+               "module clock_case\n"
+               "use std.core\n"
+               "use std.transform.flat as tf\n"
+               "use std.transform.volume as tv\n"
+               "use std.render.effects as effects\n"
+               "use std.render.effects.flat as flat_fx\n"
+               "use std.render.effects.volume as volume_fx\n"
+               "entity Solid:\n"
+               "    tv.WorldTransform\n"} +
+           (flat_entity ? "entity Card:\n    tf.WorldTransform\n" : "") +
+           "template Fade():\n"
+           "    effects.Effect\n"
+           "    effects.Tint\n"
+           "rule Start:\n"
+           "    on load:\n"
+           "        let solid = spawn Fade()\n"
+           "        add volume_fx.Affects(solid, Solid)\n" +
+           (flat_entity ? "        let card = spawn Fade()\n        add flat_fx.Affects(card, Card)\n" : "");
+}
+
 }  // namespace
 
 // ── One phase per projected trait ───────────────────────────────────────────
@@ -376,4 +405,59 @@ rule Reach:
     CHECK(error.contains("clock_case.Warm/on std.core.tick"));
     CHECK(error.contains("clock_case.Reach/on std.core.tick"));
 }
+TEST_CASE("Projection rules: flat and volume effect folds of one channel need no order",
+          "[projection-rules][conflict]") {
+    for (const bool flat_entity : {true, false}) {
+        const auto linked = link_program(flat_entity ? "tint_both" : "tint_volume", tint_program(flat_entity));
+        INFO(linked.describe());
+        CHECK_FALSE(linked.has_errors());
+        REQUIRE(linked.program.has_value());
+        CHECK_FALSE(runs_before(linked, "std.render.effects.flat.FoldTint", "std.render.effects.volume.FoldTint"));
+        CHECK_FALSE(runs_before(linked, "std.render.effects.volume.FoldTint", "std.render.effects.flat.FoldTint"));
+    }
+}
+
+TEST_CASE("Projection rules: a game rule runs before a stdlib fold of the same field", "[projection-rules][conflict]") {
+    const std::string kNudge = R"(module clock_case
+
+use std.core
+use std.transform.flat as tf
+use std.render.layers as layers
+use std.render.picture as picture
+use std.render.effects as effects
+use std.render.effects.flat as fx
+
+entity Card:
+    tf.WorldTransform
+
+template Jolt():
+    effects.Effect
+    fx.Shift
+    fx.Scale
+
+rule Start:
+    on load:
+        let jolt = spawn Jolt()
+        add fx.Affects(jolt, Card)
+
+rule Nudge:
+    each: tf.WorldTransform
+)";
+    const std::string kBody  = R"(    on render:
+        project picture.PoseChange:
+            shift = vec2(1.0, 0.0)
+)";
+    const auto outside       = link_program("beside_group", kNudge + kBody);
+    INFO(outside.describe());
+    CHECK_FALSE(outside.has_errors());
+    REQUIRE(outside.program.has_value());
+    CHECK(runs_before(outside, "clock_case.Nudge", "std.render.effects.flat.FoldShift"));
+    CHECK_FALSE(runs_before(outside, "std.render.effects.flat.FoldShift", "std.render.effects.flat.FoldScale"));
+    CHECK_FALSE(runs_before(outside, "std.render.effects.flat.FoldScale", "std.render.effects.flat.FoldShift"));
+
+    const auto inside = link_program("inside_group", kNudge + "    group: layers.picture\n" + kBody);
+    INFO(inside.describe());
+    CHECK(error_naming(inside, "PoseChange.shift").contains("clock_case.Nudge/on std.core.render"));
+}
+
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison,bugprone-unchecked-optional-access)

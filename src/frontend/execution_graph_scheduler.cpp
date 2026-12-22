@@ -15,6 +15,7 @@
 #include <optional>
 #include <ranges>
 #include <set>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -91,10 +92,10 @@ std::optional<FieldAccess> produced_overlap(const HandlerNode& producer,
     return std::nullopt;
 }
 
-// produced_overlap without the fields both handlers only write with commuting kinds.
-std::optional<FieldAccess> conflicting_overlap(const HandlerNode& producer,
-                                               const HandlerNode& consumer,
-                                               const SymbolId& trait) {
+// The fields one handler's output of `trait` and the other's use of it conflict on, ignoring co-projections.
+std::optional<FieldAccess> observed_overlap(const HandlerNode& producer,
+                                            const HandlerNode& consumer,
+                                            const SymbolId& trait) {
     auto overlap = produced_overlap(producer, consumer, trait);
     if (!overlap.has_value() || overlap->all) {
         return overlap;
@@ -107,11 +108,6 @@ std::optional<FieldAccess> conflicting_overlap(const HandlerNode& producer,
     }
     // Commuting writes don't order a membership observer: its rows still depend on the projection.
     return observes_projected(producer, consumer, trait) ? std::optional<FieldAccess>(all_fields()) : std::nullopt;
-}
-
-bool writes_any(const HandlerNode& producer, const HandlerNode& consumer, const std::unordered_set<SymbolId>& produced) {
-    return std::ranges::any_of(
-        produced, [&](const SymbolId& trait) { return conflicting_overlap(producer, consumer, trait).has_value(); });
 }
 
 // The command table: per trait, marker adds and removes are idempotent,
@@ -137,24 +133,46 @@ bool touches_own_row(const HandlerContract& contract) {
     return !contract.own_row_traits.empty() || std::ranges::any_of(contract.commands, own_row_command);
 }
 
+// The entities one target class can be: those with every required and no excluded trait.
+struct TraitDomain {
+    const HandlerContract* handler = nullptr;
+    std::span<const SymbolId> required;
+    std::span<const SymbolId> excluded;
+};
+
+TraitDomain row_domain(const HandlerContract& contract) {
+    return {.handler = &contract, .required = contract.selection, .excluded = contract.exclusion};
+}
+
+// A projection by either handler can move an entity past an exclusion between their runs.
+bool excludes_for_both_runs(const TraitDomain& domain, const TraitDomain& other, const SymbolId& trait) {
+    return std::ranges::contains(domain.excluded, trait) && !domain.handler->projects.contains(trait) &&
+           !other.handler->projects.contains(trait);
+}
+
 // One domain requires a trait the other excludes, or another variant of one state.
-bool domains_exclude(const HandlerContract& left, const HandlerContract& right) {
-    const auto excludes = [](const HandlerContract& required, const HandlerContract& excluding) {
-        return std::ranges::any_of(required.selection, [&](const SymbolId& trait) {
+bool domains_exclude(const TraitDomain& left, const TraitDomain& right) {
+    const auto excludes = [](const TraitDomain& required, const TraitDomain& excluding) {
+        return std::ranges::any_of(required.required, [&](const SymbolId& trait) {
             const auto state = state_of_variant_trait(trait);
-            return std::ranges::contains(excluding.exclusion, trait) ||
-                   (state.has_value() && std::ranges::contains(excluding.exclusion, state_slot_trait(*state)));
+            return excludes_for_both_runs(excluding, required, trait) ||
+                   (state.has_value() && std::ranges::contains(excluding.excluded, state_slot_trait(*state)));
         });
     };
-    const auto other_variant = std::ranges::any_of(left.selection, [&](const SymbolId& trait) {
-        return std::ranges::any_of(right.selection,
+    const auto other_variant = std::ranges::any_of(left.required, [&](const SymbolId& trait) {
+        return std::ranges::any_of(right.required,
                                    [&](const SymbolId& other) { return other != trait && same_state(trait, other); });
     });
     return excludes(left, right) || excludes(right, left) || other_variant;
 }
 
-bool matches_both(const ReachableTraitSet& set, const HandlerContract& left, const HandlerContract& right) {
-    return set.may_match(left.selection, left.exclusion) && set.may_match(right.selection, right.exclusion);
+bool matches_both(const ReachableTraitSet& set, const TraitDomain& left, const TraitDomain& right) {
+    const auto matches = [&](const TraitDomain& domain, const TraitDomain& other) {
+        return set.may_match(domain.required, {}) && std::ranges::none_of(set.traits, [&](const SymbolId& trait) {
+                   return excludes_for_both_runs(domain, other, trait);
+               });
+    };
+    return matches(left, right) && matches(right, left);
 }
 
 // Some reachable entity can match the domain, so its rule can run.
@@ -165,11 +183,25 @@ bool live_domain(const ReachabilityFacts& facts, const HandlerContract& domain) 
 }
 
 // Every entity `inner` matches, `outer` matches too.
-bool nested_domains(const HandlerContract& outer, const HandlerContract& inner) {
-    const auto within = [](const std::vector<SymbolId>& part, const std::vector<SymbolId>& whole) {
+bool nested_domains(const TraitDomain& outer, const TraitDomain& inner) {
+    const auto within = [](std::span<const SymbolId> part, std::span<const SymbolId> whole) {
         return std::ranges::all_of(part, [&](const SymbolId& trait) { return std::ranges::contains(whole, trait); });
     };
-    return within(outer.selection, inner.selection) && within(outer.exclusion, inner.exclusion);
+    return within(outer.required, inner.required) && within(outer.excluded, inner.excluded);
+}
+
+// Whether one entity can be in both domains. Without facts more modules follow, and the final link decides.
+bool domains_meet(const ReachabilityFacts* facts, const TraitDomain& left, const TraitDomain& right) {
+    if (domains_exclude(left, right)) {
+        return false;
+    }
+    if (nested_domains(left, right) || nested_domains(right, left)) {
+        return true;
+    }
+    return facts != nullptr &&
+           (!facts->derived || std::ranges::any_of(facts->trait_sets, [&](const ReachableTraitSet& set) {
+               return matches_both(set, left, right);
+           }));
 }
 
 bool unary_pair(const HandlerContract& left, const HandlerContract& right) {
@@ -182,21 +214,88 @@ bool domains_disjoint(const ReachabilityFacts* facts,
                       const HandlerContract& left,
                       const HandlerContract& right,
                       bool live) {
-    if (!unary_pair(left, right)) {
+    if (!unary_pair(left, right) || domains_meet(facts, row_domain(left), row_domain(right))) {
         return false;
     }
-    if (domains_exclude(left, right)) {
-        return true;
+    return facts == nullptr || live || domains_exclude(row_domain(left), row_domain(right));
+}
+
+// The domain a projection target ranges over; nullopt when it may be any entity.
+std::optional<TraitDomain> target_domain(const HandlerContract& contract, const EntityTarget& target) {
+    if (target.kind == EntityTargetKind::Self) {
+        return row_domain(contract);
     }
-    if (nested_domains(left, right) || nested_domains(right, left)) {
-        return false;
+    if (target.kind != EntityTargetKind::PairBinding || target.binding_index >= contract.pair_bindings.size()) {
+        return std::nullopt;
     }
-    if (facts == nullptr) {
-        return true;
+    const auto& binding = contract.pair_bindings[target.binding_index];
+    return TraitDomain{.handler = &contract, .required = binding.required_traits, .excluded = binding.excluded_traits};
+}
+
+// A pair of projection targets that one entity can be; a side with no domain may be any entity.
+struct MeetingTargets {
+    std::optional<TraitDomain> left;
+    std::optional<TraitDomain> right;
+};
+
+const std::vector<EntityTarget>& projection_targets(const HandlerContract& contract, const SymbolId& trait) {
+    static const std::vector<EntityTarget> kAnyEntity{EntityTarget{}};
+    const auto found = std::ranges::find(contract.projections, trait, &InferredProjection::trait);
+    return found == contract.projections.end() ? kAnyEntity : found->entities;
+}
+
+std::vector<MeetingTargets> meeting_targets(const ReachabilityFacts* facts,
+                                            const HandlerContract& left,
+                                            const HandlerContract& right,
+                                            const SymbolId& trait) {
+    std::vector<MeetingTargets> meeting;
+    for (const auto& first : projection_targets(left, trait)) {
+        for (const auto& second : projection_targets(right, trait)) {
+            if (first.kind == EntityTargetKind::Named && second.kind == EntityTargetKind::Named && first != second) {
+                continue;
+            }
+            const MeetingTargets targets{.left = target_domain(left, first), .right = target_domain(right, second)};
+            if (!targets.left.has_value() || !targets.right.has_value() ||
+                domains_meet(facts, *targets.left, *targets.right)) {
+                meeting.push_back(targets);
+            }
+        }
     }
-    return facts->derived && live && std::ranges::none_of(facts->trait_sets, [&](const ReachableTraitSet& set) {
-               return matches_both(set, left, right);
-           });
+    return meeting;
+}
+
+// The fields both handlers project to an entity they may share.
+std::optional<FieldAccess> co_projected_overlap(const ReachabilityFacts* facts,
+                                                const HandlerNode& left,
+                                                const HandlerNode& right,
+                                                const SymbolId& trait) {
+    if (!left.contract.projects.contains(trait) || !right.contract.projects.contains(trait)) {
+        return std::nullopt;
+    }
+    auto shared = overlapping_fields(left.contract.projected_fields(trait), right.contract.projected_fields(trait));
+    return shared.has_value() && !meeting_targets(facts, left.contract, right.contract, trait).empty() ? shared
+                                                                                                       : std::nullopt;
+}
+
+std::optional<FieldAccess> conflicting_overlap(const ReachabilityFacts* facts,
+                                               const HandlerNode& producer,
+                                               const HandlerNode& consumer,
+                                               const SymbolId& trait) {
+    auto overlap = observed_overlap(producer, consumer, trait);
+    if (const auto shared = co_projected_overlap(facts, producer, consumer, trait)) {
+        overlap = overlap.value_or(FieldAccess{});
+        merge_field_access(*overlap, *shared);
+    }
+    return overlap;
+}
+
+bool writes_any(const ReachabilityFacts* facts,
+                const HandlerNode& producer,
+                const HandlerNode& consumer,
+                const std::unordered_set<SymbolId>& produced) {
+    return std::ranges::any_of(produced, [&](const SymbolId& trait) {
+        return conflicting_overlap(facts, producer, consumer, trait).has_value();
+    });
 }
 
 // With `disjoint` domains, two commands on each handler's own entity never meet.
@@ -273,7 +372,11 @@ SingleGives single_gives_by_handler(const std::vector<HandlerNode>& handlers,
 // Whether two executions of one handler can give different results in
 // different orders.
 bool executions_conflict(const HandlerContract& contract) {
-    if (!contract.effect_acts.empty() || !contract.projects.empty()) {
+    const auto names_field = [&](const SymbolId& trait) {
+        const auto& fields = contract.projected_fields(trait);
+        return fields.all || !fields.fields.empty();
+    };
+    if (!contract.effect_acts.empty() || std::ranges::any_of(contract.projects, names_field)) {
         return true;
     }
     for (const auto& trait : contract.writes) {
@@ -315,10 +418,13 @@ bool feeds_derivation(const std::unordered_set<SymbolId>& produced, const Handle
 // same way and the group's own chain can't form a cycle with the handler.
 class PublicGroupOrder {
 public:
-    PublicGroupOrder(const ExecutionGraph& graph, const std::vector<std::unordered_set<SymbolId>>& produced)
-        : graph_(&graph),
-          produced_(&produced),
-          imports_(import_closure(graph.module_imports)) {
+    PublicGroupOrder(const ExecutionGraph& graph,
+                     const std::vector<std::unordered_set<SymbolId>>& produced,
+                     const ReachabilityFacts* facts)
+        : graph_(&graph)
+        , produced_(&produced)
+        , facts_(facts)
+        , imports_(import_closure(graph.module_imports)) {
         group_modules_.reserve(graph.handlers.size());
         for (const auto& handler : graph.handlers) {
             group_modules_.push_back(public_group_module(handler));
@@ -370,8 +476,8 @@ private:
             if (other.group != group || other.identity.trigger != handler.identity.trigger) {
                 continue;
             }
-            importer_writes = importer_writes || writes_any(handler, other, (*produced_)[importer]);
-            group_writes    = group_writes || writes_any(other, handler, (*produced_)[index]);
+            importer_writes = importer_writes || writes_any(facts_, handler, other, (*produced_)[importer]);
+            group_writes    = group_writes || writes_any(facts_, other, handler, (*produced_)[index]);
         }
         if (importer_writes == group_writes) {
             return Decision{.left_first = importer_is_left};
@@ -382,6 +488,7 @@ private:
 
     const ExecutionGraph* graph_;
     const std::vector<std::unordered_set<SymbolId>>* produced_;
+    const ReachabilityFacts* facts_;
     std::unordered_map<std::string, std::unordered_set<std::string>> imports_;
     std::vector<const std::string*> group_modules_;
 };
@@ -389,8 +496,14 @@ private:
 // How `handler` touches the field, or the whole trait when `field` is unset.
 std::string access_text(const HandlerNode& handler, const SymbolId& trait, const std::optional<std::string>& field) {
     const auto& contract = handler.contract;
+    // A projection can also create the entry, which gives every field it does not name its default.
+    const bool reads =
+        field.has_value() && contract.reads.contains(trait) && field_access(contract.read_fields, trait).covers(*field);
+    if (contract.projects.contains(trait) && (!reads || contract.projected_fields(trait).covers(*field))) {
+        return "project";
+    }
     if (!field.has_value()) {
-        return contract.produced_traits().contains(trait) ? "write" : "read";
+        return contract.writes.contains(trait) ? "write" : "read";
     }
     const bool writes = contract.writes.contains(trait) && field_access(contract.write_fields, trait).covers(*field);
     return writes ? write_kind_name(write_kind(contract, trait, *field)) : "read";
@@ -410,7 +523,8 @@ struct PairConflict {
 };
 
 // With `disjoint` domains, a trait both handlers touch only through their own rows doesn't conflict.
-PairConflict pair_conflict(const HandlerNode& left,
+PairConflict pair_conflict(const ReachabilityFacts* facts,
+                           const HandlerNode& left,
                            const HandlerNode& right,
                            const std::unordered_set<SymbolId>& left_produced,
                            const std::unordered_set<SymbolId>& right_produced,
@@ -427,7 +541,7 @@ PairConflict pair_conflict(const HandlerNode& left,
                 consumer.contract.own_row_traits.contains(trait)) {
                 continue;
             }
-            const auto overlap = conflicting_overlap(producer, consumer, trait);
+            const auto overlap = conflicting_overlap(facts, producer, consumer, trait);
             if (!overlap.has_value()) {
                 continue;
             }
@@ -573,7 +687,9 @@ private:
 // Why two runs do not commute, filled lazily per handler pair; empty when they commute.
 class RunConflicts {
 public:
-    explicit RunConflicts(const ConflictNodes& nodes) : nodes_(&nodes) {}
+    RunConflicts(const ConflictNodes& nodes, const ReachabilityFacts* facts)
+        : nodes_(&nodes)
+        , facts_(facts) {}
 
     const std::string& reason(std::size_t left, std::size_t right) {
         const auto key   = std::pair(std::min(left, right), std::max(left, right));
@@ -591,8 +707,13 @@ private:
         if (left == right && !executions_conflict(first.contract) && nodes_->gives(left).empty()) {
             return {};
         }
-        const auto conflict = pair_conflict(
-            first, second, nodes_->produced(left), nodes_->produced(right), nodes_->gives(left), nodes_->gives(right));
+        const auto conflict = pair_conflict(facts_,
+                                            first,
+                                            second,
+                                            nodes_->produced(left),
+                                            nodes_->produced(right),
+                                            nodes_->gives(left),
+                                            nodes_->gives(right));
         auto reasons        = conflict_reasons(first, second, conflict.fields, conflict.commands, conflict.effects);
         if (reasons.empty() && left == right) {
             reasons.emplace_back("its runs do not commute");
@@ -601,6 +722,7 @@ private:
     }
 
     const ConflictNodes* nodes_;
+    const ReachabilityFacts* facts_;
     std::map<std::pair<std::size_t, std::size_t>, std::string> cache_;
 };
 
@@ -793,13 +915,17 @@ std::string unorientable_message(const UnorientableConflict& conflict) {
 }
 
 // Names the trait set, and where it comes from, when it alone joins two otherwise disjoint domains.
-std::string joining_archetype(const ReachabilityFacts& facts, const HandlerContract& left, const HandlerContract& right) {
-    if (!facts.derived || !unary_pair(left, right) || nested_domains(left, right) || nested_domains(right, left)) {
+std::string joining_archetype(const ReachabilityFacts& facts, const TraitDomain& left, const TraitDomain& right) {
+    if (!facts.derived || nested_domains(left, right) || nested_domains(right, left)) {
         return {};
     }
+    // What either handler projects is absent at first, so the entity is named without it.
+    const auto projected = [&](const SymbolId& trait) {
+        return left.handler->projects.contains(trait) || right.handler->projects.contains(trait);
+    };
     const ReachableTraitSet* joint = nullptr;
     for (const auto& set : facts.trait_sets) {
-        if (!matches_both(set, left, right)) {
+        if (!matches_both(set, left, right) || std::ranges::any_of(set.traits, projected)) {
             continue;
         }
         if (joint != nullptr) {
@@ -821,6 +947,24 @@ std::string joining_archetype(const ReachabilityFacts& facts, const HandlerContr
     }
     auto text = "; the two domains meet only in entities with " + joined(traits, ", ");
     return origins.empty() ? text : text + " (" + joined(origins, ", ") + ")";
+}
+
+// The one pair of target domains through which two handlers conflict, when they only conflict on co-projected traits.
+std::optional<std::pair<TraitDomain, TraitDomain>> joined_projections(const ReachabilityFacts* facts,
+                                                                      const HandlerNode& left,
+                                                                      const HandlerNode& right,
+                                                                      const std::vector<SymbolId>& traits) {
+    std::vector<MeetingTargets> meeting;
+    for (const auto& trait : traits) {
+        if (observed_overlap(left, right, trait).has_value() || observed_overlap(right, left, trait).has_value()) {
+            return std::nullopt;
+        }
+        std::ranges::copy(meeting_targets(facts, left.contract, right.contract, trait), std::back_inserter(meeting));
+    }
+    if (meeting.size() != 1 || !meeting.front().left.has_value() || !meeting.front().right.has_value()) {
+        return std::nullopt;
+    }
+    return std::pair(*meeting.front().left, *meeting.front().right);
 }
 
 // Round d = the longest chain of same-phase keep reads below a rule; loops are rejected elsewhere.
@@ -980,9 +1124,9 @@ bool compute_handler_schedule(ExecutionGraph& graph,
                       live_domain(*reachability, contract);
     }
 
-    const PublicGroupOrder public_group_order(graph, produced_by_handler);
+    const PublicGroupOrder public_group_order(graph, produced_by_handler, reachability);
     const ConflictNodes conflict_nodes(graph, produced_by_handler, gives_by_handler);
-    RunConflicts run_conflicts(conflict_nodes);
+    RunConflicts run_conflicts(conflict_nodes, reachability);
     OccurrenceReach occurrence_reach(graph, conflict_nodes, run_conflicts);
     std::vector<UnorientableConflict> unorientable;
 
@@ -990,12 +1134,13 @@ bool compute_handler_schedule(ExecutionGraph& graph,
         bool left_first = false;
         ScheduleEdgeOrientation reason;
     };
-    // Co-projected traits don't count: a projection records a read of its own trait.
+    // Co-projected traits don't count: an observer that also projects still runs after the other projector.
     const auto feeds_beyond_projection = [&](std::size_t writer, std::size_t reader) {
         const auto& source = graph.handlers[writer];
         const auto& target = graph.handlers[reader];
         return std::ranges::any_of(produced_by_handler[writer], [&](const SymbolId& trait) {
-            return !target.contract.projects.contains(trait) && conflicting_overlap(source, target, trait).has_value();
+            return !target.contract.projects.contains(trait) &&
+                   conflicting_overlap(reachability, source, target, trait).has_value();
         });
     };
     const auto orient = [&](std::size_t left_index,
@@ -1041,7 +1186,8 @@ bool compute_handler_schedule(ExecutionGraph& graph,
             }
 
             const auto pair = [&](bool disjoint) {
-                return pair_conflict(left,
+                return pair_conflict(reachability,
+                                     left,
                                      right,
                                      produced_by_handler[left_index],
                                      produced_by_handler[right_index],
@@ -1073,15 +1219,21 @@ bool compute_handler_schedule(ExecutionGraph& graph,
                 orient(left_index, right_index, conflict.left_writes_right, conflict.right_writes_left);
             if (!oriented.has_value()) {
                 const bool left_smaller = left.identity.canonical_id() < right.identity.canonical_id();
-                const bool only_rows    = may_split && !disjoint && reachability != nullptr &&
-                                       effect_provenance.empty() && channel_provenance.empty() && pair(true).empty();
+                std::optional<std::pair<TraitDomain, TraitDomain>> joined;
+                if (reachability != nullptr && effect_provenance.empty() && channel_provenance.empty()) {
+                    const bool only_rows =
+                        may_split && !disjoint && unary_pair(left.contract, right.contract) && pair(true).empty();
+                    joined = only_rows ? std::optional(std::pair(row_domain(left.contract), row_domain(right.contract)))
+                                       : joined_projections(reachability, left, right, trait_provenance);
+                }
                 unorientable.push_back(UnorientableConflict{
                     .first    = left_smaller ? &left : &right,
                     .second   = left_smaller ? &right : &left,
                     .fields   = std::move(field_provenance),
                     .effects  = std::move(effect_provenance),
                     .channels = std::move(channel_provenance),
-                    .joining  = only_rows ? joining_archetype(*reachability, left.contract, right.contract) : ""});
+                    .joining =
+                        joined.has_value() ? joining_archetype(*reachability, joined->first, joined->second) : ""});
                 continue;
             }
             const auto* before     = oriented->left_first ? &left : &right;

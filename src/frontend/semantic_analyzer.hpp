@@ -358,10 +358,11 @@ struct InferredHandlerCommand {
     friend bool operator==(const InferredHandlerCommand&, const InferredHandlerCommand&) = default;
 };
 
-// A `project` of one trait and the entity classes it overlays.
+// The `project` blocks of one trait: the entity classes they target and the fields they name.
 struct InferredProjection {
     SymbolId trait;
     std::vector<EntityTarget> entities;
+    FieldAccess fields;
 
     friend bool operator==(const InferredProjection&, const InferredProjection&) = default;
 };
@@ -799,6 +800,12 @@ struct HandlerContract {
         return std::ranges::any_of(producer.projects, [&](const SymbolId& trait) { return observes_membership(trait); });
     }
 
+    // The fields its `project` blocks of `trait` name; every field when the contract does not say.
+    [[nodiscard]] const FieldAccess& projected_fields(const SymbolId& trait) const {
+        const auto found = std::ranges::find(projections, trait, &InferredProjection::trait);
+        return found == projections.end() ? all_fields() : found->fields;
+    }
+
     [[nodiscard]] bool observes_own_projection() const { return observes_projection_of(*this); }
 
     // Conflict detection treats a projected trait as production of that trait
@@ -853,7 +860,7 @@ void add_feed_site(HandlerContract& contract, FeedNode site);
 void begin_feed(HandlerContract& contract, FeedKind kind);
 void end_feed(HandlerContract& contract, bool returns = false);
 // Records that the contract projects `trait` onto `entity`.
-void add_projection(HandlerContract& contract, const SymbolId& trait, EntityTarget entity);
+void add_projection(HandlerContract& contract, const SymbolId& trait, EntityTarget entity, const FieldAccess& fields);
 // A field read outside its own updates becomes General; an assignment keeps its
 // AccumulationTarget only while its field stays Accum, and otherwise gets a field_write.
 void finalize_write_kinds(HandlerContract& contract);

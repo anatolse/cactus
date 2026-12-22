@@ -1518,6 +1518,36 @@ product_and_color_reducers.cactus examples product_and_color_reducers.ApplyEffec
     named_writes:
     named_requirements:
     iteration_order: free
+projection_change_readers.cactus fixtures projection_change_readers.KeepLoud/on std.core.late_tick
+    reads: projection_change_readers.Copy
+    read_fields: projection_change_readers.Copy{value}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: creation
+projection_change_readers.cactus fixtures projection_change_readers.KeepPairLoud/on std.core.late_tick
+    reads: projection_change_readers.PairCopy
+    read_fields: projection_change_readers.PairCopy{value}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: creation
+projection_change_readers.cactus fixtures projection_change_readers.Mirror/on std.core.tick
+    reads: projection_change_readers.Source
+    read_fields: projection_change_readers.Source{value}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
 projection_patches.cactus fixtures projection_patches.Grow/on std.core.render
     reads: projection_patches.Node
     read_fields: projection_patches.Node{grows}
@@ -2709,9 +2739,9 @@ trait_parameters.cactus stdlib-fixtures trait_parameters.PairPassed/on std.core.
     named_requirements: trait_parameters.Log/trait_parameters.Recorder
     iteration_order: free
 trait_parameters.cactus stdlib-fixtures trait_parameters.ProjectGlow/on std.core.tick
-    reads: trait_parameters.Body trait_parameters.Glow
-    read_fields: trait_parameters.Body{position} trait_parameters.Glow{*}
-    write_fields: trait_parameters.Glow{*}
+    reads: trait_parameters.Body
+    read_fields: trait_parameters.Body{position}
+    write_fields:
     write_kinds:
     bound_reads:
     named_reads:

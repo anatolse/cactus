@@ -2110,7 +2110,7 @@ TEST_CASE("Semantic: project validates trait fields target and transient restric
           "trait 'SavedFact' has persistent fields and cannot be projected");
 }
 
-TEST_CASE("Semantic: project participates in dependency writes", "[semantic][project]") {
+TEST_CASE("Semantic: project is an output apart from the writes", "[semantic][project]") {
     auto result = analyze(stdlib_events() +
                           "trait DamageFlash\n"
                           "trait Health:\n"
@@ -2125,7 +2125,7 @@ TEST_CASE("Semantic: project participates in dependency writes", "[semantic][pro
     REQUIRE(result.handler_contracts.size() == 1);
     const auto& contract = result.handler_contracts[0];
     CHECK(contract.reads.contains(make_symbol_id(SymbolKind::Trait, "test", "Health")));
-    CHECK(contract.writes.contains(make_symbol_id(SymbolKind::Trait, "test", "DamageFlash")));
+    CHECK_FALSE(contract.writes.contains(make_symbol_id(SymbolKind::Trait, "test", "DamageFlash")));
     CHECK(contract.projects.contains(make_symbol_id(SymbolKind::Trait, "test", "DamageFlash")));
 }
 

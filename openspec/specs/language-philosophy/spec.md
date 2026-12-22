@@ -439,7 +439,6 @@ Every class of definition that the compiler accepts today although it may break 
 | Class | Property |
 |---|---|
 | Declared entities are created in source order: module order, then position in the file. Ties in `best`, `first_hit`, `order by`, spatial queries and draw order go to the oldest entity. So moving an entity declaration within a file or to another module, or renaming a module, can change the result. | Determinacy |
-| Two `pairs:` rules of one activation, with no order between them, project the same field of the same trait to the same entity. The later one in source order wins. | Determinacy |
 
 The order of every result that crosses the native boundary is declared and enforced as `native-result-ordering` requires, so a native function or emitter cannot leak storage order without a failing test.
 
@@ -469,7 +468,7 @@ The order of every result that crosses the native boundary is declared and enfor
 
 #### Scenario: Unordered pair projections of one field are listed
 - **WHEN** two `pairs:` rules on `render`, with no order between them, run `project Mark to b` with different values of `glow`
-- **THEN** the program compiles, the value depends on declaration order, and this requirement lists the class until a change closes it
+- **THEN** this requirement lists no gap for that class, because `handler-execution-graph` makes two unordered projections of one field to one entity a compile error
 
 ### Requirement: Delayed occurrences belong to the producing clock
 Every activation SHALL have a clock. A phase activation's clock is its phase: a non-periodic phase has one activation per batch, and a periodic phase has one activation per repetition. Every other activation — the load and unload boundaries, the startup arrival activation, and an activation of an event that no phase claims as its root — SHALL belong to the host clock.

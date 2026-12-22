@@ -135,7 +135,7 @@ Every reason SHALL follow from what the definition says. Declaration order, link
 - **THEN** each of its schedule edges has the same reason in the linked program as in the module's own graph
 
 ### Requirement: Contract conflict edges are oriented only by meaningful rules
-Handlers eligible in the same activation SHALL be serialized when they conflict. They conflict on data when one writes a trait field the other reads or writes, unless the two writes commute (see "Commuting writes add no edge"). They conflict on a channel as defined in "Channel conflicts". Two handlers conflict on a trait only when their field accesses to it overlap; an access that covers all fields of a trait overlaps every field of it. A projected output SHALL keep producing a conflict with a handler that selects the projected trait, as before. Filters alone SHALL NOT create conflict edges. A data conflict edge SHALL name each overlapping trait and, for each, the overlapping fields or that the overlap covers all fields.
+Handlers eligible in the same activation SHALL be serialized when they conflict. They conflict on data when one writes a trait field the other reads or writes, unless the two writes commute (see "Commuting writes add no edge"). They conflict on a channel as defined in "Channel conflicts". Two handlers conflict on a trait only when their field accesses to it overlap; an access that covers all fields of a trait overlaps every field of it. A projected output SHALL keep producing a conflict with a handler that selects or reads the projected trait, as before, whatever fields it names, because it can also create the entry with the defaults of the others. Two projected outputs conflict as defined in "Two projections conflict only where their patches can meet". Filters alone SHALL NOT create conflict edges. A data conflict edge SHALL name each overlapping trait and, for each, the overlapping fields or that the overlap covers all fields.
 
 Pair direction SHALL be chosen only by a meaningful orientation, in this order:
 
@@ -287,7 +287,7 @@ Handlers eligible in the same activation SHALL also conflict through shared chan
 ### Requirement: Own-row accesses on disjoint domains do not conflict
 An access is an *own-row access* when a handler of a unary rule reads or writes a trait field through `self` or an `each:` alias, or issues `add`, `remove`, `set` or `destroy` on `self`. Every other access SHALL NOT be an own-row access: a named entity read or write, a read through a link or a relation end, a pair binding, a world query, and a command on any other entity.
 
-The domains of two unary rules SHALL be *disjoint* when no reachable archetype (`archetype-reachability`) carries every trait of both rules' `each:` clauses and none of the traits of their `without:` clauses. Two domains that require different variants of the same state SHALL be disjoint without consulting reachability. `where:` SHALL NOT take part in this test.
+The domains of two unary rules SHALL be *disjoint* when no reachable archetype (`archetype-reachability`) carries every trait of both rules' `each:` clauses and none of the traits of their `without:` clauses. Two domains that require different variants of the same state SHALL be disjoint without consulting reachability. A `without:` trait that one of the two handlers projects SHALL NOT count, because the projection can move an entity from one domain to the other between the two runs. `where:` SHALL NOT take part in this test.
 
 When the domains of two handlers' rules are disjoint, a trait field that both handlers touch only through own-row accesses SHALL NOT contribute a data conflict between them, and their own-row commands SHALL NOT contribute a command conflict between them. Every other overlap SHALL conflict as before, and occurrence conflicts SHALL be decided as before. When the domains are not proven disjoint, nothing SHALL change.
 
@@ -319,8 +319,12 @@ When the domains of two handlers' rules are disjoint, a trait field that both ha
 - **WHEN** a program accepted by this requirement is run with the two handlers in either order
 - **THEN** the resulting world is the same
 
+#### Scenario: A projected trait proves no split
+- **WHEN** `Make` with `each: Node` and `without: Mark` runs `project Mark`, and `Read` with `each: Mark as m` reads `m.glow` in the same phase, with no explicit order
+- **THEN** `Make` runs before `Read`, in either order of their declarations
+
 ### Requirement: Unorientable conflicts are compile errors
-When two handlers conflict and no meaningful orientation from "Contract conflict edges are oriented only by meaningful rules" orders them, compilation SHALL fail. The diagnostic SHALL be located at one of the two handlers and SHALL name both canonical handlers; for a data conflict, each overlapping field with both handlers' write kinds (or "read"); for a command or effect conflict, the commands or effect domain; for an occurrence conflict, the two reached runs that do not commute, and the events or lifecycle triggers through which each producer reaches its run. It SHALL suggest adding `after:` naming either handler to the other. The compiler SHALL report every unorientable conflict in the program, not only the first. A conflict that crosses modules SHALL be reported when the program is linked.
+When two handlers conflict and no meaningful orientation from "Contract conflict edges are oriented only by meaningful rules" orders them, compilation SHALL fail. The diagnostic SHALL be located at one of the two handlers and SHALL name both canonical handlers; for a data conflict, each overlapping field with both handlers' write kinds (or "read", or "project"); for a command or effect conflict, the commands or effect domain; for an occurrence conflict, the two reached runs that do not commute, and the events or lifecycle triggers through which each producer reaches its run. It SHALL suggest adding `after:` naming either handler to the other. The compiler SHALL report every unorientable conflict in the program, not only the first. A conflict that crosses modules SHALL be reported when the program is linked.
 
 #### Scenario: Diagnostic names both sides and both fixes
 - **WHEN** `Regen/on tick` assigns `h.hp = h.max_hp` and `Poison/on tick` runs `h.hp -= 1`, and nothing orders them
@@ -337,6 +341,10 @@ When two handlers conflict and no meaningful orientation from "Contract conflict
 #### Scenario: Occurrence conflict names the path to each run
 - **WHEN** unordered `A/on tick` and `B/on tick` emit `Hit` and `Heal`, whose handlers both assign `Health.hp`
 - **THEN** the error names `A/on tick` reaching the `Hit` handler through `Hit`, `B/on tick` reaching the `Heal` handler through `Heal`, `Health.hp` with kinds Assign and Assign, and suggests `after:` between A and B
+
+#### Scenario: A projection is named as one
+- **WHEN** `Paint/on render` and `Grow/on render` both project `Mark` with `glow` to one entity, and nothing orders them
+- **THEN** the error names `Mark.glow` with "project" for both handlers and suggests `after:` in either direction
 
 ### Requirement: A trigger with no producer is a compile error
 After linking, the compiler SHALL report an error for every handler in a non-stdlib module whose trigger has no producer of any kind. Producers SHALL be counted only from reachable handlers and reachable archetypes: an `emits:` in an unreachable handler produces nothing, and `on added T` / `on removed T` has a commit-synthesized producer only when a reachable archetype can gain or lose `T`. The diagnostic SHALL name the handler and its trigger. A stdlib handler with no producer SHALL NOT be an error; it is recorded as unreachable, like a stdlib rule whose domain matches nothing.
@@ -539,3 +547,42 @@ A drawing rule SHALL be ordered against other `core.render` rules by its `group:
 #### Scenario: No structural interaction
 - **WHEN** the graph is validated for a drawing rule
 - **THEN** it has no structural-command producer or consumer edges, since its stage handlers issue no commands
+
+### Requirement: Two projections conflict only where their patches can meet
+Two handlers of one activation that project the same trait SHALL conflict on it exactly when their blocks name a common field and one entity can be the target of both. The conflict SHALL cover the common fields, in both directions, so that only an order rule that does not depend on who reads can orient it: a derivation, an explicit order, a public group, or an observer of the trait that also projects it. The rule SHALL be the same for `each:`, `pairs:` and row rules, for events and for phases.
+
+One entity can be the target of both unless the compiler proves otherwise from their target classes:
+
+- The target `self` has the domain of the rule's `each:` and `without:`. A pair binding has the traits it requires and excludes. Two such targets always meet when one domain contains the other. Otherwise they never meet when the domains are disjoint as "Own-row accesses on disjoint domains do not conflict" defines it, or when no reachable entity matches one of them.
+- Two different named entities never meet.
+- Any other target can be any entity.
+
+`where:` SHALL NOT take part in this test. While more modules are still to be linked, a conflict that only reachability can decide SHALL be left to the final link.
+
+#### Scenario: Different targets of two pair rules
+- **WHEN** one `pairs:` rule projects `Mark.glow` to a binding that requires `Node`, another projects it to a binding that requires `Other`, and no reachable archetype carries both traits
+- **THEN** no edge connects them through `Mark`
+
+#### Scenario: One archetype joins the targets
+- **WHEN** the same program also declares an entity with `Node` and `Other`
+- **THEN** compilation fails with an unorientable-conflict error that names both handlers and that entity's traits
+
+#### Scenario: Flat and volume effects in one program
+- **WHEN** a program uses the `Tint` channel of `std.render.effects` on flat and on volume targets, and no entity has a `WorldTransform` of both dimensions
+- **THEN** the two folds, which both project `ColorChange.tint`, need no order
+
+#### Scenario: Effect folds of different channels
+- **WHEN** a program uses the `Shift`, `Turn` and `Scale` channels of `std.render.effects.flat`
+- **THEN** no edge connects their folds, which project different fields of `PoseChange`
+
+#### Scenario: An explicit order settles it
+- **WHEN** two `pairs:` rules project `Mark.glow` to one entity and one declares `after:` the other
+- **THEN** the program compiles and the later rule's value is read, in either order of their declarations
+
+#### Scenario: A game rule beside a public group
+- **WHEN** a rule outside `layers.picture`, in a module that imports `std.render.layers`, projects `PoseChange.shift` to targets that `std.render.effects.flat` also shifts
+- **THEN** the game rule runs before the group's fold, as for any conflict with an imported public group
+
+#### Scenario: Both linearizations agree
+- **WHEN** an accepted program has two unordered projectors of one trait
+- **THEN** it gives the same world with the two handlers in either order

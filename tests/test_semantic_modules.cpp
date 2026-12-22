@@ -1822,8 +1822,8 @@ TEST_CASE("regular handler contracts infer canonical capabilities independently"
     CHECK(movement.reads.contains(symbol(SymbolKind::Trait, "Velocity")));
     CHECK(movement.reads.contains(symbol(SymbolKind::Trait, "Health")));
     CHECK(movement.writes.contains(symbol(SymbolKind::Trait, "Health")));
-    CHECK(movement.reads.contains(symbol(SymbolKind::Trait, "Flash")));
-    CHECK(movement.writes.contains(symbol(SymbolKind::Trait, "Flash")));
+    CHECK_FALSE(movement.reads.contains(symbol(SymbolKind::Trait, "Flash")));
+    CHECK_FALSE(movement.writes.contains(symbol(SymbolKind::Trait, "Flash")));
     CHECK(movement.emits.contains(symbol(SymbolKind::Event, "Hit")));
     const auto spawns = std::ranges::count_if(movement.commands, [&](const InferredHandlerCommand& command) {
         return command.kind == HandlerCommandKind::Spawn && command.target == symbol(SymbolKind::Template, "Actor") &&

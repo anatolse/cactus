@@ -40,11 +40,11 @@ rule Clock:
             return
         shake.elapsed += step.delta
 
+# Outside `layers.picture`, so it runs before the stdlib folds of that group.
 rule DrawShakes:
     pairs:
         shake: Shake
         thing: tf.WorldTransform
-    group: layers.picture
     where:
         Shakes(shake, thing)
     reduce per thing:

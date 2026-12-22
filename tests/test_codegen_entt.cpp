@@ -12288,8 +12288,7 @@ TEST_CASE("Codegen EnTT: stdlib extern bodies compare nothing when no reader fol
     }
 }
 
-TEST_CASE("Codegen EnTT: storage changes mark no whole slot; a projection still does",
-          "[codegen-entt][storage-writes]") {
+TEST_CASE("Codegen EnTT: storage changes and projections mark no whole slot", "[codegen-entt][storage-writes]") {
     const auto code = linked_codegen("storage_writes",
                                      {{"transitions",
                                        "module transitions\n"
@@ -12350,7 +12349,7 @@ TEST_CASE("Codegen EnTT: storage changes mark no whole slot; a projection still 
     };
     CHECK_FALSE(handler("apply").contains("KeepTouchOnExit"));
     CHECK_FALSE(handler("mark").contains("KeepTouchOnExit"));
-    CHECK(handler("shine").contains("KeepTouchOnExit"));
+    CHECK_FALSE(handler("shine").contains("KeepTouchOnExit"));
 }
 
 TEST_CASE("Codegen EnTT: a user extern rule marks the whole slot of what it writes",

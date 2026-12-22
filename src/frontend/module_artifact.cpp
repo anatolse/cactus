@@ -754,6 +754,7 @@ void ModuleArtifact::write_contract(std::ostream& out, const HandlerContract& co
     for (const auto& projection : contract.projections) {
         write_symbol_id(out, projection.trait);
         write_entity_targets(out, projection.entities);
+        write_field_access(out, projection.fields);
     }
     write_string_set(out, contract.effects);
     write_string_set(out, contract.effect_acts);
@@ -1680,6 +1681,7 @@ HandlerContract ModuleArtifact::read_contract(std::istream& in) {
     for (uint32_t i = 0; i < projection_count && in.good(); ++i) {
         InferredProjection projection{.trait = read_symbol_id(in)};
         projection.entities = read_entity_targets(in);
+        projection.fields   = read_field_access(in);
         contract.projections.push_back(std::move(projection));
     }
     contract.effects         = read_string_set(in);

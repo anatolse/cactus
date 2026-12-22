@@ -92,11 +92,23 @@ The semantic analyzer SHALL infer a regular handler's contract from all reachabl
 - **THEN** its contract contains Contact in `emits` and `spawn Particle` in `commands`
 
 ### Requirement: Projected outputs are distinct contract capabilities
-Handler contracts SHALL record projected trait outputs separately from durable writes. Scheduling SHALL treat projection as production of that trait for ordered later matching and reads, while pair read-only validation SHALL continue to prohibit durable writes through pair bindings not admitted by the pair-relations provably-one-per-binding `limit:` carve-out.
+Handler contracts SHALL record projected trait outputs separately from durable writes, and a projection SHALL add neither a write nor a read of the projected trait. For each projected trait a contract SHALL record the fields that the handler's `project` blocks name and the entity classes they target. An external `projects:` entry names every field. Scheduling SHALL treat projection as production of that trait for ordered later matching and reads, while pair read-only validation SHALL continue to prohibit durable writes through pair bindings not admitted by the pair-relations provably-one-per-binding `limit:` carve-out.
 
 #### Scenario: Project output creates producer conflict information
 - **WHEN** one handler projects Contacting and a later handler filters and reads Contacting
 - **THEN** contract graph construction can order the projection producer before the consumer without classifying projection as a durable component mutation
+
+#### Scenario: A projection names its fields
+- **WHEN** a handler of an `each:` or a `pairs:` rule contains `project PoseChange to thing:` that names only `shift`
+- **THEN** its contract records `PoseChange` as a projected output with the field `shift`, and no read or write of `PoseChange`
+
+#### Scenario: Several blocks in one handler
+- **WHEN** one branch of a handler projects `Mark` with `glow` and another projects it with `size`
+- **THEN** its contract records both `glow` and `size` for `Mark`
+
+#### Scenario: Precompiled modules keep the fields
+- **WHEN** a module with a projecting rule is loaded from its artifact and linked
+- **THEN** the linked contract records the same projected fields and targets
 
 ### Requirement: A write through a provably-limited pair binding is inferred like any other write
 When a pair handler mutates a trait through the `per` binding of a provably-one `limit:` clause, contract inference SHALL record that mutation as an ordinary write: folded into the contract's `writes` and contributing to its conservative `reads`/`writes` union for scheduling, identically to a write inferred through a unary filter alias.
@@ -207,7 +219,7 @@ Every handler contract SHALL record, for each trait in its reads and writes, whi
 - **THEN** its conservative read set records `Collider.radius`, and its binding-qualified read still names the `body` binding and `Collider`
 
 ### Requirement: Unnarrowable accesses cover all fields
-A contract SHALL record access to all fields of a trait when the access cannot be narrowed to named fields. This SHALL include: assigning a trait alias itself; a trait-match arm on that trait; an `extern rule` `reads:` or `writes:` entry; a projected output; and any field access whose field the compiler cannot resolve. Passing a trait to a `func` trait parameter SHALL NOT count as an unnarrowable access; it adds the callee's derived field reads (see "Trait arguments add the callee's field reads"). Structural commands (`spawn`, `destroy`, `add`, `remove`, `set`) SHALL continue to add no reads or writes.
+A contract SHALL record access to all fields of a trait when the access cannot be narrowed to named fields. This SHALL include: assigning a trait alias itself; a trait-match arm on that trait; an `extern rule` `reads:` or `writes:` entry; and any field access whose field the compiler cannot resolve. Passing a trait to a `func` trait parameter SHALL NOT count as an unnarrowable access; it adds the callee's derived field reads (see "Trait arguments add the callee's field reads"). A projected output SHALL cover only the fields its blocks name, except that an `extern rule` `projects:` entry SHALL cover all fields. Structural commands (`spawn`, `destroy`, `add`, `remove`, `set`) SHALL continue to add no reads or writes.
 
 #### Scenario: Whole-alias use reads all fields
 - **WHEN** a handler passes its `Match as m` alias to a `func` trait parameter, and the `func` reads every field of `Match`
@@ -222,7 +234,7 @@ A contract SHALL record access to all fields of a trait when the access cannot b
 - **THEN** its contract records a read of all fields of `Health`
 
 #### Scenario: Projection covers all fields
-- **WHEN** a handler projects `Highlight`
+- **WHEN** an `extern rule` handler lists `Highlight` under `projects:`
 - **THEN** its contract records `Highlight` as a projected output covering all fields
 
 #### Scenario: Set remains a command without field access

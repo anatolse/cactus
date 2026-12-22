@@ -9195,6 +9195,9 @@ static void stage_rule_clauses(const RuleNode& rule, const PairScope& pair_scope
     for (const auto& trait : contract.writes) {
         written.emplace(trait, field_access(contract.write_fields, trait));
     }
+    for (const auto& projection : contract.projections) {
+        merge_field_access(written[projection.trait], projection.fields);
+    }
     const auto stage = [scope](const ExprNode& expr) { return classify_stage(expr, scope); };
     auto& staging    = contract.staging;
     if (rule.where_clause.has_value()) {
@@ -9423,7 +9426,7 @@ void SemanticAnalyzer::collect_extern_rule_dependency(const ExternRuleNode& rule
         }
         contract.projects.insert(handler.resolved_projects.begin(), handler.resolved_projects.end());
         for (const auto& projected : handler.resolved_projects) {
-            add_projection(contract, projected, EntityTarget{.kind = EntityTargetKind::Self});
+            add_projection(contract, projected, EntityTarget{.kind = EntityTargetKind::Self}, all_fields());
         }
         // An extern rule declares its body reads explicitly, so the only
         // inference left is over its order by: keys — walked with the shared
@@ -9773,6 +9776,10 @@ bool writes_commute(const FieldWriteKind& left, const FieldWriteKind& right) {
     return left == right && (left.kind == WriteKind::Accum || left.kind == WriteKind::Join);
 }
 
+static void record_row_access(HandlerContract& contract, const SymbolId& trait, bool own_row) {
+    (own_row ? contract.own_row_traits : contract.other_row_traits).insert(trait);
+}
+
 void record_read(HandlerContract& contract,
                  const SymbolId& trait,
                  const std::optional<std::string>& field,
@@ -9780,7 +9787,7 @@ void record_read(HandlerContract& contract,
                  const ExprNode* site,
                  bool own_row) {
     record_unobserved_read(contract, trait, field, declaration);
-    (own_row ? contract.own_row_traits : contract.other_row_traits).insert(trait);
+    record_row_access(contract, trait, own_row);
     add_field_access(contract.observed_reads[trait], field, declaration);
     if (site != nullptr && field.has_value()) {
         site->field_read = TraitFieldRef{.trait = trait, .field = field};
@@ -9796,7 +9803,7 @@ void record_write(HandlerContract& contract,
                   FieldWriteKind kind,
                   bool own_row) {
     record_unobserved_read(contract, trait, field, declaration);
-    (own_row ? contract.own_row_traits : contract.other_row_traits).insert(trait);
+    record_row_access(contract, trait, own_row);
     if (!field.has_value()) {
         contract.untracked_accesses.push_back(TraitFieldRef{.trait = trait, .field = std::nullopt});
     }
@@ -9971,7 +9978,7 @@ void end_feed(HandlerContract& contract, bool returns) {
     }
 }
 
-void add_projection(HandlerContract& contract, const SymbolId& trait, EntityTarget entity) {
+void add_projection(HandlerContract& contract, const SymbolId& trait, EntityTarget entity, const FieldAccess& fields) {
     auto& projections = contract.projections;
     auto existing     = std::ranges::find(projections, trait, &InferredProjection::trait);
     if (existing == projections.end()) {
@@ -9979,6 +9986,7 @@ void add_projection(HandlerContract& contract, const SymbolId& trait, EntityTarg
         existing = std::prev(projections.end());
     }
     insert_entity_target(existing->entities, std::move(entity));
+    merge_field_access(existing->fields, fields);
 }
 
 void insert_entity_target(std::vector<EntityTarget>& targets, EntityTarget target) {
@@ -10509,8 +10517,12 @@ struct SemanticAnalyzer::HandlerBodyVisitor {
     void operator()(const ProjectTraitStmt& node) const {
         if (node.resolved_trait_id.has_value()) {
             const auto target = entity_of(node.target_expr);
+            FieldAccess named;
+            for (const auto& field : node.args) {
+                named.fields.insert(field.name);
+            }
             on_project_trait(*node.resolved_trait_id, target);
-            add_projection(*contract, *node.resolved_trait_id, target);
+            add_projection(*contract, *node.resolved_trait_id, target, named);
         }
         for (const auto& field : node.args) {
             visit_expr(*field.value, *locals);
@@ -11072,9 +11084,9 @@ SemanticAnalyzer::infer_regular_handler_contract(  // NOLINT(readability-functio
             add_assignment(node, *trait, node.name, true);
         }
     };
-    auto add_projection = [&add_write, &contract](const SymbolId& symbol, const EntityTarget& target) {
-        add_write(symbol, std::nullopt, FieldWriteKind{}, target.kind == EntityTargetKind::Self);
+    auto on_project_trait = [&contract](const SymbolId& symbol, const EntityTarget& target) {
         contract.projects.insert(symbol);
+        record_row_access(contract, symbol, target.kind == EntityTargetKind::Self);
     };
 
     const auto aggregates = reducer_names(rule);
@@ -11092,7 +11104,7 @@ SemanticAnalyzer::infer_regular_handler_contract(  // NOLINT(readability-functio
             handler_locals.insert(*body_handler->alias);
         }
         walk_handler_body(
-            body_handler->body, std::move(handler_locals), contract, resolve_read, handle_var_assign, add_projection);
+            body_handler->body, std::move(handler_locals), contract, resolve_read, handle_var_assign, on_project_trait);
     }
     return contract;
 }

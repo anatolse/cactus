@@ -462,7 +462,7 @@ TEST_CASE("Semantic: a state transition is a storage write", "[semantic][exclusi
         return traits;
     }();
     CHECK(analysis.contract("Hunt").storage_writes == mode_traits);
-    CHECK(analysis.contract("Hunt").writes.contains(trait_id("Glow")));
+    CHECK_FALSE(analysis.contract("Hunt").writes.contains(trait_id("Glow")));
     CHECK(analysis.contract("Calm").storage_writes == mode_traits);
     CHECK(analysis.contract("Wind").storage_writes.empty());
     // A plain add, remove, spawn or destroy is a command, not a write.

@@ -1749,6 +1749,55 @@ TEST_CASE("program_linker: an archetype from another module that joins the domai
     fs::remove_all(linker_build_dir() / "disjoint_domains_joined", ec);
 }
 
+TEST_CASE("program_linker: projections of two modules conflict where one entity joins their targets",
+          "[linker][handler-execution-graph][projected-traits][unorientable]") {
+    const auto build = linker_build_dir() / "projection_targets";
+    const auto link  = [&](const std::string& world_entities) {
+        ModuleSet modules(build);
+        modules.compile("std.core",
+                        {},
+                        core_source() + "pub trait Hero\npub trait Enemy\npub trait Mark:\n    var glow: int = 0\n");
+        for (const auto& [module, rule, target] :
+             {std::tuple{"alpha", "Grow", "Hero"}, std::tuple{"beta", "Paint", "Enemy"}}) {
+            modules.compile(module,
+                            {"std.core"},
+                            std::string{"module "} + module + "\nuse std.core\nrule " + rule +
+                                ":\n    pairs:\n        a: Score\n        b: " + target +
+                                "\n    on tick:\n        project Mark to b:\n            glow = 1\n");
+        }
+        modules.compile("world",
+                        {"std.core"},
+                        "module world\n"
+                        "use std.core\n"
+                        "entity Board:\n"
+                        "    Score\n"
+                        "entity Knight:\n"
+                        "    Hero\n"
+                        "entity Orc:\n"
+                        "    Enemy\n" +
+                            world_entities);
+        ErrorReporter errors;
+        const bool linked = modules.link(errors).has_value();
+        return std::pair(linked, errors.diagnostics());
+    };
+
+    const auto [apart, apart_diagnostics] = link("");
+    INFO((apart_diagnostics.empty() ? "" : apart_diagnostics.front().message));
+    CHECK(apart);
+
+    const auto [joined, diagnostics] = link("entity Traitor:\n    Hero\n    Enemy\n");
+    CHECK_FALSE(joined);
+    CHECK(std::ranges::any_of(diagnostics, [](const auto& diagnostic) {
+        return diagnostic.message.starts_with(
+                   "unorientable conflict between 'alpha.Grow/on std.core.tick' and "
+                   "'beta.Paint/on std.core.tick' on std.core.Mark.glow") &&
+               diagnostic.message.contains("(world.Traitor)");
+    }));
+
+    std::error_code ec;
+    fs::remove_all(build, ec);
+}
+
 TEST_CASE("program_linker: a cross-module occurrence race is a link error",
           "[linker][handler-execution-graph][unorientable]") {
     ModuleSet modules(linker_build_dir() / "cross_module_occurrence_race");

@@ -86,11 +86,25 @@ A trait that any reachable handler projects SHALL have no other writer. Declarin
 - **THEN** compilation fails with the trait, the removal site and the projector
 
 ### Requirement: Observations of projected entries are determinate
-The compiler SHALL accept potentially conflicting projections only when the language orders them or it proves that their permitted orders preserve observations. An unresolved conflict SHALL identify the trait and the conflicting producers.
+The compiler SHALL accept potentially conflicting projections only when the language orders them or it proves that their permitted orders preserve observations. An unresolved conflict SHALL identify the trait, the common fields and the conflicting producers.
+
+Two projections of one trait potentially conflict when both blocks name a common field and one entity can be the target of both. This SHALL hold for every kind of rule domain. Projections that name no common field preserve observations in either order, because a projection patches its entry. Two projections of a trait with no fields SHALL NOT conflict.
 
 #### Scenario: Competing values for one key
 - **WHEN** two unordered handlers can project different values of the same field on the same target
 - **THEN** compilation fails and names both producers
+
+#### Scenario: Two pair rules compete for one field
+- **WHEN** two `pairs:` rules on `render`, with no order between them, run `project Mark to b` with different values of `glow`
+- **THEN** compilation fails and names both rules and `Mark.glow`, in either order of their declarations
+
+#### Scenario: A unary and a pair rule compete for one field
+- **WHEN** an `each: Node` rule and a `pairs:` rule whose target binding requires `Node`, with no order between them, both project `Mark` with `glow`
+- **THEN** compilation fails and names both rules
+
+#### Scenario: Different fields need no order
+- **WHEN** two unordered `each: Node` rules project `Mark`, one naming only `glow` and the other only `size`
+- **THEN** the program compiles, and a later reader sees both values
 
 #### Scenario: Ordered updates to one key
 - **WHEN** the same handlers are legally ordered and both project that field

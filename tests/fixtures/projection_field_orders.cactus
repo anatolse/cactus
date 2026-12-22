@@ -1,0 +1,102 @@
+module projection_field_orders
+
+use std.core
+
+# Projectors of different fields need no order. `Second` runs after `First`, though it is declared
+# first, so its value stays. `Read` is declared before `Make` and still sees what it projects.
+
+trait Node:
+    var n: int = 1
+
+trait Mark:
+    var glow: int = 0
+    var size: int = 0
+    var tone: int = 0
+    var rank: int = 0
+
+trait Fresh:
+    var level: int = 0
+
+trait Seen:
+    var glow: int = 0
+    var size: int = 0
+    var tone: int = 0
+    var rank: int = 0
+    var level: int = 0
+
+entity A:
+    Node:
+        n = 2
+    Seen
+
+entity B:
+    Node:
+        n = 3
+    Seen
+
+rule Glow:
+    each: Node as node
+    on tick:
+        project Mark:
+            glow = node.n
+
+rule Size:
+    each: Node as node
+    on tick:
+        project Mark:
+            size = node.n * 10
+
+rule Tone:
+    pairs:
+        a: Node
+        b: Node
+    reduce per b:
+        total = sum(a[Node].n)
+    on tick:
+        project Mark to b:
+            tone = total
+
+rule Second:
+    pairs:
+        a: Node
+        b: Node
+    after: First
+    reduce per b:
+        rows = count()
+    on tick:
+        project Mark to b:
+            rank = rows * 100
+
+rule First:
+    pairs:
+        a: Node
+        b: Node
+    reduce per b:
+        rows = count()
+    on tick:
+        project Mark to b:
+            rank = rows
+
+rule Read:
+    each:
+        Fresh as f
+        Seen as s
+    on tick:
+        s.level = f.level
+
+rule Make:
+    each: Node as node
+    without: Fresh
+    on tick:
+        project Fresh:
+            level = node.n
+
+rule Watch:
+    each:
+        Mark as m
+        Seen as s
+    on late_tick:
+        s.glow = m.glow
+        s.size = m.size
+        s.tone = m.tone
+        s.rank = m.rank

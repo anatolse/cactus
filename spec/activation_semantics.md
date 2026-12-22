@@ -1297,11 +1297,16 @@ and `t` give equal values to every field both name. So patches of disjoint field
 both sides take that value. On a common field the left side has `t`'s value and the right
 side `s`'s. ∎
 
-A contract records a projection as covering all fields. So two unary projectors of one
-trait need an order even when P2 says that their patches commute; the check is
-conservative there. Two pair-rule projectors need none, and P2 is what makes that
-sound, but only for blocks with disjoint fields (§10 F10). Membership is no exception:
-both projectors put `e` in `dom P_T`, and every observer runs after both (§10 F6).
+A contract records the fields each projection names and the entities it can target. Two
+projectors of one trait need an order only when they share a field and an entity, in any
+kind of rule: P2 covers patches of disjoint fields, and patches of different entities touch
+different cells. Membership is no exception: both projectors put `e` in `dom P_T`, and
+every observer runs after both (§10 F6). An observer conflicts with a projector on every
+field, because the projector can also create the entry with the defaults of the others.
+
+Two targets are different entities when no reachable entity matches both domains. A
+`without: T` proves nothing about a trait `T` that one of the two handlers projects: the
+projection moves an entity from one domain to the other between the two runs.
 
 *What fails without it.* Let `project` replace the entry: `r_s : x ↦ d_T ⊲ s`. Then
 `r_s ; r_t = r_t`, and `r_s`, `r_t` commute only when `d_T ⊲ s = d_T ⊲ t`. `FoldShift` and
@@ -2106,7 +2111,8 @@ resolved F4 and F5. `flush-accumulation-per-cell` resolved F3.
 `route-merged-lifecycle-changes` resolved F1. `declare-native-field-reads` resolved F2.
 `order-projected-membership-observers` resolved F6. `add-reference-interpreter` found F7. `add-pair-passes-to-reference-model` resolved F7, and found and resolved F8.
 `add-relations-and-keep-to-reference-model` found and resolved F9.
-`add-render-stack-to-reference-model` found F10, which is open, and found and resolved F11.
+`add-render-stack-to-reference-model` found F10, and found and resolved F11.
+`make-projection-conflicts-field-precise` resolved F10.
 
 ### F1. One net lifecycle change from two producers takes the first producer's route
 
@@ -2531,10 +2537,10 @@ structural command per trait keep pass that applies the block in creation order 
 
 **Gap.** `dsl-projected-traits` ("Observations of projected entries are determinate")
 says that two unordered handlers that can project different values of one field to one
-target are a compile error. The analyzer records a projection in a `each:` rule as a
-write of all the trait's fields, so C1 finds that conflict. In a `pairs:` rule it records
+target are a compile error. The analyzer recorded a projection in a `each:` rule as a
+write of all the trait's fields, so C1 found that conflict. In a `pairs:` rule it recorded
 only that the trait is projected (`on_project_trait` in `semantic_analyzer.cpp`), so two
-such rules have no conflict, whatever fields they name.
+such rules had no conflict, whatever fields they named.
 
 **Witness (Probe).**
 
@@ -2560,11 +2566,11 @@ rule Grow:
             glow = n + 1
 ```
 
-Both orders of the declarations compile, and the generated dispatch follows the
+Both orders of the declarations compiled, and the generated dispatch followed the
 declaration order. With one `Node`, P1 gives `glow = 2` when `Paint` is declared first
 and `glow = 1` when `Grow` is.
 
-**Affected claims.** Determinacy; §7.3 C1. `language-philosophy` lists the class.
+**Affected claims.** Determinacy; §7.3 C1.
 
 **Options.**
 
@@ -2574,6 +2580,16 @@ and `glow = 1` when `Grow` is.
    `FoldScale` of `std.render.effects.flat` keep needing no order.
 2. Record all fields in pair rules too. Behavior: rejects the witness, but also the
    effect folds, which would each need an `after:`.
+
+**Resolved.** `make-projection-conflicts-field-precise` took option 1, and compares the
+targets too, since the flat and the volume folds of `Tint` project one field to different
+entities. An `each:` and a `pairs:` projector of one field, which the pair rule used to lose
+silently, are rejected as well. The same change closed a gap in the disjoint-domain check: a
+rule with `without: T` that projects `T` and a rule with `each: T` counted as disjoint, so
+the declaration order decided whether the reader saw the projection. Tested:
+`test_semantic_disjoint_domains` "Projection conflicts: …",
+`test_projection_field_orders_headless_behavior`,
+`test_linearization_projections_headless_behavior`.
 
 ### F11. An incremental reader of a fused projection missed changes of its source
 
@@ -2602,4 +2618,4 @@ activation, as for a direct read (`handler_lookups` in `keep_inputs.cpp`).
 `language-philosophy` ("Known correctness gaps are listed") says that an accepted class
 that may break a correctness property, once found, is listed until a change closes it.
 F1, F2 and F6 were such classes (determinacy). All are resolved, and that requirement
-lists no row for any of them. F10 is such a class and is listed.
+lists no row for any of them. F10 was such a class too, and its row is gone.

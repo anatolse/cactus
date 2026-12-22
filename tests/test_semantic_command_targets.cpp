@@ -8,6 +8,10 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
 
 using namespace cactus;
 
@@ -76,6 +80,10 @@ const InferredHandlerCommand& command(const HandlerContract& contract,
     });
     REQUIRE(found != contract.commands.end());
     return *found;
+}
+
+SymbolId trait_id(const std::string& name) {
+    return make_symbol_id(SymbolKind::Trait, "game", name);
 }
 
 EntityTarget self_target() {
@@ -210,6 +218,85 @@ TEST_CASE("Command targets: extern rule commands are Unknown; its projections ac
     CHECK(command(contract, HandlerCommandKind::Destroy).entities == std::vector{unknown_target()});
     REQUIRE(contract.projections.size() == 1);
     CHECK(contract.projections[0].entities == std::vector{self_target()});
+}
+
+TEST_CASE("Projected fields: a contract names the fields its blocks name", "[semantic][projected-traits]") {
+    const auto analysis = analyze(
+        "trait Mark:\n"
+        "    var glow: int = 0\n"
+        "    var size: int = 0\n"
+        "    var tone: int = 0\n"
+        "rule Paint:\n"
+        "    each:\n"
+        "        Health as h\n"
+        "    on tick:\n"
+        "        if h.hp > 5:\n"
+        "            project Mark:\n"
+        "                glow = 1\n"
+        "        else:\n"
+        "            project Mark:\n"
+        "                size = 2\n"
+        "rule Tag:\n"
+        "    pairs:\n"
+        "        body:\n"
+        "            Body\n"
+        "        box:\n"
+        "            Crate\n"
+        "    on tick:\n"
+        "        project Mark to box:\n"
+        "            tone = 1\n"
+        "rule Blink:\n"
+        "    each:\n"
+        "        Body\n"
+        "    on tick:\n"
+        "        project Flash\n");
+    const auto mark = trait_id("Mark");
+    for (const auto& [rule, fields] :
+         std::vector<std::pair<std::string, std::set<std::string>>>{{"Paint", {"glow", "size"}}, {"Tag", {"tone"}}}) {
+        INFO(rule);
+        const auto& contract = analysis.contract(rule);
+        REQUIRE(contract.projections.size() == 1);
+        CHECK(contract.projections[0].fields == FieldAccess{.all = false, .fields = fields});
+        CHECK(contract.projects.contains(mark));
+        CHECK_FALSE(contract.writes.contains(mark));
+        CHECK_FALSE(contract.reads.contains(mark));
+    }
+    const auto& blink = analysis.contract("Blink");
+    REQUIRE(blink.projections.size() == 1);
+    CHECK(blink.projections[0].fields == FieldAccess{});
+}
+
+TEST_CASE("Projected fields: an extern projection names every field", "[semantic][projected-traits]") {
+    const auto analysis = analyze(
+        "extern rule HostMark:\n"
+        "    each: Health\n"
+        "    on tick:\n"
+        "        projects:\n"
+        "            Health\n");
+    const auto& contract = analysis.contract("HostMark");
+    REQUIRE(contract.projections.size() == 1);
+    CHECK(contract.projections[0].fields == all_fields());
+}
+
+TEST_CASE("Projected fields: a clause that reads what the pass projects is read per row",
+          "[semantic][projected-traits]") {
+    const auto analysis = analyze(
+        "trait Mark:\n"
+        "    var glow: int = 0\n"
+        "    var size: int = 0\n"
+        "rule Fade:\n"
+        "    pairs:\n"
+        "        body:\n"
+        "            Mark\n"
+        "        box:\n"
+        "            Crate\n"
+        "    where:\n"
+        "        body[Mark].glow > 0\n"
+        "        body[Mark].size > 0\n"
+        "    on tick:\n"
+        "        project Mark to body:\n"
+        "            glow = 0\n");
+    CHECK(analysis.contract("Fade").staging.where == std::vector{ClauseStage::Row, ClauseStage::BindingLeft});
 }
 
 TEST_CASE("Command targets: a keep clause acts on its group binding", "[semantic][archetype-reachability]") {

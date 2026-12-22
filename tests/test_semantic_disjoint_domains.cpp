@@ -7,6 +7,7 @@
 #include "frontend/semantic_analyzer.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <memory>
@@ -334,6 +335,193 @@ TEST_CASE("Disjoint domains: an order-sensitive consumer of own-row adds still c
         "        Counter[Tally].last = h.hp\n");
     INFO(describe(analysis));
     CHECK(analysis.unorientable("MarkEnemy", "MarkHero"));
+}
+
+namespace {
+
+const std::string kMark =
+    "trait Mark:\n"
+    "    var glow: int = 0\n"
+    "    var size: int = 0\n"
+    "trait Flag\n";
+
+std::string project_line(const std::string& trait, const std::string& to, const std::string& field) {
+    const auto head = "        project " + trait + to;
+    return field.empty() ? head + "\n" : head + ":\n            " + field + " = 1\n";
+}
+
+std::string each_projector(const std::string& rule,
+                           const std::string& domain,
+                           const std::string& field,
+                           const std::string& clause = {}) {
+    return "rule " + rule + ":\n    each: " + domain + "\n" + clause + "    on tick:\n" +
+           project_line(field.empty() ? "Flag" : "Mark", "", field);
+}
+
+std::string pair_projector(const std::string& rule,
+                           const std::string& target,
+                           const std::string& field,
+                           const std::string& clause = {}) {
+    return "rule " + rule + ":\n    pairs:\n        a: Health\n        b: " + target + "\n" + clause +
+           "    on tick:\n" + project_line(field.empty() ? "Flag" : "Mark", " to b", field);
+}
+
+std::string named_projector(const std::string& rule, const std::string& entity) {
+    return "rule " + rule + ":\n    on tick:\n" + project_line("Mark", " to " + entity, "glow");
+}
+
+const std::string kTraitor =
+    "entity Traitor:\n"
+    "    Hero\n"
+    "    Enemy\n";
+
+}  // namespace
+
+TEST_CASE("Projection conflicts: one field and one entity need an order in every kind of rule",
+          "[semantic][handler-execution-graph][projected-traits][unorientable]") {
+    const auto rules =
+        GENERATE(std::pair{pair_projector("Grow", "Hero", "glow"), pair_projector("Paint", "Hero", "glow")},
+                 std::pair{pair_projector("Grow", "Hero", "glow"), each_projector("Paint", "Hero", "glow")},
+                 std::pair{each_projector("Grow", "Hero", "glow"), each_projector("Paint", "Hero", "glow")});
+    for (const auto& body : {rules.first + rules.second, rules.second + rules.first}) {
+        const auto analysis = analyze(kMark + body);
+        INFO(describe(analysis));
+        REQUIRE(analysis.errors().size() == 1);
+        CHECK(analysis.errors()[0] ==
+              "unorientable conflict between 'game.Grow/on game.tick' and 'game.Paint/on game.tick' on game.Mark.glow "
+              "(Grow: project, Paint: project); nothing orders them: add 'after: Paint/on tick' to the Grow/on tick "
+              "handler, or 'after: Grow/on tick' to the Paint/on tick handler");
+    }
+}
+
+TEST_CASE("Projection conflicts: different fields and markers need no order",
+          "[semantic][handler-execution-graph][projected-traits]") {
+    const auto rules    = GENERATE(pair_projector("Grow", "Hero", "glow") + pair_projector("Paint", "Hero", "size"),
+                                   pair_projector("Grow", "Hero", "glow") + each_projector("Paint", "Hero", "size"),
+                                   each_projector("Grow", "Hero", "glow") + each_projector("Paint", "Hero", "size"),
+                                   each_projector("Grow", "Hero", "") + each_projector("Paint", "Hero", ""),
+                                   pair_projector("Grow", "Hero", "") + each_projector("Paint", "Hero", ""));
+    const auto analysis = analyze(kMark + rules);
+    INFO(describe(analysis));
+    CHECK(analysis.clean());
+    CHECK_FALSE(analysis.has_edge("Grow", "Paint"));
+}
+
+TEST_CASE("Projection conflicts: an explicit order settles one field",
+          "[semantic][handler-execution-graph][projected-traits]") {
+    const auto analysis = analyze(kMark + pair_projector("Grow", "Hero", "glow", "    after: Paint\n") +
+                                  pair_projector("Paint", "Hero", "glow"));
+    INFO(describe(analysis));
+    CHECK(analysis.clean());
+    CHECK(analysis.level("Paint") < analysis.level("Grow"));
+}
+
+TEST_CASE("Projection conflicts: targets no entity joins need no order",
+          "[semantic][handler-execution-graph][projected-traits][disjoint-domains]") {
+    const auto rules = GENERATE(pair_projector("Grow", "Hero", "glow") + pair_projector("Paint", "Enemy", "glow"),
+                                pair_projector("Grow", "Hero", "glow") + each_projector("Paint", "Enemy", "glow"));
+    SECTION("no archetype carries both") {
+        const auto analysis = analyze(kMark + rules);
+        INFO(describe(analysis));
+        CHECK(analysis.clean());
+        CHECK_FALSE(analysis.has_edge("Grow", "Paint"));
+    }
+    SECTION("one archetype joins them and is named") {
+        const auto analysis = analyze(kMark + kTraitor + rules);
+        INFO(describe(analysis));
+        REQUIRE(analysis.unorientable("Grow", "Paint"));
+        CHECK(analysis.errors()[0].contains("meet only in entities with game.Enemy, game.Hero"));
+        CHECK(analysis.errors()[0].contains("game.Traitor"));
+    }
+}
+
+TEST_CASE("Projection conflicts: a target no entity matches meets nothing",
+          "[semantic][handler-execution-graph][projected-traits][disjoint-domains]") {
+    const auto analysis = analyze(kMark + "trait Ghost\n" + pair_projector("Grow", "Hero", "glow") +
+                                  pair_projector("Paint", "Ghost", "glow"));
+    INFO(describe(analysis));
+    REQUIRE(analysis.errors().size() == 1);
+    CHECK(analysis.errors()[0].contains("'game.Paint' never runs"));
+}
+
+TEST_CASE("Projection conflicts: two named entities never meet",
+          "[semantic][handler-execution-graph][projected-traits]") {
+    const auto apart = analyze(kMark + named_projector("Grow", "Knight") + named_projector("Paint", "Orc"));
+    INFO(describe(apart));
+    CHECK(apart.clean());
+    const auto same = analyze(kMark + named_projector("Grow", "Knight") + named_projector("Paint", "Knight"));
+    INFO(describe(same));
+    CHECK(same.unorientable("Grow", "Paint"));
+}
+
+TEST_CASE("Projection conflicts: a trait the rule itself projects proves no split",
+          "[semantic][handler-execution-graph][projected-traits][disjoint-domains]") {
+    const auto make = each_projector("Make", "Hero", "glow", "    without: Mark\n");
+    const std::string read =
+        "rule Read:\n"
+        "    each:\n"
+        "        Mark as m\n"
+        "        Health as h\n"
+        "    on tick:\n"
+        "        h.hp = m.glow\n";
+    for (const auto& body : {make + read, read + make}) {
+        const auto analysis = analyze(kMark + body);
+        INFO(describe(analysis));
+        CHECK(analysis.clean());
+        CHECK(analysis.level("Make") < analysis.level("Read"));
+    }
+}
+
+TEST_CASE("Projection conflicts: a reader conflicts on a field the projection does not name",
+          "[semantic][handler-execution-graph][projected-traits][unorientable]") {
+    const auto analysis = analyze(kMark +
+                                  "rule Make:\n"
+                                  "    each:\n"
+                                  "        Hero\n"
+                                  "        Health as h\n"
+                                  "    on tick:\n"
+                                  "        project Mark:\n"
+                                  "            glow = h.hp\n"
+                                  "rule Read:\n"
+                                  "    each:\n"
+                                  "        Mark as m\n"
+                                  "        Health as h\n"
+                                  "    on tick:\n"
+                                  "        h.hp = m.size\n");
+    INFO(describe(analysis));
+    REQUIRE(analysis.unorientable("Make", "Read"));
+    CHECK(analysis.errors()[0].contains("game.Mark.size (Make: project, Read: read)"));
+}
+
+TEST_CASE("Projection conflicts: event consumers follow the same rule",
+          "[semantic][handler-execution-graph][projected-traits]") {
+    const auto program = [](const std::string& second_field) {
+        return kMark +
+               "event Hit\n"
+               "event Heal\n"
+               "rule A:\n"
+               "    each: Hero\n"
+               "    on tick:\n"
+               "        emit Hit to self\n"
+               "rule B:\n"
+               "    each: Hero\n"
+               "    on tick:\n"
+               "        emit Heal to self\n"
+               "rule OnHit:\n"
+               "    each: Hero\n"
+               "    on Hit:\n" +
+               project_line("Mark", "", "glow") +
+               "rule OnHeal:\n"
+               "    each: Hero\n"
+               "    on Heal:\n" +
+               project_line("Mark", "", second_field);
+    };
+    const auto apart = analyze(program("size"));
+    INFO(describe(apart));
+    CHECK(apart.clean());
+    const auto same = analyze(program("glow"));
+    INFO(describe(same));
+    CHECK(same.unorientable("A", "B"));
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison,readability-function-cognitive-complexity)

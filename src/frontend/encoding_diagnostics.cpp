@@ -207,6 +207,9 @@ public:
             for (const auto& [trait, access] : handler.contract.write_fields) {
                 writes_[make_canonical_id(trait)].emplace_back(&handler, &access);
             }
+            for (const auto& projection : handler.contract.projections) {
+                writes_[make_canonical_id(projection.trait)].emplace_back(&handler, &projection.fields);
+            }
         }
         for (const auto& edge : program.execution_graph.schedule_edges) {
             schedule_.emplace(edge.before, edge.after);

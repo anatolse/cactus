@@ -1,6 +1,7 @@
 #include "backends/cpp-entt/keep_slots.hpp"
 
 #include "backends/cpp-entt/type_utils.hpp"
+#include "frontend/projection_fusion.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -71,6 +72,20 @@ struct IncrementalHandler {
     std::vector<RelationEnds> ends;
 };
 
+// A fused projection reports no change of its own, so its reader follows what the projector reads.
+void add_fused_sources(KeepInputs& inputs,
+                       const DecoratedProgram& program,
+                       const HandlerIdentity& reader,
+                       const TraitLookup& find_trait,
+                       const RelationLookup& find_relation) {
+    for (const auto* plan : fused_reads_of(program, reader)) {
+        const auto projector = std::ranges::find(program.execution_graph.handlers, plan->projector, &HandlerNode::identity);
+        const auto sources   = keep_inputs(projector->contract, find_trait, find_relation);
+        std::ranges::copy(sources.traits, std::back_inserter(inputs.traits));
+        std::ranges::copy(sources.fields, std::back_inserter(inputs.fields));
+    }
+}
+
 // Phase handlers that run only for what changed, in canonical order, with what they read and write.
 // A fold member's fold fields are its fold's to follow, not its own.
 std::vector<IncrementalHandler> incremental_handlers(const DecoratedProgram& program,
@@ -87,6 +102,7 @@ std::vector<IncrementalHandler> incremental_handlers(const DecoratedProgram& pro
         }
         auto inputs = keep_inputs(handler.contract, find_trait, lookups.find_relation);
         std::ranges::copy(written_fields(handler.contract, find_trait), std::back_inserter(inputs.fields));
+        add_fused_sources(inputs, program, handler.identity, find_trait, lookups.find_relation);
         if (const auto* fold = folds.find(handler.identity)) {
             std::erase_if(inputs.fields, [&](const TraitFieldRef& field) { return std::ranges::contains(fold->fields, field); });
         }

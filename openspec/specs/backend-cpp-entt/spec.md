@@ -588,11 +588,15 @@ The cpp-entt backend SHALL materialize projected traits as normal EnTT registry 
 - **THEN** no `DrawnPose` or `DrawnColor` component is emplaced during the frame
 
 ### Requirement: cpp-entt backend coalesces projected registry components
-The cpp-entt backend SHALL maintain at most one projected value per `(entity, trait)` at a time. Repeated projections to the same key in one activation SHALL patch or replace the current registry component.
+The cpp-entt backend SHALL maintain at most one projected value per `(entity, trait)` at a time. A projection SHALL patch the current registry component: a target without the component gets one with the field defaults, then the named fields are written and the other fields keep their values.
 
 #### Scenario: Repeated projection coalesces
 - **WHEN** `DamageFlash` is projected twice to the same entity in one activation
 - **THEN** later filter matching observes one `DamageFlash` value for that entity
+
+#### Scenario: A second projection keeps the fields it does not name
+- **WHEN** `PoseChange` is projected to an entity with `shift = s`, and then with only `scale = k`, in one activation
+- **THEN** the entity's `PoseChange` component holds `shift = s` and `scale = k`
 
 ### Requirement: cpp-entt backend lowers `std.text.format` to C++20 `std::format`
 The cpp-entt backend SHALL compile recognized `std.text.format` calls to C++20 `std::format` expressions. The generated C++ SHALL preserve the source format string and pass each Cactus formatting value in argument order after normal expression lowering.
@@ -2004,3 +2008,14 @@ In a build with the reference comparison enabled, the cpp-entt backend SHALL gen
 #### Scenario: A stale rank stays stale
 - **WHEN** a host edit sets an `entity_id` field to the creation rank of a destroyed entity
 - **THEN** the native field holds a handle that is not valid, and the dump writes that rank marked stale
+
+### Requirement: The differential dump writes asset handles by name
+In a build for the differential comparison, the generated world visit SHALL write an asset-handle field as the canonical name of the `asset` declaration its number stands for, and number 0 as `none`, using a table generated from the program's asset declarations. The world digest SHALL be unchanged, and builds outside the differential comparison SHALL NOT contain this table.
+
+#### Scenario: A texture field is dumped by name
+- **WHEN** a differential build dumps an entity whose texture field holds the handle of `asset game.Ground`
+- **THEN** the dump writes `asset game.Ground`
+
+#### Scenario: A release build has no name table
+- **WHEN** the same program is built without the differential comparison
+- **THEN** the generated code does not contain the table that the dump reads

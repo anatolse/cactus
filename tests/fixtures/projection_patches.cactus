@@ -1,0 +1,64 @@
+module projection_patches
+
+use std.core
+
+# Two pair rules with no order between them project different fields of one trait to one entity:
+# the entry keeps both, and a field no projection names has its default.
+
+trait Node:
+    var shift: int = 3
+    var grows: bool = true
+
+trait Push:
+    var by: int = 1
+
+trait Change:
+    var shift: int = 10
+    var size: int = 20
+
+trait Seen:
+    var shift: int = 0
+    var size: int = 0
+
+entity Pusher:
+    Push
+
+entity Both:
+    Node
+    Seen
+
+entity OnlyShift:
+    Node:
+        grows = false
+    Seen
+
+rule Shift:
+    pairs:
+        push: Push
+        node: Node
+    reduce per node:
+        total = sum(push[Push].by * node[Node].shift)
+    on render:
+        project Change to node:
+            shift = total
+
+rule Grow:
+    pairs:
+        push: Push
+        node: Node
+    where: node[Node].grows
+    reduce per node:
+        rows = count()
+    on render:
+        if rows == 0:
+            return
+        project Change to node:
+            size = 6 + rows
+
+rule Watch:
+    each:
+        Change as c
+        Seen as s
+    on render:
+        s.shift = c.shift
+        s.size = c.size

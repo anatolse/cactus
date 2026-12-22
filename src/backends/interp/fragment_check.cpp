@@ -1,6 +1,7 @@
 #include "backends/interp/fragment_check.hpp"
 
 #include "backends/interp/natives.hpp"
+#include "backends/interp/reference_externs.hpp"
 #include "common/ast_expressions.hpp"
 
 #include <set>
@@ -29,13 +30,17 @@ public:
         }
         std::set<const RuleNode*> rules;
         for (const auto& handler : index_->handlers()) {
+            if (handler.step.has_value()) {
+                continue;
+            }
             if (rules.insert(handler.rule).second) {
                 rule(*handler.rule);
             }
             this->handler(handler);
         }
         for (const auto* handler : index_->reachable_graph_handlers()) {
-            if (handler->implementation == HandlerImplementationKind::External) {
+            if (handler->implementation == HandlerImplementationKind::External && !is_world_neutral(*handler) &&
+                !reference_step(handler->identity.rule).has_value()) {
                 reject(handler->location, "an `extern rule`");
             }
         }
@@ -171,9 +176,6 @@ private:
         if (handler.trigger().kind == HandlerTriggerKind::Event && served_by_host(handler.trigger().symbol)) {
             reject(handler.body->trigger_location, "a std.persistence event");
         }
-        if (handler.trigger().kind == HandlerTriggerKind::RenderStage) {
-            reject(handler.body->trigger_location, "a drawing rule");
-        }
         statements(handler.body->body);
     }
 
@@ -195,11 +197,6 @@ private:
                        return field.range.has_value();
                    })) {
             reject(location, "a ranged field");
-        } else if (std::ranges::any_of(trait->resolved->fields, [](const ResolvedField& field) {
-                       return field.type.is_asset_handle() ||
-                              (field.type.element != nullptr && field.type.element->is_asset_handle());
-                   })) {
-            reject(location, "an asset handle");
         }
     }
 
@@ -293,7 +290,7 @@ private:
                 } else if constexpr (std::is_same_v<Node, LoadStmt>) {
                     reject(node.location, "a scene `load`");
                 } else if constexpr (std::is_same_v<Node, ProjectTraitStmt>) {
-                    reject(node.location, "a projected trait (`project`)");
+                    trait_use(node.resolved_trait_id, node.location);
                 } else if constexpr (std::is_same_v<Node, VarAssign>) {
                     accumulation(node);
                 } else if constexpr (std::is_same_v<Node, SpawnStmt>) {
@@ -354,7 +351,7 @@ private:
         if (index_->is_text_format(call)) {
             const auto handle = std::ranges::find_if(call.args, [this](const auto& arg) { return handle_valued(*arg); });
             if (handle != call.args.end()) {
-                reject((*handle)->location, "`text.format` of an entity handle");
+                reject((*handle)->location, "`text.format` of an entity or asset handle");
             }
             return;
         }
@@ -379,8 +376,12 @@ private:
         if (std::holds_alternative<SelfExpr>(arg.expr) || (ident != nullptr && ident->resolved_entity_id.has_value())) {
             return true;
         }
+        const auto* member = std::get_if<MemberExpr>(&arg.expr);
+        if (member != nullptr && member->resolved_asset_id.has_value()) {
+            return true;
+        }
         if (!arg.field_read.has_value() || !arg.field_read->field.has_value()) {
-            return false;
+            return ident != nullptr && index_->asset(ident->name).has_value();
         }
         const auto* trait = index_->trait(arg.field_read->trait);
         const auto* field = trait == nullptr ? nullptr : find_field(trait->resolved->fields, *arg.field_read->field);

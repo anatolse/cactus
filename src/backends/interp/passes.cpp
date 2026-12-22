@@ -131,6 +131,10 @@ bool improves(const Value& key, const Value& best, bool seen) {
 // ── R2: a pass ──────────────────────────────────────────────────────────────
 
 void Machine::run_pass(const HandlerEntry& handler, const Occurrence* occurrence) {
+    if (handler.step.has_value()) {
+        run_step(*handler.step);
+        return;
+    }
     if (!named_requirements_hold(handler)) {
         return;
     }

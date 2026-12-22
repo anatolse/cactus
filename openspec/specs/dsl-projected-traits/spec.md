@@ -97,7 +97,7 @@ The compiler SHALL accept potentially conflicting projections only when the lang
 - **THEN** a subsequent reader sees the later value
 
 ### Requirement: Projected trait values are coalesced, not accumulated
-Projected trait state SHALL contain at most one projected value per `(entity, trait)` at a time. Repeated `project` statements for the same `(entity, trait)` in the same activation SHALL patch or replace the existing projected value according to the same field-initialization semantics selected for `add`-like trait initialization.
+Projected trait state SHALL contain at most one projected value per `(entity, trait)` at a time. A `project` statement SHALL patch the entry of its target: a target with no entry gets one with the field defaults, then the fields the block names are written and the other fields keep their values. Unlike `add T:`, it never resets fields it does not name.
 
 Projected traits SHALL NOT create multiple per-entity facts. Multiple occurrences SHALL be modeled with events or explicit bounded foreach logic.
 
@@ -108,6 +108,14 @@ Projected traits SHALL NOT create multiple per-entity facts. Multiple occurrence
 #### Scenario: Events remain the multiple occurrence model
 - **WHEN** two independent damage occurrences must both be processed
 - **THEN** authored code uses `emit Damage` for each occurrence rather than relying on accumulated projected traits
+
+#### Scenario: Projections of different fields combine
+- **WHEN** one handler projects `PoseChange` with `shift = s` and another handler of the same activation projects `PoseChange` with only `scale = k` to the same entity
+- **THEN** a later reader sees `shift = s` and `scale = k`, in either order of the two handlers
+
+#### Scenario: A field no projection names keeps its default
+- **WHEN** the only projection of `PoseChange` to an entity in an activation names `scale`
+- **THEN** a later reader sees `shift` at its declared default
 
 ### Requirement: Projected traits participate in rule filtering
 Rule `each:` and `without:` matching SHALL consider both durable trait state and projected trait state visible at the time the rule handler is scheduled.

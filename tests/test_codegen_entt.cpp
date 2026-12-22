@@ -12459,6 +12459,34 @@ TEST_CASE("Codegen EnTT: a field fold starts at its members and reports net chan
 
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison,readability-function-cognitive-complexity,bugprone-unchecked-optional-access)
 
+TEST_CASE("Codegen EnTT: asset names are generated only for the reference comparison", "[codegen-entt][reference-dump]") {
+    const auto code = linked_codegen("reference_asset_names",
+                                     {{"icons",
+                                       "module icons\n"
+                                       "use std.core\n"
+                                       "asset Leaf: texture = \"leaf.png\"\n"
+                                       "asset Stone: texture = \"stone.png\"\n"
+                                       "trait Badge:\n"
+                                       "    var icon: texture_id\n"
+                                       "    var size: int = 1\n"
+                                       "entity Shield:\n"
+                                       "    Badge\n"
+                                       "rule Wear:\n"
+                                       "    each: Badge as b\n"
+                                       "    on tick:\n"
+                                       "        b.icon = Stone\n"}},
+                                     "icons");
+    CHECK(code.contains("asset_names{\"\", \"icons.Leaf\", \"icons.Stone\"};"));
+    CHECK(code.contains("sink.assets(\"icon\", component->icon);"));
+    CHECK(code.contains("sink.field(\"size\", component->size);"));
+
+    const auto plain = without_blocks(without_linearization_harness(code),
+                                      "#ifdef CACTUS_REFERENCE_DIFF\n",
+                                      "#else  // CACTUS_REFERENCE_DIFF\n",
+                                      "#endif  // CACTUS_REFERENCE_DIFF\n");
+    CHECK_FALSE(plain.contains("asset_names{"));
+}
+
 TEST_CASE("Codegen EnTT: host edits are generated only for the reference comparison",
           "[codegen-entt][host-edit]") {
     const auto code = linearization_codegen();

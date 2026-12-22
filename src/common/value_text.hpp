@@ -19,4 +19,7 @@ namespace cactus::value_text {
 // `#rank`, `#rank stale` for a destroyed entity, `none` for the null handle (rank 0).
 [[nodiscard]] std::string identity(std::uint64_t rank, bool live);
 
+// An asset handle by its declaration's canonical name; an empty name is the empty handle.
+[[nodiscard]] std::string asset(std::string_view canonical);
+
 }  // namespace cactus::value_text

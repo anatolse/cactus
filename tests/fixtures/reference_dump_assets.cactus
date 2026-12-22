@@ -1,0 +1,24 @@
+module reference_dump_assets
+
+use std.core
+
+# Asset handles in the native world dump: by declaration name, whatever their number is.
+
+asset Leaf: texture = "leaf.png"
+asset Stone: texture = "stone.png"
+
+trait Badge:
+    var icon: texture_id
+    var spare: texture_id
+    var shown: texture_id
+    var same: bool = false
+
+entity Shield:
+    Badge:
+        icon = Stone
+
+rule Compare:
+    each: Badge as b
+    on tick:
+        b.shown = b.icon
+        b.same = b.icon == Stone and b.icon != Leaf and b.icon != b.spare

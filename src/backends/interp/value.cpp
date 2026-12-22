@@ -91,6 +91,9 @@ struct ValueText {
     std::string operator()(EntityValue v) const { return (*identity)(v.issue); }
     std::string operator()(const EnumValue& v) const { return make_canonical_id(v.enum_id) + "." + v.member; }
     std::string operator()(const InputValue& v) const { return make_canonical_id(v.input); }
+    std::string operator()(const AssetValue& v) const {
+        return value_text::asset(v.asset.has_value() ? make_canonical_id(*v.asset) : std::string{});
+    }
     std::string operator()(const std::shared_ptr<const StructValue>& v) const {
         std::string text = v->type_name + "(";
         for (std::size_t i = 0; i < v->fields.size(); ++i) {

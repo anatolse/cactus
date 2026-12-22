@@ -1,0 +1,96 @@
+module projection_steps
+
+use std.core
+
+# The operations on a projected table: patch, clear at the producing phase, drop at destroy.
+
+pub extern event Doom
+
+event Hit
+
+trait Node:
+    var hits: int = 0
+
+trait Aim:
+    var target: entity_id
+
+trait Flash:
+    var strength: int = 1
+
+trait Hot:
+    var level: int = 4
+    var steps: int = 0
+
+trait Seen
+
+trait Note:
+    var within: int = 0
+    var marks: int = 0
+    var runs: int = 0
+
+entity A:
+    Node
+    Note
+    Aim:
+        target = B
+
+entity B:
+    Node
+    Note
+
+entity Switch:
+    Ringing
+
+trait Ringing:
+    var due: bool = true
+
+rule Ring:
+    each: Ringing as r
+    where: r.due
+    on tick:
+        r.due = false
+        emit Hit to A
+
+rule Blink:
+    each: Node
+    on Hit:
+        project Flash
+
+rule Point:
+    each:
+        Aim as aim
+    on late_tick:
+        project Hot to aim.target:
+            level = 9
+
+rule Bump:
+    each:
+        Hot as hot
+        Note as note
+    on late_tick:
+        project Hot:
+            steps = 2
+        note.within = hot.level * 10 + hot.steps
+
+rule Mark:
+    each:
+        Node
+        Note as note
+    without: Seen
+    on late_tick:
+        note.marks += 1
+        project Seen
+        project Seen to A
+        project Seen to B
+
+rule Count:
+    each:
+        Node
+        Note as note
+    without: Seen
+    on render:
+        note.runs += 1
+
+rule Destroy:
+    on Doom:
+        destroy B

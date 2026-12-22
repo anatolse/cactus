@@ -103,6 +103,11 @@ TEST_CASE("the world digest sees relation rows and their order", "[linearization
         sink.row(second, first);
         return sink.value();
     };
+    WorldDigestSink by_field;
+    WorldDigestSink by_asset;
+    by_field.field("icon", 3U);
+    by_asset.assets("icon", 3U);
+    CHECK(by_asset.value() == by_field.value());
     WorldDigestSink empty;
     empty.relation(0, "m.R", 0);
     CHECK(digest(Entity{1}, Entity{2}) != digest(Entity{2}, Entity{1}));

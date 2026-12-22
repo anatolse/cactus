@@ -224,6 +224,27 @@ std::string emit_output_activation(std::ostringstream& out, const DecoratedProgr
     return "generated_output_activation()";
 }
 
+// An asset handle or a list of them, which a dump writes by name.
+bool holds_assets(const TypeInfo& type) {
+    return type.is_asset_handle() || (type.element != nullptr && type.element->is_asset_handle());
+}
+
+// Every asset declaration; the handle of the n-th is n + 1.
+std::vector<const AssetDeclNode*> asset_declarations(const DecoratedProgram& program) {
+    std::vector<const AssetDeclNode*> assets;
+    for (const auto& decl : program.ast == nullptr ? std::span<const Declaration>{} : program.ast->declarations) {
+        if (const auto* asset = std::get_if<AssetDeclNode>(&decl)) {
+            assets.push_back(asset);
+        }
+    }
+    return assets;
+}
+
+void emit_visit_field(std::ostringstream& out, const ResolvedField& field, const std::string& access) {
+    out << "sink." << (holds_assets(field.type) ? "assets" : "field") << "("
+        << EnttCodegenUtils::string_literal_cpp(field.name) << ", " << access << cpp_escaped(field.name) << ");\n";
+}
+
 // The rows of every stored and kept relation, relations in canonical order and rows in
 // position order. Derived relations are left out: reading one would fill its cache.
 void emit_visit_relation_rows(std::ostringstream& out, const DecoratedProgram& program) {
@@ -239,8 +260,8 @@ void emit_visit_relation_rows(std::ostringstream& out, const DecoratedProgram& p
         out << "        store->for_each_live([&](const auto& entry) {\n";
         out << "            sink.row(entry.from, entry.to);\n";
         for (const auto& field : relation->fields) {
-            out << "            sink.field(" << EnttCodegenUtils::string_literal_cpp(field.name) << ", entry.row."
-                << cpp_escaped(field.name) << ");\n";
+            out << "            ";
+            emit_visit_field(out, field, "entry.row.");
         }
         out << "        });\n";
         out << "    }\n";
@@ -279,8 +300,8 @@ std::string emit_world_digest(const DecoratedProgram& program) {
                             std::to_string(trait.fields.size()) + ");\n";
         const auto fields = [&](const std::string& indent, const std::string& access) {
             for (const auto& field : trait.fields) {
-                out << indent << "sink.field(" << EnttCodegenUtils::string_literal_cpp(field.name) << ", " << access
-                    << cpp_escaped(field.name) << ");\n";
+                out << indent;
+                emit_visit_field(out, field, access);
             }
         };
         // A fused projection is computed from the row, as a stored build would have kept it.
@@ -4386,7 +4407,8 @@ void emit_record_dump_text(std::ostringstream& out,
     out << "    std::string text = " << EnttCodegenUtils::string_literal_cpp(canonical + "(") << ";\n";
     for (std::size_t index = 0; index < fields.size(); ++index) {
         out << "    text += " << EnttCodegenUtils::string_literal_cpp((index == 0 ? "" : ", ") + fields[index].name + " = ")
-            << " + dump_text(context, value." << cpp_escaped(fields[index].name) << ");\n";
+            << " + " << (holds_assets(fields[index].type) ? "dump_assets" : "dump_text") << "(context, value."
+            << cpp_escaped(fields[index].name) << ");\n";
     }
     out << "    return text + \")\";\n";
     out << "}\n";
@@ -4571,7 +4593,15 @@ std::string emit_reference_diff(const DecoratedProgram& program, const DeliveryP
 
     const bool has_phases = !program.execution_graph.phases.empty();
     out << "std::string reference_diff_dump(entt::registry& registry, const EntityRanks& ranks) {\n";
-    out << "    WorldDumpText sink({.registry = &registry, .ranks = &ranks});\n";
+    const auto assets = asset_declarations(program);
+    out << "    static constexpr std::array<std::string_view, " << assets.size() + 1 << "> asset_names{\"\"";
+    for (const auto* asset : assets) {
+        const auto name = asset->resolved_asset_id.has_value() ? make_canonical_id(*asset->resolved_asset_id)
+                                                               : make_canonical_id(program.module_name, asset->name);
+        out << ", " << EnttCodegenUtils::string_literal_cpp(name);
+    }
+    out << "};\n";
+    out << "    WorldDumpText sink({.registry = &registry, .ranks = &ranks, .asset_names = asset_names});\n";
     out << "    generated_visit_world(registry, sink);\n";
     std::vector<std::pair<std::string, std::string>> clocks;
     for (const auto& phase : program.execution_graph.phases) {
@@ -4878,22 +4908,13 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program, PassMethod
 
     out << emit_input_constants(program);
 
-    if (program.ast != nullptr) {
+    if (const auto assets = asset_declarations(program); !assets.empty()) {
+        out << "// ── Asset Handles ──────────────────────────────────────────────────\n\n";
         std::uint32_t next_asset_handle = 1U;
-        bool emitted_asset_constants    = false;
-        for (const auto& decl : program.ast->declarations) {
-            if (const auto* asset = std::get_if<AssetDeclNode>(&decl)) {
-                if (!emitted_asset_constants) {
-                    out << "// ── Asset Handles ──────────────────────────────────────────────────\n\n";
-                    emitted_asset_constants = true;
-                }
-                out << "constexpr cactus::runtime::AssetHandle " << asset->name << " = " << next_asset_handle++
-                    << "U;\n";
-            }
+        for (const auto* asset : assets) {
+            out << "constexpr cactus::runtime::AssetHandle " << asset->name << " = " << next_asset_handle++ << "U;\n";
         }
-        if (emitted_asset_constants) {
-            out << "\n";
-        }
+        out << "\n";
     }
 
     // Enums

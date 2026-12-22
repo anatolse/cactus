@@ -364,3 +364,82 @@ The interpreter SHALL let the host list the live entities in creation order with
 #### Scenario: An entity's origin is its template
 - **WHEN** a handler spawns `Lane(lane = 2)` and the host lists the entities
 - **THEN** the new entity is listed after every older entity, with origin `Lane` and the traits that template gives
+
+### Requirement: The dump writes projected traits and asset handles
+The world dump SHALL write a projected trait like a durable trait, from its current table. It SHALL write an asset handle as the canonical name of its `asset` declaration, and the empty handle as `none`.
+
+#### Scenario: A projected trait is in the dump
+- **WHEN** a `render` handler projects `Glow` to an entity and the frame ends
+- **THEN** the dump after that frame lists `Glow` with its field values on that entity
+
+#### Scenario: An asset field is written by its declaration's name
+- **WHEN** a field holds the value of `asset Ground: texture = "ground.png"` declared in module `game`
+- **THEN** the dump writes that field as `asset game.Ground`
+
+### Requirement: A projected table starts empty at each activation of its producing phase
+The interpreter SHALL hold one table per projected trait and SHALL empty it at the initial world and at the start of each activation of the trait's producing phase, before any handler of that activation runs, including each repetition of a periodic phase. Every other step, including a frame boundary and a phase that does not run, SHALL carry the table forward.
+
+#### Scenario: A tick with no projection ends the entry
+- **WHEN** an `on Hit` handler reached only from `tick` projects `Flash` in one tick, and the next tick has no hit
+- **THEN** after the next tick the entity has no `Flash`
+
+#### Scenario: A table survives the frame boundary
+- **WHEN** a `render` handler projects `Glow` and the next frame's `input` and `tick` handlers read `Glow`
+- **THEN** they see the value projected in the previous frame's `render`
+
+### Requirement: A project statement patches the target's entry at once
+A `project T` statement to a live target SHALL write the entry at once: a target with no entry gets one with the field defaults, then the fields the block names are written and the other fields keep their values. Later reads in the same handler and in later handlers SHALL see the entry. A pass SHALL fix its rows at pass start, so a projection never changes which rows of that pass run.
+
+#### Scenario: Two projections to one entity write different fields
+- **WHEN** one handler projects `PoseChange` with `shift = s` and a later handler of the same activation projects `PoseChange` with `scale = k` to the same entity
+- **THEN** the entity's `PoseChange` holds `shift = s` and `scale = k`
+
+#### Scenario: A projection does not add rows to its own pass
+- **WHEN** a unary pass over `each: Node` without `Seen` projects `Seen` to each node it visits
+- **THEN** every node that lacked `Seen` at pass start is visited once
+
+### Requirement: A projection to a stale target does nothing
+A `project T` statement whose target is not live SHALL leave the table unchanged. Destroying an entity SHALL drop its entries from every projected table when the destruction takes effect.
+
+#### Scenario: A destroyed entity loses its projection
+- **WHEN** an entity with a projected `Glow` is destroyed by a command that takes effect before the frame ends
+- **THEN** the dump after that frame does not list `Glow` for any entity
+
+### Requirement: World-neutral steps leave the world unchanged
+The interpreter SHALL accept drawing rules and extern rules whose contracts have no writes, projections, emits or commands, and SHALL run them as steps that leave the world unchanged. Their `effects:` SHALL NOT change any observation.
+
+#### Scenario: A sprite program loads
+- **WHEN** a program draws stdlib sprites with `std.render.sprites` and has no other construct outside the fragment
+- **THEN** it loads, and its dump after each frame equals the dump of the same program with the drawing rules and renderers removed
+
+### Requirement: Transform propagation is a parent-first fold
+The interpreter SHALL run `std.transform.flat.TransformPropagation` and `std.transform.volume.TransformPropagation` as a fold over the `Parent` forest, each parent before its children. An entity with `LocalTransform` and `WorldTransform` whose parent has no `WorldTransform`, or which has no parent, SHALL get its local values. Otherwise position adds per axis, scale multiplies per axis, and rotation adds (flat) or composes as `compose(parent, local)` (volume).
+
+#### Scenario: A child follows its moved parent
+- **WHEN** a parent at world position `(10, 0)` has a child with local position `(1, 2)` and `late_tick` runs
+- **THEN** the child's world position is `(11, 2)`
+
+#### Scenario: A reparented child uses its new parent
+- **WHEN** a child is reparented to an entity created after it, and `late_tick` runs
+- **THEN** the child's world transform is composed from the new parent's world transform computed in the same activation
+
+### Requirement: The screen size is host state read between activations
+The screen size SHALL be host state that the host sets between activations, like input. `std.camera.viewport.MeasureScreen` SHALL write it into every `ScreenSize` its pass visits. During one activation every read of the screen size SHALL return the same value.
+
+#### Scenario: The measured size is the host's size
+- **WHEN** the host sets the screen size to `(800, 600)` and then requests an `input` activation
+- **THEN** the `Screen` entity's `ScreenSize.size` is `(800, 600)` after it
+
+### Requirement: Asset values are references to declarations
+An asset constant SHALL evaluate to a reference to its `asset` declaration. Asset values SHALL be copied, stored and compared for equality only. Two asset values SHALL be equal exactly when they refer to the same declaration. A field of an asset-handle type that no initializer sets SHALL hold the empty handle.
+
+#### Scenario: Two sprites share a texture
+- **WHEN** two entities set their texture field to the same asset constant
+- **THEN** an equality test of the two fields is `true`
+
+### Requirement: Extern rules without a reference step are rejected
+The interpreter SHALL reject a program that reaches an extern rule whose contract writes, projects, emits or commands, unless the extern rule is one the interpreter defines a reference step for. Reachable extern functions with no reference implementation, and `text.format` of an asset handle, SHALL also be rejected.
+
+#### Scenario: Body following is rejected
+- **WHEN** a program reaches `std.physics.volume.FollowBodies`
+- **THEN** loading it fails with a diagnostic at that rule saying the extern rule is not supported by the reference interpreter

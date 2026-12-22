@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <variant>
@@ -41,6 +42,13 @@ struct InputValue {
     friend bool operator==(const InputValue&, const InputValue&) = default;
 };
 
+// A reference to an `asset` declaration; none is the empty handle.
+struct AssetValue {
+    std::optional<SymbolId> asset;
+
+    friend bool operator==(const AssetValue&, const AssetValue&) = default;
+};
+
 struct Value;
 
 struct StructValue {
@@ -64,6 +72,7 @@ struct Value {
                                  EntityValue,
                                  EnumValue,
                                  InputValue,
+                                 AssetValue,
                                  std::shared_ptr<const StructValue>,
                                  std::shared_ptr<const ListValue>>;
     Variant data;

@@ -1,0 +1,46 @@
+module projections
+
+use std.core
+
+# §8.13: a projection read in the next frame, and two patches of one entry.
+
+trait Node:
+    var heat: int = 1
+
+trait Seen:
+    var last: int = 0
+
+trait Mark:
+    var glow: int = 5
+    var size: int = 7
+
+entity N:
+    Node
+    Seen
+
+rule Watch:
+    each:
+        Seen as s
+        Mark as m
+    on tick:
+        s.last = m.glow * 10 + m.size
+
+rule Heat:
+    each: Node as n
+    after: Watch
+    on tick:
+        n.heat += 1
+
+rule Paint:
+    each: Node as n
+    on render:
+        project Mark:
+            glow = n.heat
+
+rule Grow:
+    each: Node as n
+    after: Paint
+    where: n.heat > 2
+    on render:
+        project Mark:
+            size = n.heat

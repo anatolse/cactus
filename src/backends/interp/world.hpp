@@ -16,6 +16,7 @@ namespace cactus::interp {
 struct TraitSchema {
     std::string canonical;
     std::vector<std::string> fields;
+    bool projected = false;  // its values are in the trait's projected table
 };
 
 using TraitIndex = std::size_t;
@@ -37,7 +38,7 @@ struct RelationRow {
     Record values;
 };
 
-// The world `⟨Iss, L, ord, M, V, Rows⟩` of the activation semantics model, in ordered containers
+// The world `⟨Iss, L, ord, M, V, Rows, P⟩` of the activation semantics model, in ordered containers
 // only, so every walk is in issue, creation, position or canonical order.
 class World {
 public:
@@ -54,19 +55,26 @@ public:
     [[nodiscard]] bool has(std::uint64_t id, TraitIndex trait) const;
     // Adds or replaces the trait of a live entity; a stale handle is a no-op.
     void put(std::uint64_t id, TraitIndex trait, Record values);
+    // Stores the entry of a live entity in the projected trait's table; a stale handle is a no-op.
+    void project(std::uint64_t id, TraitIndex trait, Record values);
+    void clear_projected(TraitIndex trait);
     // Removes the trait and returns its last values; nullopt when the entity lacks it. Rows whose
     // end at this entity names the trait go with it.
     std::optional<Record> take(std::uint64_t id, TraitIndex trait);
     // The trait's values on a live entity that carries it, or null.
     template <typename Self>
     [[nodiscard]] auto* record(this Self& self, std::uint64_t id, TraitIndex trait) {
-        const auto found = self.traits_.find(id);
-        using Found      = decltype(&found->second.begin()->second);
-        if (found == self.traits_.end()) {
-            return Found{nullptr};
-        }
-        const auto carried = found->second.find(trait);
-        return carried == found->second.end() ? Found{nullptr} : &carried->second;
+        const auto lookup = [](auto& tables, auto outer, auto inner) {
+            using Found      = decltype(&tables.begin()->second.begin()->second);
+            const auto table = tables.find(outer);
+            if (table == tables.end()) {
+                return Found{nullptr};
+            }
+            const auto entry = table->second.find(inner);
+            return entry == table->second.end() ? Found{nullptr} : &entry->second;
+        };
+        // P is keyed by trait then entity, the durable table the other way round.
+        return self.schemas_.at(trait).projected ? lookup(self.projected_, trait, id) : lookup(self.traits_, id, trait);
     }
 
     [[nodiscard]] std::vector<std::uint64_t> live_entities() const;  // creation order
@@ -77,7 +85,7 @@ public:
     [[nodiscard]] const std::string& origin(std::uint64_t id) const;
     // `#rank`, `#rank stale` or `none`, as the native world dump writes a handle.
     [[nodiscard]] std::string identity_text(std::uint64_t id) const;
-    [[nodiscard]] std::vector<TraitIndex> traits_of(std::uint64_t id) const;  // canonical order
+    [[nodiscard]] std::vector<TraitIndex> traits_of(std::uint64_t id) const;  // durable, canonical order
     [[nodiscard]] const std::vector<TraitSchema>& schemas() const {
         return schemas_;
     }
@@ -107,6 +115,7 @@ private:
     std::vector<std::uint64_t> by_rank_;               // rank - 1 -> identity
     std::map<std::uint64_t, std::string> origins_;
     std::map<std::uint64_t, std::map<TraitIndex, Record>> traits_;
+    std::map<TraitIndex, std::map<std::uint64_t, Record>> projected_;  // P
     std::uint64_t issued_       = 0;
     std::uint64_t next_ordinal_ = 0;
 };

@@ -1,0 +1,36 @@
+module projection_periodic
+
+use std.core
+
+# Each repetition of a periodic phase starts with an empty table.
+
+trait Step:
+    var n: int = 0
+    var seen: int = 0
+
+trait Pulse:
+    var n: int = 0
+
+entity Body:
+    Step
+
+rule Beat:
+    each: Step as s
+    where: s.n % 2 == 0
+    on fixed_tick:
+        project Pulse:
+            n = s.n
+
+rule Listen:
+    each:
+        Step as s
+        Pulse
+    after: Beat
+    on fixed_tick:
+        s.seen += 1
+
+rule Advance:
+    each: Step as s
+    after: Listen
+    on fixed_tick:
+        s.n += 1

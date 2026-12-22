@@ -1,0 +1,48 @@
+module neutral_steps
+
+use std.core
+use std.render.sprites as sprites
+use std.render.text as label
+use std.transform.flat as tf
+
+# Drawing rules and graphics-only extern renderers leave the world unchanged.
+
+asset Ground: texture = "ground.png"
+asset Sky: texture = "sky.png"
+
+trait Speed:
+    var x: float = 2.0
+
+trait Picked:
+    var first: texture_id
+    var copy: texture_id
+    var empty: texture_id
+    var same: bool = false
+    var differs: bool = false
+    var unset: bool = false
+
+entity Tile:
+    tf.WorldTransform
+    Speed
+    sprites.Renderer:
+        texture = Ground
+    label.TextLabel
+    Picked:
+        first = Ground
+
+rule Move:
+    each:
+        tf.WorldTransform as xf
+        Speed as s
+    on tick as step:
+        xf.position = xf.position + vec2(s.x * step.dt, 0.0)
+
+rule Pick:
+    each:
+        Picked as p
+        sprites.Renderer as sprite
+    on tick:
+        p.copy = sprite.texture
+        p.same = p.first == sprite.texture
+        p.differs = p.first != Sky
+        p.unset = p.empty != Ground

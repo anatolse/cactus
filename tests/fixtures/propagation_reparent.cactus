@@ -1,0 +1,82 @@
+module propagation_reparent
+
+use std.core
+use std.transform.flat as tf
+use std.transform.volume as tv
+
+# An item moves every tenth tick between a parent created before it and one created after it, while
+# both parents move. Its children follow in the same frame.
+
+trait Clock10:
+    var ticks: int = 0
+
+trait Mover:
+    let speed: float = 1.0
+
+entity Beat:
+    Clock10
+
+entity Elder:
+    Mover
+    tf.LocalTransform:
+        position = vec2(1.0, 0.0)
+        rotation = 0.25
+    tf.WorldTransform
+    tv.LocalTransform:
+        position = vec3(1.0, 0.0, 0.5)
+        rotation = quat(0.0, 0.6, 0.0, 0.8)
+    tv.WorldTransform
+
+entity Item:
+    tf.LocalTransform:
+        position = vec2(0.1, 0.2)
+        scale = vec2(0.5, 3.0)
+    tf.WorldTransform
+    tv.LocalTransform:
+        position = vec3(0.1, 0.2, 0.3)
+        rotation = quat(0.6, 0.0, 0.0, 0.8)
+    tv.WorldTransform
+    children:
+        entity Charm:
+            tf.LocalTransform:
+                position = vec2(0.3, 0.0)
+                rotation = 0.1
+            tf.WorldTransform
+            tv.LocalTransform:
+                position = vec3(0.3, 0.0, 0.0)
+                rotation = quat(0.0, 0.0, 0.6, 0.8)
+            tv.WorldTransform
+
+entity Younger:
+    Mover:
+        speed = -3.0
+    tf.LocalTransform:
+        position = vec2(50.0, 0.0)
+        scale = vec2(2.0, 0.7)
+    tf.WorldTransform
+    tv.LocalTransform:
+        position = vec3(50.0, 0.0, 0.0)
+        rotation = quat(0.1, 0.7, 0.1, 0.7)
+        scale = vec3(2.0, 1.0, 0.7)
+    tv.WorldTransform
+
+rule Move:
+    each:
+        Mover as m
+        tf.LocalTransform as flat
+        tv.LocalTransform as volume
+    on tick as step:
+        flat.position = flat.position + vec2(m.speed * step.dt, 0.0)
+        flat.rotation = flat.rotation + 0.01
+        volume.position = volume.position + vec3(0.0, m.speed * step.dt, 0.0)
+
+rule Pass:
+    each: Clock10 as c
+    on tick:
+        c.ticks += 1
+        if c.ticks % 20 == 10:
+            add Parent to Item:
+                parent = Younger
+        if c.ticks % 20 == 0:
+            add Parent to Item:
+                parent = Elder

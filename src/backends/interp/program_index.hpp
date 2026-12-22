@@ -4,6 +4,7 @@
 #include "frontend/semantic_analyzer.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
@@ -26,13 +27,17 @@ struct RelationEntry {
     const RelationNode* node         = nullptr;
 };
 
-// One reachable Cactus handler and where its body is.
+// The extern rules the interpreter has a reference definition for.
+enum class ReferenceStep : std::uint8_t { PropagateFlat, PropagateVolume, MeasureScreen };
+
+// A reachable handler that can change the world, and where its body is.
 struct HandlerEntry {
     std::size_t rank = 0;  // position in the stable topological order: the canonical linearization
     const HandlerNode* graph     = nullptr;
-    const RuleNode* rule         = nullptr;
-    const EventHandlerNode* body = nullptr;  // none for a keep rule
+    const RuleNode* rule         = nullptr;  // none for a reference step
+    const EventHandlerNode* body = nullptr;  // none for a keep rule and a reference step
     std::uint32_t keep_depth     = 0;        // a keep rule above 0 runs in that commit round's keep step
+    std::optional<ReferenceStep> step;       // an extern rule's
 
     [[nodiscard]] const ResolvedHandlerTrigger& trigger() const {
         return graph->identity.trigger;
@@ -76,6 +81,8 @@ public:
     [[nodiscard]] const RelationEntry* find_relation(const std::string& name) const;
     // A declared input by canonical id or, when unique, by local name.
     [[nodiscard]] std::optional<SymbolId> input(const std::string& name) const;
+    // A declared asset by canonical id or, when unique, by local name.
+    [[nodiscard]] std::optional<SymbolId> asset(const std::string& name) const;
     [[nodiscard]] const ResolvedStruct* resolved_struct(const SymbolId& symbol) const;
     // A phase, event or entity by canonical id or, when unique, by local name.
     [[nodiscard]] std::optional<SymbolId> find_named(SymbolKind kind, const std::string& name) const;
@@ -85,7 +92,7 @@ public:
     [[nodiscard]] const std::vector<EntityDeclaration>& entities() const {
         return entities_;
     }
-    // Reachable Cactus handlers, in the canonical linearization.
+    // Reachable Cactus handlers and reference steps, in the canonical linearization; no drawing rule.
     [[nodiscard]] const std::vector<HandlerEntry>& handlers() const {
         return handlers_;
     }
@@ -108,6 +115,9 @@ public:
     // Traits some reachable handler watches with `on added` or `on removed`.
     [[nodiscard]] bool watched(TraitIndex trait) const;
 
+    // The projected traits `phase` produces.
+    [[nodiscard]] std::vector<TraitIndex> projected_in(const SymbolId& phase) const;
+
     // The module a declaration of the merged AST belongs to.
     [[nodiscard]] const std::string& module_of(const void* declaration) const;
 
@@ -128,6 +138,7 @@ private:
     std::map<std::string, const ConstAssignment*> constants_;
     std::map<const void*, std::string> modules_;
     std::vector<SymbolId> inputs_;
+    std::vector<SymbolId> assets_;
     std::vector<EntityDeclaration> entities_;
     std::vector<HandlerEntry> handlers_;
     std::vector<bool> watched_;

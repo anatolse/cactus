@@ -1,0 +1,65 @@
+module propagation_flat
+
+use std.core
+use std.transform.flat as tf
+
+# TransformPropagation, flat: roots, chains, a parent without a pose, a fixed root, a younger parent.
+
+pub extern event Adopt
+
+entity Root:
+    tf.LocalTransform:
+        position = vec2(10.0, 0.0)
+        rotation = 0.5
+        scale = vec2(2.0, 3.0)
+    tf.WorldTransform
+    children:
+        entity Child:
+            tf.LocalTransform:
+                position = vec2(1.0, 2.0)
+                rotation = 0.25
+                scale = vec2(0.5, 2.0)
+            tf.WorldTransform
+            children:
+                entity Leaf:
+                    tf.LocalTransform:
+                        position = vec2(100.0, 0.0)
+                    tf.WorldTransform
+
+trait Plain
+
+entity Bare:
+    Plain
+
+entity UnderBare:
+    Parent:
+        parent = Bare
+    tf.LocalTransform:
+        position = vec2(7.0, 8.0)
+    tf.WorldTransform
+
+entity Fixed:
+    tf.WorldTransform:
+        position = vec2(-5.0, 1.0)
+
+entity UnderFixed:
+    Parent:
+        parent = Fixed
+    tf.LocalTransform:
+        position = vec2(1.0, 1.0)
+    tf.WorldTransform
+
+entity Orphan:
+    tf.LocalTransform:
+        position = vec2(1.0, 0.0)
+    tf.WorldTransform
+
+entity Younger:
+    tf.LocalTransform:
+        position = vec2(50.0, 0.0)
+    tf.WorldTransform
+
+rule Join:
+    on Adopt:
+        add Parent to Orphan:
+            parent = Younger

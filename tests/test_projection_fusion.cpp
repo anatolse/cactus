@@ -1,5 +1,6 @@
 // NOLINTBEGIN(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison,bugprone-unchecked-optional-access,readability-function-cognitive-complexity)
 // -- Catch2 assertion macros intentionally expand through do-while and expression decomposition.
+#include "frontend/keep_inputs.hpp"
 #include "frontend/projection_fusion.hpp"
 #include "linked_program.hpp"
 
@@ -272,5 +273,30 @@ TEST_CASE("Projection fusion: every projected trait has its projectors' phase", 
     CHECK(phases.at(make_symbol_id(SymbolKind::Trait, "fusion_case", "Copy")) ==
           make_symbol_id(SymbolKind::Phase, "std.core", "tick"));
     CHECK_FALSE(phases.contains(make_symbol_id(SymbolKind::Trait, "fusion_case", "Src")));
+}
+
+TEST_CASE("Projection fusion: a reader runs every activation when a user extern rule writes the source", "[projection-fusion]") {
+    const auto linked = link_program("extern_source", kCopyProgram + kMirror + R"(
+extern rule Move:
+    each: Src
+    on input:
+        writes:
+            Src
+)");
+    INFO(linked.describe());
+    REQUIRE_FALSE(linked.has_errors());
+    const auto& program = *linked.program;
+    REQUIRE(plan_for(program, "fusion_case", "Copy") != nullptr);
+
+    const auto lookups = handler_lookups(program, [](const SymbolId&) { return nullptr; });
+    const auto collect = make_symbol_id(SymbolKind::Rule, "fusion_case", "Collect");
+    const auto& nodes  = program.execution_graph.handlers;
+    const auto handler = std::ranges::find(nodes, collect, [](const HandlerNode& node) { return node.identity.rule; });
+    REQUIRE(handler != nodes.end());
+    const auto rules = rules_by_id(program.ast);
+
+    const auto level = classify_phase_handler(*handler, rules.at(collect), lookups);
+    REQUIRE(level.has_value());
+    CHECK(level->level == HandlerLevel::EveryActivation);
 }
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison,bugprone-unchecked-optional-access,readability-function-cognitive-complexity)

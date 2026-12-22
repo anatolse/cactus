@@ -57,6 +57,7 @@ A delta handler SHALL run, in an activation, only for the entities with one of t
 - A relation row it reads was added, removed or changed.
 - The entity entered its selection.
 - A field it writes was written by a handler outside its field fold, or by the host.
+- It reads a fused projection (`projection-fusion`), and one of the above holds for what the projector reads.
 
 A pair pass SHALL run the rows in which such an entity takes part. Its own writes, and the writes of the other members of its fold, SHALL NOT make an entity changed for it.
 
@@ -75,6 +76,10 @@ A pair pass SHALL run the rows in which such an entity takes part. Its own write
 #### Scenario: A host write
 - **WHEN** host code patches a tile's `kind` through the registry
 - **THEN** the next activation runs the rule for that tile
+
+#### Scenario: The source of a fused projection changes
+- **WHEN** a `tick` rule projects `Copy: value = s.value`, the projection is fused into a `late_tick` rule that sets `o.total = c.value + 1`, and `s.value` changes from 1 to 11 for one entity
+- **THEN** the next `late_tick` runs the reader for that entity, and `o.total` is 12
 
 ### Requirement: A full handler is skipped when nothing it reads changed
 A handler that meets every delta condition except the pass shape or the reads of its own rows only (for example a pair pass without a two-way lookup, one with `order by:` or a `limit:` other than one row per written entity, a pass over cells or a row domain, or a read of a named entity) SHALL be evaluated fully (full). It SHALL run for its whole selection in an activation where any of its inputs changed, or a field it writes was written by a handler outside its field fold or by the host, since its last run. It SHALL NOT run otherwise. Inside a fold whose other members run for some entities, it SHALL also run for those entities.

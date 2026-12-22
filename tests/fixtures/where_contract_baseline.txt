@@ -1518,6 +1518,16 @@ product_and_color_reducers.cactus examples product_and_color_reducers.ApplyEffec
     named_writes:
     named_requirements:
     iteration_order: free
+projection_patches.cactus fixtures projection_patches.Grow/on std.core.render
+    reads: projection_patches.Node
+    read_fields: projection_patches.Node{grows}
+    write_fields:
+    write_kinds:
+    bound_reads: 1:projection_patches.Node
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
 reduced_relation_keep.cactus fixtures reduced_relation_keep.ReachCheckpoint/on std.core.fixed_tick
     reads: reduced_relation_keep.Checkpoint reduced_relation_keep.Player
     read_fields: reduced_relation_keep.Checkpoint{order,x} reduced_relation_keep.Player{x}

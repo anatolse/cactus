@@ -251,6 +251,7 @@ add_library(cactus_interp STATIC
     src/backends/interp/evaluator.cpp
     src/backends/interp/passes.cpp
     src/backends/interp/relations.cpp
+    src/backends/interp/reference_externs.cpp
     src/backends/interp/interpreter.cpp
 )
 target_include_directories(cactus_interp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)

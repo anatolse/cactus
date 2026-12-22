@@ -32,6 +32,9 @@ bool World::is_live(std::uint64_t id) const {
 void World::destroy(std::uint64_t id) {
     ordinals_.erase(id);
     traits_.erase(id);
+    for (auto& table : projected_ | std::views::values) {
+        table.erase(id);
+    }
     for (auto& rows : rows_) {
         std::erase_if(rows, [&](const RelationRow& row) { return row.from == id || row.to == id; });
     }
@@ -46,6 +49,16 @@ void World::put(std::uint64_t id, TraitIndex trait, Record values) {
     if (found != traits_.end()) {
         found->second.insert_or_assign(trait, std::move(values));
     }
+}
+
+void World::project(std::uint64_t id, TraitIndex trait, Record values) {
+    if (is_live(id)) {
+        projected_[trait].insert_or_assign(id, std::move(values));
+    }
+}
+
+void World::clear_projected(TraitIndex trait) {
+    projected_.erase(trait);
 }
 
 std::optional<Record> World::take(std::uint64_t id, TraitIndex trait) {
@@ -123,14 +136,18 @@ std::string World::dump() const {
     for (const auto id : live_entities()) {
         const auto rank = identity_text(id);
         text += rank + "\n";
-        for (const auto& [trait, values] : traits_.at(id)) {
-            const auto& schema = schemas_.at(trait);
+        for (TraitIndex trait = 0; trait < schemas_.size(); ++trait) {
+            const auto* values = record(id, trait);
+            if (values == nullptr) {
+                continue;
+            }
+            const auto& schema = schemas_[trait];
             if (schema.fields.empty()) {
                 text += rank + " " + schema.canonical + "\n";
             }
             for (std::size_t field = 0; field < schema.fields.size(); ++field) {
                 text += rank + " " + schema.canonical + "." + schema.fields[field] + " = " +
-                        value_text(values.at(field), identity) + "\n";
+                        value_text(values->at(field), identity) + "\n";
             }
         }
     }

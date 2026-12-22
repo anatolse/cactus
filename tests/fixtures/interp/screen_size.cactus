@@ -1,0 +1,15 @@
+module screen_size
+
+use std.core
+use std.camera.viewport as vp
+
+trait Half:
+    var width: float = 0.0
+
+entity Panel:
+    Half
+
+rule Fit:
+    each: Half as h
+    on tick:
+        h.width = vp.Screen[vp.ScreenSize].size.x * 0.5

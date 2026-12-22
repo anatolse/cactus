@@ -1,0 +1,28 @@
+module outside_externs
+
+use std.core
+use std.text as text
+use std.physics.volume as physics
+use std.transform.volume as tv
+
+asset Icon: texture = "icon.png"
+
+trait Badge:
+    var icon: texture_id
+    var label: string = ""
+
+entity Hero:
+    tv.WorldTransform
+    physics.CharacterBody
+    Badge
+
+rule Constant:
+    each: Badge as b
+    on tick:
+        b.label = text.format("{}", Icon)
+
+rule Field:
+    each: Badge as b
+    after: Constant
+    on tick:
+        b.label = text.format("{}", b.icon)

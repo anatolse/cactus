@@ -1,0 +1,21 @@
+module propagation_volume
+
+use std.core
+use std.math.quat as quats
+use std.transform.volume as tv
+
+entity Root:
+    tv.LocalTransform:
+        position = vec3(1.0, 2.0, 3.0)
+        rotation = quat(0.1, 0.2, 0.3, 0.9)
+        scale = vec3(2.0, 2.0, 0.5)
+    tv.WorldTransform
+
+entity Child:
+    Parent:
+        parent = Root
+    tv.LocalTransform:
+        position = vec3(0.1, 0.2, 0.3)
+        rotation = quat(0.0, 0.7, 0.0, 0.7)
+        scale = vec3(0.3, 1.0, 1.0)
+    tv.WorldTransform

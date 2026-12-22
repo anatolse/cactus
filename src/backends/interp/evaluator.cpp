@@ -352,6 +352,24 @@ std::optional<Value> trigger_value(const Frame& frame, const ExprNode& expr) {
     return frame.occurrence->payload;
 }
 
+// The values an `on removed` handler's own row had in the trait it lost.
+const Record* removed_record(const Frame& frame, std::uint64_t entity, const SymbolId& trait) {
+    const auto* occurrence = frame.occurrence;
+    const bool lost = occurrence != nullptr && occurrence->kind == OccurrenceKind::Removed &&
+                      occurrence->symbol == trait && entity == frame.row && occurrence->snapshot.has_value();
+    return lost ? &*occurrence->snapshot : nullptr;
+}
+
+// The function's trait parameter `expr` names, or null.
+const TraitArgument* trait_param(const Frame& frame, const ExprNode& expr) {
+    const auto* ident = std::get_if<IdentExpr>(&expr.expr);
+    if (ident == nullptr) {
+        return nullptr;
+    }
+    const auto found = frame.trait_params.find(ident->name);
+    return found == frame.trait_params.end() ? nullptr : &found->second;
+}
+
 }  // namespace
 
 Value coerce(Value value, const TypeInfo& type) {
@@ -403,6 +421,9 @@ Value Machine::zero_of(const TypeInfo& type) {
             return make_list({});
         default:
             break;
+    }
+    if (type.is_asset_handle()) {
+        return Value{AssetValue{}};
     }
     if (type.kind == TypeKind::Enum && type.symbol_id.has_value()) {
         const auto* enumeration = index_.enumeration(*type.symbol_id);
@@ -593,6 +614,8 @@ void Machine::run_statement(Frame& frame, const StmtNode& statement) {
                 assign(frame, node);
             } else if constexpr (std::is_same_v<Node, EmitStmt>) {
                 emit(frame, node);
+            } else if constexpr (std::is_same_v<Node, ProjectTraitStmt>) {
+                project(frame, node);
             } else if constexpr (std::is_same_v<Node, SpawnStmt>) {
                 (void)spawn(frame, node.resolved_template_id, node.arguments, node.overrides, node.child_overrides);
             } else if constexpr (std::is_same_v<Node, DestroyStmt>) {
@@ -705,7 +728,7 @@ std::pair<FieldPlace, std::vector<std::string>> Machine::write_place_of(Frame& f
         return {place, lanes};
     }
     if (const auto param = frame.trait_params.find(assign.name); param != frame.trait_params.end()) {
-        place.entity = param->second;
+        place.entity = param->second.entity;
     } else if (const auto bound = frame.bindings.find(assign.name); bound != frame.bindings.end()) {
         place.entity = bound->second;
     }
@@ -789,6 +812,15 @@ void Machine::emit(Frame& frame, const EmitStmt& emit) {
     const auto consumers =
         index_.handlers_for(ResolvedHandlerTrigger{.kind = HandlerTriggerKind::Event, .symbol = symbol});
     split(std::move(occurrence), consumers, {producer_});
+}
+
+void Machine::project(Frame& frame, const ProjectTraitStmt& project) {
+    const auto trait   = index_.trait(*project.resolved_trait_id)->index;
+    const auto target  = target_of(frame, project.target_expr);
+    const auto* entry  = world_.record(target, trait);
+    auto record        = entry == nullptr ? default_record(trait) : *entry;
+    apply_assignments(frame, trait, record, project.args);
+    world_.project(target, trait, std::move(record));
 }
 
 void Machine::apply_assignments(Frame& frame,
@@ -950,7 +982,7 @@ std::uint64_t Machine::entity_of(Frame& frame, const ExprNode& base) {
     if (const auto* ident = std::get_if<IdentExpr>(&base.expr); ident != nullptr && !ident->resolved_entity_id.has_value() &&
                                                                  !frame.locals.contains(ident->name)) {
         const auto param = frame.trait_params.find(ident->name);
-        return param == frame.trait_params.end() ? frame.row : param->second;
+        return param == frame.trait_params.end() ? frame.row : param->second.entity;
     }
     if (std::holds_alternative<SelfExpr>(base.expr)) {
         return frame.row;
@@ -964,12 +996,16 @@ FieldPlace Machine::read_place_of(Frame& frame, const ExprNode& expr, const Trai
     FieldPlace place{.entity = entity_of(frame, member != nullptr ? *member->object : expr),
                      .trait  = trait,
                      .field  = field_index(trait, *ref.field)};
-    const auto* occurrence = frame.occurrence;
-    if (occurrence != nullptr && occurrence->kind == OccurrenceKind::Removed && occurrence->symbol == ref.trait &&
-        place.entity == frame.row && occurrence->snapshot.has_value()) {
-        place.snapshot = &*occurrence->snapshot;
-    }
+    place.snapshot = removed_record(frame, place.entity, ref.trait);
     return place;
+}
+
+TraitArgument Machine::trait_argument(Frame& frame, const ExprNode& given, const SymbolId& trait) {
+    if (const auto* passed = trait_param(frame, given)) {
+        return *passed;
+    }
+    const auto entity = entity_of(frame, given);
+    return {.entity = entity, .trait = index_.trait(trait)->index, .snapshot = removed_record(frame, entity, trait)};
 }
 
 std::optional<InputValue> Machine::input_named(const std::string& name) const {
@@ -1017,6 +1053,9 @@ Value Machine::identifier(Frame& frame, const ExprNode& expr, const IdentExpr& i
     if (const auto input = input_named(ident.name)) {
         return Value{*input};
     }
+    if (auto asset = index_.asset(ident.name)) {
+        return Value{AssetValue{.asset = std::move(asset)}};
+    }
     fail(ident.location, "`" + ident.name + "` names nothing the interpreter can read");
 }
 
@@ -1032,6 +1071,9 @@ Value Machine::member(Frame& frame, const ExprNode& expr, const MemberExpr& memb
     if (member.resolved_entity_id.has_value()) {
         return Value{EntityValue{.issue = named_entity(*member.resolved_entity_id)}};
     }
+    if (member.resolved_asset_id.has_value()) {
+        return Value{AssetValue{.asset = member.resolved_asset_id}};
+    }
     if (member.resolved_const_id.has_value()) {
         return constant(*member.resolved_const_id);
     }
@@ -1043,6 +1085,14 @@ Value Machine::member(Frame& frame, const ExprNode& expr, const MemberExpr& memb
     }
     if (const auto input = input_named(dotted_name_of(expr))) {
         return Value{*input};
+    }
+    if (const auto* param = trait_param(frame, *member.object)) {
+        const auto& [entity, trait, snapshot] = *param;
+        return read_place(
+            {.entity = entity, .trait = trait, .field = field_index(trait, member.member), .snapshot = snapshot});
+    }
+    if (const auto* access = std::get_if<TraitAccessExpr>(&member.object->expr); access != nullptr) {
+        return read_place(read_place_of(frame, expr, {.trait = *access->resolved_trait_id, .field = member.member}));
     }
     return component(evaluate(frame, *member.object), member.member);
 }
@@ -1099,10 +1149,12 @@ Value Machine::builtin(Frame& frame, const std::string& name, const CallExpr& ca
 }
 
 NativeContext Machine::native_context() const {
-    return NativeContext{.button = [this](const SymbolId& input) {
-        const auto found = buttons_.find(make_canonical_id(input));
-        return found == buttons_.end() ? ButtonState{} : found->second;
-    }};
+    return NativeContext{.button =
+                             [this](const SymbolId& input) {
+                                 const auto found = buttons_.find(make_canonical_id(input));
+                                 return found == buttons_.end() ? ButtonState{} : found->second;
+                             },
+                         .screen = screen_};
 }
 
 Value Machine::call_function(Frame& caller, const SymbolId& func, const CallExpr& call) {
@@ -1122,7 +1174,7 @@ Value Machine::call_function(Frame& caller, const SymbolId& func, const CallExpr
         const auto& param = resolved->params[position];
         const auto* given = argument(call, position, param.name);
         if (param.type.kind == TypeKind::TraitRef) {
-            callee.trait_params.emplace(param.name, entity_of(caller, *given));
+            callee.trait_params.emplace(param.name, trait_argument(caller, *given, *param.type.symbol_id));
         } else {
             callee.locals.emplace(param.name, coerce(evaluate(caller, *given), param.type));
         }
@@ -1140,7 +1192,7 @@ Value Machine::text_format(Frame& frame, const CallExpr& call) {
     }
     auto text = format_text(evaluate(frame, *call.args.front()).as<std::string>(), args);
     if (!text.has_value()) {
-        fail(call.location, "`text.format` of an entity handle");
+        fail(call.location, "`text.format` of an entity or asset handle");
     }
     return Value{*std::move(text)};
 }

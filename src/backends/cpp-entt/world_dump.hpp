@@ -12,6 +12,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -68,6 +69,7 @@ private:
 struct DumpContext {
     const entt::registry* registry;
     const EntityRanks* ranks;
+    std::span<const std::string_view> asset_names{};  // by handle number; the empty handle 0 is ""
 };
 
 inline std::string dump_text(const DumpContext& /*context*/, std::monostate /*value*/) {
@@ -114,13 +116,18 @@ std::string dump_text(const DumpContext& /*context*/, T value) {
     return std::to_string(static_cast<std::underlying_type_t<T>>(value));
 }
 
-template <typename T>
-std::string dump_text(const DumpContext& context, const std::vector<T>& values) {
+template <typename T, typename Text>
+std::string dump_list(const std::vector<T>& values, const Text& text_of) {
     std::string text = "[";
     for (const auto& value : values) {
-        text += (text.size() == 1 ? "" : ", ") + dump_text(context, value);
+        text += (text.size() == 1 ? "" : ", ") + text_of(value);
     }
     return text + "]";
+}
+
+template <typename T>
+std::string dump_text(const DumpContext& context, const std::vector<T>& values) {
+    return dump_list(values, [&](const auto& value) { return dump_text(context, value); });
 }
 
 // A value with no dump form, such as a cell column, shows as such instead of failing the build.
@@ -128,6 +135,14 @@ template <typename T>
     requires(std::is_class_v<T>)
 std::string dump_text(const DumpContext& /*context*/, const T& /*value*/) {
     return "?";
+}
+
+// An asset handle, or a list of them: the declarations' names, as numbers depend on declaration order.
+inline std::string dump_assets(const DumpContext& context, AssetHandle handle) {
+    return handle < context.asset_names.size() ? value_text::asset(context.asset_names[handle]) : "?";
+}
+inline std::string dump_assets(const DumpContext& context, const std::vector<AssetHandle>& handles) {
+    return dump_list(handles, [&](AssetHandle handle) { return dump_assets(context, handle); });
 }
 
 // The world walk's text sink: one line per entity, per fieldless trait, per relation row
@@ -152,6 +167,10 @@ public:
     template <typename T>
     void field(std::string_view name, const T& value) {
         text_ += owner_ + "." + std::string(name) + " = " + dump_text(context_, value) + "\n";
+    }
+    template <typename T>
+    void assets(std::string_view name, const T& value) {
+        text_ += owner_ + "." + std::string(name) + " = " + dump_assets(context_, value) + "\n";
     }
     void relation(std::size_t /*index*/, std::string_view canonical, std::size_t /*field_count*/) {
         relation_ = canonical;

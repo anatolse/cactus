@@ -815,9 +815,18 @@ std::map<std::string, std::string> external_writers(const ExecutionGraph& graph)
 }
 
 HandlerLookups handler_lookups(const DecoratedProgram& program, RelationLookup find_relation) {
+    auto writers = external_writers(program.execution_graph);
+    // A fused projection is computed from its projector's row, so a write there is a write of it.
+    for (const auto& plan : program.fusable) {
+        for (const auto& source : plan.selection) {
+            if (const auto writer = writers.find(make_canonical_id(source)); writer != writers.end()) {
+                writers.try_emplace(make_canonical_id(plan.trait), writer->second);
+            }
+        }
+    }
     return {.find_relation    = std::move(find_relation),
             .find_func        = [program = &program](const SymbolId& func) { return find_program_func(*program, func); },
-            .external_writers = external_writers(program.execution_graph)};
+            .external_writers = std::move(writers)};
 }
 
 std::optional<HandlerEvaluation> classify_phase_handler(const HandlerNode& handler,

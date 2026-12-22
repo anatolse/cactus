@@ -1710,6 +1710,31 @@ cactus_add_headless_behavior_test(test_reference_dump_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_reference_dump_headless_behavior.cpp
 )
 
+cactus_add_headless_behavior_test(test_reference_dump_assets_headless_behavior
+    CACTUS_SOURCE tests/fixtures/reference_dump_assets.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_reference_dump_assets_headless_behavior.cpp
+)
+
+cactus_add_headless_behavior_test(test_propagation_reparent_headless_behavior
+    CACTUS_SOURCE tests/fixtures/propagation_reparent.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_propagation_reparent_headless_behavior.cpp
+)
+
+cactus_add_headless_behavior_test(test_projection_patches_headless_behavior
+    CACTUS_SOURCE tests/fixtures/projection_patches.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_projection_patches_headless_behavior.cpp
+    CONTRACT_AUDIT
+)
+
+cactus_add_headless_behavior_test(test_fused_projection_changes_headless_behavior
+    CACTUS_SOURCE tests/fixtures/fused_projection_changes.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_fused_projection_changes_headless_behavior.cpp
+)
+
 cactus_add_headless_behavior_test(test_lifecycle_without_delay_headless_behavior
     CACTUS_SOURCE tests/fixtures/lifecycle_without_delay_runtime.cactus
     BACKEND cpp-entt

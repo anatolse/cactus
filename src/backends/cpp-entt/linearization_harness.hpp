@@ -305,6 +305,10 @@ public:
     void field(std::string_view /*name*/, const T& value) {
         digest_.add(value);
     }
+    template <typename T>
+    void assets(std::string_view name, const T& value) {
+        field(name, value);
+    }
     void relation(std::size_t index, std::string_view /*canonical*/, std::size_t /*field_count*/) {
         // Keeps a relation block from hashing like a trait block with the same index.
         digest_.add(~std::uint64_t{0});

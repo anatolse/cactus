@@ -28,6 +28,7 @@ normative sources are:
 | `order by:`, `limit:`, `reduce:`, `repeat:` | `openspec/specs/dsl-rule-order-by/spec.md`, `dsl-rule-limit`, `dsl-rule-reduce`, `dsl-rule-repeat` |
 | Relations, row bindings, derived relations | `openspec/specs/dsl-relations/spec.md` |
 | Kept traits and relations, keep depths | `openspec/specs/dsl-rule-keep/spec.md`, `dsl-relations` |
+| Projected traits | `openspec/specs/dsl-projected-traits/spec.md`, `spec/cactus_dsl_spec.md` §3.16, §4.1.1 |
 
 Each rule below names its source. When this text and a normative source disagree,
 the normative source wins, and the disagreement is listed in §10. When the
@@ -98,18 +99,32 @@ Excluding a construct restricts the propositions, not the language.
   `remove R` on a stored relation, within `Legal(P)` (§7.6)
   (`dsl-trait-lifecycle-triggers`: "A host edit fires triggers like a rule's commands").
 
-**Excluded from the propositions.** The `first_hit` reducer; projected and derived
-traits; states (`S.V`); hierarchy queries and
-other world queries; transform propagation; trait-pattern `match`; the scene `load`
-statement; persistence save and restore; render-pass stage handlers; `extern rule`
-handlers; native emitters and native consumers of events; cell bindings and required
+- Projected traits: `project T` with or without `to` and a block, reads and membership
+  tests of `T` (`dsl-projected-traits`: "Projected trait values are coalesced, not
+  accumulated"; DSL spec §3.16, §4.1.1).
+- World-neutral steps: drawing rules, whose stage bodies compile to GLSL (DSL spec
+  §3.11.1), and `extern rule` handlers whose contract has no `writes`, `projects`,
+  `emits` or commands (`handler-contracts`).
+- The `extern rule` handlers with a definition in §6.9: `TransformPropagation` of
+  `std.transform.flat` and `std.transform.volume` (`stdlib-hierarchical-transforms`) and
+  `std.camera.viewport.MeasureScreen`, which reads the screen size from host state (DSL
+  spec §8).
+- Asset handles as values: an asset constant, copy, store, `==` and `!=`
+  (`reference-interpreter`: "Asset values are references to declarations").
+
+**Excluded from the propositions.** The `first_hit` reducer; states (`S.V`); hierarchy
+queries and other world queries; trait-pattern `match`; the scene `load`
+statement; persistence save and restore; every other `extern rule` handler, such as
+`std.physics.volume.FollowBodies` and `std.render.models.ModelAnimation`; `extern func`s
+with no reference implementation; ranged fields; cell bindings and required
 links; `std.text.format` of an `entity_id` or an asset handle, whose text is a raw
 backend handle that `π` (§3.6) never relates; a `spawn` or `add` of a `single` trait,
 whose second carrier is a fault the model does not define.
 
-An `extern rule` handler could be added as a step whose effect is any terminating
-function that respects its declared contract. That needs the assumption that native
-code respects its contract, which is not modeled here.
+An excluded `extern rule` handler could be added as a step whose effect is any
+terminating function that respects its declared contract. That needs the assumption that
+native code respects its contract. The model makes this assumption only for the
+world-neutral handlers (N1, §7.7).
 
 **Phases.** Phase cadence (accumulator, `rate:`, catch-up, `alpha`) is outside the model.
 The model receives activation requests, each with a clock (§3.3). A periodic phase's
@@ -155,7 +170,7 @@ cyclic. (`handler-execution-graph`: "Producer records do not alter scheduling",
 
 ### 3.1 World
 
-A world is `w = ⟨Iss, L, ord, M, V⟩`.
+A world is `w = ⟨Iss, L, ord, M, V, Rows, P⟩`.
 
 - `Iss` is the finite set of entity identities ever issued. Identities come from an
   infinite set `Id`. An identity is never issued twice (`dsl-entity-id-total-semantics`:
@@ -176,6 +191,34 @@ row is identified by its pair of ends", "A row lives only while both ends are va
 `Rows` is part of `w`, and `π` (§3.6) maps it like every other identity. A derived
 relation `N` is not stored: `der(N, w)` is the function of `Rows` and `M` that R2d
 gives.
+
+**Projected traits.** The traits split into durable traits `𝒯_d` and projected traits
+`𝒯_p`: those some reachable handler projects. No trait is in both (DSL spec §4.1.1,
+"One definition per projected trait"). `M` and `V` hold durable traits only. For
+`T ∈ 𝒯_p`, let `Rec(T)` be the total records of `T`, with a value for every field,
+`d_T ∈ Rec(T)` the record of field defaults, and `Part(T)` the partial records. Then
+
+`P : 𝒯_p → (Id ⇀ Rec(T))`
+
+is one finite table per projected trait. A membership test or field read of `T ∈ 𝒯_p`
+looks in `P_T`, one of `T ∈ 𝒯_d` in `M` and `V`; below, `T ∈ M(e)` and `V(e, T, f)` stand
+for both. `phase(T)` is the one phase that produces `T`.
+
+For records or partial records, the *override* `x ⊲ s` takes the fields of `s` where `s`
+has them, and those of `x` elsewhere. `(Part(T), ⊲, ∅)` is a monoid, with
+`s ⊲ t ⊲ s = t ⊲ s`. The operations on one key `e` of `P_T`, with `⊥` for "no entry":
+
+| Operation | Effect at `e` | When (DSL spec §4.1.1) |
+|---|---|---|
+| `clear` | `⊥` | the initial world, a restore, the start of an activation of `phase(T)` (§5) |
+| `p_s`, `s ∈ Part(T)` | `x ↦ (x = ⊥ ? d_T : x) ⊲ s` | `project T to e: s` with `e ∈ L` (R3) |
+| `drop` | `⊥` | the destruction of `e` takes effect (R8) |
+
+Every other step is the identity on `P`, a frame boundary and a skipped repetition of a
+periodic phase included. `project T` to `e ∉ L` is the identity too. `project` differs
+from `add` here: `add T` replaces a carried `T` whole, and `p_s` keeps the fields `s`
+does not name (`dsl-projected-traits`: "Projected trait values are coalesced, not
+accumulated").
 
 The *parent* of a live `e` is `par(e) = V(e, Parent, parent)` when `Parent ∈ M(e)` and
 that value is live; otherwise `e` is a *root*. A stale `parent` value makes `e` a root
@@ -217,6 +260,10 @@ and its response depends only on `η` and its arguments. A call that acts on `d`
 call terminates. Inputs from outside the program, such as device state, enter only
 through `η` between activations and through host events and host edits in `R`.
 
+**Host state read by the fragment.** The host sets the input state and the screen size
+`screen ∈ vec2` between activations. Neither changes during one, so every read in one
+activation returns the same value.
+
 ### 3.5 Activation state
 
 During an activation the configuration also holds `Γ = ⟨κ, r, Q, K, X⟩`.
@@ -230,8 +277,9 @@ During an activation the configuration also holds `Γ = ⟨κ, r, Q, K, X⟩`.
   continuation.
 
 There is no separate membership snapshot. No rule changes `L`, `M` or `Rows` inside a
-round (§6.6), so membership and rows read from `w` during a round are the round's
-snapshot. Field values are not frozen: reads see the latest write (§6.3).
+round (§6.6), so durable membership and rows read from `w` during a round are the round's
+snapshot. `project` changes `P` at once, so a pass fixes its candidate rows when it
+starts (R2). Field values are not frozen: reads see the latest write (§6.3).
 
 The full configuration is `⟨w, A, Δ, R, η, τ, Γ⟩`.
 
@@ -253,6 +301,12 @@ of the world that later activations observe through creation-ordered passes, so
 relative order no pass can observe; the compiler's spawn-order check
 (`archetype-reachability`: "Observable spawn order must be defined") is the
 obligation that licenses it (Open).
+
+**Assets.** Let `𝒜` be the program's `asset` declarations. An asset value is in
+`𝒜 + {none}`: a reference to its declaration, or the empty handle. The backend writes `a`
+as the number `ν(a)`, with `ν(none) = 0` and `𝒜` numbered from 1 in declaration order.
+`π` applies `ν⁻¹` to every asset field of a backend run, so numbers are never compared
+(A1, §7.7).
 
 Raw backend handle values are never compared: only `π` relates identities across two
 runs. A delayed entry is part of the observation, because it changes a later
@@ -324,7 +378,9 @@ Sources: `phase-activation-model` ("Activation commit boundary"),
 `dsl-trait-lifecycle-triggers` ("Load-time entities fire added before load"),
 `language-philosophy` ("Delayed occurrences belong to the producing clock"), DSL spec
 §5.2; for host edits, `dsl-trait-lifecycle-triggers` ("A host edit fires triggers like a
-rule's commands"). A host edit names its targets by identity, like a handler's commands.
+rule's commands"). When a phase `φ` activation starts, a repetition of a periodic phase included, it first
+clears `P_T` for each `T` with `phase(T) = φ`, before `D₀` runs (DSL spec §4.1.1).
+A host edit names its targets by identity, like a handler's commands.
 The host is a source with only immediate edges (R6), so every change a host edit makes is
 delivered in its own activation. §7.6 states what a host edit may contain.
 
@@ -349,8 +405,9 @@ pick seeded random linearizations (Tested: `test_linearization_sample_headless_b
 ### 6.2 Passes
 
 **R2. Run a pass.** A pass of `h` for occurrence `o` (or none, for a phase) runs the
-steps below. `L` and `M` do not change during it (§3.5), so the candidate rows are
-fixed when it starts; field values change as rows run (R3).
+steps below. The candidate rows are fixed when it starts: `L` and `M` do not change
+during it (§3.5), and an entry the pass itself projects adds and removes no row of it
+(DSL spec §3.16); field values change as rows run (R3).
 
 1. **Gate.** Evaluate `when:` once. When it is false, the pass runs no row
    (`dsl-when-clause`: "`when:` evaluates once per pass"; §10 F7).
@@ -495,6 +552,9 @@ Statements run in order:
 - **Destroy, add, remove, set.** Evaluate the target and all values once, now, and
   append the command to `K`. Later writes do not change them (`dsl-deferred-set`:
   "`set` values are evaluated when the statement runs").
+- **Project.** For `project T to e: s`, evaluate the target and the values of `s` once,
+  now, in source order. When `e ∈ L`, apply `p_s` at `e` in `P_T` at once; otherwise do
+  nothing (DSL spec §4.1.1; §3.1).
 - **Effect call.** Append `⟨h, d, op, args, resp⟩` to `τ` and update `η` by the host
   contract.
 - **`if`, `for`, `return`, `let`.** As usual. `for` iterates a finite list value.
@@ -585,7 +645,7 @@ in order; each acts on the world left by the previous one:
 | Command | Effect when its target is live | Stale target |
 |---|---|---|
 | `spawn i Tmpl args vals` | `L += {i}`, `ord(i)` := next ordinal, `M(i)` := template traits, values from the trait defaults, then the template's values with its parameters bound to `args` or their defaults, then `vals`. Then each `children:` node of the template, in source order, as its own subtree: a fresh identity, the next ordinal, its node's traits and values, `Parent` with `parent` the entity of its parent node, then the spawn's override for that node | n/a |
-| `destroy t` | `L −= {t} ∪ desc(t)`, with `desc` taken in the world this command acts on; their traits and values go, and so does every row with one of them at an end | no-op |
+| `destroy t` | `L −= {t} ∪ desc(t)`, with `desc` taken in the world this command acts on; their traits and values go, and so do their entries in every `P_T` (`drop`) and every row with one of them at an end | no-op |
 | `add T to t: vals` | `M(t) += {T}`; `V(t, T, ·) := vals` (replaces a carried `T`). For `T = Parent` with `vals.parent = p`: no-op when `p = t` or `p ∈ desc(t)` | no-op |
 | `remove T from t` | when `T ∈ M(t)`: keep the old value as the snapshot, `M(t) −= {T}`; every row with `t` at an end whose end trait is `T` goes | no-op |
 | `set T on t: vals` | when `T ∈ M(t)`: overwrite only the named fields | no-op |
@@ -708,6 +768,32 @@ Sources: `language-philosophy` ("Delayed occurrences belong to the producing clo
 DSL spec §5.1 and §5.3. Code: `deliver_delayed_events` (`runtime.hpp`) and
 `emit_phase_batch`, `emit_host_clock_entry_points` (`cpp_entt_codegen.cpp`). Tested:
 `test_delivery_clocks_headless_behavior`, `test_commit_notify_loop_headless_behavior`.
+
+### 6.9 Steps without a body
+
+A handler of one of these kinds takes its place in R1 like any other, but runs the step
+below instead of R2 and R3.
+
+**N. World-neutral step.** A drawing rule, or an `extern rule` handler whose contract has
+no `writes`, `projects`, `emits` or commands, is the identity on the configuration except
+for `η` and `τ`. A stage body has no world access (DSL spec §3.11.1). For an extern
+handler the condition is its contract (`handler-contracts`).
+
+**T. Transform propagation.** For a transform kind with traits `Loc` and `Wor`, let
+`D = { e ∈ L : Loc, Wor ∈ M(e) }`. `TransformPropagation` sets `V(e, Wor) := W'(e)` for
+each `e ∈ D`, where
+
+- `W'(e) = V(e, Loc)` when `e` is a root (§3.1) or `Wor ∉ M(par(e))`;
+- `W'(e) = W*(par(e)) ⊕ V(e, Loc)` otherwise, with `W*(q) = W'(q)` for `q ∈ D` and
+  `W*(q) = V(q, Wor)` for `q ∉ D`. So a `Wor` carrier without `Loc` is a fixed root.
+
+`(p, r, k) ⊕ (p', r', k') = (p + p', r ∘ r', k * k')`, per axis, where `∘` is `+` for the
+flat kind and `compose` for the volume kind. `par` is acyclic (§7.1), so `W'` is defined by
+recursion on depth. Source: `stdlib-hierarchical-transforms`; the extern rule's comments in
+`stdlib/std/transform`.
+
+**S. Screen measure.** `MeasureScreen` sets `V(e, ScreenSize, size) := screen` (§3.4) for
+each live carrier `e` of `ScreenSize`.
 
 ## 7. Propositions
 
@@ -1187,6 +1273,89 @@ both while they agree, and stops at the first step where they differ.
 
 *Proof.* R8 applies `K` in order, and `add` replaces `T` whole. ∎ So a host edit is a
 word, not a set: both runs apply it in the order given.
+
+### 7.7 Projections, neutral steps, propagation and assets
+
+**Domain.** The tables `P` of §3.1, the steps of §6.9 and the asset values of §3.6.
+
+**Composition.** `p_s ; p_t = p_{s ⊲ t}`, reading `;` as "then". `x ; clear = clear` and
+`x ; drop = drop` for every operation `x`, so both are right zeros. Each operation acts on
+one key, except `clear`, which runs when no handler does.
+
+**P1 (the value of a projection).** *Claim (Model).* At any point `P_T(e) = ⊥` when no
+`p_s` reached `e` since the last `clear` or `drop` at `e`. Otherwise
+`P_T(e) = d_T ⊲ s₁ ⊲ … ⊲ sₙ`, with `s₁ … sₙ` those patches in execution order.
+
+*Proof.* `clear` and `drop` are right zeros, so only the operations after the last one
+matter, and they start from `⊥`. The first patch gives `d_T ⊲ s₁`; composition gives the
+rest. ∎
+
+**P2 (when patches commute).** *Claim (Model).* `p_s ; p_t = p_t ; p_s` exactly when `s`
+and `t` give equal values to every field both name. So patches of disjoint fields commute.
+
+*Proof.* By composition the claim is `s ⊲ t = t ⊲ s`. On a field only one of them names,
+both sides take that value. On a common field the left side has `t`'s value and the right
+side `s`'s. ∎
+
+A contract records a projection as covering all fields. So two unary projectors of one
+trait need an order even when P2 says that their patches commute; the check is
+conservative there. Two pair-rule projectors need none, and P2 is what makes that
+sound, but only for blocks with disjoint fields (§10 F10). Membership is no exception:
+both projectors put `e` in `dom P_T`, and every observer runs after both (§10 F6).
+
+*What fails without it.* Let `project` replace the entry: `r_s : x ↦ d_T ⊲ s`. Then
+`r_s ; r_t = r_t`, and `r_s`, `r_t` commute only when `d_T ⊲ s = d_T ⊲ t`. `FoldShift` and
+`FoldScale` of `std.render.effects.flat` project `shift` and `scale` of one `PoseChange`
+with no order between them, so the drawn pose would depend on the schedule. Replacing is
+the degenerate case where every block names every field: for total `s`, `p_s = r_s`.
+
+**P3 (computing a projection at its reader).** *Claim (Model).* Let a projector compute
+`P_T(e) = f(c_h)` in the configuration `c_h` it runs in, and let a reader compute `f(c_r)`
+in its own configuration instead of reading the table. If `c_h` and `c_r` agree on every
+cell `f` reads, the two values are equal. If they may differ there, some `f` tells them
+apart.
+
+*Proof.* `f` is a function of the cells it reads, so equal cells give equal values. For
+the converse take `f` to be the identity on a cell that differs. ∎ So a backend may
+compute a projection at a reader only when no step between the two writes what `f`
+reads. Steps of later phases and host edits before the next frame are such steps. The
+backend holds no entry of such a projection, so the differential comparison takes its
+value from the inputs after each frame, and leaves the trait out at `load` and `unload`,
+where no reader can run.
+
+**N1 (neutral steps).** *Claim (Model).* A world-neutral step changes neither `w`, `A`,
+`Q`, `K`, `Δ` nor `R`, so removing it changes no later world.
+
+*Proof.* By its definition (§6.9) it changes only `η` and `τ`. In the fragment the
+handlers that read `η` are effect calls, whose domain's order the schedule fixes, and no
+fragment native reads `graphics`. ∎ *Condition.* For an extern handler the definition is
+its contract; the contract audit checks this for the audited builds (S2).
+
+**T1 (propagation does not depend on the visit order).** *Claim (Model).* Every traversal
+of `D` that visits `par(e)` before `e` whenever both are in `D` computes the same `W'`,
+bit for bit.
+
+*Proof.* By induction on depth in `D`. An entity that copies its `Loc` reads no `W'`. Any
+other `e` reads `W*(par(e))`, which is either never written by the step or final when `e`
+is visited, and equal in both traversals by hypothesis. It then applies the same binary32
+operations to the same operands. ∎ *Condition.* The traversal must be parent-first in the
+current forest. Creation order is parent-first only while no entity has a younger parent.
+A reparent can break that; then a sweep in creation order would read the parent's value
+of the previous activation.
+
+**A1 (naming assets commutes with evaluation).** *Claim (Model).* For every expression
+`x` of the fragment that yields an asset value, the backend computes `ν(x)`; and a
+comparison of two asset values gives the same `bool` on both sides.
+
+*Proof.* `ν` is injective, so `a = b` exactly when `ν(a) = ν(b)`. Copy and store commute
+with any map, and an asset constant evaluates to its declaration, numbered by `ν`. No
+other operation of the fragment takes an asset value. ∎ *What fails without the
+restriction.* Formatting a handle, or passing it to a native with no definition here,
+would make `ν` observable. `ν` depends on declaration order, which is no part of the
+meaning.
+
+**Degenerate case.** With no projected trait, extern rule, drawing rule or asset field,
+`P` is empty and §6.9 has no steps. Every rule then reads as it did without this section.
 
 ## 8. Worked traces
 
@@ -1719,6 +1888,67 @@ Result: `seq = 21`, `n = 1`. Submitting `H` before posting `Ping` gives `seq = 1
 the host's order, and each request is its own activation. The fixture is
 `tests/fixtures/interp/host_edits.cactus`.
 
+### 8.13 A projection read in the next frame, and two patches of one entry
+
+```cactus
+trait Node:
+    var heat: int = 1
+trait Seen:
+    var last: int = 0
+trait Mark:
+    var glow: int = 5
+    var size: int = 7
+
+entity N:
+    Node
+    Seen
+
+rule Watch:
+    each:
+        Seen as s
+        Mark as m
+    on tick:
+        s.last = m.glow * 10 + m.size
+
+rule Heat:
+    each: Node as n
+    after: Watch
+    on tick:
+        n.heat += 1
+
+rule Paint:
+    each: Node as n
+    on render:
+        project Mark:
+            glow = n.heat
+
+rule Grow:
+    each: Node as n
+    after: Paint
+    where: n.heat > 2
+    on render:
+        project Mark:
+            size = n.heat
+```
+
+`phase(Mark) = render`, `d_Mark = (glow 5, size 7)`. The contracts of `Paint` and `Grow`
+overlap on `Mark`, so they need the `after:`, though the trace shows that both orders
+give the same entry.
+
+| Step | Rule | State after |
+|---|---|---|
+| Frame 1, `tick` | §5 | `phase(Mark) ≠ tick`: nothing cleared; `P_Mark = ∅` |
+| `Watch` | R2 | no candidate: `N ∉ dom P_Mark`; `last = 0` |
+| `Heat` | R3 | `heat = 2` |
+| Frame 1, `render` | §5, R3 | `clear`; `Paint`: `P_Mark(N) = d ⊲ (glow 2) = (2, 7)`; `Grow`: `2 > 2` is false |
+| Frame 2, `tick`, `Watch` | R2, R3 | the table was carried over the frame boundary: `last = 2 · 10 + 7 = 27` |
+| `Heat` | R3 | `heat = 3`; `P_Mark(N)` is still `(2, 7)`, though `Paint`'s input changed (P3) |
+| Frame 2, `render` | §5, R3 | `clear`; `Paint` then `Grow`: `d ⊲ (glow 3) ⊲ (size 3) = (3, 3)`; the other order, `Grow` then `Paint`: `d ⊲ (size 3) ⊲ (glow 3) = (3, 3)` (P2) |
+| Frame 3, `tick`, `Watch` | R3 | `last = 33` |
+
+With replacement instead of a patch, the two orders of frame 2 would give `(3, 7)` and
+`(5, 3)`. The fixture is `tests/fixtures/interp/projections.cactus`.
+
 ## 9. Correspondence
 
 | Model element | Normative requirement | Implementation | Reference interpreter | Evidence |
@@ -1774,6 +2004,13 @@ the host's order, and each request is its own activation. The fixture is
 | §5 host edit, R11 | dsl-trait-lifecycle-triggers: "A host edit fires triggers like a rule's commands", "A host edit changes a let field only by replacing its trait"; reference-interpreter: "Host edits run as host-clock activations", "Illegal host edits are rejected" | differential builds only: generated `reference_diff_host_edit` (`emit_reference_diff_host_edit`), `HostCommand` (`host_edit.hpp`), `EntityRanks::entity` | `Machine::submit`, `Machine::drain_host`, `Machine::host_command` | Tested: `test_reference_interpreter` "[host-edit]"; native: `test_host_edits_headless_behavior` |
 | §7.6 `Legal(P)` | reference-differential-testing: "Host edits stay within what the compiler relies on" | — | the generator in `tests/reference_diff_host.hpp` builds only legal words; `Machine::host_command` rejects the rest | Tested: `test_reference_diff_host` |
 | Trace 8.12 | as §5, R11, R8, R5 | — | `test_reference_interpreter` "§8.12: …" | Tested: `test_host_edits_headless_behavior` (native) |
+| §3.1 `P`, §5 clear, R3 Project | dsl-projected-traits: "Projected trait values are coalesced, not accumulated"; DSL §3.16, §4.1.1; backend-cpp-entt: "cpp-entt backend coalesces projected registry components" | `project_trait`, `reset_projected` (`runtime.hpp`); `DecoratedProgram::projection_phase` | `World::project`, `World::clear_projected`, `Machine::activate` | Tested: `test_projection_patches_headless_behavior`; `test_reference_interpreter` "[projection]" |
+| §7.7 P3 | DSL §3.16: "a program cannot tell the difference"; projection-fusion | `fusion_plan_of`, `fused_entry` | the table is always stored | Tested: the differential comparison, whose native dump computes a fused entry |
+| §6.9 N, §7.7 N1 | handler-contracts; DSL §3.11.1 | drawing rules and graphics-only extern rules | `is_world_neutral` (`reference_externs.cpp`); such handlers are not indexed | Tested: `test_reference_interpreter` "[neutral]" |
+| §6.9 T, §7.7 T1 | stdlib-hierarchical-transforms | `propagate_hierarchy` (`runtime.cpp`), `DepthOrder` when a rule can reparent | `Machine::propagate_transforms` | Tested: `test_reference_interpreter` "[propagation]"; `test_runtime_hierarchy`; `test_propagation_reparent_headless_behavior` (a younger parent) |
+| §6.9 S | reference-interpreter: "The screen size is host state read between activations" | `editor_screen_size` | `Interpreter::set_screen_size`, `Machine::measure_screen` | Tested: `test_reference_interpreter` "[screen]" |
+| §3.6 assets, §7.7 A1 | reference-interpreter: "Asset values are references to declarations"; backend-cpp-entt: "The differential dump writes asset handles by name" | the handle constants; the asset name table in differential builds | `AssetValue` | Tested: `test_reference_interpreter` "[asset]"; `test_reference_dump_assets_headless_behavior` |
+| Trace 8.13 | as R3 Project | — | `test_reference_interpreter` "§8.13: …" | Tested by the reference interpreter; the patches: `test_projection_patches_headless_behavior` |
 
 Every test named above was run on the current tree while writing this document and
 passed: `test_delivery_cycles`, `test_runtime_activation_scheduler`,
@@ -1805,9 +2042,9 @@ failure prints it with every edit submitted. The two world dumps (entities by cr
 rank, fields as exact values, delayed occurrences with clock and recipient) must be
 equal after every step. This is whole-world evidence for R1–R12, for the startup
 arrivals and for host edits (§7.6) on each fixture compared: the test checks every
-field, not only the fields a test names. 185 headless fixtures and 46 perf benchmarks
-are attached. 61 headless fixtures and 17 benchmarks are compared and equal at every
-step, each with 20 to 38 host edits (about 29 on average), among them `delivery_clocks`,
+field, not only the fields a test names. 189 headless fixtures and 46 perf benchmarks
+are attached. 86 headless fixtures and 27 benchmarks are compared and equal at every
+step, all but three of the headless ones with 20 to 38 host edits, among them `delivery_clocks`,
 `commit_notify_loop`, `exact_accumulation`, the two `lifecycle_route_*` orders,
 `lifecycle_without_delay`, `accumulation_per_cell`, `game_pace`, `phase_rate` and
 `frame_step`; for pair passes, `reduce:`, `limit:`, `order by:` and `repeat:`
@@ -1820,9 +2057,14 @@ step, each with 20 to 38 host edits (about 29 on average), among them `delivery_
 `reduced_relation_keep`, `relation_row_projection`, `generalized_keep`, `keep_chains`,
 `incremental_keep`, `keep_order` and the three churn fixtures `keep_churn`,
 `relation_churn` and `route_churn`, whose seeded drivers make kept facts, rows and
-repaired routes change every few frames, and `host_edits` (Trace 8.12). 124 headless fixtures are skipped as outside
-the interpreter's fragment. The most common reasons are native calls (21), projected
-traits (21), `match` (17), ranged fields (13), states (13) and `extern rule` (9).
+repaired routes change every few frames, and `host_edits` (Trace 8.12); and for
+projections and the render stack `projection_patches`, `propagation_reparent`,
+`reference_dump_assets`, `fused_projection_changes`, `drawn_picture`,
+`drawn_picture_volume`, `transform_hierarchy`, `camera_view` and `flat_renderers`. 103
+headless fixtures are skipped as outside the interpreter's fragment. A skip names every
+reason; the most common are extern functions with no reference (32 fixtures), `match`
+statements (24), states (22), world queries (22), ranged fields (20), native calls (17)
+and `FollowBodies` (17).
 Fixtures built with the linearization harness, and
 the 4 headless tests that do not use the shared fixture function, are not attached. No difference is listed in
 `tests/reference_diff_known.txt`. The first run found five kinds of difference. All
@@ -1852,6 +2094,9 @@ entity it names is alive and carries the named trait (dsl-named-entity-access), 
 interpreter now checks this before each pass. Only an edit reached it: the fixtures' own
 scenario never sets the flags that destroy `Game`.
 
+The render stack brought the first backend bug that only the comparison found (F11), in
+a perf fixture whose host edits change the source of a fused projection.
+
 ## 10. Findings
 
 Each finding states the gap, a minimal witness, the evidence, the claim it limits,
@@ -1861,6 +2106,7 @@ resolved F4 and F5. `flush-accumulation-per-cell` resolved F3.
 `route-merged-lifecycle-changes` resolved F1. `declare-native-field-reads` resolved F2.
 `order-projected-membership-observers` resolved F6. `add-reference-interpreter` found F7. `add-pair-passes-to-reference-model` resolved F7, and found and resolved F8.
 `add-relations-and-keep-to-reference-model` found and resolved F9.
+`add-render-stack-to-reference-model` found F10, which is open, and found and resolved F11.
 
 ### F1. One net lifecycle change from two producers takes the first producer's route
 
@@ -2281,9 +2527,79 @@ both act within one run, and costs a linear merge of two already sorted lists.
 structural command per trait keep pass that applies the block in creation order (Tested:
 `test_keep_order_headless_behavior`).
 
+### F10. Two unordered pair rules may project one field of one entity
+
+**Gap.** `dsl-projected-traits` ("Observations of projected entries are determinate")
+says that two unordered handlers that can project different values of one field to one
+target are a compile error. The analyzer records a projection in a `each:` rule as a
+write of all the trait's fields, so C1 finds that conflict. In a `pairs:` rule it records
+only that the trait is projected (`on_project_trait` in `semantic_analyzer.cpp`), so two
+such rules have no conflict, whatever fields they name.
+
+**Witness (Probe).**
+
+```cactus
+rule Paint:
+    pairs:
+        a: Node
+        b: Node
+    reduce per b:
+        n = count()
+    on render:
+        project Mark to b:
+            glow = n
+
+rule Grow:
+    pairs:
+        a: Node
+        b: Node
+    reduce per b:
+        n = count()
+    on render:
+        project Mark to b:
+            glow = n + 1
+```
+
+Both orders of the declarations compile, and the generated dispatch follows the
+declaration order. With one `Node`, P1 gives `glow = 2` when `Paint` is declared first
+and `glow = 1` when `Grow` is.
+
+**Affected claims.** Determinacy; §7.3 C1. `language-philosophy` lists the class.
+
+**Options.**
+
+1. Record the fields each `project` block names, and let two projectors conflict only on
+   a common field. Syntax: none. Behavior: rejects the witness and accepts unary
+   projectors of disjoint fields, which P2 allows. `FoldShift`, `FoldTurn` and
+   `FoldScale` of `std.render.effects.flat` keep needing no order.
+2. Record all fields in pair rules too. Behavior: rejects the witness, but also the
+   effect folds, which would each need an `after:`.
+
+### F11. An incremental reader of a fused projection missed changes of its source
+
+**Gap.** A phase handler that only assigns fields runs again only for entities whose
+inputs changed (`incremental-phase-handlers`). For a reader of a fused projection the
+backend took the inputs from the reader's own contract: the projected trait. A fused
+projection is never stored, so it reports no change, and the reader kept its old result.
+P3 was not at fault: the value was computed correctly whenever the reader ran.
+
+**Witness (Tested, before the fix).** `Mirror` projects `Copy: value = s.value` in `tick`,
+and `Total` sets `o.total = c.value + 1` in `late_tick`. When a rule in `input` raises
+`s.value` from 1 to 11, the model gives `total = 12`; the backend kept `total = 2`
+(`test_fused_projection_changes_headless_behavior`). `perf_projected_read` showed the same
+after a host edit.
+
+**Claim it limited.** `incremental-phase-handlers` "Skipping a phase handler is not
+observable" and `projection-fusion` "Readers see the same values".
+
+**Resolved.** `add-render-stack-to-reference-model`: the reader follows the traits and
+fields that the projector reads (`add_fused_sources` in `keep_slots.cpp`). If a user
+extern rule writes a source, which it does not report, the reader runs on every
+activation, as for a direct read (`handler_lookups` in `keep_inputs.cpp`).
+
 ### Note on the known gaps list
 
 `language-philosophy` ("Known correctness gaps are listed") says that an accepted class
 that may break a correctness property, once found, is listed until a change closes it.
 F1, F2 and F6 were such classes (determinacy). All are resolved, and that requirement
-lists no row for any of them.
+lists no row for any of them. F10 is such a class and is listed.

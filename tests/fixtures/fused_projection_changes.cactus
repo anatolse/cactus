@@ -1,0 +1,60 @@
+module fused_projection_changes
+
+use std.core
+
+# `Total` reads a copy the compiler computes from `Source`. It runs again for an entity only when
+# something it reads changed, so a change of `Source` must reach it.
+
+trait Clock:
+    var ticks: int = 0
+
+trait Source:
+    var value: int = 1
+
+trait Moves
+
+trait Copy:
+    var value: int = 0
+
+trait Out:
+    var total: int = 0
+
+entity Timer:
+    Clock
+
+entity Moving:
+    Source
+    Moves
+    Out
+
+entity Still:
+    Source:
+        value = 5
+    Out
+
+rule Count:
+    each: Clock as c
+    on input:
+        c.ticks = c.ticks + 1
+
+rule Advance:
+    each:
+        Source as s
+        Moves
+    after: Count
+    on input:
+        if Timer[Clock].ticks % 3 == 0:
+            s.value = s.value + 10
+
+rule Mirror:
+    each: Source as s
+    on tick:
+        project Copy:
+            value = s.value
+
+rule Total:
+    each:
+        Copy as c
+        Out as o
+    on late_tick:
+        o.total = c.value + 1

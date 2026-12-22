@@ -1,0 +1,63 @@
+module trait_arguments
+
+use std.core
+
+# A trait passed whole to a func: a row alias, a pair binding's trait and a passed-on
+# parameter.
+
+struct Pair:
+    a: int
+    b: int
+
+event Met:
+    score: int
+
+trait Health:
+    var current: int = 10
+    var spare: Pair = Pair(a = 1, b = 2)
+
+trait Seen:
+    var own: int = 0
+    var part: int = 0
+    var sum: int = 0
+
+entity Hero:
+    Health
+    Seen
+
+entity Foe:
+    Health:
+        current = 5
+
+func level(h: Health) int:
+    return h.current
+
+func part(h: Health) int:
+    return h.spare.b
+
+func both(a: Health, b: Health) int:
+    return level(a) * 100 + level(b)
+
+rule Look:
+    each:
+        Health as hp
+        Seen as s
+    on tick:
+        s.own = level(hp)
+        s.part = part(hp)
+
+rule Meet:
+    pairs:
+        seer:
+            Seen
+            Health
+        other: Health
+    where: seer != other
+    on tick:
+        emit Met to seer:
+            score = both(seer[Health], other[Health])
+
+rule Note:
+    each: Seen as s
+    on Met:
+        s.sum = Met.score

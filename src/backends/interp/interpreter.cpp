@@ -151,6 +151,9 @@ void Machine::activate(const SymbolId& phase, const std::vector<std::pair<std::s
                                 .symbol  = phase,
                                 .payload = payload_of(plan->fields, canonical, fields, nullptr)};
     phase_payloads_.insert_or_assign(canonical, occurrence.payload);
+    for (const auto trait : index_.projected_in(phase)) {
+        world_.clear_projected(trait);
+    }
     const auto first = index_.handlers_for(ResolvedHandlerTrigger{.kind = HandlerTriggerKind::Phase, .symbol = phase});
     run_activation(canonical, first, &occurrence, {}, &phase);
 }
@@ -721,6 +724,10 @@ void Interpreter::set_button(std::string_view input, bool pressed, bool down, bo
         throw std::invalid_argument("no single input named `" + std::string(input) + "`");
     }
     machine_->set_button(*symbol, ButtonState{.pressed = pressed, .down = down, .released = released});
+}
+
+void Interpreter::set_screen_size(Vector2 size) {
+    machine_->set_screen_size(size);
 }
 
 std::uint64_t Interpreter::entity(std::string_view name) const {

@@ -7,7 +7,9 @@
 
 #include "backends/cpp-entt/host_edit.hpp"
 #include "backends/cpp-entt/world_dump.hpp"
+#include "backends/cpp-entt/runtime.hpp"
 #include "backends/interp/interpreter.hpp"
+#include "fake_raylib/fake_raylib.hpp"
 #include "linked_program.hpp"
 #include "reference_diff_host.hpp"
 #include "reference_diff_known.hpp"
@@ -20,6 +22,7 @@
 #include <iostream>
 #include <iterator>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -39,6 +42,37 @@ namespace diff    = cactus_test::reference_diff;
 constexpr int kFrames  = 120;
 constexpr float kFrame = 1.0F / 60.0F;
 
+// The window of one run: free of what earlier tests scripted, not the default size, and resized half-way.
+class Window {
+public:
+    explicit Window(cactus::interp::Interpreter& interpreter) : interpreter_(&interpreter) {
+        cactus_raylib_fake::reset();
+        resize(1024, 577);
+    }
+    ~Window() {
+        cactus_raylib_fake::reset();
+    }
+    Window(const Window&)            = delete;
+    Window& operator=(const Window&) = delete;
+    Window(Window&&)                 = delete;
+    Window& operator=(Window&&)      = delete;
+
+    void before_frame(int frame) {
+        if (frame == kFrames / 2) {
+            resize(641, 480);
+        }
+        interpreter_->set_screen_size(backend::editor_screen_size());
+    }
+
+private:
+    void resize(int width, int height) {
+        cactus_raylib_fake::set_screen_size(width, height);
+        interpreter_->set_screen_size(backend::editor_screen_size());
+    }
+
+    cactus::interp::Interpreter* interpreter_;
+};
+
 std::string known_list_text() {
     std::ifstream in(std::filesystem::path(CACTUS_TEST_SOURCE_DIR) / "tests" / "reference_diff_known.txt");
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
@@ -46,18 +80,29 @@ std::string known_list_text() {
 
 class Comparison {
 public:
-    Comparison(cactus::interp::Interpreter& interpreter, entt::registry& registry, const backend::EntityRanks& ranks)
-        : interpreter_(&interpreter), registry_(&registry), ranks_(&ranks) {}
+    Comparison(cactus::interp::Interpreter& interpreter,
+               entt::registry& registry,
+               const backend::EntityRanks& ranks,
+               const cactus::DecoratedProgram& program)
+        : interpreter_(&interpreter), registry_(&registry), ranks_(&ranks) {
+        for (const auto& plan : program.fusable) {
+            fused_.insert(cactus::make_canonical_id(plan.trait));
+        }
+    }
 
     // False once the worlds have differed; later steps are not compared.
     bool compare(const std::string& step) {
         native_      = backend::reference_diff_dump(*registry_, *ranks_);
         interpreted_ = interpreter_->dump(cactus::interp::Consumers::Hidden);
-        difference_  = diff::first_difference(step, native_, interpreted_);
-        if (!difference_.has_value()) {
-            previous_ = step;
-        }
-        return !difference_.has_value();
+        return compare_dumps(step);
+    }
+
+    // For a step that runs no phase. The native build stores no fused projection: its dump computes
+    // one from the current inputs, which is its value only right after the projector's phase.
+    bool compare_without_fused(const std::string& step) {
+        native_      = diff::without_traits(backend::reference_diff_dump(*registry_, *ranks_), fused_);
+        interpreted_ = diff::without_traits(interpreter_->dump(cactus::interp::Consumers::Hidden), fused_);
+        return compare_dumps(step);
     }
 
     [[nodiscard]] const std::optional<diff::Difference>& difference() const {
@@ -68,9 +113,18 @@ public:
     }
 
 private:
+    bool compare_dumps(const std::string& step) {
+        difference_  = diff::first_difference(step, native_, interpreted_);
+        if (!difference_.has_value()) {
+            previous_ = step;
+        }
+        return !difference_.has_value();
+    }
+
     cactus::interp::Interpreter* interpreter_;
     entt::registry* registry_;
     const backend::EntityRanks* ranks_;
+    std::set<std::string> fused_;  // canonical ids
     std::string native_;
     std::string interpreted_;
     std::string previous_ = "none";
@@ -163,15 +217,17 @@ void run_scenario(Comparison& comparison,
                   entt::registry& registry,
                   const backend::EntityRanks& ranks,
                   HostEdits& edits) {
+    Window window(interpreter);
     backend::reference_diff_start(registry);
     interpreter.start();
-    if (!comparison.compare("load")) {
+    if (!comparison.compare_without_fused("load")) {
         return;
     }
     const auto dt = cactus::runtime::clean_frame_dt(kFrame);
     const cactus::interp::Fields frame{{"dt", cactus::interp::Value{dt}},
                                        {"delta", cactus::interp::Value{cactus::duration_from_seconds(dt)}}};
     for (int index = 1; index <= kFrames; ++index) {
+        window.before_frame(index);
         if (index >= diff::HostEditGenerator::kFirstEditFrame) {
             edits.before_frame(index, interpreter, registry, ranks);
         }
@@ -183,7 +239,7 @@ void run_scenario(Comparison& comparison,
     }
     backend::reference_diff_unload(registry);
     interpreter.stop();
-    comparison.compare("unload");
+    comparison.compare_without_fused("unload");
 }
 
 }  // namespace
@@ -200,13 +256,12 @@ TEST_CASE("The native build agrees with the reference interpreter", "[reference-
     cactus::ErrorReporter errors;
     const auto interpreter = cactus::interp::Interpreter::load(*linked.program, errors);
     if (interpreter == nullptr) {
-        const auto& first = errors.diagnostics().front();
-        SKIP(first.location.filename + ":" + std::to_string(first.location.line) + ": " + first.message);
+        SKIP(diff::skip_message(errors.diagnostics()));
     }
 
     entt::registry registry;
     const backend::EntityRanks ranks(registry);
-    Comparison comparison(*interpreter, registry, ranks);
+    Comparison comparison(*interpreter, registry, ranks, *linked.program);
     HostEdits edits(*linked.program, diff::seed_for(CACTUS_REFERENCE_DIFF_TARGET));
     try {
         run_scenario(comparison, *interpreter, registry, ranks, edits);

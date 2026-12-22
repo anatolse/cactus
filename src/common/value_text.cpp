@@ -51,4 +51,8 @@ std::string identity(std::uint64_t rank, bool live) {
     return "#" + std::to_string(rank) + (live ? "" : " stale");
 }
 
+std::string asset(std::string_view canonical) {
+    return canonical.empty() ? "none" : "asset " + std::string(canonical);
+}
+
 }  // namespace cactus::value_text

@@ -21,6 +21,7 @@ struct ButtonState {
 // What a native may observe besides its arguments.
 struct NativeContext {
     std::function<ButtonState(const SymbolId& input)> button;
+    Vector2 screen{};
 };
 
 using Native = Value (*)(std::span<const Value> args, const NativeContext& context);

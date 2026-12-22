@@ -270,23 +270,15 @@ TEST_CASE("Programs outside the fragment are rejected with their locations", "[i
     INFO(run.diagnostics);
     CHECK(run.interpreter == nullptr);
     for (const auto* expected : {"outside_fragment.cactus:62: `first_hit` is not supported",
-                                 "outside_fragment.cactus:68: `text.format` of an entity handle is not supported",
+                                 "outside_fragment.cactus:68: `text.format` of an entity or asset handle is not supported",
                                  "outside_fragment.cactus:74: an accumulation into a clamped field is not supported",
                                  "outside_fragment.cactus:78: a state is not supported",
-                                 "outside_fragment.cactus:86: a projected trait (`project`) is not supported",
                                  "outside_fragment.cactus:101: an `extern rule` is not supported",
                                  "outside_fragment.cactus:115: a call of `input.axis` is not supported",
-                                 "outside_fragment.cactus:123: an asset handle is not supported",
                                  "outside_fragment.cactus:146: a lifecycle trigger binding (`as`) is not supported",
                                  "outside_fragment.cactus:154: a spawn or `add` of a single trait is not supported"}) {
         CHECK(run.diagnostics.contains(expected));
     }
-}
-
-TEST_CASE("A drawing rule is rejected, an unreachable one is not", "[interp][fragment]") {
-    const auto drawn = load_file(shared_fixtures() / "generations_runtime.cactus");
-    CHECK(drawn.interpreter == nullptr);
-    CHECK(drawn.diagnostics.contains("is not supported by the reference interpreter"));
 }
 
 TEST_CASE("Startup arrival fires added before load", "[interp][startup]") {
@@ -816,6 +808,228 @@ TEST_CASE("The rate is read when the phase starts", "[interp][frame]") {
     CHECK(as_int(run->field("Book", "Log", "order")) == 1345);
 }
 
+TEST_CASE("§8.13: a projection read in the next frame, and two patches of one entry", "[interp][trace][projection]") {
+    auto run = load("projections");
+    run->start();
+    const auto seen = [&run] { return as_int(run->field("N", "Seen", "last")); };
+    const auto mark = [&run](const char* field) { return as_int(run->field("N", "Mark", field)); };
+    run->activate("tick");
+    CHECK(seen() == 0);
+    run->activate("render");
+    CHECK(mark("glow") == 2);
+    CHECK(mark("size") == 7);
+    run->activate("tick");
+    CHECK(seen() == 27);
+    CHECK(mark("glow") == 2);
+    run->activate("render");
+    CHECK(mark("glow") == 3);
+    CHECK(mark("size") == 3);
+    run->activate("tick");
+    CHECK(seen() == 33);
+}
+
+TEST_CASE("A later handler patches a projection and reads its own patch at once", "[interp][projection]") {
+    auto run = load("projection_steps");
+    run->start();
+    run->activate("late_tick");
+    CHECK(as_int(run->field("B", "Hot", "level")) == 9);
+    CHECK(as_int(run->field("B", "Hot", "steps")) == 2);
+    CHECK(as_int(run->field("B", "Note", "within")) == 92);
+    CHECK(run->dump().contains("projection_steps.Hot.level = 9\n"));
+}
+
+TEST_CASE("A pass that projects what it excludes keeps the rows it started with", "[interp][projection]") {
+    auto run = load("projection_steps");
+    run->start();
+    for (int activation = 1; activation <= 2; ++activation) {
+        run->activate("late_tick");
+        CHECK(as_int(run->field("A", "Note", "marks")) == activation);
+        CHECK(as_int(run->field("B", "Note", "marks")) == activation);
+    }
+    run->activate("render");
+    CHECK(as_int(run->field("A", "Note", "runs")) == 0);
+}
+
+TEST_CASE("The producing phase empties the table, and no other phase does", "[interp][projection]") {
+    auto run = load("projection_steps");
+    run->start();
+    const auto flashed = [&run] { return run->carriers("Flash"); };
+    run->activate("tick");
+    CHECK(flashed() == std::vector{run->entity("A")});
+    CHECK(as_int(run->field("A", "Flash", "strength")) == 1);
+    run->activate("late_tick");
+    run->activate("render");
+    run->activate("input");
+    CHECK(flashed().size() == 1);
+    run->activate("tick");
+    CHECK(flashed().empty());
+}
+
+TEST_CASE("Destroy drops a projected entry, and a stale target projects nothing", "[interp][projection]") {
+    auto run = load("projection_steps");
+    run->start();
+    run->activate("late_tick");
+    CHECK(run->carriers("Hot").size() == 1);
+    run->post("Doom");
+    run->drain_host();
+    CHECK(run->carriers("Hot").empty());
+    CHECK_FALSE(run->dump().contains("projection_steps.Hot"));
+    run->activate("late_tick");
+    CHECK(run->carriers("Hot").empty());
+}
+
+TEST_CASE("Each repetition of a periodic phase starts with an empty table", "[interp][projection]") {
+    auto run = load("projection_periodic");
+    run->start();
+    run->frame(frame_of(4.5F / 60.0F));
+    CHECK(as_int(run->field("Body", "Step", "n")) == 4);
+    CHECK(as_int(run->field("Body", "Step", "seen")) == 2);
+    CHECK(run->carriers("Pulse").empty());
+    run->frame(frame_of(0.0F));
+    CHECK(run->carriers("Pulse").empty());
+    run->frame(frame_of(1.0F / 60.0F));
+    CHECK(run->carriers("Pulse").size() == 1);
+    run->frame(frame_of(0.0F));
+    CHECK(run->carriers("Pulse").size() == 1);
+}
+
+TEST_CASE("Drawing rules and graphics-only extern rules leave the world unchanged", "[interp][neutral]") {
+    auto run = load("neutral_steps");
+    run->start();
+    const auto durable = [&run] {
+        return cactus_test::reference_diff::without_traits(run->dump(),
+                                                           {"std.render.picture.DrawnColor", "std.transform.flat.DrawnPose"});
+    };
+    const auto before = durable();
+    run->activate("render");
+    CHECK(durable() == before);
+    run->activate("tick", Fields{{"dt", Value{0.5F}}});
+    CHECK(run->field("Tile", "std.transform.flat.WorldTransform", "position").as<Vector2>().x == 1.0F);
+}
+
+TEST_CASE("Extern rules that write and have no reference are rejected with their locations", "[interp][fragment]") {
+    const auto run = load_file(fixture_dir() / "outside_externs.cactus");
+    INFO(run.diagnostics);
+    CHECK(run.interpreter == nullptr);
+    CHECK(std::ranges::any_of(cactus_test::reference_diff::lines_of(run.diagnostics), [](const std::string& line) {
+        return line.contains("volume.cactus:") && line.contains("an `extern rule` is not supported");
+    }));
+    CHECK(run.diagnostics.contains("outside_externs.cactus:22: `text.format` of an entity or asset handle"));
+    CHECK(run.diagnostics.contains("outside_externs.cactus:28: `text.format` of an entity or asset handle"));
+}
+
+TEST_CASE("Asset handles are copied, compared and dumped by name", "[interp][asset]") {
+    auto run = load("neutral_steps");
+    run->start();
+    run->activate("tick");
+    const auto dump = run->dump();
+    INFO(dump);
+    CHECK(dump.contains("neutral_steps.Picked.copy = asset neutral_steps.Ground\n"));
+    CHECK(dump.contains("neutral_steps.Picked.empty = none\n"));
+    CHECK(run->field("Tile", "Picked", "same").as<bool>());
+    CHECK(run->field("Tile", "Picked", "differs").as<bool>());
+    CHECK(run->field("Tile", "Picked", "unset").as<bool>());
+}
+
+namespace {
+
+struct FlatPose {
+    Vector2 position;
+    float rotation = 0.0F;
+    Vector2 scale;
+};
+
+FlatPose flat_pose(const Loaded& run, std::uint64_t entity) {
+    const auto* const world = "std.transform.flat.WorldTransform";
+    return {.position = run->field(entity, world, "position").as<Vector2>(),
+            .rotation = as_float(run->field(entity, world, "rotation")),
+            .scale    = run->field(entity, world, "scale").as<Vector2>()};
+}
+
+}  // namespace
+
+TEST_CASE("Flat propagation: roots copy, children compose onto their parents", "[interp][propagation]") {
+    auto run = load("propagation_flat");
+    run->start();
+    run->frame(frame_of(1.0F / 60.0F));
+    const auto root = flat_pose(run, run->entity("Root"));
+    CHECK(root.position.x == 10.0F);
+    CHECK(root.rotation == 0.5F);
+    CHECK(root.scale.y == 3.0F);
+
+    std::vector<std::uint64_t> below;
+    for (const auto entity : run->carriers("std.transform.flat.WorldTransform")) {
+        if (run->has(entity, "Parent") && entity != run->entity("UnderBare") && entity != run->entity("UnderFixed")) {
+            below.push_back(entity);
+        }
+    }
+    REQUIRE(below.size() == 2);
+    const auto child = flat_pose(run, below[0]);
+    CHECK(child.position.x == 11.0F);
+    CHECK(child.position.y == 2.0F);
+    CHECK(child.rotation == 0.75F);
+    CHECK(child.scale.x == 1.0F);
+    CHECK(child.scale.y == 6.0F);
+    const auto leaf = flat_pose(run, below[1]);
+    CHECK(leaf.position.x == 111.0F);
+    CHECK(leaf.rotation == 0.75F);
+
+    CHECK(flat_pose(run, run->entity("UnderBare")).position.x == 7.0F);
+    CHECK(flat_pose(run, run->entity("Fixed")).position.x == -5.0F);
+    CHECK(flat_pose(run, run->entity("UnderFixed")).position.x == -4.0F);
+    CHECK(flat_pose(run, run->entity("UnderFixed")).position.y == 2.0F);
+}
+
+TEST_CASE("Flat propagation: a child follows a parent created after it in the same step", "[interp][propagation]") {
+    auto run = load("propagation_flat");
+    run->start();
+    run->post("Adopt");
+    run->drain_host();
+    run->frame(frame_of(1.0F / 60.0F));
+    CHECK(flat_pose(run, run->entity("Orphan")).position.x == 51.0F);
+}
+
+TEST_CASE("Volume propagation matches the runtime bit for bit", "[interp][propagation]") {
+    auto run = load("propagation_volume");
+    run->start();
+    run->frame(frame_of(1.0F / 60.0F));
+    const auto* const local = "std.transform.volume.LocalTransform";
+    const auto* const world = "std.transform.volume.WorldTransform";
+    const auto rotation     = [&run](const char* entity, const char* trait) {
+        return run->field(entity, trait, "rotation").as<cactus::runtime::Quat>();
+    };
+    const auto expected = cactus::runtime::stdlib::math::quat::compose(rotation("Root", world), rotation("Child", local));
+    const auto got      = rotation("Child", world);
+    const auto bits     = [](float value) { return std::bit_cast<std::uint32_t>(value); };
+    CHECK(bits(got.x) == bits(expected.x));
+    CHECK(bits(got.y) == bits(expected.y));
+    CHECK(bits(got.z) == bits(expected.z));
+    CHECK(bits(got.w) == bits(expected.w));
+    CHECK(run->field("Child", world, "position").as<Vector3>().y == 2.0F + 0.2F);
+    CHECK(run->field("Child", world, "scale").as<Vector3>().x == 2.0F * 0.3F);
+}
+
+TEST_CASE("A trait passed to a func reads the entity it came from", "[interp]") {
+    auto run = load("trait_arguments");
+    run->start();
+    run->activate("tick");
+    CHECK(as_int(run->field("Hero", "Seen", "own")) == 10);
+    CHECK(as_int(run->field("Hero", "Seen", "part")) == 2);
+    CHECK(as_int(run->field("Hero", "Seen", "sum")) == 1005);
+}
+
+TEST_CASE("MeasureScreen reads the size the host gives", "[interp][screen]") {
+    auto run = load("screen_size");
+    run->start();
+    run->set_screen_size(Vector2{1024.0F, 577.0F});
+    run->activate("input");
+    const auto size = run->field("std.camera.viewport.Screen", "ScreenSize", "size").as<Vector2>();
+    CHECK(size.x == 1024.0F);
+    CHECK(size.y == 577.0F);
+    run->activate("tick");
+    CHECK(as_float(run->field("Panel", "Half", "width")) == 512.0F);
+}
+
 TEST_CASE("Known differences: a listed difference passes, a stale entry and an unlisted difference fail",
           "[reference-diff]") {
     namespace diff   = cactus_test::reference_diff;
@@ -841,6 +1055,34 @@ TEST_CASE("Known differences: a listed difference passes, a stale entry and an u
     CHECK(unlisted.message.contains("native:      <end>"));
 
     CHECK(diff::judge("test_c", std::nullopt, known).passes);
+}
+
+TEST_CASE("A dump without some traits keeps every other fact", "[interp][known]") {
+    CHECK(cactus_test::reference_diff::without_traits("#1\n#1 m.Mark\n#1 m.Marked\n#1 m.T.x = m.Mark.y\n#2\n#2 m.Mark.x = 1\n", {"m.Mark"}) ==
+          "#1\n#1 m.Marked\n#1 m.T.x = m.Mark.y\n#2\n");
+}
+
+TEST_CASE("A skipped comparison names every rejected construct once, in source order", "[interp][known]") {
+    const auto at = [](const char* file, int line, const char* message) {
+        cactus::Diagnostic diagnostic{};
+        diagnostic.location.filename = file;
+        diagnostic.location.line     = line;
+        diagnostic.message           = message;
+        return diagnostic;
+    };
+    CHECK(cactus_test::reference_diff::skip_message(
+              {at("a.cactus", 9, "`first_hit`"), at("b.cactus", 1, "x"), at("a.cactus", 3, "a state"), at("a.cactus", 9, "`first_hit`")}) ==
+          "a.cactus:3: a state\na.cactus:9: `first_hit`\nb.cactus:1: x");
+
+    const auto linked = load_file(fixture_dir() / "outside_fragment.cactus");
+    cactus::ErrorReporter errors;
+    CHECK(Interpreter::load(*linked.linked.program, errors) == nullptr);
+    const auto message = cactus_test::reference_diff::skip_message(errors.diagnostics());
+    const auto hit     = message.find("outside_fragment.cactus:62: `first_hit`");
+    const auto rule    = message.find("outside_fragment.cactus:101: an `extern rule`");
+    CHECK(hit != std::string::npos);
+    CHECK(rule != std::string::npos);
+    CHECK(hit < rule);
 }
 
 TEST_CASE("Stored relation commands apply at their commit positions", "[interp][relations]") {

@@ -1,5 +1,6 @@
 #include "backends/interp/program_index.hpp"
 
+#include "backends/interp/reference_externs.hpp"
 #include "frontend/keep_inputs.hpp"
 
 #include <algorithm>
@@ -105,6 +106,9 @@ void ProgramIndex::index_declarations() {
                 } else if constexpr (std::is_same_v<Node, InputDeclNode>) {
                     inputs_.push_back(
                         node.resolved_input_id.value_or(make_symbol_id(SymbolKind::Input, module, node.name)));
+                } else if constexpr (std::is_same_v<Node, AssetDeclNode>) {
+                    assets_.push_back(
+                        node.resolved_asset_id.value_or(make_symbol_id(SymbolKind::Asset, module, node.name)));
                 } else if constexpr (std::is_same_v<Node, EntityNode>) {
                     entities_.push_back(EntityDeclaration{
                         .symbol = node.resolved_entity_id.value_or(make_symbol_id(SymbolKind::Entity, module, node.name)),
@@ -133,11 +137,17 @@ void ProgramIndex::index_handlers() {
             continue;
         }
         const auto node = std::ranges::find(graph.handlers, identity, &HandlerNode::identity);
-        if (node == graph.handlers.end() || node->implementation != HandlerImplementationKind::Cactus) {
+        if (node == graph.handlers.end() || is_world_neutral(*node)) {
+            continue;
+        }
+        if (node->implementation == HandlerImplementationKind::External) {
+            if (const auto step = reference_step(identity.rule); step.has_value()) {
+                handlers_.push_back(HandlerEntry{.rank = rank, .graph = &*node, .step = step});
+            }
             continue;
         }
         const auto rule = rules.find(make_canonical_id(identity.rule));
-        if (rule == rules.end()) {
+        if (rule == rules.end() || is_drawing_rule(*rule->second)) {
             continue;
         }
         const auto* body = rule_handler(*rule->second, identity.trigger);
@@ -161,9 +171,21 @@ std::vector<TraitSchema> ProgramIndex::schemas() const {
     for (const auto& trait : traits_) {
         schemas.push_back(TraitSchema{.canonical = trait.resolved->canonical_id,
                                       .fields    = trait.resolved->fields | std::views::transform(&ResolvedField::name) |
-                                                std::ranges::to<std::vector>()});
+                                                std::ranges::to<std::vector>(),
+                                      .projected = program_->projection_phase.contains(trait.symbol)});
     }
     return schemas;
+}
+
+std::vector<TraitIndex> ProgramIndex::projected_in(const SymbolId& phase) const {
+    std::vector<TraitIndex> traits;
+    for (const auto& trait : traits_) {
+        const auto found = program_->projection_phase.find(trait.symbol);
+        if (found != program_->projection_phase.end() && found->second == phase) {
+            traits.push_back(trait.index);
+        }
+    }
+    return traits;
 }
 
 std::vector<RelationSchema> ProgramIndex::relation_schemas() const {
@@ -263,6 +285,10 @@ const RelationEntry* ProgramIndex::find_relation(const std::string& name) const 
 
 std::optional<SymbolId> ProgramIndex::input(const std::string& name) const {
     return spelled(inputs_, name);
+}
+
+std::optional<SymbolId> ProgramIndex::asset(const std::string& name) const {
+    return spelled(assets_, name);
 }
 
 const ResolvedStruct* ProgramIndex::resolved_struct(const SymbolId& symbol) const {

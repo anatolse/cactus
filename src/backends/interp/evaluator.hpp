@@ -120,15 +120,22 @@ struct BindingValue {
     std::optional<Value> row;
 };
 
+// A function's trait parameter: the entity's trait, or the values it had when it was removed.
+struct TraitArgument {
+    std::uint64_t entity = 0;
+    TraitIndex trait     = 0;
+    const Record* snapshot = nullptr;
+};
+
 // The bindings of one row of a pass, or of one function call.
 struct Frame {
     const HandlerEntry* handler  = nullptr;
     std::uint64_t row            = 0;  // 0 for a selectionless row or a function
     const Occurrence* occurrence = nullptr;
     std::map<std::string, Value> locals;
-    std::map<std::string, std::uint64_t> trait_params;  // a function's trait parameter: its entity
-    std::map<std::string, std::uint64_t> bindings;      // a pair row's or group's bindings and their aliases
-    std::map<std::size_t, Value> slots;                 // template parameters, while building from a template
+    std::map<std::string, TraitArgument> trait_params;
+    std::map<std::string, std::uint64_t> bindings;  // a pair row's or group's bindings and their aliases
+    std::map<std::size_t, Value> slots;             // template parameters, while building from a template
     std::optional<Value> returned;
     bool done = false;
 };
@@ -155,6 +162,9 @@ public:
     [[nodiscard]] std::string delayed_text(Consumers consumers) const;
     [[nodiscard]] std::uint64_t named_entity(const SymbolId& entity) const;
     void set_button(const SymbolId& input, ButtonState state);
+    void set_screen_size(Vector2 size) {
+        screen_ = size;
+    }
     // A field of the phase's last payload; none before its first activation.
     [[nodiscard]] Value phase_field(const SymbolId& phase, const std::string& field) const;
 
@@ -199,6 +209,11 @@ private:
     [[nodiscard]] std::vector<std::uint64_t> unary_rows(const RuleNode& rule, const Occurrence* occurrence, bool targeted) const;
     [[nodiscard]] std::vector<std::uint64_t> members(const PairBindingNode& binding) const;
     [[nodiscard]] std::vector<BindingValue> binding_values(const PairBindingNode& binding);
+
+    // Extern rules by their reference definitions (reference_externs.cpp).
+    void run_step(ReferenceStep step);
+    void propagate_transforms(const std::string& module);
+    void measure_screen();
 
     // Relations (relations.cpp).
     // A relation's rows in position order; a derived relation's are computed once per pass.
@@ -264,6 +279,7 @@ private:
     void assign(Frame& frame, const VarAssign& assign);
     void assign_local(Frame& frame, const VarAssign& assign);
     void emit(Frame& frame, const EmitStmt& emit);
+    void project(Frame& frame, const ProjectTraitStmt& project);
     [[nodiscard]] std::uint64_t spawn(Frame& frame,
                                       const std::optional<SymbolId>& template_id,
                                       const TemplateArguments& arguments,
@@ -312,6 +328,7 @@ private:
     [[nodiscard]] Value constant(const SymbolId& symbol);
     [[nodiscard]] std::optional<InputValue> input_named(const std::string& name) const;
     [[nodiscard]] FieldPlace read_place_of(Frame& frame, const ExprNode& expr, const TraitFieldRef& ref);
+    [[nodiscard]] TraitArgument trait_argument(Frame& frame, const ExprNode& given, const SymbolId& trait);
     [[nodiscard]] std::uint64_t entity_of(Frame& frame, const ExprNode& base);
     [[nodiscard]] std::uint64_t entity_of_access(Frame& frame, const TraitAccessExpr& access);
 
@@ -320,6 +337,7 @@ private:
     std::map<std::string, std::deque<QueueEntry>> delayed_;  // Δ, by clock
     std::vector<HostRequest> host_requests_;                 // R
     std::map<std::string, ButtonState> buttons_;             // by input canonical id
+    Vector2 screen_{};
     std::map<std::string, Value> phase_payloads_;            // the last payload of each phase
     std::map<std::string, std::uint64_t> named_;             // declared entity canonical id -> identity
     std::map<std::string, Value> constants_;

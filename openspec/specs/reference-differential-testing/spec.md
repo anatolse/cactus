@@ -48,11 +48,15 @@ When the observations differ, the comparison test case SHALL fail and report the
 - **THEN** the failure names frame 3 and shows the native line and the interpreter line for that field
 
 ### Requirement: Fixtures outside the fragment are skipped with the reason
-When the reference interpreter rejects the fixture, the comparison test case SHALL be skipped, not failed, and SHALL name the first rejected construct with its location.
+When the reference interpreter rejects the fixture, the comparison test case SHALL be skipped, not failed, and SHALL name every rejected construct with its location, in source order.
 
-#### Scenario: A pair rule skips the comparison
-- **WHEN** the fixture has a reachable rule with `pairs:`
-- **THEN** the comparison test case is reported as skipped with the message that pair rules are not supported by the reference interpreter and the rule's location
+#### Scenario: A first_hit reducer skips the comparison
+- **WHEN** the fixture has a reachable rule whose `reduce:` uses `first_hit`
+- **THEN** the comparison test case is reported as skipped with the message that `first_hit` is not supported by the reference interpreter and the reducer's location
+
+#### Scenario: Every reason is listed
+- **WHEN** the fixture reaches `std.physics.volume.FollowBodies` and also uses `first_hit`
+- **THEN** the skip message names both constructs, each with its location
 
 ### Requirement: Known differences are listed with their finding
 The repository SHALL keep a list of known differences. Each entry SHALL name the fixture, the first differing step, the first differing line of each side and the finding that explains it. A difference that matches its entry SHALL pass. A listed difference that no longer occurs, or occurs at another step or line, SHALL fail and ask for the entry to be updated or removed. A difference with no entry SHALL fail.
@@ -110,3 +114,28 @@ The harness SHALL derive each fixture's seed from its test name, and SHALL use a
 #### Scenario: A failure can be replayed
 - **WHEN** a comparison fails after host edits
 - **THEN** the failure message names the seed, and running the test again with that seed in the environment reproduces the same difference
+
+### Requirement: Projected traits are observed as stored
+After each frame, both sides SHALL write each projected trait with the values a stored table would hold, whether or not the native backend stores it. A step that runs no phase, `load` or `unload`, SHALL leave out of both dumps every trait the backend computes at its readers. The backend holds no entry of such a trait, and no reader can run at such a step.
+
+#### Scenario: A fused projection is observed as stored
+- **WHEN** the native backend computes `DrawnPose` at its readers instead of storing it, and a frame ends
+- **THEN** the native dump lists `DrawnPose` on each entity that has an entry, with the values the stored table would hold
+
+#### Scenario: Before the first frame a fused projection has no entry to compare
+- **WHEN** a program whose `DrawnPose` is computed at its readers has loaded and run no frame
+- **THEN** neither dump of the `load` step lists `DrawnPose`
+
+### Requirement: Asset handles are observed by name
+Both sides SHALL write an asset handle as the canonical name of its `asset` declaration, and the empty handle as `none`. Neither side SHALL write a handle number.
+
+#### Scenario: An asset handle compares by name
+- **WHEN** a sprite's texture field holds the asset `game.Ground` on both sides
+- **THEN** both dumps write that field as `asset game.Ground`
+
+### Requirement: Both sides see the same screen size
+Before each step, the harness SHALL read the native side's screen size and set the interpreter's screen size to the same value.
+
+#### Scenario: A headless run measures the same screen
+- **WHEN** a fixture with `std.camera.viewport` runs in the comparison
+- **THEN** `ScreenSize.size` on the `Screen` entity is equal on both sides after every step

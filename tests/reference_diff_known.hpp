@@ -1,11 +1,15 @@
 #pragma once
 
+#include "common/error_reporter.hpp"
+
 #include <algorithm>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace cactus_test::reference_diff {
@@ -104,6 +108,36 @@ inline Verdict judge(const std::string& target,
                            describe(*found)};
     }
     return {.passes = true, .message = target + ": known difference, " + entry->finding};
+}
+
+// The dump without the entity facts of `traits`, by canonical id.
+inline std::string without_traits(const std::string& dump, const std::set<std::string>& traits) {
+    std::string kept;
+    for (const auto& line : lines_of(dump)) {
+        const auto fact  = line.starts_with('#') ? line.find(' ') : std::string::npos;
+        const auto place = fact == std::string::npos ? "" : line.substr(fact + 1, line.find(" = ") - fact - 1);
+        if (!traits.contains(place) && !traits.contains(place.substr(0, place.rfind('.')))) {
+            kept += line + "\n";
+        }
+    }
+    return kept;
+}
+
+// Why a comparison is skipped: every rejected construct once, one per line, in source order.
+inline std::string skip_message(std::vector<cactus::Diagnostic> diagnostics) {
+    const auto place = [](const cactus::Diagnostic& diagnostic) {
+        const auto& at = diagnostic.location;
+        return std::tie(at.filename, at.line, at.column);
+    };
+    std::ranges::stable_sort(diagnostics, [&](const auto& a, const auto& b) { return place(a) < place(b); });
+    std::vector<std::string> lines;
+    for (const auto& diagnostic : diagnostics) {
+        auto line = diagnostic.location.filename + ":" + std::to_string(diagnostic.location.line) + ": " + diagnostic.message;
+        if (!std::ranges::contains(lines, line)) {
+            lines.push_back(std::move(line));
+        }
+    }
+    return lines | std::views::join_with('\n') | std::ranges::to<std::string>();
 }
 
 }  // namespace cactus_test::reference_diff

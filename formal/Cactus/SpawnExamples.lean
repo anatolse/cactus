@@ -1,0 +1,100 @@
+import Cactus.Spawn
+import Cactus.DeterminismExamples
+
+namespace Cactus.Schedule.Spawn.Examples
+
+open Determinism
+
+inductive Site where
+  | coin | gem | child
+  deriving DecidableEq
+
+open Site
+
+def pickup (s : Site) := s != child
+def coins (s : Site) := s == coin
+
+def issue (h : Bool) : List Site := if h then [gem] else [coin]
+
+def plan (order : Option Bool) : Plan Bool :=
+  let members := if order == some false then [true, false] else [false, true]
+  ⟨members, fun a b => a != b && order == some b, fun _ => [], 0, []⟩
+
+def winner (xs : List Site) := (first pickup xs).map fun s => if s == coin then 1 else 2
+
+theorem unobserved : certify (plan none) [] issue = true := by decide
+theorem oneDomain : certify (plan none) [coins] issue = true := by decide
+theorem queryRejected : certify (plan none) [pickup] issue = false := by decide
+theorem coinFirst : certify (plan (some true)) [pickup] issue = true := by decide
+theorem gemFirst : certify (plan (some false)) [pickup] issue = true := by decide
+theorem reusedSite : certify (plan none) [] (fun _ => [coin]) = false := by decide
+
+theorem counterexample :
+    ¬ Independent (plan none).group Eq (fun xs => winner (sites (plan none) issue xs)) := by
+  intro same
+  have eq := same [false, true] [true, false]
+    ⟨.refl _, by simp [Ordered, Plan.group, plan]⟩
+    ⟨.swap _ _ _, by simp [Ordered, Plan.group, plan]⟩
+  exact (by decide : (some 1 : Option Nat) ≠ some 2) eq
+
+theorem queryResults :
+    let result := fun xs : List Site => (winner xs, winner xs.reverse)
+    result [coin, gem] = (some 1, some 2) ∧ result [gem, coin] = (some 2, some 1) := by decide
+
+theorem orderedWinner (xs : List Bool) (legal : Legal (plan (some true)).group xs) :
+    winner (sites (plan (some true)) issue xs) = some 1 := by
+  have eq := (allocation _ _ coinFirst xs legal).2.2 pickup (by simp)
+  unfold winner first
+  rw [← eq]
+  rfl
+
+theorem ordinalsDiffer :
+    ¬ ∀ i, i < [coin, gem].length → slot [coin, gem] [gem, coin] i = i := by
+  exact mt ((preservesOrdinals (.swap gem coin []) (by decide)).mp) (by decide)
+
+def family (h : Bool) : List Site := if h then [gem] else [coin, child]
+def parent : Site → List (Unit ⊕ Site)
+  | child => [.inr coin]
+  | _ => [.inl ()]
+
+theorem parentMoves :
+    (resolve [coin, child, gem] (Sum.inr coin : Unit ⊕ Site)).map
+      (rename [coin, child, gem] [gem, coin, child]) = some (.inr 1) := by decide
+
+theorem familyRows (values : Site → Nat) :
+    ((materialize values parent [coin, child, gem]).map
+      (rekey [coin, child, gem] [gem, coin, child])).Perm
+        (materialize values parent [gem, coin, child]) := by
+  have ok : certify (plan none) [coins] family := by decide
+  exact (checkedWorlds _ _ ok values parent [false, true] [true, false]
+    ⟨.refl _, by simp [Ordered, Plan.group, plan]⟩
+    ⟨.swap _ _ _, by simp [Ordered, Plan.group, plan]⟩).2.2.2
+
+section Combined
+
+open Determinism.Examples Job
+
+def awards : Job → List Site
+  | onRed => [coin]
+  | onBlue => [gem]
+  | _ => []
+
+theorem eventsChecked : certify Determinism.Examples.plan [coins] awards = true := by decide
+
+theorem eventsConflict : certify Determinism.Examples.plan [pickup] awards = false := by decide
+
+noncomputable def combined := ops.product (passes [coins] awards)
+
+theorem mixed (s : Determinism.Examples.World) :
+    let start := (s, world [coins] [])
+    let machine := scenario combined
+    ∃ out, machine.Runs beginWork start out ∧
+      (∀ other, machine.Runs beginWork start other → other = out) ∧
+      ∀ path, path 0 = (beginWork, start) → machine.Follows path →
+        ∃ n, path n = (Cactus.Activation.finished, out) :=
+  (scenario combined).determinate delivery inv [red, blue, onRed, onBlue]
+    (by intro h; cases h <;> simp) (scenarioValid combined (by decide)) _ _ (.inl rfl)
+
+end Combined
+
+end Cactus.Schedule.Spawn.Examples

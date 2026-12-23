@@ -1,0 +1,24 @@
+module effects
+
+use std.core
+use std.camera.flat as cam
+use std.camera.viewport as vp
+use std.editor as editor
+
+trait Log:
+    var was_active: bool = false
+
+entity Scene:
+    cam.Camera
+    vp.Viewport
+    Log
+
+pub extern event Inspect
+
+rule Enter:
+    on Inspect:
+        editor.camera_enter(false)
+
+rule Sample:
+    on Inspect:
+        Scene[Log].was_active = Scene[vp.Viewport].active

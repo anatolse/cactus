@@ -1,0 +1,24 @@
+module hierarchy
+
+use std.core
+
+trait Root
+trait Child
+
+entity R:
+    Root
+
+entity C:
+    Child
+    Parent:
+        parent = R
+
+pub extern event Sweep
+
+rule Detach:
+    on Sweep:
+        remove Parent from C
+
+rule DeleteRoot:
+    on Sweep:
+        destroy R

@@ -63,6 +63,8 @@ ctest --preset default
 
 See `CMakePresets.json` for MSVC / Clang / release presets.
 
+The [Lean proofs of state and trait updates](formal/README.md) build separately.
+
 ## Reference interpreter tests
 
 The interpreter loads `.cactus` fixtures at run time, so a fixture edit needs

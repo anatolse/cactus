@@ -439,6 +439,7 @@ Every class of definition that the compiler accepts today although it may break 
 | Class | Property |
 |---|---|
 | Declared entities are created in source order: module order, then position in the file. Ties in `best`, `first_hit`, `order by`, spatial queries and draw order go to the oldest entity. So moving an entity declaration within a file or to another module, or renaming a module, can change the result. | Determinacy |
+| A `keep` of a trait with a ranged field writes its kept values with no range check, so a stored value can be outside its range. No requirement says what such a rule means. | Totality |
 
 The order of every result that crosses the native boundary is declared and enforced as `native-result-ordering` requires, so a native function or emitter cannot leak storage order without a failing test.
 

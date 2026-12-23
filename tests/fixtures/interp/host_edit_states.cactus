@@ -1,0 +1,119 @@
+module host_edit_states
+
+use std.core
+
+# Host edits on states with arrows and on ranged traits (activation semantics §7.6, §7.8).
+
+state Mode:
+    Idle -> Chasing, Down
+    Chasing -> Idle, Attacking, Down:
+        var speed: int = 1
+    Attacking -> Idle, Down
+    Down final:
+        var elapsed: int = 0
+
+trait Board:
+    let size: int = 4
+    var paint: int = 0
+
+trait Spot:
+    let board: entity_id
+    let x: int in range(0, board[Board].size)
+
+trait Unit:
+    var step: int = 0
+
+trait Log:
+    var seq: int = 0
+    var arrived: int = 0
+
+entity Journal:
+    Log
+
+entity Small:
+    Board:
+        size = 2
+
+entity Large:
+    Board:
+        size = 9
+
+entity Grunt:
+    Unit
+    Mode
+    Spot:
+        board = Small
+        x = 1
+
+entity Scout:
+    Unit
+    Mode.Chasing:
+        speed = 3
+    Spot:
+        board = Large
+        x = 7
+
+entity Ghost:
+    Unit
+
+rule FromIdle:
+    each:
+        Unit as u
+        Mode.Idle
+    on tick:
+        if u.step == 1000:
+            add Mode.Chasing
+
+rule FromChasing:
+    each:
+        Unit as u
+        Mode.Chasing
+    after: FromIdle
+    on tick:
+        if u.step == 1001:
+            add Mode.Attacking
+
+rule Calm:
+    each:
+        Unit as u
+        Mode.Attacking
+    after: FromChasing
+    on tick:
+        if u.step == 1002:
+            add Mode.Idle
+
+rule GiveUp:
+    each:
+        Unit as u
+        Mode.Chasing
+    after: Calm
+    on tick:
+        if u.step == 1003:
+            add Mode.Idle
+
+rule Finish:
+    each: Unit as u
+    after: GiveUp
+    on tick:
+        if u.step == 1004:
+            add Mode.Down
+        if u.step == 1005:
+            remove Mode
+        if u.step == 1006:
+            add Spot:
+                board = Large
+                x = 1
+        if u.step == 1007:
+            remove Spot
+
+rule LeftIdle:
+    on removed Mode.Idle:
+        Journal[Log].seq = (Journal[Log].seq * 7 + 1) % 1000003
+
+rule Entered:
+    on added Mode.Chasing as c:
+        Journal[Log].seq = (Journal[Log].seq * 7 + 2 + c.speed) % 1000003
+
+rule Arrived:
+    on added Spot as s:
+        Journal[Log].arrived += 1 + s.x

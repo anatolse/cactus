@@ -41,7 +41,13 @@ void World::destroy(std::uint64_t id) {
 }
 
 bool World::has(std::uint64_t id, TraitIndex trait) const {
-    return record(id, trait) != nullptr;
+    return schemas_.at(trait).variants.empty() ? record(id, trait) != nullptr : variant(id, trait).has_value();
+}
+
+std::optional<std::size_t> World::variant(std::uint64_t id, TraitIndex slot) const {
+    const auto& variants = schemas_.at(slot).variants;
+    const auto found     = std::ranges::find_if(variants, [&](TraitIndex trait) { return record(id, trait) != nullptr; });
+    return found == variants.end() ? std::nullopt : std::optional(static_cast<std::size_t>(found - variants.begin()));
 }
 
 void World::put(std::uint64_t id, TraitIndex trait, Record values) {
@@ -73,7 +79,7 @@ std::optional<Record> World::take(std::uint64_t id, TraitIndex trait) {
     for (std::size_t relation = 0; relation < relations_.size(); ++relation) {
         const auto& schema = relations_[relation];
         std::erase_if(rows_[relation], [&](const RelationRow& row) {
-            return (row.from == id && schema.from_trait == trait) || (row.to == id && schema.to_trait == trait);
+            return (row.from == id && !has(id, schema.from_trait)) || (row.to == id && !has(id, schema.to_trait));
         });
     }
     return std::move(node.mapped());
@@ -106,11 +112,9 @@ std::vector<std::uint64_t> World::live_entities() const {
 }
 
 std::vector<TraitIndex> World::traits_of(std::uint64_t id) const {
-    const auto found = traits_.find(id);
-    if (found == traits_.end()) {
-        return {};
-    }
-    return found->second | std::views::keys | std::ranges::to<std::vector>();
+    return std::views::iota(TraitIndex{0}, schemas_.size()) |
+           std::views::filter([&](TraitIndex trait) { return !schemas_[trait].projected && has(id, trait); }) |
+           std::ranges::to<std::vector>();
 }
 
 std::uint64_t World::rank(std::uint64_t id) const {
@@ -137,6 +141,10 @@ std::string World::dump() const {
         const auto rank = identity_text(id);
         text += rank + "\n";
         for (TraitIndex trait = 0; trait < schemas_.size(); ++trait) {
+            if (const auto held = variant(id, trait); held.has_value()) {
+                const auto slot = rank + " " + schemas_[trait].canonical;
+                text += slot + " state " + std::to_string(*held) + "\n" + slot + ".index = " + std::to_string(*held) + "\n";
+            }
             const auto* values = record(id, trait);
             if (values == nullptr) {
                 continue;

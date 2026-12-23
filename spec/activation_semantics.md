@@ -29,6 +29,9 @@ normative sources are:
 | Relations, row bindings, derived relations | `openspec/specs/dsl-relations/spec.md` |
 | Kept traits and relations, keep depths | `openspec/specs/dsl-rule-keep/spec.md`, `dsl-relations` |
 | Projected traits | `openspec/specs/dsl-projected-traits/spec.md`, `spec/cactus_dsl_spec.md` §3.16, §4.1.1 |
+| States and their variants | `openspec/specs/dsl-exclusive-states/spec.md` |
+| `match` | `openspec/specs/dsl-trait-pattern-match/spec.md`, `dsl-exclusive-states` |
+| Ranged `let` fields | `openspec/specs/dsl-ranged-let-fields/spec.md` |
 
 Each rule below names its source. When this text and a normative source disagree,
 the normative source wins, and the disagreement is listed in §10. When the
@@ -109,14 +112,26 @@ Excluding a construct restricts the propositions, not the language.
   `std.transform.flat` and `std.transform.volume` (`stdlib-hierarchical-transforms`) and
   `std.camera.viewport.MeasureScreen`, which reads the screen size from host state (DSL
   spec §8).
+- States (`state S:` with variants `S.V`, `final` ones included): slot and variant filters,
+  `add S.V`, `remove S`, `set S.V on e`, lifecycle triggers and declared arrows
+  (`dsl-exclusive-states`: "Add swaps the variant", "Removing a state", "Final variants
+  are never left").
+- `match`: on an `entity_id` with trait arms (`dsl-trait-pattern-match`: "`match
+  entity_id:` statement with trait pattern arms"), on a value ("Statement-level value
+  match"), as a statement and as an expression, and on a state (`dsl-exclusive-states`:
+  "State match").
+- Ranged `let` fields and their container traits (`dsl-ranged-let-fields`: "A ranged value
+  is checked when its trait value is made"), except in a trait a rule keeps.
+- The alias of a lifecycle trigger, `on added T as t` and `on removed T as t`
+  (`dsl-trait-lifecycle-triggers`).
 - Asset handles as values: an asset constant, copy, store, `==` and `!=`
   (`reference-interpreter`: "Asset values are references to declarations").
 
-**Excluded from the propositions.** The `first_hit` reducer; states (`S.V`); hierarchy
-queries and other world queries; trait-pattern `match`; the scene `load`
+**Excluded from the propositions.** The `first_hit` reducer; `on lost`; dimensioned
+traits; hierarchy queries and other world queries; the scene `load`
 statement; persistence save and restore; every other `extern rule` handler, such as
 `std.physics.volume.FollowBodies` and `std.render.models.ModelAnimation`; `extern func`s
-with no reference implementation; ranged fields; cell bindings and required
+with no reference implementation; a `keep` of a trait with a ranged field (§10 F13); cell bindings and required
 links; `std.text.format` of an `entity_id` or an asset handle, whose text is a raw
 backend handle that `π` (§3.6) never relates; a `spawn` or `add` of a `single` trait,
 whose second carrier is a fault the model does not define.
@@ -219,6 +234,15 @@ periodic phase included. `project T` to `e ∉ L` is the identity too. `project`
 from `add` here: `add T` replaces a carried `T` whole, and `p_s` keeps the fields `s`
 does not name (`dsl-projected-traits`: "Projected trait values are coalesced, not
 accumulated").
+
+**States.** For a state `S` with variants `Var(S)` and final variants
+`Fin(S) ⊆ Var(S)`, the slot of one live entity is an element of
+
+`Σ_S = {⊥} ⊎ ⨄_{V ∈ Var(S)} ({V} × Rec(V))`.
+
+`⊥` means that the entity does not carry `S`; `(V, ν)` with `V ∈ Fin(S)` is *final*. `M`
+and `V` read the slot: `S ∈ M(e)` when it is not `⊥`, and `S.V ∈ M(e)`, with values `ν`,
+when it is `(V, ν)`. So a state is no second store beside `M`; §7.8 states its laws.
 
 The *parent* of a live `e` is `par(e) = V(e, Parent, parent)` when `Parent ∈ M(e)` and
 that value is live; otherwise `e` is a *root*. A stale `parent` value makes `e` a root
@@ -557,8 +581,18 @@ Statements run in order:
   nothing (DSL spec §4.1.1; §3.1).
 - **Effect call.** Append `⟨h, d, op, args, resp⟩` to `τ` and update `η` by the host
   contract.
+- **Match.** Read the subject once, then test the arms in source order and run the first
+  that holds, or none. A value arm holds when its pattern equals the subject. On an
+  `entity_id` `e`, no arm holds when `e ∉ L`, `_` included; otherwise the arm `T` holds
+  when `T ∈ M(e)`, projected traits included. On a state, the arm `V` holds when
+  `S.V ∈ M(self)`. `_` holds always. An arm's alias names the live cells of its trait on
+  the matched entity, for reads and writes. A `match` expression yields its arm's value
+  (`dsl-trait-pattern-match`, `dsl-exclusive-states`: "State match").
 - **`if`, `for`, `return`, `let`.** As usual. `for` iterates a finite list value.
   `return` ends the row.
+
+In the pass of a lifecycle occurrence, the alias of `on added T as t` names the live cells
+of `T` on the recipient, and that of `on removed T as t` the snapshot of the change (R8).
 
 A user `func` call evaluates its body as an expression with no access to `w`, `A`,
 `K`, `Q` or `τ`.
@@ -649,8 +683,26 @@ in order; each acts on the world left by the previous one:
 | `add T to t: vals` | `M(t) += {T}`; `V(t, T, ·) := vals` (replaces a carried `T`). For `T = Parent` with `vals.parent = p`: no-op when `p = t` or `p ∈ desc(t)` | no-op |
 | `remove T from t` | when `T ∈ M(t)`: keep the old value as the snapshot, `M(t) −= {T}`; every row with `t` at an end whose end trait is `T` goes | no-op |
 | `set T on t: vals` | when `T ∈ M(t)`: overwrite only the named fields | no-op |
+| `add S.V to t: vals` | when the slot of `S` on `t` is not final: the slot becomes `(V, vals)`; the values of another variant it held are that variant's snapshot | no-op |
+| `remove S from t` | when the slot is `(V, ν)` and not final: it becomes `⊥`, with `ν` as the snapshot of `S.V` | no-op |
 | `add R(a, b): vals` | when both ends carry their end traits: replace the fields of the row on `(a, b)` in place, or append a new row at the end of `Rows(R)`; fields `vals` leaves out take their defaults | no-op |
 | `remove R(a, b)` | delete every row of `R` that matches, `_` matching any entity | n/a: a stale end matches no row |
+
+**Ranged values.** For a trait `T` with ranged fields, `ok_T(ν, w)` holds when each
+container handle that a range of `T` reads through `ν` is live in `w` and carries its
+container trait, and each ranged field of `ν` lies in its half-open range, evaluated in
+`w`. For any other trait it is always true. `spawn` and `add` act as in the table when
+`ok_T(ν, w)` holds for every value `ν` they make, with `w` the world the command acts on
+and the children's values included, and are the identity otherwise. `project` (R3) has the
+same guard at its statement, on the whole record it would store. At load, each declared
+entity is guarded the same way in creation order; one that fails, with its children, never
+becomes live, and its handle is stale (`dsl-ranged-let-fields`: "A ranged value is checked
+when its trait value is made"). The runtime also reports the fault, which `≈` does not
+compare.
+
+`set S.V on t` is an ordinary `set`, on a final variant too. `destroy` drops a slot, final
+or not. A row whose end trait is `S` survives a swap, and one whose end trait is a variant
+goes with that variant.
 
 Sources: DSL spec §4.4 and §5.3, `dsl-deferred-set`, `dsl-entity-id-total-semantics`;
 for children, `dsl-hierarchical-entity-templates` ("Hierarchical archetype creation
@@ -1228,7 +1280,11 @@ subset of `C` for program `P`: no `set` of a `let` field; no command on a kept,
 projected or derived trait or relation; and only commands that keep the static facts
 `F(P)` true. `F(P)` says that each entity's trait set is covered by a reachable set of
 its origin (`traits ⊆ S ⊆ traits ∪ free`, `archetype-reachability`), that a `single`
-trait has at most one carrier, and that a `one` end has at most one row.
+trait has at most one carrier, and that a `one` end has at most one row. States and ranged
+fields add three conditions, which T6 (§7.8) justifies: an `add S.V` on an entity in
+another variant that is not final follows a declared arrow, when `S` has arrows; no
+command adds a container trait of a range; and an `add` of a ranged trait that may fail is
+the last command of `H`.
 
 **T1 (no new semantics).** *Claim (Model).* For `H ∈ Legal(P)*`, let `P_H` be `P` plus
 one fresh host event `e_H` and one handler `h` on `e_H` whose body issues exactly `H`'s
@@ -1361,6 +1417,74 @@ meaning.
 
 **Degenerate case.** With no projected trait, extern rule, drawing rule or asset field,
 `P` is empty and §6.9 has no steps. Every rule then reads as it did without this section.
+
+### 7.8 States, ranged values and match
+
+**Domain.** The slots `Σ_S` of §3.1 and the guard `ok_T` of R8.
+
+**Model.** Write `a(V, ν)` for `add S.V: ν`, `r` for `remove S`, and `;` for "then". On a
+slot `x` both are the identity when `x` is final; otherwise `a(V, ν)` gives `(V, ν)` and
+`r` gives `⊥`.
+
+**T1 (transitions form a band).** *Claim (Model).* Let `G_S = {id, r} ∪ {a(V, ν)}`. For
+`x, y ∈ G_S` other than `id`, `x ; y = x` when `x = a(V, ν)` with `V ∈ Fin(S)`, and
+`x ; y = y` otherwise. So `G_S` is closed under `;`, and every element is idempotent.
+
+*Proof.* On a final slot both sides are the identity. On any other slot, `x` gives a final
+value only when it is `a(V, ν)` with `V` final, and then `y` keeps it. Otherwise `x` gives
+a value that is not final, and there `y` ignores its argument. Idempotence is the case
+`x = y`. ∎
+
+So the `add` and `remove` commands of one round on one slot reduce to one: the first that
+enters a final variant, or else the last. *What fails without the final rule.*
+`add Dying ; add Attacking` would end in `Attacking`.
+
+**T2 (one variant).** *Claim (Model).* An entity carries at most one variant of `S`, and
+exactly one when it carries `S`.
+
+*Proof.* The slot holds one element of a disjoint union, and both memberships read it. ∎
+
+**T3 (net changes of a transition).** *Claim (Model).* Let a round take the slot of an
+entity that lives through it from variant `W` to variant `V`. When `W ≠ V`, exactly
+`removed S.W` and `added S.V` fire among the traits of `S`. When `W = V`, none does. A
+variant that was only passed through fires nothing.
+
+*Proof.* R8 compares membership before and after the round. By T2 it differs only for `W`
+and `V`, and `S` itself is carried on both sides. ∎ When one command makes the swap, both
+changes have the same first command and entity, so the removal is delivered first.
+
+**T4 (a spawn checks its whole tree at once).** *Claim (Model).* Checking every node of a
+spawned tree in the world before the spawn gives the same result as checking each node
+just before it is made.
+
+*Proof.* A bound reads constants, `let` fields of the same value, and `let` fields of a
+container through a handle in that value (`dsl-ranged-let-fields`: "Range bounds read only
+values fixed for the field's lifetime"). The values are fixed before the command applies.
+No such handle names a node of this tree: children get their identities while the command
+applies, and the root's identity is the result of the `spawn` whose values are already
+computed. So every container read is of an older entity, which making nodes does not
+change. ∎ *What fails without the whole-tree check.* A child that fails after its parent
+is made leaves half a tree.
+
+**T5 (ranges are only a guard).** *Claim (Model).* When `ok_T` holds for every value a run
+makes, the run equals the run of the program with its ranges removed.
+
+*Proof.* By induction on the steps: each guarded action equals the plain one. ∎
+
+**T6 (legal edits).** *Claim (Model).* T1 of §7.6 holds for edits on states and ranged
+traits when `Legal(P)` has the three conditions on them.
+
+*Proof.* That theorem needs `F(P_H) = F(P)`. The compiler rejects a handler that breaks
+the arrow or the container condition, so `P_H` would not compile. For the third, let
+`c = add T` fail and `d` follow it. `d` was chosen legal in the world where `c` succeeded;
+without `T` the entity's trait set may not be reachable. When `c` is last there is no such
+`d`, and the identity keeps every fact true. ∎
+
+**Degenerate cases.** With `Fin(S) = ∅`, `G_S` without `id` is the right-zero band: the
+last command wins. A plain trait `T` is a state with one variant that is not final, so
+`add T` and `remove T` are `a(T, ν)` and `r`. With no ranged field `ok_T` is always true.
+So a program with no state, no `match` and no ranged field gets the rules without this
+section.
 
 ## 8. Worked traces
 
@@ -1954,6 +2078,55 @@ give the same entry.
 With replacement instead of a patch, the two orders of frame 2 would give `(3, 7)` and
 `(5, 3)`. The fixture is `tests/fixtures/interp/projections.cactus`.
 
+### 8.14 A round through a final variant, and a spawn whose child fails
+
+```cactus
+state EnemyMode:
+    Idle
+    Chasing:
+        var speed: int = 1
+    Attacking
+    Dying final:
+        var elapsed: int = 0
+        var cause: int = 9
+
+trait Board:
+    let size: int = 4
+trait Cell:
+    let board: entity_id
+    let x: int in range(0, board[Board].size)
+trait Row
+
+template Line(at: int):
+    Row
+    children:
+        entity Slot:
+            Cell:
+                board = Field
+                x = at
+```
+
+`Orc` starts in `Idle` and `Field` carries `Board`. One `tick` handler `Drive` issues five
+commands. Rules on `removed Idle`, `added Chasing`, `added Attacking`, `added Dying as d`
+and `added Row` append the digits 1, 2, 3, `4 + d.elapsed` and 5 to `Log.seq`.
+
+| Command | Rule | Slot of `Orc`, and other effects |
+|---|---|---|
+| start | §3.1 | `(Idle, ∅)` |
+| `add Chasing` | R8 | `(Chasing, (speed 1))`; touches `Idle` and `Chasing` |
+| `add Dying: elapsed = 5` | R8 | `(Dying, (elapsed 5, cause 9))`; touches `Chasing` and `Dying` |
+| `add Attacking` | R8, T1 | unchanged: the slot is final; touches nothing |
+| `spawn Line(at = 3)` | R8 | `ok_Cell`: `Field` is live with `size = 4` and `0 ≤ 3 < 4`; `Line` and `Slot` are made |
+| `spawn Line(at = 4)` | R8, T4 | `4 < 4` is false: neither `Line` nor `Slot` is made; its handle is stale |
+
+Net changes: `Idle` was carried and is not now, `Dying` the other way round, `Chasing` is
+absent on both sides (T3), and one `Row` arrived. By first command the order is
+`removed Idle`, `added Dying`, `added Row`, so `seq = ((0·10 + 1)·10 + 9)·10 + 5 = 195`.
+
+In later frames `add Dying` and `remove EnemyMode` do nothing, `set EnemyMode.Dying` with
+`elapsed = 8` still applies and keeps `cause`, and `destroy Orc` drops the slot. The
+fixture is `tests/fixtures/interp/states_and_ranges.cactus`.
+
 ## 9. Correspondence
 
 | Model element | Normative requirement | Implementation | Reference interpreter | Evidence |
@@ -2016,6 +2189,11 @@ With replacement instead of a patch, the two orders of frame 2 would give `(3, 7
 | §6.9 S | reference-interpreter: "The screen size is host state read between activations" | `editor_screen_size` | `Interpreter::set_screen_size`, `Machine::measure_screen` | Tested: `test_reference_interpreter` "[screen]" |
 | §3.6 assets, §7.7 A1 | reference-interpreter: "Asset values are references to declarations"; backend-cpp-entt: "The differential dump writes asset handles by name" | the handle constants; the asset name table in differential builds | `AssetValue` | Tested: `test_reference_interpreter` "[asset]"; `test_reference_dump_assets_headless_behavior` |
 | Trace 8.13 | as R3 Project | — | `test_reference_interpreter` "§8.13: …" | Tested by the reference interpreter; the patches: `test_projection_patches_headless_behavior` |
+| §3.1 `Σ_S`, R8 state commands, §7.8 T1–T3 | dsl-exclusive-states: "Exactly one variant per carrier", "Add swaps the variant", "Removing a state", "Final variants are never left" | the slot and the variant as two components: `enter_state`, `leave_state` (`runtime.hpp`) | `World::variant` computes the slot from the variant's record; `Machine::add`, `Machine::remove` | Tested: `test_exclusive_states_headless_behavior`; `test_reference_interpreter` "[state]" |
+| R3 Match | dsl-trait-pattern-match; dsl-exclusive-states: "State match"; dsl-entity-id-total-semantics | generated membership tests and slot switches (`system_emitter.cpp`) | `Machine::run_match`, `Machine::match_value` | Tested: `test_reference_interpreter` "[match]" |
+| R8 `ok_T`, §7.8 T4, T5 | dsl-ranged-let-fields: "A ranged value is checked when its trait value is made" | generated `check_ranges_*` functions (`range_checks.cpp`) | `Machine::in_range` | Tested: `test_ranged_fields_headless_behavior`; `test_reference_interpreter` "[range]" |
+| R3 lifecycle alias | dsl-trait-lifecycle-triggers | the trigger's alias in generated handlers | the alias as a trait argument, with the occurrence's snapshot | Tested: `test_reference_interpreter` "[lifecycle-binding]" |
+| Trace 8.14 | as R8 | — | `test_reference_interpreter` "§8.14: …" | Tested by the reference interpreter |
 
 Every test named above was run on the current tree while writing this document and
 passed: `test_delivery_cycles`, `test_runtime_activation_scheduler`,
@@ -2047,9 +2225,9 @@ failure prints it with every edit submitted. The two world dumps (entities by cr
 rank, fields as exact values, delayed occurrences with clock and recipient) must be
 equal after every step. This is whole-world evidence for R1–R12, for the startup
 arrivals and for host edits (§7.6) on each fixture compared: the test checks every
-field, not only the fields a test names. 189 headless fixtures and 46 perf benchmarks
-are attached. 86 headless fixtures and 27 benchmarks are compared and equal at every
-step, all but three of the headless ones with 20 to 38 host edits, among them `delivery_clocks`,
+field, not only the fields a test names. 194 headless fixtures and 46 perf benchmarks
+are attached. 119 headless fixtures and 36 benchmarks are compared and equal at every
+step, all but five of the headless ones with 20 to 41 host edits, among them `delivery_clocks`,
 `commit_notify_loop`, `exact_accumulation`, the two `lifecycle_route_*` orders,
 `lifecycle_without_delay`, `accumulation_per_cell`, `game_pace`, `phase_rate` and
 `frame_step`; for pair passes, `reduce:`, `limit:`, `order by:` and `repeat:`
@@ -2065,11 +2243,13 @@ step, all but three of the headless ones with 20 to 38 host edits, among them `d
 repaired routes change every few frames, and `host_edits` (Trace 8.12); and for
 projections and the render stack `projection_patches`, `propagation_reparent`,
 `reference_dump_assets`, `fused_projection_changes`, `drawn_picture`,
-`drawn_picture_volume`, `transform_hierarchy`, `camera_view` and `flat_renderers`. 103
-headless fixtures are skipped as outside the interpreter's fragment. A skip names every
-reason; the most common are extern functions with no reference (32 fixtures), `match`
-statements (24), states (22), world queries (22), ranged fields (20), native calls (17)
-and `FollowBodies` (17).
+`drawn_picture_volume`, `transform_hierarchy`, `camera_view` and `flat_renderers`; and
+for states, `match` and ranged fields `exclusive_states`, `state_transitions`,
+`ranged_fields`, `trait_lifecycle`, `host_edit_states` and the two churn fixtures
+`state_churn` and `range_churn`. 75 headless fixtures are skipped as outside the
+interpreter's fragment. A skip names every reason; the most common are extern rules with
+no definition (31 fixtures), extern functions with no reference (30), world queries (21),
+native calls (16), `on lost` (16) and `first_hit` (13).
 Fixtures built with the linearization harness, and
 the 4 headless tests that do not use the shared fixture function, are not attached. No difference is listed in
 `tests/reference_diff_known.txt`. The first run found five kinds of difference. All
@@ -2100,7 +2280,8 @@ interpreter now checks this before each pass. Only an edit reached it: the fixtu
 scenario never sets the flags that destroy `Game`.
 
 The render stack brought the first backend bug that only the comparison found (F11), in
-a perf fixture whose host edits change the source of a fused projection.
+a perf fixture whose host edits change the source of a fused projection. The state churn
+fixture brought the second (F12): `add` on a carrier kept the fields it did not name.
 
 ## 10. Findings
 
@@ -2613,9 +2794,51 @@ fields that the projector reads (`add_fused_sources` in `keep_slots.cpp`). If a 
 extern rule writes a source, which it does not report, the reader runs on every
 activation, as for a direct read (`handler_lookups` in `keep_inputs.cpp`).
 
+### F12. `add` of a carried trait kept the fields it did not name
+
+**Gap.** `add T: vals` replaces a carried `T` whole (DSL spec §3.16; R8), so a field the
+block leaves out takes its default. The backend started from the carried value and wrote
+only the named fields, except for a dimensioned trait. So `add T` acted as `set T` on a
+carrier.
+
+**Witness (Tested, before the fix).** `Badge` with `a = 1` and `b = 2` gets `b += 1` each
+tick, and a rule runs `add Badge: a = roll`. The model gives `b` its default again; the
+backend kept the old `b` (`test_state_churn_headless_behavior`).
+
+**Claim it limits.** The command table of R8, and T1 of §7.8, by which the last `add`
+decides the whole value.
+
+**Resolved.** `add-states-and-ranges-to-reference-model`: every `add` builds its value from
+the defaults and the named fields. The carried value is no longer read.
+
+### F13. A kept value with a range is not checked
+
+**Gap.** By R2k a keep run is a word of `add T` and `remove T`, and `add T` of a ranged
+trait is guarded by `ok_T`. The compiler accepts `keep T` for such a trait, but the backend
+writes the kept values with no check (`apply_keep_block`). `dsl-ranged-let-fields` lists
+the places that check a value and does not name keep.
+
+**Witness (Probe).** `keep Level: value = u.n`, where `value` has the range `range(0, 4)`
+and `u.n` grows past 4: the generated keep run calls no range check.
+
+**Claim it limits.** T5 of §7.8, and every use of a range as a fact about stored values.
+
+**Options.** (a) Check each kept value, and leave a recipient unchanged when it fails, as
+`add T` does. (b) Reject `keep` of a trait with a ranged field, as for a `single` trait.
+(c) Leave it undefined.
+
+**Impact.** (a) needs a check for each kept value of a ranged trait, and none elsewhere.
+(b) costs nothing, but such a rule must then use `add` and `remove`. (c) breaks the
+guarantee that a range gives.
+
+**Decision.** (a). The gap stays open until a change adds the check to the backend and the
+interpreter. Until then the interpreter rejects such a program, and `language-philosophy`
+lists the class.
+
 ### Note on the known gaps list
 
 `language-philosophy` ("Known correctness gaps are listed") says that an accepted class
 that may break a correctness property, once found, is listed until a change closes it.
 F1, F2 and F6 were such classes (determinacy). All are resolved, and that requirement
-lists no row for any of them. F10 was such a class too, and its row is gone.
+lists no row for any of them. F10 was such a class too, and its row is gone. F13 is
+such a class (totality), and its row stays until the check is added.

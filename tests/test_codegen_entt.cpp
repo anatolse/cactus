@@ -2446,6 +2446,38 @@ TEST_CASE("Codegen EnTT: add/remove trait statements", "[codegen-entt]") {
     }
 }
 
+TEST_CASE("Codegen EnTT: add builds a whole value, whatever the target carries", "[codegen-entt][add-replaces]") {
+    const std::string body =
+        "trait Badge:\n"
+        "    var a: int = 1\n"
+        "    var b: int = 2\n"
+        "trait Rank:\n"
+        "    let level: int in range(0, 4)\n"
+        "    let stars: int = 0\n"
+        "rule Give:\n"
+        "    each: Badge\n"
+        "    on tick:\n"
+        "        add Badge:\n"
+        "            a = 5\n"
+        "        add Rank:\n"
+        "            level = 3\n";
+    const auto check = [](const std::string& code) {
+        CHECK(code.contains(".a = "));
+        CHECK(code.contains(".level = "));
+        CHECK_FALSE(code.contains("cactus_gen_existing_"));
+    };
+    SECTION("deferred to the commit") {
+        ProgramNode program;
+        const auto decorated = full_pipeline(lifecycle_program_prefix() + body, program);
+        check(CppEnttCodegen::generate(decorated));
+    }
+    SECTION("applied at once") {
+        ProgramNode program;
+        const auto decorated = full_pipeline("event tick:\n    dt: float\n" + body, program);
+        check(CppEnttCodegen::generate(decorated));
+    }
+}
+
 TEST_CASE("Codegen EnTT: cross-entity add/remove/destroy use validity guards", "[codegen-entt][entity-id]") {
     ProgramNode program;
     auto decorated = full_pipeline(
@@ -12484,6 +12516,31 @@ TEST_CASE("Codegen EnTT: asset names are generated only for the reference compar
                                       "#else  // CACTUS_REFERENCE_DIFF\n",
                                       "#endif  // CACTUS_REFERENCE_DIFF\n");
     CHECK_FALSE(plain.contains("asset_names{"));
+}
+
+TEST_CASE("Codegen EnTT: a host edit changes states and ranged traits as a handler does", "[codegen-entt][host-edit]") {
+    const auto code = linked_codegen("host_edit_states",
+                                     {{"modes",
+                                       "module modes\n"
+                                       "use std.core\n"
+                                       "state Mode:\n"
+                                       "    Idle\n"
+                                       "    Busy:\n"
+                                       "        var left: int = 3\n"
+                                       "trait Rank:\n"
+                                       "    let level: int in range(0, 4)\n"
+                                       "entity A:\n"
+                                       "    Mode.Busy\n"
+                                       "    Rank\n"
+                                       "entity B:\n"
+                                       "    Mode\n"}},
+                                     "modes");
+    const auto host = generated_function(code, "void reference_diff_host_command(");
+    CHECK(host.contains("if (command.trait == \"modes.Mode.Busy\")"));
+    CHECK(host.contains("enter_state<"));
+    CHECK(host.contains("if (command.trait == \"modes.Mode\")"));
+    CHECK(host.contains("queue_host_state_removal<"));
+    CHECK(host.contains("check_ranges_rank("));
 }
 
 TEST_CASE("Codegen EnTT: host edits are generated only for the reference comparison",

@@ -109,6 +109,10 @@ private:
             reduce(*rule.reduce);
         }
         if (rule.keep.has_value()) {
+            const auto* kept = index_->trait(*rule.keep->resolved_target);
+            if (kept != nullptr && kept->ranged) {
+                reject(rule.keep->location, "a `keep` of a trait with a ranged field");
+            }
             for (const auto& field : rule.keep->fields) {
                 expression(*field.value);
             }
@@ -170,9 +174,6 @@ private:
         if (handler.body->trigger_form == HandlerTriggerForm::Lost) {
             reject(handler.body->trigger_location, "`on lost`");
         }
-        if (handler.trigger().is_lifecycle() && handler.body->alias.has_value()) {
-            reject(handler.body->trigger_location, "a lifecycle trigger binding (`as`)");
-        }
         if (handler.trigger().kind == HandlerTriggerKind::Event && served_by_host(handler.trigger().symbol)) {
             reject(handler.body->trigger_location, "a std.persistence event");
         }
@@ -187,16 +188,10 @@ private:
         if (trait == nullptr) {
             return;
         }
-        if (trait->resolved->state.has_value()) {
-            reject(location, "a state");
-        } else if (trait->resolved->is_dimensioned()) {
+        if (trait->resolved->is_dimensioned()) {
             reject(location, "a dimensioned trait");
         } else if (trait->resolved->lost_link.has_value()) {
             reject(location, "a required link");
-        } else if (std::ranges::any_of(trait->resolved->fields, [](const ResolvedField& field) {
-                       return field.range.has_value();
-                   })) {
-            reject(location, "a ranged field");
         }
     }
 
@@ -282,7 +277,9 @@ private:
         std::visit(
             [&]<typename Node>(const Node& node) {
                 if constexpr (std::is_same_v<Node, MatchStmt>) {
-                    reject(node.location, "a `match` statement");
+                    for (const auto& arm : node.arms) {
+                        trait_use(arm.resolved_trait_id, arm.location);
+                    }
                 } else if constexpr (std::is_same_v<Node, EmitStmt>) {
                     if (node.resolved_event_id.has_value() && served_by_host(*node.resolved_event_id)) {
                         reject(node.location, "a std.persistence event");
@@ -325,8 +322,6 @@ private:
             [&]<typename Node>(const Node& node) {
                 if constexpr (std::is_same_v<Node, QueryCallExpr>) {
                     reject(node.location, "a world query");
-                } else if constexpr (std::is_same_v<Node, MatchExpr>) {
-                    reject(node.location, "a `match` expression");
                 } else if constexpr (std::is_same_v<Node, SpawnExpr>) {
                     spawn(node);
                 } else if constexpr (std::is_same_v<Node, TraitAccessExpr>) {

@@ -1192,6 +1192,24 @@ cactus_add_headless_behavior_test(test_host_edits_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_host_edits_headless_behavior.cpp
 )
 
+cactus_add_headless_behavior_test(test_host_edit_states_headless_behavior
+    CACTUS_SOURCE tests/fixtures/interp/host_edit_states.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_host_edit_states_headless_behavior.cpp
+)
+
+cactus_add_headless_behavior_test(test_state_churn_headless_behavior
+    CACTUS_SOURCE tests/fixtures/interp/state_churn.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_state_churn_headless_behavior.cpp
+)
+
+cactus_add_headless_behavior_test(test_range_churn_headless_behavior
+    CACTUS_SOURCE tests/fixtures/interp/range_churn.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_range_churn_headless_behavior.cpp
+)
+
 cactus_add_headless_behavior_test(test_keep_churn_headless_behavior
     CACTUS_SOURCE tests/fixtures/interp/keep_churn.cactus
     BACKEND cpp-entt

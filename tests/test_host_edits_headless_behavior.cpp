@@ -7,71 +7,19 @@
 #define CACTUS_GENERATED_NO_MAIN
 #include CACTUS_HEADLESS_GENERATED_CPP
 
-#include "backends/cpp-entt/host_edit.hpp"
-#include "backends/interp/interpreter.hpp"
-#include "linked_program.hpp"
+#include "interp_sides.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
-#include <filesystem>
 #include <string>
 
 namespace game    = cactus_gen::host_edits;
 namespace backend = cactus::runtime::entt_backend;
 namespace interp  = cactus::interp;
 
+using cactus_test::Sides;
+
 namespace {
-
-// One host edit given to the native build and to the reference interpreter in the same terms.
-struct Both {
-    std::vector<backend::HostCommand> native;
-    interp::HostEdit interpreted;
-};
-
-class Sides {
-public:
-    Sides()
-        : pipeline_(std::filesystem::path(CACTUS_TEST_BINARY_DIR) / "host_edits")
-        , linked_(pipeline_.build(CACTUS_REFERENCE_DIFF_SOURCE,
-                                  {std::filesystem::path(CACTUS_REFERENCE_DIFF_SOURCE).parent_path()}))
-        , ranks_(registry_) {
-        REQUIRE(linked_.program.has_value());
-        cactus::ErrorReporter errors;
-        interpreter_ = interp::Interpreter::load(*linked_.program, errors);
-        REQUIRE(interpreter_ != nullptr);
-        backend::reference_diff_start(registry_);
-        interpreter_->start();
-    }
-
-    void apply(const Both& edit) {
-        backend::reference_diff_host_edit(registry_, ranks_, edit.native);
-        interpreter_->submit(edit.interpreted);
-        interpreter_->drain_host();
-    }
-
-    [[nodiscard]] std::string native_dump() {
-        return backend::reference_diff_dump(registry_, ranks_);
-    }
-    [[nodiscard]] std::string interpreted_dump() const {
-        return interpreter_->dump(interp::Consumers::Hidden);
-    }
-    [[nodiscard]] std::uint64_t rank(entt::entity entity) const {
-        return ranks_.rank(entity);
-    }
-    [[nodiscard]] entt::registry& registry() {
-        return registry_;
-    }
-    [[nodiscard]] interp::Interpreter& interpreter() {
-        return *interpreter_;
-    }
-
-private:
-    cactus_test::ProgramPipeline pipeline_;
-    cactus_test::LinkedProgram linked_;
-    entt::registry registry_;
-    backend::EntityRanks ranks_;
-    std::unique_ptr<interp::Interpreter> interpreter_;
-};
 
 const auto& slots() {
     return cactus_gen::detail::generated_named_slots().host_edits;

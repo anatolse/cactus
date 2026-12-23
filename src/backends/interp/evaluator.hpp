@@ -120,7 +120,8 @@ struct BindingValue {
     std::optional<Value> row;
 };
 
-// A function's trait parameter: the entity's trait, or the values it had when it was removed.
+// What a function's trait parameter, a match arm's alias or a lifecycle trigger's alias names:
+// the entity's trait, or the values it had when it was removed.
 struct TraitArgument {
     std::uint64_t entity = 0;
     TraitIndex trait     = 0;
@@ -191,6 +192,9 @@ private:
                                         const std::vector<std::pair<std::string, Value>>& fields,
                                         std::uint64_t recipient);
     [[nodiscard]] Command host_command(const HostCommand& command);
+    // The variant each `(entity, slot)` an edit's commands so far have changed is in.
+    using EditedStates = std::map<std::pair<std::uint64_t, TraitIndex>, std::optional<std::size_t>>;
+    void follow_transition(const Command& command, EditedStates& states) const;
     [[nodiscard]] std::uint64_t ranked(std::uint64_t rank) const;
     [[nodiscard]] const TraitEntry& editable_trait(const std::string& name) const;
     [[nodiscard]] std::pair<std::size_t, Value> host_field(TraitIndex trait, const std::pair<std::string, Value>& given) const;
@@ -235,6 +239,18 @@ private:
     void remove(const Command& command, std::size_t index, Touches& touches);
     void destroy(const Command& command, std::size_t index, Touches& touches);
     void add(const Command& command, std::size_t index, Touches& touches);
+    // Records that `producer` gives `entity` the trait, and its state when it enters one; before the change.
+    void touch_added(std::uint64_t entity, TraitIndex trait, const HandlerEntry* producer, std::size_t index, Touches& touches);
+    // Takes the trait, and its state unless `keeps_state`, and records it.
+    void take(std::uint64_t entity,
+              TraitIndex trait,
+              bool keeps_state,
+              const HandlerEntry* producer,
+              std::size_t index,
+              Touches& touches);
+    // The variant trait the entity is in, for a state's slot.
+    [[nodiscard]] std::optional<TraitIndex> variant_trait(std::uint64_t entity, TraitIndex slot) const;
+    [[nodiscard]] bool is_final(std::uint64_t entity, TraitIndex slot) const;
     // Makes each child live in preorder with its `Parent`; records lifecycle touches when `touches` is given.
     void make_children(std::uint64_t parent,
                        const std::vector<SpawnNode>& children,
@@ -270,11 +286,19 @@ private:
     [[nodiscard]] Value field_default(const std::vector<FieldNode>* declarations, const ResolvedField& field);
     [[nodiscard]] Value zero_of(const TypeInfo& type);
 
+    // `ok_T`: every container of the value's ranges is live and carries its trait, and every
+    // ranged field lies in its range.
+    [[nodiscard]] bool in_range(TraitIndex trait, const Record& record);
+    [[nodiscard]] bool in_range(const TraitRecords& traits, const std::vector<SpawnNode>& children);
+
     // Statements (evaluator.cpp).
     void run_body(Frame& frame, const std::vector<std::unique_ptr<StmtNode>>& body);
     void run_statement(Frame& frame, const StmtNode& statement);
     void run_if(Frame& frame, const IfStmt& branch);
     void run_for(Frame& frame, const ForeachStmt& loop);
+    void run_match(Frame& frame, const MatchStmt& match);
+    [[nodiscard]] const MatchStmtArm* matching_arm(Frame& frame, const MatchStmt& match, std::uint64_t& entity);
+    [[nodiscard]] Value match_value(Frame& frame, const MatchExpr& match);
     void run_range(Frame& frame, const ForeachStmt& loop, const CallExpr& range);
     void assign(Frame& frame, const VarAssign& assign);
     void assign_local(Frame& frame, const VarAssign& assign);

@@ -1,5 +1,6 @@
 #include "backends/interp/evaluator.hpp"
 
+#include "common/ast_expressions.hpp"
 #include "common/color_channels.hpp"
 #include "common/numeric.hpp"
 
@@ -503,6 +504,47 @@ Record Machine::default_record(TraitIndex trait) {
     return record;
 }
 
+bool Machine::in_range(TraitIndex trait, const Record& record) {
+    const auto& entry = index_.trait_at(trait);
+    if (!entry.ranged) {
+        return true;
+    }
+    const auto& fields = entry.resolved->fields;
+    Frame value;
+    for (std::size_t field = 0; field < fields.size(); ++field) {
+        value.locals.emplace(fields[field].name, record.at(field));
+    }
+    const auto containers_hold = [&](const ExprNode& bound) {
+        bool hold = true;
+        visit_expression(bound, [&](const ExprNode& expr) {
+            if (const auto* access = std::get_if<TraitAccessExpr>(&expr.expr)) {
+                const auto container = handle_of(evaluate(value, *access->object));
+                hold = hold && world_.has(container, index_.trait(*access->resolved_trait_id)->index);
+            }
+        });
+        return hold;
+    };
+    for (std::size_t field = 0; field < fields.size(); ++field) {
+        const auto& range = fields[field].range;
+        if (!range.has_value()) {
+            continue;
+        }
+        if (!containers_hold(*range->lo) || !containers_hold(*range->hi)) {
+            return false;
+        }
+        const auto made = record.at(field).as<int>();
+        if (made < evaluate(value, *range->lo).as<int>() || made >= evaluate(value, *range->hi).as<int>()) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Machine::in_range(const TraitRecords& traits, const std::vector<SpawnNode>& children) {
+    return std::ranges::all_of(traits, [&](const auto& made) { return in_range(made.first, made.second); }) &&
+           std::ranges::all_of(children, [&](const SpawnNode& child) { return in_range(child.traits, child.children); });
+}
+
 void Machine::flush(std::uint64_t entity, TraitIndex trait, std::size_t field) {
     const auto in_field = [&](const auto& entry) {
         const auto& key = entry.first;
@@ -667,6 +709,8 @@ void Machine::run_statement(Frame& frame, const StmtNode& statement) {
                 run_if(frame, node);
             } else if constexpr (std::is_same_v<Node, ForeachStmt>) {
                 run_for(frame, node);
+            } else if constexpr (std::is_same_v<Node, MatchStmt>) {
+                run_match(frame, node);
             } else {
                 fail(node.location, "a statement outside the interpreter's fragment");
             }
@@ -686,6 +730,62 @@ void Machine::run_if(Frame& frame, const IfStmt& branch) {
         }
     }
     run_body(frame, branch.else_body);
+}
+
+// The subject is read once. A trait or state arm tests membership of `entity`, which it sets.
+const MatchStmtArm* Machine::matching_arm(Frame& frame, const MatchStmt& match, std::uint64_t& entity) {
+    const auto first = [&](const auto& test) -> const MatchStmtArm* {
+        const auto found =
+            std::ranges::find_if(match.arms, [&](const MatchStmtArm& arm) { return arm.is_wildcard() || test(arm); });
+        return found == match.arms.end() ? nullptr : &*found;
+    };
+    if (match.kind == MatchKind::Value) {
+        const auto subject = evaluate(frame, *match.subject);
+        return first([&](const MatchStmtArm& arm) { return language_equal(subject, evaluate(frame, *arm.pattern)); });
+    }
+    entity = match.kind == MatchKind::State ? entity_of(frame, *match.subject) : handle_of(evaluate(frame, *match.subject));
+    if (!world_.is_live(entity)) {
+        return nullptr;
+    }
+    return first([&](const MatchStmtArm& arm) { return world_.has(entity, index_.trait(*arm.resolved_trait_id)->index); });
+}
+
+void Machine::run_match(Frame& frame, const MatchStmt& match) {
+    std::uint64_t entity = 0;
+    const auto* arm      = matching_arm(frame, match, entity);
+    if (arm == nullptr) {
+        return;
+    }
+    if (!arm->alias.has_value()) {
+        run_body(frame, arm->body);
+        return;
+    }
+    frame.locals.erase(*arm->alias);  // an alias never shadows a local in scope, only one a closed block left
+    frame.trait_params.insert_or_assign(
+        *arm->alias, TraitArgument{.entity = entity, .trait = index_.trait(*arm->resolved_trait_id)->index});
+    run_body(frame, arm->body);
+    frame.trait_params.erase(*arm->alias);
+}
+
+Value Machine::match_value(Frame& frame, const MatchExpr& match) {
+    const auto chosen = [&](const auto& test) -> Value {
+        const auto found = std::ranges::find_if(
+            match.arms, [&](const MatchArm& arm) { return is_wildcard_pattern(*arm.pattern) || test(arm); });
+        if (found == match.arms.end()) {
+            fail(match.location, "a `match` with no matching arm");
+        }
+        return evaluate(frame, *found->body);
+    };
+    if (!match.on_state_slot) {
+        const auto subject = evaluate(frame, *match.subject);
+        return chosen([&](const MatchArm& arm) { return language_equal(subject, evaluate(frame, *arm.pattern)); });
+    }
+    const auto alias  = dotted_name_of(*match.subject);
+    const auto slot   = std::ranges::find(frame.handler->rule->filter.entries, alias, [](const auto& entry) {
+        return entry.alias.value_or("");
+    });
+    const auto variant = world_.variant(entity_of(frame, *match.subject), index_.trait(*slot->resolved_trait_id)->index);
+    return chosen([&](const MatchArm& arm) { return arm.state_variant == variant; });
 }
 
 void Machine::run_for(Frame& frame, const ForeachStmt& loop) {
@@ -727,12 +827,15 @@ std::pair<FieldPlace, std::vector<std::string>> Machine::write_place_of(Frame& f
         lanes.assign(target->second.begin() + 1, target->second.end());
         return {place, lanes};
     }
+    bool alias = true;
     if (const auto param = frame.trait_params.find(assign.name); param != frame.trait_params.end()) {
         place.entity = param->second.entity;
     } else if (const auto bound = frame.bindings.find(assign.name); bound != frame.bindings.end()) {
         place.entity = bound->second;
+    } else {
+        alias = false;
     }
-    if (assign.name == *ref.field) {
+    if (!alias && assign.name == *ref.field) {
         lanes = assign.path;
     } else if (!assign.path.empty()) {
         lanes.assign(assign.path.begin() + 1, assign.path.end());
@@ -747,14 +850,19 @@ void Machine::assign(Frame& frame, const VarAssign& assign) {
         accumulate(place, lanes, evaluate(frame, *assign.value), assign.op == "-=");
         return;
     }
-    if (!assign.field_write.has_value()) {
+    auto target = assign.field_write;
+    if (const auto param = frame.trait_params.find(assign.name);
+        !target.has_value() && param != frame.trait_params.end() && !assign.path.empty()) {
+        target = TraitFieldRef{.trait = index_.trait_at(param->second.trait).symbol, .field = assign.path.front()};
+    }
+    if (!target.has_value()) {
         assign_local(frame, assign);
         return;
     }
-    if (!assign.field_write->field.has_value()) {
+    if (!target->field.has_value()) {
         fail(assign.location, "a whole-trait write");
     }
-    const auto [place, lanes] = write_place_of(frame, assign, *assign.field_write);
+    const auto [place, lanes] = write_place_of(frame, assign, *target);
     auto value                = evaluate(frame, *assign.value);
     if (assign.op != "=") {
         value = arithmetic(binary_op_of(assign.op), path_value(read_place(place), lanes), value);
@@ -820,7 +928,9 @@ void Machine::project(Frame& frame, const ProjectTraitStmt& project) {
     const auto* entry  = world_.record(target, trait);
     auto record        = entry == nullptr ? default_record(trait) : *entry;
     apply_assignments(frame, trait, record, project.args);
-    world_.project(target, trait, std::move(record));
+    if (in_range(trait, record)) {
+        world_.project(target, trait, std::move(record));
+    }
 }
 
 void Machine::apply_assignments(Frame& frame,
@@ -910,7 +1020,11 @@ TraitRecords Machine::node_traits(Frame& building,
         traits.insert_or_assign(trait, record_with(building, trait, entry.assignments));
     }
     for (const auto& entry : overrides) {
-        const auto trait = index_.trait(*entry.resolved_trait_id)->index;
+        const auto& given = *index_.trait(*entry.resolved_trait_id);
+        const auto trait  = given.index;
+        std::erase_if(traits, [&](const auto& made) {
+            return given.slot.has_value() && made.first != trait && index_.trait_at(made.first).slot == given.slot;
+        });
         if (auto found = traits.find(trait); found != traits.end()) {
             apply_assignments(caller, trait, found->second, entry.assignments);
         } else {
@@ -1269,6 +1383,8 @@ Value Machine::evaluate(Frame& frame, const ExprNode& expr) {
                 return member(frame, expr, node);
             } else if constexpr (std::is_same_v<Node, IfExpr>) {
                 return evaluate(frame, evaluate(frame, *node.condition).template as<bool>() ? *node.then_expr : *node.else_expr);
+            } else if constexpr (std::is_same_v<Node, MatchExpr>) {
+                return match_value(frame, node);
             } else if constexpr (std::is_same_v<Node, ListExpr>) {
                 ListValue elements;
                 for (const auto& element : node.elements) {

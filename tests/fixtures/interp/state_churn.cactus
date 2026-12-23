@@ -1,0 +1,131 @@
+module state_churn
+
+use std.core
+use std.random as random
+
+# A seeded driver moves units between variants most frames, several commands a round,
+# while lifecycle handlers log the order.
+
+state Mode:
+    Idle
+    Chasing:
+        var speed: int = 1
+        var heat: int = 2
+    Resting:
+        var left: int = 5
+    Gone final:
+        var elapsed: int = 0
+
+trait Unit:
+    let id: int = 0
+    var ticks: int = 0
+    var seen: int = 0
+
+trait Badge:
+    var a: int = 1
+    var b: int = 2
+
+trait Log:
+    var frame: int = 0
+    var seq: int = 0
+    var entered: int = 0
+    var left: int = 0
+
+event Note:
+    kind: int
+
+entity Journal:
+    Log
+
+template Soldier(id: int):
+    Unit:
+        id = id
+    Mode
+    Badge
+
+rule Fill:
+    on load:
+        for id in range(0, 12):
+            spawn Soldier(id = id)
+
+rule Drive:
+    each: Unit as u
+    on tick:
+        let rng = random.seeded(Journal[Log].frame * 131 + u.id)
+        let roll = random.sample_int(rng, random.uniform_int(0, 40))
+        if roll < 6:
+            add Mode.Chasing:
+                speed = roll
+        else if roll < 9:
+            add Mode.Resting
+        else if roll < 12:
+            add Mode.Chasing
+            add Mode.Idle
+        else if roll < 14:
+            add Mode.Resting:
+                left = roll
+            remove Mode
+        else if roll < 16:
+            remove Mode
+            add Mode.Chasing:
+                heat = roll
+        else if roll == 16:
+            add Mode.Gone
+            add Mode.Chasing
+        if roll % 5 == 0:
+            add Badge:
+                a = roll
+
+rule Tick:
+    each:
+        Unit as u
+        Mode as mode
+        Badge as badge
+    after: Drive
+    on tick:
+        badge.b += 1
+        match mode:
+            Mode.Chasing as c =>
+                c.heat += c.speed
+                u.seen = c.heat
+            Mode.Resting as r =>
+                r.left -= 1
+                if r.left <= 0:
+                    add Mode.Idle
+            Mode.Gone as g =>
+                g.elapsed += 1
+            _ =>
+                u.ticks += 1
+
+rule ChaseBegan:
+    on added Mode.Chasing as c:
+        emit Note:
+            kind = 1 + c.speed
+
+rule ChaseEnded:
+    on removed Mode.Chasing as c:
+        emit Note:
+            kind = 20 + c.heat
+
+rule Rested:
+    on added Mode.Resting:
+        emit Note:
+            kind = 3
+
+rule Idled:
+    on removed Mode.Idle:
+        emit Note:
+            kind = 4
+
+rule Record:
+    on Note:
+        Journal[Log].seq = (Journal[Log].seq * 7 + Note.kind) % 1000003
+        if Note.kind < 20:
+            Journal[Log].entered += 1
+        else:
+            Journal[Log].left += 1
+
+rule Advance:
+    after: Tick
+    on tick:
+        Journal[Log].frame += 1

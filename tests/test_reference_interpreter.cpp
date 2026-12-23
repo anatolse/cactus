@@ -272,11 +272,10 @@ TEST_CASE("Programs outside the fragment are rejected with their locations", "[i
     for (const auto* expected : {"outside_fragment.cactus:62: `first_hit` is not supported",
                                  "outside_fragment.cactus:68: `text.format` of an entity or asset handle is not supported",
                                  "outside_fragment.cactus:74: an accumulation into a clamped field is not supported",
-                                 "outside_fragment.cactus:78: a state is not supported",
                                  "outside_fragment.cactus:101: an `extern rule` is not supported",
                                  "outside_fragment.cactus:115: a call of `input.axis` is not supported",
-                                 "outside_fragment.cactus:146: a lifecycle trigger binding (`as`) is not supported",
-                                 "outside_fragment.cactus:154: a spawn or `add` of a single trait is not supported"}) {
+                                 "outside_fragment.cactus:154: a spawn or `add` of a single trait is not supported",
+                                 "a `keep` of a trait with a ranged field is not supported"}) {
         CHECK(run.diagnostics.contains(expected));
     }
 }
@@ -1355,6 +1354,44 @@ TEST_CASE("Illegal host edits are rejected before any of it runs", "[interp][hos
     CHECK_NOTHROW(routes->submit(HostEdit{walk}));
 }
 
+TEST_CASE("Host edits on states follow the declared arrows", "[interp][host-edit][state]") {
+    auto run = load("host_edit_states");
+    run->start();
+    const auto grunt  = rank_of(run, "Grunt");
+    const auto before = run->dump();
+    CHECK_THROWS_AS(run->submit(HostEdit{add_trait(grunt, "Mode.Attacking")}), std::invalid_argument);
+    CHECK_THROWS_AS(run->submit(HostEdit{add_trait(grunt, "Mode")}), std::invalid_argument);
+    CHECK_THROWS_AS(run->submit(HostEdit{remove_trait(grunt, "Mode.Idle")}), std::invalid_argument);
+    CHECK_THROWS_AS(run->submit(HostEdit{add_trait(grunt, "Board")}), std::invalid_argument);  // a container trait
+    run->drain_host();
+    CHECK(run->dump() == before);
+
+    // Each command starts from the variant the one before it leaves.
+    run->submit(HostEdit{add_trait(grunt, "Mode.Chasing"), add_trait(grunt, "Mode.Attacking")});
+    run->drain_host();
+    CHECK(run->has(run->entity("Grunt"), "Mode.Attacking"));
+    CHECK(as_int(run->field("Journal", "Log", "seq")) == 36);  // 5 at load; Idle left; Chasing was only passed through
+    run->submit(HostEdit{remove_trait(grunt, "Mode"), add_trait(grunt, "Mode.Attacking")});
+    run->submit(HostEdit{add_trait(grunt, "Mode.Down"), add_trait(grunt, "Mode.Chasing")});
+    run->drain_host();
+    CHECK(run->has(run->entity("Grunt"), "Mode.Down"));
+}
+
+TEST_CASE("A host edit out of range changes nothing", "[interp][host-edit][range]") {
+    auto run = load("host_edit_states");
+    run->start();
+    const auto spot = [&](int x) {
+        return Fields{{"board", Value{cactus::interp::EntityValue{.issue = run->entity("Small")}}}, {"x", Value{x}}};
+    };
+    const auto before = run->dump();
+    run->submit(HostEdit{add_trait(rank_of(run, "Grunt"), "Spot", spot(2))});
+    run->drain_host();
+    CHECK(run->dump() == before);
+    run->submit(HostEdit{add_trait(rank_of(run, "Grunt"), "Spot", spot(0))});
+    run->drain_host();
+    CHECK(as_int(run->field("Grunt", "Spot", "x")) == 0);
+}
+
 TEST_CASE("Host edits add and remove stored relation rows", "[interp][host-edit][relations]") {
     auto run = load("host_edits");
     run->start();
@@ -1404,6 +1441,228 @@ TEST_CASE("The host lists entities with ranks, origins and traits", "[interp][ho
         CHECK(std::ranges::contains(origins, entity.origin));
     }
     CHECK(run->dump() == run->dump());
+}
+
+namespace {
+
+Loaded load_example(const std::string& relative) {
+    auto run = load_file(std::filesystem::path(CACTUS_TEST_SOURCE_DIR) / "examples" / relative);
+    INFO(run.diagnostics);
+    REQUIRE(run.interpreter != nullptr);
+    run->start();
+    return run;
+}
+
+Value order(int index, std::string member) {
+    return Value{cactus::interp::EnumValue{
+        .enum_id = cactus::make_symbol_id(cactus::SymbolKind::Enum, "exclusive_states", "Order"),
+        .index   = index,
+        .member  = std::move(member)}};
+}
+
+// The two orders of one tick on `name`, in command order.
+void command(const Loaded& run, std::string_view name, const Value& first, const Value& second) {
+    run->submit(HostEdit{set_fields(rank_of(run, name), "Orders", Fields{{"first", first}, {"second", second}})});
+    run->drain_host();
+    run->activate("tick", Fields{{"dt", Value{0.1F}}});
+}
+
+bool is_alive(const Loaded& run, std::uint64_t entity) {
+    return std::ranges::contains(run->entities(), entity, &cactus::interp::EntityView::identity);
+}
+
+std::uint64_t handle(const Loaded& run, std::string_view entity, std::string_view trait, std::string_view field) {
+    return run->field(entity, trait, field).as<cactus::interp::EntityValue>().issue;
+}
+
+}  // namespace
+
+TEST_CASE("A trait match runs the first arm its entity matches", "[interp][match]") {
+    auto run = load("matches");
+    run->start();
+    run->activate("tick");
+    const auto probe = [&](std::string_view name, std::string_view field) { return as_int(run->field(name, "Probe", field)); };
+    CHECK(probe("SeesOgre", "arm") == 1);  // both Boss and Enemy match
+    CHECK(as_int(run->field("Ogre", "Boss", "stage")) == 1);
+    CHECK(as_int(run->field("Ogre", "Enemy", "hits")) == 0);
+    CHECK(probe("SeesRat", "arm") == 2);
+    CHECK(as_int(run->field("Rat", "Enemy", "hits")) == 10);
+    CHECK(probe("SeesThorn", "arm") == 3);
+    CHECK(probe("SeesThorn", "open") == 3);
+    CHECK(probe("SeesStone", "arm") == 0);
+    CHECK(probe("SeesStone", "open") == -1);
+    CHECK(probe("SeesGhost", "arm") == -1);  // a stale handle takes no arm, `_` included
+    CHECK(probe("SeesOgre", "lit") == 7);
+    CHECK(probe("SeesThorn", "lit") == 0);
+    CHECK(probe("SeesGhost", "lit") == -1);
+}
+
+TEST_CASE("A value match compares enums, ints and bools", "[interp][match]") {
+    auto run = load("matches");
+    run->start();
+    run->activate("tick");
+    const auto value = [&](std::string_view name, std::string_view field) { return as_int(run->field(name, "Values", field)); };
+    CHECK(value("Stone", "by_mode") == 1);
+    CHECK(value("Runner", "by_mode") == 3);
+    CHECK(value("Stone", "by_count") == 10);
+    CHECK(value("Runner", "by_count") == 20);
+    CHECK(value("Stone", "by_flag") == 2);
+    CHECK(value("Runner", "by_flag") == 1);
+    CHECK(value("Stone", "chosen") == 100);
+    CHECK(value("Runner", "chosen") == 200);
+    CHECK(value("Stone", "called") == 1);  // a match in a func, with a return in each arm
+    CHECK(value("Runner", "called") == 3);
+    CHECK(value("Stone", "later") == 1);  // a return in an arm leaves the handler
+    CHECK(value("Runner", "later") == 12);
+}
+
+TEST_CASE("A lifecycle trigger binds the live value, or the value it lost", "[interp][lifecycle-binding]") {
+    auto run = load("matches");
+    run->start();
+    run->activate("tick");
+    CHECK(as_int(run->field("Log", "Fuel", "caught")) == 3);
+    CHECK(as_int(run->field("Log", "Burning", "damage")) == 4);
+    run->activate("tick");
+    CHECK_FALSE(run->has(run->entity("Log"), "Burning"));
+    CHECK(as_int(run->field("Log", "Fuel", "last")) == 4);
+}
+
+TEST_CASE("§8.14: a final variant absorbs the round, and a failing child stops its spawn", "[interp][trace][state][range]") {
+    auto run = load("states_and_ranges");
+    run->start();
+    const auto orc = run->entity("Orc");
+    CHECK(run->has(orc, "EnemyMode"));
+    CHECK(run->has(orc, "EnemyMode.Idle"));
+    CHECK_FALSE(is_alive(run, run->entity("Early")));  // its board was not live yet
+    CHECK_FALSE(is_alive(run, run->entity("Stray")));
+    CHECK(run->dump().contains("states_and_ranges.Log.missing = none\n"));
+
+    run->activate("tick");
+    CHECK_FALSE(run->has(orc, "EnemyMode.Idle"));
+    CHECK_FALSE(run->has(orc, "EnemyMode.Chasing"));
+    CHECK_FALSE(run->has(orc, "EnemyMode.Attacking"));
+    CHECK(as_int(run->field("Orc", "EnemyMode.Dying", "elapsed")) == 5);
+    CHECK(as_int(run->field("Journal", "Log", "seq")) == 195);  // Idle left, Dying entered, one Row arrived
+    CHECK(is_alive(run, handle(run, "Journal", "Log", "good")));
+    CHECK_FALSE(is_alive(run, handle(run, "Journal", "Log", "bad")));
+    CHECK(run->carriers("Row").size() == 1);
+    CHECK(run->carriers("Cell").size() == 1);
+    const auto rank = "#" + std::to_string(rank_of(run, "Orc"));
+    CHECK(run->dump().contains(rank + " states_and_ranges.EnemyMode state 3\n" + rank +
+                               " states_and_ranges.EnemyMode.index = 3\n" + rank +
+                               " states_and_ranges.EnemyMode.Dying.elapsed = 5\n"));
+
+    run->activate("tick");  // a final variant is neither entered again nor removed
+    CHECK(as_int(run->field("Orc", "EnemyMode.Dying", "elapsed")) == 5);
+    CHECK(as_int(run->field("Journal", "Log", "seq")) == 195);
+    run->activate("tick");  // `set` still applies, and names only one field
+    CHECK(as_int(run->field("Orc", "EnemyMode.Dying", "elapsed")) == 8);
+    CHECK(as_int(run->field("Orc", "EnemyMode.Dying", "cause")) == 9);
+    run->activate("tick");
+    CHECK_FALSE(is_alive(run, orc));
+}
+
+TEST_CASE("Entities start in a variant, and a slot selects every carrier", "[interp][state]") {
+    auto run = load_example("exclusive_states.cactus");
+    CHECK(run->has(run->entity("Grunt"), "EnemyMode.Idle"));
+    CHECK(run->has(run->entity("Boss"), "EnemyMode.Chasing"));
+    CHECK_FALSE(run->has(run->entity("Boss"), "EnemyMode.Idle"));
+    CHECK_FALSE(run->has(run->entity("Drifter"), "EnemyMode"));
+    CHECK(run->carriers("EnemyMode").size() == 2);
+    run->activate("tick", Fields{{"dt", Value{0.1F}}});
+    const auto log = [&](std::string_view name, std::string_view field) { return as_int(run->field(name, "Log", field)); };
+    CHECK(log("Grunt", "arm") == 1);
+    CHECK(log("Grunt", "code") == 10);
+    CHECK(log("Boss", "arm") == 2);
+    CHECK(log("Boss", "code") == 20);
+    CHECK(log("Boss", "chase_ticks") == 1);
+    CHECK(log("Drifter", "stateless_ticks") == 1);
+    CHECK(log("Grunt", "stateless_ticks") == 0);
+}
+
+TEST_CASE("A transition swaps the variant, and a round nets out", "[interp][state]") {
+    auto run         = load_example("exclusive_states.cactus");
+    const auto stay  = order(0, "Stay");
+    const auto idle  = order(1, "Idle");
+    const auto chase = order(2, "Chase");
+    const auto fight = order(3, "Attack");
+    const auto die   = order(4, "Die");
+    const auto leave = order(5, "Leave");
+    const auto log   = [&](std::string_view field) { return as_int(run->field("Grunt", "Log", field)); };
+    const auto in    = [&](std::string_view variant) { return run->has(run->entity("Grunt"), "EnemyMode." + std::string(variant)); };
+
+    SECTION("removed before added") {
+        command(run, "Grunt", chase, stay);
+        CHECK(in("Chasing"));
+        CHECK_FALSE(in("Idle"));
+        CHECK(log("idle_left_at") == 1);
+        CHECK(log("chasing_added_at") == 2);
+        CHECK(run->field("Grunt", "Log", "hunted_hero").as<bool>());
+    }
+    SECTION("only the variants before and after the round fire") {
+        command(run, "Grunt", chase, fight);
+        CHECK(in("Attacking"));
+        CHECK(log("idle_left") == 1);
+        CHECK(log("attacking_added") == 1);
+        CHECK(log("chasing_added") == 0);
+        CHECK(log("chasing_left") == 0);
+    }
+    SECTION("a round trip fires nothing") {
+        const auto entered = log("idle_added");
+        command(run, "Grunt", chase, idle);
+        CHECK(in("Idle"));
+        CHECK(log("idle_left") == 0);
+        CHECK(log("idle_added") == entered);
+    }
+    SECTION("a final variant wins over a later command, and stays") {
+        command(run, "Grunt", die, fight);
+        CHECK(in("Dying"));
+        CHECK(log("dying_added") == 1);
+        CHECK(log("attacking_added") == 0);
+        command(run, "Grunt", leave, chase);
+        CHECK(in("Dying"));
+        CHECK(log("dying_added") == 1);
+    }
+    SECTION("remove drops the state with its variant") {
+        command(run, "Boss", leave, stay);
+        CHECK_FALSE(run->has(run->entity("Boss"), "EnemyMode"));
+        CHECK(as_int(run->field("Boss", "Log", "chasing_left")) == 1);
+        command(run, "Drifter", idle, stay);
+        CHECK(run->has(run->entity("Drifter"), "EnemyMode.Idle"));
+        CHECK(as_int(run->field("Drifter", "Log", "idle_added")) == 1);
+    }
+    SECTION("a match arm writes the variant it binds") {
+        command(run, "Grunt", fight, stay);
+        run->activate("tick", Fields{{"dt", Value{0.1F}}});
+        CHECK(log("arm") == 3);
+        CHECK(as_float(run->field("Grunt", "EnemyMode.Attacking", "windup")) < 0.3F);
+    }
+}
+
+TEST_CASE("A ranged value is checked where it is made", "[interp][range]") {
+    auto run         = load_example("stdlib-fixtures/ranged_fields.cactus");
+    const auto alive = [&](std::string_view field) { return is_alive(run, handle(run, "Recorder", "Log", field)); };
+    CHECK(is_alive(run, run->entity("Placed")));
+    CHECK_FALSE(is_alive(run, run->entity("Stray")));
+    CHECK(alive("good"));
+    CHECK_FALSE(alive("too_far"));
+    CHECK_FALSE(alive("below"));
+    CHECK_FALSE(alive("orphan"));
+    CHECK_FALSE(alive("wrong_container"));
+    CHECK(alive("fresh_cell"));  // its volume was spawned earlier in the commit
+    CHECK_FALSE(alive("fresh_too_far"));
+    CHECK(alive("good_row"));
+    CHECK_FALSE(alive("bad_row"));
+    CHECK(run->carriers("Arrived").size() == run->carriers("Cell").size());
+    CHECK(as_int(run->field("Kept", "Level", "value")) == 1);
+    CHECK(as_int(run->field("Raised", "Level", "value")) == 2);
+    run->activate("tick");
+    CHECK(as_int(run->field("Kept", "Probe", "glow")) == -1);  // the projection made nothing
+    CHECK(as_int(run->field("Raised", "Probe", "glow")) == 2);
+    CHECK_FALSE(alive("fresh_volume"));
+    CHECK(alive("fresh_cell"));  // a destroyed container keeps its cells
+    run->activate("tick");
+    CHECK_FALSE(alive("after_destroy"));
 }
 
 TEST_CASE("A handler that names a destroyed or stripped entity does not run", "[interp][named-entity]") {

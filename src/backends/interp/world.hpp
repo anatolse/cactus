@@ -11,15 +11,17 @@
 
 namespace cactus::interp {
 
+using TraitIndex = std::size_t;
+
 // A trait's canonical id and field names. A world's schemas are sorted by canonical id,
 // so a trait's index is its canonical order.
 struct TraitSchema {
     std::string canonical;
     std::vector<std::string> fields;
-    bool projected = false;  // its values are in the trait's projected table
+    bool projected = false;            // its values are in the trait's projected table
+    std::vector<TraitIndex> variants;  // a state's slot: its variants' traits, in declaration order
 };
 
-using TraitIndex = std::size_t;
 using Record     = std::vector<Value>;  // one value per field, in declaration order
 
 // A stored or kept relation: its canonical id, field names and the trait each end must carry.
@@ -52,14 +54,17 @@ public:
     // A stale handle is a no-op. The entity's relation rows go with it.
     void destroy(std::uint64_t id);
 
+    // For a state's slot, whether the entity is in any variant.
     [[nodiscard]] bool has(std::uint64_t id, TraitIndex trait) const;
+    // The declaration index of the variant the entity is in, for a state's slot.
+    [[nodiscard]] std::optional<std::size_t> variant(std::uint64_t id, TraitIndex slot) const;
     // Adds or replaces the trait of a live entity; a stale handle is a no-op.
     void put(std::uint64_t id, TraitIndex trait, Record values);
     // Stores the entry of a live entity in the projected trait's table; a stale handle is a no-op.
     void project(std::uint64_t id, TraitIndex trait, Record values);
     void clear_projected(TraitIndex trait);
     // Removes the trait and returns its last values; nullopt when the entity lacks it. Rows whose
-    // end at this entity names the trait go with it.
+    // end at this entity then lacks its end trait go with it.
     std::optional<Record> take(std::uint64_t id, TraitIndex trait);
     // The trait's values on a live entity that carries it, or null.
     template <typename Self>
@@ -102,7 +107,7 @@ public:
         return relations_;
     }
 
-    // One line per live entity, then one per marker trait and one per field, by creation rank;
+    // One line per live entity, then one per marker trait, state slot and field, by creation rank;
     // then each relation's rows in position order, one line per row and one per field.
     [[nodiscard]] std::string dump() const;
 

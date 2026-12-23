@@ -352,11 +352,19 @@ The interpreter SHALL accept a host edit, a list of `set`, `add T:`, `remove T`,
 - **THEN** `Counter.n` is `5` after the drain
 
 ### Requirement: Illegal host edits are rejected
-The interpreter SHALL reject, before running any of it, a host edit that `set`s a `let` field, writes a kept, projected or derived trait or relation, or names a trait, field, relation or entity the program does not have.
+The interpreter SHALL reject, before running any of it, a host edit that `set`s a `let` field, writes a kept, projected or derived trait or relation, adds a container trait of a range, moves an entity between two variants with no declared arrow in a state that has arrows, adds a state without naming a variant, removes one variant instead of its state, or names a trait, field, relation or entity the program does not have.
 
 #### Scenario: A let write is rejected
 - **WHEN** a host edit sets a `let` field
 - **THEN** the interpreter reports that a `let` field changes only by `add T:` and runs nothing
+
+#### Scenario: A transition with no arrow is rejected
+- **WHEN** a state declares arrows, none of them from `Idle` to `Attacking`, and a host edit adds `EnemyMode.Attacking` to an entity in `Idle`
+- **THEN** the interpreter reports the missing arrow and runs nothing
+
+#### Scenario: A container trait is not added
+- **WHEN** `Volume` is a container trait of a range and a host edit adds `Volume` to an entity
+- **THEN** the interpreter reports that a container trait is given only when its entity is made, and runs nothing
 
 ### Requirement: The host can read the world's structure
 The interpreter SHALL let the host list the live entities in creation order with each entity's creation rank, origin and carried traits, read any field of a carried trait, and list the rows of every stored and kept relation in position order. Reading SHALL NOT change the world or any later result.
@@ -443,3 +451,50 @@ The interpreter SHALL reject a program that reaches an extern rule whose contrac
 #### Scenario: Body following is rejected
 - **WHEN** a program reaches `std.physics.volume.FollowBodies`
 - **THEN** loading it fails with a diagnostic at that rule saying the extern rule is not supported by the reference interpreter
+
+### Requirement: Match runs its first matching arm
+The interpreter SHALL run a `match` statement and a `match` expression as `dsl-trait-pattern-match` and `dsl-exclusive-states` define them: the subject is read once, the arms are tested in declaration order, and only the first matching arm runs. An arm alias SHALL read and write the live trait value of the matched entity.
+
+#### Scenario: A trait arm writes another entity
+- **WHEN** a handler runs `match target:` with an arm `Boss as b =>` that adds 1 to `b.phase`, and `target` carries `Boss`
+- **THEN** `Boss.phase` of `target` is one greater after the handler
+
+#### Scenario: A stale subject runs no trait arm
+- **WHEN** the subject of a trait match is the handle of a destroyed entity
+- **THEN** no trait arm runs
+
+### Requirement: A state holds one variant
+The interpreter SHALL give each carrier of a state exactly one variant. `add S.V`, `remove S` and `set S.V` SHALL apply at their commit position as `dsl-exclusive-states` defines them, also when the entity is in a `final` variant.
+
+#### Scenario: A swap fires removed then added
+- **WHEN** an entity in `Idle` gets `add EnemyMode.Chasing`, and rules handle `on removed EnemyMode.Idle` and `on added EnemyMode.Chasing`
+- **THEN** the entity is in `Chasing` only, and the `on removed` handler runs first
+
+#### Scenario: A final variant absorbs later commands
+- **WHEN** one round applies `add EnemyMode.Dying`, where `Dying` is `final`, and then `add EnemyMode.Attacking` on one entity
+- **THEN** the entity is in `Dying`, and no trigger for `Attacking` fires
+
+### Requirement: A ranged value is checked before it is made
+The interpreter SHALL check the ranged fields of every trait value that load, `spawn`, `add` or `project` makes, against the world at that position, as `dsl-ranged-let-fields` defines. A failed check SHALL make the whole operation leave the world unchanged.
+
+#### Scenario: A child out of range stops the whole spawn
+- **WHEN** a `spawn` creates a parent and a child, and a ranged field of the child is outside its range
+- **THEN** neither entity exists after the commit, and no lifecycle trigger fires for them
+
+#### Scenario: A container made earlier in the commit counts
+- **WHEN** one commit spawns a volume and then a cell ranged against it, inside the range
+- **THEN** both entities exist after the commit
+
+### Requirement: A lifecycle trigger binds its trait value
+`on added T as t` SHALL bind `t` to the live value of `T` on the recipient. `on removed T as t` SHALL bind `t` to the value `T` had just before it was removed.
+
+#### Scenario: The removed value is readable
+- **WHEN** a rule removes `Burning` with `damage == 3`, and `on removed Burning as b` copies `b.damage` to `Log.last`
+- **THEN** `Log.last` is `3`
+
+### Requirement: The dump writes the variant of a state
+The dump SHALL write a carried state as its slot with the declaration index of the current variant, and the variant with its field values, in the same form as the native dump.
+
+#### Scenario: A state in the dump
+- **WHEN** an entity is in the second variant of `EnemyMode`
+- **THEN** the dump lists `EnemyMode` on it with variant index 1, and that variant with its fields

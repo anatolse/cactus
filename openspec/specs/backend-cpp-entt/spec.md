@@ -2019,3 +2019,14 @@ In a build for the differential comparison, the generated world visit SHALL writ
 #### Scenario: A release build has no name table
 - **WHEN** the same program is built without the differential comparison
 - **THEN** the generated code does not contain the table that the dump reads
+
+### Requirement: A host edit follows state and range rules
+In a build with the reference comparison enabled, the `add` and `remove` commands of a host edit SHALL follow the same state transition rules and the same range checks as a handler's commands.
+
+#### Scenario: A host edit keeps one variant
+- **WHEN** a host edit adds `EnemyMode.Chasing` to an entity in `Idle`
+- **THEN** the entity carries `Chasing` and no other variant, and the triggers of a handler's transition fire
+
+#### Scenario: A host edit out of range does nothing
+- **WHEN** a host edit adds a ranged trait with a value outside its range
+- **THEN** the entity is unchanged and the runtime reports the range fault

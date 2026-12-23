@@ -1,0 +1,145 @@
+module range_churn
+
+use std.core
+use std.random as random
+
+# A seeded driver moves cells on two boards, with places that sometimes lie outside,
+# while a pair rule joins the cells by place.
+
+trait Board:
+    let size: int = 6
+
+trait Spot:
+    let board: entity_id
+    let x: int in range(0, board[Board].size)
+    let z: int in range(0, board[Board].size)
+
+trait Piece:
+    let id: int = 0
+    var met: int = 0
+
+trait Glow:
+    let level: int in range(0, 4)
+
+trait Lit:
+    var last: int = -1
+
+trait Row
+
+trait Log:
+    var frame: int = 0
+    var seq: int = 0
+    var rows: int = 0
+
+entity Journal:
+    Log
+
+entity Small:
+    Board:
+        size = 3
+
+entity Large:
+    Board
+
+template Token(id: int):
+    Piece:
+        id = id
+    Lit
+    Spot:
+        board = Large
+        x = id % 6
+        z = id / 6
+
+template Pair(at: int):
+    Row
+    children:
+        entity Slot:
+            Spot:
+                board = Small
+                x = at
+                z = 1
+
+rule Fill:
+    on load:
+        for id in range(0, 16):
+            spawn Token(id = id)
+
+rule Drive:
+    each: Piece as p
+    on tick:
+        let rng = random.seeded(Journal[Log].frame * 131 + p.id)
+        let x = random.sample_int(rng, random.uniform_int(-1, 5))
+        let z = random.sample_int(random.advance(rng), random.uniform_int(0, 3))
+        if random.chance(random.advance(random.advance(rng)), 0.3):
+            if p.id % 2 == 0:
+                add Spot:
+                    board = Large
+                    x = x
+                    z = z
+            else:
+                add Spot:
+                    board = Small
+                    x = x
+                    z = z
+
+rule Build:
+    each: Log as log
+    after: Drive
+    on tick:
+        spawn Pair(at = log.frame % 5)
+
+rule Clear:
+    each: Row
+    after: Build
+    on tick:
+        destroy
+
+rule Join:
+    pairs:
+        a:
+            Piece
+            Spot
+        b:
+            Piece
+            Spot
+    after: Drive
+    where:
+        a != b
+        a[Spot].board == b[Spot].board
+        a[Spot].x == b[Spot].x
+        a[Spot].z == b[Spot].z
+    reduce per a:
+        n = sum(1 + b[Piece].id)
+    on tick:
+        a[Piece].met += n
+
+rule Shine:
+    each: Piece as p
+    on tick:
+        project Glow:
+            level = (p.id + Journal[Log].frame) % 6
+
+rule SeeGlow:
+    each:
+        Glow as g
+        Lit as l
+    after: Shine
+    on tick:
+        l.last = l.last * 3 % 1009 + g.level
+
+rule Moved:
+    on added Spot as s:
+        Journal[Log].seq = (Journal[Log].seq * 7 + s.x * 6 + s.z) % 1000003
+
+rule RowMade:
+    on added Row:
+        Journal[Log].rows += 1
+
+rule Advance:
+    after:
+        Build
+        Drive
+        Shine
+        SeeGlow
+    on tick:
+        Journal[Log].frame += 1

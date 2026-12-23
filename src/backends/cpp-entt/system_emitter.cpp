@@ -3924,16 +3924,21 @@ static const FieldAssignment* reparent_value(const AddTraitStmt& add, const Deco
     return parent == add.args.end() ? nullptr : &*parent;
 }
 
-// A deferred `add` at commit: the value from the hoisted args, its range check, then the write.
-// `add` patches a trait's fields, but replaces a dimensioned trait whole, so every cell returns to its default.
-static bool replaces_whole(const AddTraitStmt& s, const DecoratedProgram& program) {
-    const auto* trait =
-        s.resolved_trait_id.has_value() ? EnttCodegenUtils::find_trait(program, make_canonical_id(*s.resolved_trait_id)) : nullptr;
-    return trait != nullptr && trait->is_dimensioned();
+// `<value>`: a default `cpp` with `args` written over it.
+static void emit_whole_value(std::ostringstream& out,
+                             const std::string& cpp,
+                             const std::string& value_name,
+                             const std::vector<FieldAssignment>& args,
+                             const OverrideValue& value_of,
+                             const std::string& ind) {
+    out << ind << (args.empty() ? "const auto " : "auto ") << value_name << " = " << cpp << "{};\n";
+    for (const auto& arg : args) {
+        out << ind << value_name << "." << cpp_escaped(arg.name) << " = " << value_of(arg) << ";\n";
+    }
 }
 
+// A deferred `add` at commit: the value from the hoisted args, its range check, then the write.
 static std::string emit_deferred_add_write(const AddTraitStmt& s,
-                                           bool whole,
                                            const std::string& cpp,
                                            const std::optional<EnttCodegenUtils::StateVariant>& variant,
                                            const ResolvedTrait* ranged,
@@ -3941,23 +3946,11 @@ static std::string emit_deferred_add_write(const AddTraitStmt& s,
                                            const std::string& target_name,
                                            const std::string& ind,
                                            const DecoratedProgram& program) {
-    const std::string existing_name = gen_temp_name("existing", s.location);
-    const std::string value_name    = gen_temp_name("value", s.location);
+    const std::string value_name = gen_temp_name("value", s.location);
     std::ostringstream result;
-    if (!s.args.empty() && whole) {
-        result << ind << "auto " << value_name << " = " << cpp << "{};\n";
-        for (const auto& arg : s.args) {
-            result << ind << value_name << "." << cpp_escaped(arg.name) << " = " << deferred_field_value_name(arg)
-                   << ";\n";
-        }
-    } else if (!s.args.empty()) {
-        result << ind << "auto* " << existing_name << " = registry.try_get<" << cpp << ">(" << target_name << ");\n";
-        result << ind << "auto " << value_name << " = " << existing_name << " ? *" << existing_name << " : " << cpp
-               << "{};\n";
-        for (const auto& arg : s.args) {
-            result << ind << value_name << "." << cpp_escaped(arg.name) << " = " << deferred_field_value_name(arg)
-                   << ";\n";
-        }
+    if (!s.args.empty()) {
+        emit_whole_value(
+            result, cpp, value_name, s.args, [](const FieldAssignment& arg) { return deferred_field_value_name(arg); }, ind);
     }
     const auto value = s.args.empty() ? std::string{} : value_name;
     if (ranged != nullptr) {
@@ -3995,15 +3988,10 @@ static std::string emit_immediate_ranged_add(const AddTraitStmt& s,
                                              const std::string& retain,
                                              const std::string& ind,
                                              const OverrideValue& value_of) {
-    const std::string existing_name = gen_temp_name("existing", s.location);
-    const std::string value_name    = gen_temp_name("value", s.location);
+    const std::string value_name = gen_temp_name("value", s.location);
     std::ostringstream result;
     result << ind << "if (registry.valid(" << target << ")) {\n";
-    if (s.args.empty()) {
-        result << ind << "    const auto " << value_name << " = " << cpp << "{};\n";
-    } else {
-        emit_candidate_value(result, cpp, target, existing_name, value_name, s.args, value_of, ind + "    ");
-    }
+    emit_whole_value(result, cpp, value_name, s.args, value_of, ind + "    ");
     result << ind << "    if (" << emit_range_check_passes(ranged, value_name) << ") {\n";
     result << ind << "        registry.emplace_or_replace<" << cpp << ">(" << target << ", " << value_name << ");\n";
     result << retain;
@@ -4029,9 +4017,8 @@ static std::string emit_add_trait_body(const AddTraitStmt& s,
     // `target` above is arbitrary rewritten DSL text; the generated temporaries must
     // use names that cannot collide with it or with each other (same class of bug as
     // the reserved-double-underscore names these replace).
-    const std::string target_name   = gen_temp_name("target", s.location);
-    const std::string existing_name = gen_temp_name("existing", s.location);
-    const std::string value_name    = gen_temp_name("value", s.location);
+    const std::string target_name = gen_temp_name("target", s.location);
+    const std::string value_name  = gen_temp_name("value", s.location);
     // An add can land on an entity that is (or becomes) eligible, and the added
     // trait's initialization is the incarnation a save has to rebuild.
     const bool retain =
@@ -4060,7 +4047,7 @@ static std::string emit_add_trait_body(const AddTraitStmt& s,
                    << deferred_field_value_name(*parent) << ")) { return; }\n";
         }
         result << emit_deferred_add_write(
-            s, replaces_whole(s, program), cpp, variant, ranged, find_single_trait(program, s.resolved_trait_id, s.trait_name), target_name, ind + "            ", program);
+            s, cpp, variant, ranged, find_single_trait(program, s.resolved_trait_id, s.trait_name), target_name, ind + "            ", program);
         result << retain_line(target_name, ind + "            ");
         result << ind << "        });\n";
         result << ind << "}\n";
@@ -4084,15 +4071,15 @@ static std::string emit_add_trait_body(const AddTraitStmt& s,
         result << ind << "if (registry.valid(" << target << ")) {\n";
     }
     result << ind << (GUARDED ? "    " : "") << "{\n";
-    result << ind << (GUARDED ? "        " : "    ") << "auto* " << existing_name << " = registry.try_get<" << cpp
-           << ">(" << target << ");\n";
-    result << ind << (GUARDED ? "        " : "    ") << "auto " << value_name << " = "
-           << (replaces_whole(s, program) ? std::string{} : existing_name + " ? *" + existing_name + " : ") << cpp
-           << "{};\n";
-    for (const auto& arg : s.args) {
-        result << ind << (GUARDED ? "        " : "    ") << value_name << "." << cpp_escaped(arg.name) << " = "
-               << rewrite_expr(*arg.value, trait_names, program, pointer_aliases, cpp_overrides, pair_scope) << ";\n";
-    }
+    emit_whole_value(
+        result,
+        cpp,
+        value_name,
+        s.args,
+        [&](const FieldAssignment& arg) {
+            return rewrite_expr(*arg.value, trait_names, program, pointer_aliases, cpp_overrides, pair_scope);
+        },
+        ind + (GUARDED ? "        " : "    "));
     result << ind << (GUARDED ? "        " : "    ") << write_trait(target, value_name);
     result << retain_line(target, ind + (GUARDED ? "        " : "    "));
     result << ind << (GUARDED ? "    " : "") << "}\n";

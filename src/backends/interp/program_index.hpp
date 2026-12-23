@@ -17,6 +17,9 @@ struct TraitEntry {
     SymbolId symbol;
     const ResolvedTrait* resolved = nullptr;
     const TraitNode* node         = nullptr;
+    const ResolvedState* state    = nullptr;  // of a state's slot and its variants
+    std::optional<TraitIndex> slot;           // of a variant: its state's slot
+    bool ranged = false;                      // some field has a range
 };
 
 // A relation; `index` numbers the stored and kept ones in canonical order, as the world holds them.
@@ -111,6 +114,9 @@ public:
                                                         const SymbolId& trait,
                                                         bool added,
                                                         const HandlerEntry& consumer) const;
+
+    // Whether a range of some trait's field reads this trait.
+    [[nodiscard]] bool is_container(const SymbolId& trait) const;
 
     // Traits some reachable handler watches with `on added` or `on removed`.
     [[nodiscard]] bool watched(TraitIndex trait) const;

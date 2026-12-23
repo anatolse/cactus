@@ -4460,6 +4460,23 @@ void emit_host_fields(std::ostringstream& out,
     out << "}\n\n";
 }
 
+// The last argument of `queue_host_trait_command`: how `add` gives a variant or a ranged trait.
+std::string host_give(const DecoratedProgram& program, const ResolvedTrait& trait, const std::string& cpp) {
+    const auto variant = trait.state.and_then([&](const SymbolId& state) {
+        return EnttCodegenUtils::state_variant(program, state_variant_trait(state, variant_name_of_trait(*trait.symbol_id)));
+    });
+    const auto* ranged = find_ranged_trait(program, trait.symbol_id, trait.name);
+    if (!variant.has_value() && ranged == nullptr) {
+        return "";
+    }
+    std::string give = ", [](entt::registry& registry, entt::entity entity, const " + cpp + "& value) { ";
+    if (ranged != nullptr) {
+        give += "if (!" + emit_range_check_passes(*ranged, "value") + ") { return; } ";
+    }
+    return give + (variant.has_value() ? EnttCodegenUtils::enter_state_call(*variant, "entity", "value")
+                                       : "ReplaceTrait{}(registry, entity, value);") + " }";
+}
+
 // Test only: a host edit by names and creation ranks, run as one host-clock activation.
 void emit_reference_diff_host_edit(std::ostringstream& out, const DecoratedProgram& program, const DeliveryPlan& delivery) {
     for (const auto* declaration : sorted_by_canonical_id(program.enums)) {
@@ -4483,7 +4500,7 @@ void emit_reference_diff_host_edit(std::ostringstream& out, const DecoratedProgr
     }
     std::vector<std::pair<const ResolvedTrait*, std::string>> traits;
     for (const auto* trait : sorted_by_canonical_id(program.traits)) {
-        if (trait->is_stdlib || trait->state.has_value() || trait->is_dimensioned() || !trait->symbol_id.has_value()) {
+        if (trait->is_stdlib || trait->is_state_slot() || trait->is_dimensioned() || !trait->symbol_id.has_value()) {
             continue;
         }
         traits.emplace_back(trait, cpp_type_ref(SymbolKind::Trait, trait->module_name, trait->name));
@@ -4511,7 +4528,18 @@ void emit_reference_diff_host_edit(std::ostringstream& out, const DecoratedProgr
         out << "    };\n";
         for (const auto& [trait, cpp] : traits) {
             out << "    if (command.trait == " << EnttCodegenUtils::string_literal_cpp(trait->canonical_id) << ") {\n";
-            out << "        queue_host_trait_command<" << cpp << ">(ranks, command, queue);\n";
+            out << "        queue_host_trait_command<" << cpp << ">(ranks, command, queue" << host_give(program, *trait, cpp)
+                << ");\n";
+            out << "        return;\n";
+            out << "    }\n";
+        }
+        for (const auto* slot : sorted_by_canonical_id(program.traits)) {
+            if (slot->is_stdlib || !slot->is_state_slot()) {
+                continue;
+            }
+            out << "    if (command.trait == " << EnttCodegenUtils::string_literal_cpp(slot->canonical_id) << ") {\n";
+            out << "        queue_host_state_removal<" << EnttCodegenUtils::state_slot_cpp_name(program, *slot->state)
+                << ">(ranks, command, queue);\n";
             out << "        return;\n";
             out << "    }\n";
         }

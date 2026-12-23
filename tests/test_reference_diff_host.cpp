@@ -263,6 +263,91 @@ TEST_CASE("Host edits: the world view of an interpreter run", "[reference-diff-h
     }
 }
 
+TEST_CASE("Host edits on states and ranged traits stay legal", "[reference-diff-host]") {
+    const auto program = linked(fixtures() / "interp" / "host_edit_states.cactus");
+    const auto facts   = diff::host_facts(*program.program);
+    const std::set<std::pair<std::string, std::string>> arrows{
+        {"Idle", "Chasing"}, {"Idle", "Down"},      {"Chasing", "Idle"},   {"Chasing", "Attacking"},
+        {"Chasing", "Down"}, {"Attacking", "Idle"}, {"Attacking", "Down"}};
+    const std::string mode = "host_edit_states.Mode";
+    const auto variant_of  = [&](const diff::ViewEntity& entity) -> std::string {
+        std::string held;
+        for (const auto& trait : entity.traits) {
+            if (trait.starts_with(mode + ".")) {
+                CHECK(held.empty());
+                held = trait.substr(mode.size() + 1);
+            }
+        }
+        CHECK(held.empty() != entity.traits.contains(mode));
+        return held;
+    };
+    std::set<std::string> moves;
+    int spots  = 0;
+    int failed = 0;
+    int sets   = 0;
+    for (std::uint64_t seed = 1; seed <= 40; ++seed) {
+        cactus::ErrorReporter errors;
+        const auto interpreter = interp::Interpreter::load(*program.program, errors);
+        REQUIRE(interpreter != nullptr);
+        interpreter->start();
+        diff::HostEditGenerator generator(facts, seed);
+        for (int step = 0; step < 40; ++step) {
+            auto world      = diff::view_of(*interpreter, facts);
+            const auto edit = generator.edit(world);
+            for (std::size_t index = 0; index < edit.size(); ++index) {
+                const auto& command = edit[index];
+                const auto entity   = std::ranges::find(world.entities, command.rank, &diff::ViewEntity::rank);
+                const auto from     = variant_of(*entity);
+                const bool adds     = command.kind == interp::HostCommandKind::Add;
+                CHECK_FALSE((adds && (command.trait == "host_edit_states.Board" || command.trait == mode)));
+                CHECK_FALSE((command.kind == interp::HostCommandKind::Remove && command.trait.starts_with(mode + ".")));
+                if (adds && command.trait.starts_with(mode + ".")) {
+                    const auto to = command.trait.substr(mode.size() + 1);
+                    CHECK((from.empty() || from == "Down" || from == to || arrows.contains({from, to})));
+                    moves.insert(from + ">" + to);
+                }
+                if (adds && command.trait == "host_edit_states.Spot") {
+                    ++spots;
+                    CHECK(index + 1 == edit.size());
+                }
+                sets += command.kind == interp::HostCommandKind::Set && command.trait.starts_with(mode + ".") ? 1 : 0;
+                diff::apply_to(world, command, facts);
+                CHECK(diff::reachable(facts, entity->origin, entity->traits));
+            }
+            interpreter->submit(edit);
+            interpreter->drain_host();
+            const auto after = diff::view_of(*interpreter, facts);
+            for (const auto& entity : after.entities) {
+                const auto expected = std::ranges::find(world.entities, entity.rank, &diff::ViewEntity::rank);
+                const auto same     = [&](const std::string& trait) {
+                    return entity.traits.contains(trait) == expected->traits.contains(trait) &&
+                           (!entity.traits.contains(trait) || trait != "host_edit_states.Spot" ||
+                            interp::values_equal(*diff::field_of(entity.values.at(trait), "x"),
+                                                 *diff::field_of(expected->values.at(trait), "x")));
+                };
+                failed += same("host_edit_states.Spot") ? 0 : 1;
+                CHECK(variant_of(entity) == variant_of(*expected));
+            }
+        }
+    }
+    CHECK(moves.contains("Idle>Chasing"));
+    CHECK(moves.contains(">Chasing"));
+    CHECK(sets > 0);
+    CHECK(spots > 20);
+    CHECK(failed > 0);
+    CHECK(failed < spots);
+}
+
+TEST_CASE("Host edits: a program without states and ranges keeps its edit sequence", "[reference-diff-host]") {
+    const auto program = linked(fixtures() / "host_edit_rules.cactus");
+    diff::HostEditGenerator generator(diff::host_facts(*program.program), 42);
+    std::string text;
+    for (const auto& edit : run(generator, 400)) {
+        text += diff::describe(edit, [](std::uint64_t id) { return std::to_string(id); }) + "|";
+    }
+    CHECK(diff::fnv1a(text) == 0x783B6C0C52C5F530ULL);
+}
+
 namespace {
 
 // The edits of one interpreter run of host_edits.cactus, seeded like the harness seeds a test target.

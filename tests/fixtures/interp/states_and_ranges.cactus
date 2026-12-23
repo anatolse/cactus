@@ -1,0 +1,102 @@
+module states_and_ranges
+
+use std.core
+
+# Activation semantics §8.14: one round of transitions through a final variant, and a
+# spawn whose child fails its range.
+
+state EnemyMode:
+    Idle
+    Chasing:
+        var speed: int = 1
+    Attacking
+    Dying final:
+        var elapsed: int = 0
+        var cause: int = 9
+
+trait Board:
+    let size: int = 4
+
+trait Cell:
+    let board: entity_id
+    let x: int in range(0, board[Board].size)
+
+trait Row
+
+trait Log:
+    var step: int = 0
+    var seq: int = 0
+    var good: entity_id
+    var bad: entity_id
+    var missing: entity_id
+    var late: entity_id
+
+template Line(at: int):
+    Row
+    children:
+        entity Slot:
+            Cell:
+                board = Field
+                x = at
+
+entity Journal:
+    Log:
+        missing = Stray
+        late = Early
+
+# Its board is created after it, so the check finds no live board.
+entity Early:
+    Cell:
+        board = Field
+        x = 1
+
+entity Field:
+    Board
+
+entity Stray:
+    Cell:
+        board = Field
+        x = 4
+
+entity Orc:
+    EnemyMode
+
+rule Drive:
+    each: Log as log
+    on tick:
+        if log.step == 0:
+            add EnemyMode.Chasing to Orc
+            add EnemyMode.Dying to Orc:
+                elapsed = 5
+            add EnemyMode.Attacking to Orc
+            log.good = spawn Line(at = 3)
+            log.bad = spawn Line(at = 4)
+        else if log.step == 1:
+            add EnemyMode.Dying to Orc
+            remove EnemyMode from Orc
+        else if log.step == 2:
+            set EnemyMode.Dying on Orc:
+                elapsed = 8
+        else if log.step == 3:
+            destroy Orc
+        log.step += 1
+
+rule LeaveIdle:
+    on removed EnemyMode.Idle:
+        Journal[Log].seq = Journal[Log].seq * 10 + 1
+
+rule EnterChasing:
+    on added EnemyMode.Chasing:
+        Journal[Log].seq = Journal[Log].seq * 10 + 2
+
+rule EnterAttacking:
+    on added EnemyMode.Attacking:
+        Journal[Log].seq = Journal[Log].seq * 10 + 3
+
+rule EnterDying:
+    on added EnemyMode.Dying as d:
+        Journal[Log].seq = Journal[Log].seq * 10 + 4 + d.elapsed
+
+rule RowArrived:
+    on added Row:
+        Journal[Log].seq = Journal[Log].seq * 10 + 5

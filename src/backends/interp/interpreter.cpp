@@ -114,11 +114,16 @@ void Machine::arrive() {
     for (const auto* node : parent_first_order(nodes).order) {
         const auto& [issued, origin] = handles.at(node);
         auto building                = template_frame(nullptr, node->initializers);
+        auto traits                  = node_traits(building, node->traits, building, {});
+        const auto children          = spawn_nodes(building, origin, node->children, building, {});
+        if (!in_range(traits, children)) {
+            continue;
+        }
         world_.make_live(issued, origin);
-        for (auto& [trait, record] : node_traits(building, node->traits, building, {})) {
+        for (auto& [trait, record] : traits) {
             world_.put(issued, trait, std::move(record));
         }
-        make_children(issued, spawn_nodes(building, origin, node->children, building, {}), nullptr, 0, nullptr);
+        make_children(issued, children, nullptr, 0, nullptr);
     }
     std::deque<QueueEntry> queue;
     for (const auto issued : world_.live_entities()) {
@@ -186,10 +191,40 @@ QueueEntry Machine::host_event(const SymbolId& event,
 void Machine::submit(const HostEdit& edit) {
     std::vector<Command> commands;
     commands.reserve(edit.size());
+    EditedStates states;
     for (const auto& command : edit) {
         commands.push_back(host_command(command));
+        follow_transition(commands.back(), states);
     }
     host_requests_.push_back(HostRequest{.event = std::nullopt, .edit = std::move(commands)});
+}
+
+void Machine::follow_transition(const Command& command, EditedStates& states) const {
+    if (command.kind != CommandKind::Add && command.kind != CommandKind::Remove) {
+        return;
+    }
+    const auto& trait = index_.trait_at(command.trait);
+    if (trait.state == nullptr) {
+        return;
+    }
+    const auto& variants  = trait.state->variants;
+    const auto slot       = trait.slot.value_or(trait.index);
+    const auto [found, _] = states.try_emplace({command.target, slot}, world_.variant(command.target, slot));
+    auto& current         = found->second;
+    if (current.has_value() && variants[*current].is_final) {
+        return;
+    }
+    if (command.kind == CommandKind::Remove) {
+        current.reset();
+        return;
+    }
+    const auto entered = *trait.state->variant_index(variant_name_of_trait(trait.symbol));
+    if (current.has_value() && *current != entered && trait.state->has_arrows() &&
+        !std::ranges::contains(variants[*current].exits, variants[entered].name, &StateExit::variant)) {
+        throw std::invalid_argument("state `" + trait.state->name + "` declares no arrow from `" + variants[*current].name +
+                                    "` to `" + variants[entered].name + "`");
+    }
+    current = entered;
 }
 
 std::uint64_t Machine::ranked(std::uint64_t rank) const {
@@ -238,7 +273,14 @@ Command Machine::host_command(const HostCommand& command) {
         }
         case HostCommandKind::Add: {
             const auto& trait = editable_trait(command.trait);
-            auto record       = default_record(trait.index);
+            if (trait.resolved->is_state_slot()) {
+                throw std::invalid_argument("`add " + command.trait + "` names a state; add one of its variants");
+            }
+            if (index_.is_container(trait.symbol)) {
+                throw std::invalid_argument("`" + command.trait +
+                                            "` is a container trait: it is given only when its entity is made");
+            }
+            auto record = default_record(trait.index);
             std::vector<std::size_t> given;
             for (const auto& value : command.fields) {
                 auto [field, coerced] = host_field(trait.index, value);
@@ -253,9 +295,13 @@ Command Machine::host_command(const HostCommand& command) {
                            .traits = {{trait.index, std::move(record)}},
                            .trait  = trait.index};
         }
-        case HostCommandKind::Remove:
-            return Command{
-                .kind = CommandKind::Remove, .target = ranked(command.rank), .trait = editable_trait(command.trait).index};
+        case HostCommandKind::Remove: {
+            const auto& trait = editable_trait(command.trait);
+            if (trait.slot.has_value()) {
+                throw std::invalid_argument("`" + command.trait + "` is a state's variant; remove the state");
+            }
+            return Command{.kind = CommandKind::Remove, .target = ranked(command.rank), .trait = trait.index};
+        }
         case HostCommandKind::AddRow:
         case HostCommandKind::RemoveRow:
             break;
@@ -395,13 +441,13 @@ void Machine::split(Occurrence occurrence,
 }
 
 void Machine::apply(const Command& command, std::size_t index, Touches& touches) {
-    const auto watched = [&](TraitIndex trait) { return index_.watched(trait); };
     switch (command.kind) {
         case CommandKind::Spawn:
-            for (const auto& [trait, record] : command.traits) {
-                if (watched(trait)) {
-                    touches.at(world_, command.target, trait, index).adders.push_back(command.producer);
-                }
+            if (!in_range(command.traits, command.children)) {
+                return;
+            }
+            for (const auto trait : command.traits | std::views::keys) {
+                touch_added(command.target, trait, command.producer, index, touches);
             }
             world_.make_live(command.target, command.origin);
             for (const auto& [trait, record] : command.traits) {
@@ -450,8 +496,8 @@ void Machine::make_children(std::uint64_t parent,
         traits.push_back(parent_record(parent));
         std::ranges::sort(traits, {}, &std::pair<TraitIndex, Record>::first);
         for (const auto trait : traits | std::views::keys) {
-            if (touches != nullptr && index_.watched(trait)) {
-                touches->at(world_, issued, trait, index).adders.push_back(producer);
+            if (touches != nullptr) {
+                touch_added(issued, trait, producer, index, *touches);
             }
         }
         world_.make_live(issued, child.origin);
@@ -473,6 +519,44 @@ void Machine::destroy(const Command& command, std::size_t index, Touches& touche
     }
 }
 
+void Machine::touch_added(
+    std::uint64_t entity, TraitIndex trait, const HandlerEntry* producer, std::size_t index, Touches& touches) {
+    if (index_.watched(trait)) {
+        touches.at(world_, entity, trait, index).adders.push_back(producer);
+    }
+    const auto slot = index_.trait_at(trait).slot;
+    if (slot.has_value() && index_.watched(*slot) && !world_.has(entity, *slot)) {
+        touches.at(world_, entity, *slot, index).adders.push_back(producer);
+    }
+}
+
+void Machine::take(std::uint64_t entity,
+                   TraitIndex trait,
+                   bool keeps_state,
+                   const HandlerEntry* producer,
+                   std::size_t index,
+                   Touches& touches) {
+    const auto slot = index_.trait_at(trait).slot;
+    if (!keeps_state && slot.has_value() && index_.watched(*slot)) {
+        touches.at(world_, entity, *slot, index).removers.push_back(producer);
+    }
+    auto* touch   = index_.watched(trait) ? &touches.at(world_, entity, trait, index) : nullptr;
+    auto snapshot = world_.take(entity, trait);
+    if (touch != nullptr) {
+        touch->removers.push_back(producer);
+        touch->snapshot = std::move(snapshot);
+    }
+}
+
+std::optional<TraitIndex> Machine::variant_trait(std::uint64_t entity, TraitIndex slot) const {
+    return world_.variant(entity, slot).transform([&](std::size_t at) { return world_.schemas().at(slot).variants.at(at); });
+}
+
+bool Machine::is_final(std::uint64_t entity, TraitIndex slot) const {
+    const auto variant = world_.variant(entity, slot);
+    return variant.has_value() && index_.trait_at(slot).state->variants.at(*variant).is_final;
+}
+
 void Machine::add(const Command& command, std::size_t index, Touches& touches) {
     const auto* hierarchy = index_.find_trait("std.core.Parent");
     if (hierarchy != nullptr && command.trait == hierarchy->index) {
@@ -481,10 +565,17 @@ void Machine::add(const Command& command, std::size_t index, Touches& touches) {
             return;
         }
     }
-    if (world_.is_live(command.target) && index_.watched(command.trait)) {
-        touches.at(world_, command.target, command.trait, index).adders.push_back(command.producer);
+    const auto slot = index_.trait_at(command.trait).slot;
+    if (!world_.is_live(command.target) || (slot.has_value() && is_final(command.target, *slot)) ||
+        !in_range(command.trait, command.traits.front().second)) {
+        return;
     }
+    const auto left = slot.and_then([&](TraitIndex state) { return variant_trait(command.target, state); });
+    touch_added(command.target, command.trait, command.producer, index, touches);
     world_.put(command.target, command.trait, command.traits.front().second);
+    if (left.has_value() && *left != command.trait) {
+        take(command.target, *left, true, command.producer, index, touches);
+    }
 }
 
 std::optional<std::uint64_t> Machine::parent_of(std::uint64_t entity) const {
@@ -519,11 +610,10 @@ void Machine::remove(const Command& command, std::size_t index, Touches& touches
     if (!world_.has(command.target, command.trait)) {
         return;
     }
-    auto* touch   = index_.watched(command.trait) ? &touches.at(world_, command.target, command.trait, index) : nullptr;
-    auto snapshot = world_.take(command.target, command.trait);
-    if (touch != nullptr) {
-        touch->removers.push_back(command.producer);
-        touch->snapshot = std::move(snapshot);
+    if (index_.trait_at(command.trait).state == nullptr) {
+        take(command.target, command.trait, false, command.producer, index, touches);
+    } else if (!is_final(command.target, command.trait)) {
+        take(command.target, *variant_trait(command.target, command.trait), false, command.producer, index, touches);
     }
 }
 

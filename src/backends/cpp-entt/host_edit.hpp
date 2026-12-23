@@ -71,10 +71,22 @@ void assign_host_value(const EntityRanks& /*ranks*/, const HostValue& value, T& 
     out = std::get<T>(value);
 }
 
+// How `add` gives an ordinary trait to a live entity.
+struct ReplaceTrait {
+    template <typename T>
+    void operator()(entt::registry& registry, entt::entity entity, const T& value) const {
+        if constexpr (std::is_empty_v<T>) {
+            registry.emplace_or_replace<T>(entity);
+        } else {
+            registry.emplace_or_replace<T>(entity, value);
+        }
+    }
+};
+
 // Queues one trait command of a host edit. `host_fields`, generated per trait, writes the named fields;
-// a write goes through `patch`, so every incremental reader sees it.
-template <typename T, typename Queue>
-void queue_host_trait_command(const EntityRanks& ranks, const HostCommand& command, const Queue& queue) {
+// a write goes through `patch`, so every incremental reader sees it. `give` applies an `add`.
+template <typename T, typename Queue, typename Give = ReplaceTrait>
+void queue_host_trait_command(const EntityRanks& ranks, const HostCommand& command, const Queue& queue, const Give& give = {}) {
     const auto target = ranks.entity(command.rank);
     switch (command.kind) {
         case HostCommand::Kind::Set:
@@ -87,23 +99,18 @@ void queue_host_trait_command(const EntityRanks& ranks, const HostCommand& comma
                       });
             }
             return;
-        case HostCommand::Kind::Add:
-            if constexpr (std::is_empty_v<T>) {
-                queue(StructuralCommand::Kind::Add, [target](entt::registry& registry) {
-                    if (registry.valid(target)) {
-                        registry.emplace_or_replace<T>(target);
-                    }
-                });
-            } else {
-                T value{};
+        case HostCommand::Kind::Add: {
+            T value{};
+            if constexpr (!std::is_empty_v<T>) {
                 host_fields(ranks, command.fields, value);
-                queue(StructuralCommand::Kind::Add, [target, value](entt::registry& registry) {
-                    if (registry.valid(target)) {
-                        registry.emplace_or_replace<T>(target, value);
-                    }
-                });
             }
+            queue(StructuralCommand::Kind::Add, [target, value, give](entt::registry& registry) {
+                if (registry.valid(target)) {
+                    give(registry, target, value);
+                }
+            });
             return;
+        }
         case HostCommand::Kind::Remove:
             queue(StructuralCommand::Kind::Remove, [target](entt::registry& registry) {
                 if (registry.valid(target) && registry.all_of<T>(target)) {
@@ -116,6 +123,19 @@ void queue_host_trait_command(const EntityRanks& ranks, const HostCommand& comma
             break;
     }
     throw std::invalid_argument("a row command names the trait " + command.trait);
+}
+
+// Queues `remove S` of a host edit.
+template <typename Slot, typename Queue>
+void queue_host_state_removal(const EntityRanks& ranks, const HostCommand& command, const Queue& queue) {
+    if (command.kind != HostCommand::Kind::Remove) {
+        throw std::invalid_argument("a host edit can only remove the state " + command.trait);
+    }
+    queue(StructuralCommand::Kind::Remove, [target = ranks.entity(command.rank)](entt::registry& registry) {
+        if (registry.valid(target)) {
+            leave_state<Slot>(registry, target);
+        }
+    });
 }
 
 // Queues one row command of a host edit on a stored relation.

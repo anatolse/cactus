@@ -221,6 +221,13 @@ std::vector<Frame> Machine::candidates(const HandlerEntry& handler, const Occurr
     if (!rule.pairs.has_value()) {
         for (const auto entity : unary_rows(rule, occurrence, targeted)) {
             rows.push_back(Frame{.handler = &handler, .row = entity, .occurrence = occurrence});
+            if (occurrence != nullptr && occurrence->is_lifecycle() && handler.body->alias.has_value()) {
+                rows.back().trait_params.emplace(
+                    *handler.body->alias,
+                    TraitArgument{.entity   = entity,
+                                  .trait    = index_.trait(occurrence->symbol)->index,
+                                  .snapshot = occurrence->snapshot.has_value() ? &*occurrence->snapshot : nullptr});
+            }
         }
         return rows;
     }

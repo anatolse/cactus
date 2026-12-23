@@ -139,3 +139,14 @@ Before each step, the harness SHALL read the native side's screen size and set t
 #### Scenario: A headless run measures the same screen
 - **WHEN** a fixture with `std.camera.viewport` runs in the comparison
 - **THEN** `ScreenSize.size` on the `Screen` entity is equal on both sides after every step
+
+### Requirement: Host edits cover states and ranged traits
+Host edits SHALL include transitions of the states and adds of the ranged traits the fixture's own modules declare, where a rule could legally issue them. The harness SHALL NOT add a container trait of a range, or move an entity between two variants with no declared arrow in a state that has arrows. An `add` that may fail its range check SHALL be the last command of its edit.
+
+#### Scenario: A state edit follows an arrow
+- **WHEN** a state declares `Idle -> Chasing`, and `Chasing -> Idle, Attacking`
+- **THEN** no host edit adds `Attacking` to an entity in `Idle`
+
+#### Scenario: A failing range is compared
+- **WHEN** a host edit adds a ranged trait with a value outside its range
+- **THEN** both sides leave the entity as it was, and the comparison continues

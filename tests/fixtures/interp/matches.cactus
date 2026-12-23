@@ -1,0 +1,202 @@
+module matches
+
+use std.core
+
+# Every form of `match`, and the bindings of lifecycle triggers.
+
+enum Mode:
+    Idle
+    Chase
+    Flee
+
+const:
+    PAIR = 2
+
+trait Boss:
+    var stage: int = 0
+
+trait Enemy:
+    var hits: int = 0
+
+trait Spike
+
+trait Doomed
+
+trait Lit:
+    var power: int = 1
+
+trait Probe:
+    var subject: entity_id
+    var arm: int = -1
+    var open: int = -1
+    var lit: int = -1
+
+trait Values:
+    var mode: Mode = Mode.Idle
+    var count: int = 0
+    var flag: bool = false
+    var by_mode: int = 0
+    var by_count: int = 0
+    var by_flag: int = 0
+    var chosen: int = 0
+    var called: int = 0
+    var later: int = 0
+
+trait Fuel:
+    var step: int = 0
+    var caught: int = 0
+    var last: int = 0
+
+trait Burning:
+    var damage: int = 1
+
+entity Ogre:
+    Boss
+    Enemy
+
+entity Rat:
+    Enemy
+
+entity Thorn:
+    Spike
+
+entity Ghost:
+    Boss
+    Doomed
+
+entity Stone:
+    Values
+
+entity Runner:
+    Values:
+        mode = Mode.Flee
+        count = 2
+        flag = true
+
+entity Log:
+    Fuel
+
+entity SeesOgre:
+    Probe:
+        subject = Ogre
+
+entity SeesRat:
+    Probe:
+        subject = Rat
+
+entity SeesThorn:
+    Probe:
+        subject = Thorn
+
+entity SeesStone:
+    Probe:
+        subject = Stone
+
+entity SeesGhost:
+    Probe:
+        subject = Ghost
+
+func weight(mode: Mode) int:
+    match mode:
+        Mode.Idle =>
+            return 1
+        Mode.Chase =>
+            return 2
+        Mode.Flee =>
+            return 3
+
+rule Vanish:
+    each: Doomed
+    on load:
+        destroy
+
+rule Inspect:
+    each: Probe as p
+    on tick:
+        match p.subject:
+            Boss as b =>
+                b.stage += 1
+                p.arm = 1
+            Enemy as e =>
+                e.hits += 10
+                p.arm = 2
+            Spike =>
+                p.arm = 3
+            _ =>
+                p.arm = 0
+        match p.subject:
+            Spike =>
+                p.open = 3
+
+rule Light:
+    each: Enemy
+    on tick:
+        project Lit:
+            power = 7
+
+rule SeeLight:
+    each: Probe as p
+    after:
+        Light
+        Inspect
+    on tick:
+        match p.subject:
+            Lit as l =>
+                p.lit = l.power
+            _ =>
+                p.lit = 0
+
+rule Decide:
+    each: Values as v
+    on tick:
+        match v.mode:
+            Mode.Idle =>
+                v.by_mode = 1
+            Mode.Chase =>
+                v.by_mode = 2
+            Mode.Flee =>
+                v.by_mode = 3
+        match v.count:
+            0 =>
+                v.by_count = 10
+            PAIR =>
+                v.by_count = 20
+            _ =>
+                v.by_count = 30
+        match v.flag:
+            true =>
+                v.by_flag = 1
+            false =>
+                v.by_flag = 2
+        v.chosen = match v.mode:
+            Mode.Idle => 100
+            _ => 200
+        v.called = weight(v.mode)
+        match v.mode:
+            Mode.Idle =>
+                v.later = 1
+                return
+            _ =>
+                v.later = 2
+        v.later += 10
+
+rule Tend:
+    each: Fuel as f
+    on tick:
+        if f.step == 0:
+            add Burning:
+                damage = 3
+        else if f.step == 1:
+            remove Burning
+        f.step += 1
+
+rule Caught:
+    each: Fuel as f
+    on added Burning as b:
+        f.caught = b.damage
+        b.damage += 1
+
+rule Out:
+    each: Fuel as f
+    on removed Burning as old:
+        f.last = old.damage

@@ -47,6 +47,17 @@ ProgramIndex::ProgramIndex(const DecoratedProgram& program)
                                      .node     = nullptr});
         trait_by_id_.emplace(canonical, index);
     }
+    for (auto& entry : traits_) {
+        entry.ranged = std::ranges::any_of(entry.resolved->fields,
+                                           [](const ResolvedField& field) { return field.range.has_value(); });
+        if (!entry.resolved->state.has_value()) {
+            continue;
+        }
+        entry.state = find_resolved(program_->states, *entry.resolved->state);
+        if (!entry.resolved->is_state_slot()) {
+            entry.slot = trait(state_slot_trait(*entry.resolved->state))->index;
+        }
+    }
     std::vector<const ResolvedRelation*> relations;
     for (const auto& [_, relation] : program_->relations) {
         relations.push_back(&relation);
@@ -169,10 +180,17 @@ std::vector<TraitSchema> ProgramIndex::schemas() const {
     std::vector<TraitSchema> schemas;
     schemas.reserve(traits_.size());
     for (const auto& trait : traits_) {
+        std::vector<TraitIndex> variants;
+        if (trait.resolved->is_state_slot()) {
+            for (const auto& variant : trait.state->variants) {
+                variants.push_back(this->trait(state_variant_trait(*trait.resolved->state, variant.name))->index);
+            }
+        }
         schemas.push_back(TraitSchema{.canonical = trait.resolved->canonical_id,
                                       .fields    = trait.resolved->fields | std::views::transform(&ResolvedField::name) |
                                                 std::ranges::to<std::vector>(),
-                                      .projected = program_->projection_phase.contains(trait.symbol)});
+                                      .projected = program_->projection_phase.contains(trait.symbol),
+                                      .variants  = std::move(variants)});
     }
     return schemas;
 }
@@ -366,6 +384,14 @@ std::optional<bool> ProgramIndex::delayed_lifecycle(const HandlerEntry& producer
         }
     }
     return std::nullopt;
+}
+
+bool ProgramIndex::is_container(const SymbolId& trait) const {
+    return std::ranges::any_of(traits_, [&](const TraitEntry& entry) {
+        return std::ranges::any_of(entry.resolved->fields, [&](const ResolvedField& field) {
+            return field.range.has_value() && std::ranges::contains(field.range->containers, trait);
+        });
+    });
 }
 
 bool ProgramIndex::watched(TraitIndex trait) const {

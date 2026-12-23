@@ -7,6 +7,7 @@
 #include "common/duration.hpp"
 #include "environment.hpp"
 #include "common/persistence_metadata.hpp"
+#include "frontend/symbol_identity.hpp"
 #include "frontend/semantic_analyzer.hpp"
 
 #include <algorithm>
@@ -79,8 +80,19 @@ struct FieldFacts {
 
 struct TraitFacts {
     std::vector<FieldFacts> fields;
-    bool single = false;
-    bool whole  = false;  // every field supported, so a whole value can be given
+    bool single    = false;
+    bool whole     = false;            // every field supported, so a whole value can be given
+    bool container = false;            // some range reads it, so only a made entity gets it
+    std::vector<std::size_t> ranged;   // indexes into `fields`
+    std::optional<std::string> state;  // of a variant: its state's slot
+};
+
+// A state by its slot's canonical id; variants are canonical ids too.
+struct StateFacts {
+    std::set<std::string> variants;
+    std::set<std::string> finals;
+    std::map<std::string, std::set<std::string>> exits;
+    bool arrows = false;
 };
 
 struct RelationFacts {
@@ -99,6 +111,7 @@ struct ReachSet {
 // What a host edit may name, read from the program.
 struct HostFacts {
     std::map<std::string, TraitFacts> traits;        // the fixture's own traits a rule could write
+    std::map<std::string, StateFacts> states;        // the fixture's own states
     std::map<std::string, RelationFacts> relations;  // the fixture's own stored relations
     std::map<std::string, std::vector<ReachSet>> origins;
     bool structural = false;  // reachability was derived, so traits and rows may change
@@ -150,18 +163,64 @@ inline std::set<std::string> canonical_set(const std::vector<cactus::SymbolId>& 
     return names;
 }
 
+inline StateFacts state_facts(const cactus::ResolvedState& state) {
+    const auto canonical = [&](const std::string& variant) {
+        return cactus::make_canonical_id(cactus::state_variant_trait(*state.symbol_id, variant));
+    };
+    StateFacts facts{.arrows = state.has_arrows()};
+    for (const auto& variant : state.variants) {
+        const auto name = canonical(variant.name);
+        facts.variants.insert(name);
+        if (variant.is_final) {
+            facts.finals.insert(name);
+        }
+        for (const auto& exit : variant.exits) {
+            facts.exits[name].insert(canonical(exit.variant));
+        }
+    }
+    return facts;
+}
+
+// The traits the ranges of `program` read.
+inline std::set<std::string> container_traits(const cactus::DecoratedProgram& program) {
+    std::set<std::string> containers;
+    for (const auto& trait : program.traits | std::views::values) {
+        for (const auto& field : trait.fields) {
+            if (field.range.has_value()) {
+                containers.merge(canonical_set(field.range->containers));
+            }
+        }
+    }
+    return containers;
+}
+
 inline HostFacts host_facts(const cactus::DecoratedProgram& program) {
     HostFacts facts;
     const auto& reach = program.reachability;
     facts.structural  = reach.derived;
-    const auto singles = canonical_set(reach.single_traits);
+    const auto singles    = canonical_set(reach.single_traits);
+    const auto containers = container_traits(program);
+    for (const auto& state : program.states | std::views::values) {
+        if (state.symbol_id.has_value() && !cactus::make_canonical_id(*state.symbol_id).starts_with("std.")) {
+            facts.states.emplace(cactus::make_canonical_id(cactus::state_slot_trait(*state.symbol_id)), state_facts(state));
+        }
+    }
     for (const auto& [_, trait] : program.traits) {
-        if (trait.is_stdlib || !trait.symbol_id.has_value() || trait.kept_by.has_value() || trait.state.has_value() ||
+        if (trait.is_stdlib || !trait.symbol_id.has_value() || trait.kept_by.has_value() || trait.is_state_slot() ||
             trait.lost_link.has_value() || trait.is_dimensioned() || program.projection_phase.contains(*trait.symbol_id)) {
             continue;
         }
-        TraitFacts fact{.fields = field_facts(program, trait.fields),
-                        .single = trait.is_single || singles.contains(trait.canonical_id)};
+        TraitFacts fact{.fields    = field_facts(program, trait.fields),
+                        .single    = trait.is_single || singles.contains(trait.canonical_id),
+                        .container = containers.contains(trait.canonical_id)};
+        for (std::size_t index = 0; index < trait.fields.size(); ++index) {
+            if (trait.fields[index].range.has_value()) {
+                fact.ranged.push_back(index);
+            }
+        }
+        if (trait.state.has_value()) {
+            fact.state = cactus::make_canonical_id(cactus::state_slot_trait(*trait.state));
+        }
         fact.whole = std::ranges::all_of(fact.fields, &FieldFacts::supported);
         facts.traits.emplace(trait.canonical_id, std::move(fact));
     }
@@ -241,6 +300,41 @@ inline const interp::Value* field_of(const interp::Fields& fields, std::string_v
     return found == fields.end() ? nullptr : &found->second;
 }
 
+// The variant of the state `slot` that `traits` hold.
+inline std::optional<std::string> variant_in(const HostFacts& facts,
+                                             const std::set<std::string>& traits,
+                                             const std::string& slot) {
+    const auto& variants = facts.states.at(slot).variants;
+    const auto found     = std::ranges::find_if(variants, [&](const std::string& name) { return traits.contains(name); });
+    return found == variants.end() ? std::nullopt : std::optional(*found);
+}
+
+// `traits` after `add trait` or `remove trait`, as R8 changes them; a final variant is never left.
+inline std::set<std::string> traits_after(const HostFacts& facts,
+                                          std::set<std::string> traits,
+                                          const std::string& trait,
+                                          bool adds) {
+    const auto fact    = facts.traits.find(trait);
+    const auto slot    = adds && fact != facts.traits.end() ? fact->second.state : std::optional(trait);
+    const bool stateful = slot.has_value() && facts.states.contains(*slot);
+    const auto held    = stateful ? variant_in(facts, traits, *slot) : std::nullopt;
+    if (held.has_value() && facts.states.at(*slot).finals.contains(*held)) {
+        return traits;
+    }
+    if (held.has_value()) {
+        traits.erase(*held);
+    }
+    if (!adds) {
+        traits.erase(trait);
+        return traits;
+    }
+    if (stateful) {
+        traits.insert(*slot);
+    }
+    traits.insert(trait);
+    return traits;
+}
+
 // Applies an edit's structure and values to a view, as R8 would: the working copy the generator checks against.
 inline void apply_to(WorldView& view, const interp::HostCommand& command, const HostFacts& facts) {
     using Kind        = interp::HostCommandKind;
@@ -257,20 +351,27 @@ inline void apply_to(WorldView& view, const interp::HostCommand& command, const 
             return;
         }
         case Kind::Add:
-            entity->traits.insert(command.trait);
-            entity->values[command.trait] = command.fields;
-            return;
-        case Kind::Remove:
-            entity->traits.erase(command.trait);
-            entity->values.erase(command.trait);
+        case Kind::Remove: {
+            const bool adds   = command.kind == Kind::Add;
+            const auto before = std::exchange(entity->traits, traits_after(facts, entity->traits, command.trait, adds));
+            const auto& slot  = adds ? facts.traits.at(command.trait).state : std::nullopt;
+            const auto held   = slot.has_value() ? variant_in(facts, before, *slot) : std::nullopt;
+            if (adds && !(held.has_value() && facts.states.at(*slot).finals.contains(*held))) {
+                entity->values[command.trait] = command.fields;
+            }
+            const auto lost = [&](const std::string& trait) {
+                return before.contains(trait) && !entity->traits.contains(trait);
+            };
+            std::erase_if(entity->values, [&](const auto& carried) { return lost(carried.first); });
             for (auto& [relation, rows] : view.rows) {
                 const auto& fact = facts.relations.at(relation);
                 std::erase_if(rows, [&](const ViewRow& row) {
-                    return (row.from == command.rank && fact.from_trait == command.trait) ||
-                           (row.to == command.rank && fact.to_trait == command.trait);
+                    return (row.from == command.rank && lost(fact.from_trait)) ||
+                           (row.to == command.rank && lost(fact.to_trait));
                 });
             }
             return;
+        }
         case Kind::AddRow: {
             auto& rows       = view.rows[command.relation];
             const auto found = std::ranges::find_if(
@@ -353,11 +454,19 @@ public:
             }
             apply_to(work, *command, facts_);
             edit.push_back(std::move(*command));
+            if (may_fail(edit.back())) {
+                break;
+            }
         }
         return edit;
     }
 
 private:
+    // An `add` whose range check may fail, which would leave a later command in an unforeseen world.
+    [[nodiscard]] bool may_fail(const interp::HostCommand& command) const {
+        return command.kind == interp::HostCommandKind::Add && !facts_.traits.at(command.trait).ranged.empty();
+    }
+
     std::optional<interp::HostCommand> next_command(const WorldView& world, const WorldView& work) {
         std::size_t total = 0;
         for (const auto& weight : kWeights | std::views::values) {
@@ -564,7 +673,7 @@ private:
         for (const auto& entity : work.entities) {
             for (const auto& [trait, fact] : facts_.traits) {
                 const bool carried = entity.traits.contains(trait);
-                if (carried != replace || !fact.whole) {
+                if (carried != replace || !fact.whole || fact.container) {
                     continue;
                 }
                 if (!fact.fields.empty() && !has_source(trait, entity.rank)) {
@@ -585,6 +694,11 @@ private:
             const auto from = sources(world, chosen->second, chosen->first);
             fields          = from[rng_.below(from.size())]->values.at(chosen->second);
         }
+        const auto& ranged = facts_.traits.at(chosen->second).ranged;
+        if (!ranged.empty() && rng_.below(3) == 0) {
+            const auto field = ranged[rng_.below(ranged.size())];
+            fields[field].second = *shift(facts_.traits.at(chosen->second).fields[field], fields[field].second);
+        }
         return interp::HostCommand{.kind   = interp::HostCommandKind::Add,
                                    .rank   = chosen->first,
                                    .trait  = chosen->second,
@@ -597,21 +711,30 @@ private:
             })) {
             return false;
         }
-        auto traits = entity.traits;
-        traits.insert(trait);
-        return reachable(facts_, entity.origin, traits);
+        return follows_arrow(entity, trait, fact) &&
+               reachable(facts_, entity.origin, traits_after(facts_, entity.traits, trait, true));
+    }
+
+    [[nodiscard]] bool follows_arrow(const ViewEntity& entity, const std::string& trait, const TraitFacts& fact) const {
+        if (!fact.state.has_value()) {
+            return true;
+        }
+        const auto& state = facts_.states.at(*fact.state);
+        const auto from   = variant_in(facts_, entity.traits, *fact.state);
+        if (!from.has_value() || !state.arrows || state.finals.contains(*from)) {
+            return true;
+        }
+        const auto exits = state.exits.find(*from);
+        return exits != state.exits.end() && exits->second.contains(trait);
     }
 
     std::optional<interp::HostCommand> remove_command(const WorldView& work) {
         std::vector<std::pair<std::uint64_t, std::string>> candidates;
         for (const auto& entity : work.entities) {
             for (const auto& trait : entity.traits) {
-                if (!facts_.traits.contains(trait)) {
-                    continue;
-                }
-                auto traits = entity.traits;
-                traits.erase(trait);
-                if (reachable(facts_, entity.origin, traits)) {
+                const auto fact = facts_.traits.find(trait);
+                const bool own  = fact == facts_.traits.end() ? facts_.states.contains(trait) : !fact->second.state.has_value();
+                if (own && reachable(facts_, entity.origin, traits_after(facts_, entity.traits, trait, false))) {
                     candidates.emplace_back(entity.rank, trait);
                 }
             }

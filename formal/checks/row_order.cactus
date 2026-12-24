@@ -1,0 +1,37 @@
+module row_order
+
+use std.core
+
+trait Node:
+    let label: int = 1
+
+trait Log:
+    var first: int = 0
+
+relation Link:
+    from: Node
+    to: Node
+
+entity A:
+    Node
+    Log
+
+entity B:
+    Node:
+        label = 2
+
+pub extern event Inspect
+
+rule First:
+    on Inspect:
+        add Link(A, A)
+
+rule Second:
+    on Inspect:
+        add Link(B, B)
+
+rule Observe:
+    each: Link as row
+    limit: 1
+    on tick:
+        A[Log].first = row.from[Node].label

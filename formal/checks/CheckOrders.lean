@@ -18,21 +18,33 @@ private def expectAudit (exe mode : String) : IO Unit := do
 
 def main (args : List String) : IO Unit := do
   let audit := args == ["effects-audit"]
+  let own := args == ["hierarchy-own"]
   let (name, first, second) ← match args with
-    | ["hierarchy"] => pure ("hierarchy", "Detach", "DeleteRoot")
+    | ["hierarchy"] | ["hierarchy-own"] => pure ("hierarchy", "Detach", "DeleteRoot")
     | ["occurrences"] => pure ("occurrences", "Loop", "Paint")
     | ["effects"] | ["effects-audit"] => pure ("effects", "Enter", "Sample")
     | ["spawn_query"] => pure ("spawn_query", "SpawnCoins", "SpawnGems")
-    | _ => throw (IO.userError "Choose hierarchy, occurrences, effects, effects-audit or spawn_query")
+    | [fixture] =>
+      unless ["row_order", "end_trait", "range_loss"].contains fixture do
+        throw (IO.userError s!"Unknown order probe: {fixture}")
+      pure (fixture, "First", "Second")
+    | _ => throw (IO.userError "Pass one order probe name")
   let build := "../build-clang-o3-release"
   let source := (← IO.FS.readFile s!"checks/{name}.cactus").replace "\r\n" "\n"
+  let mut source := source
+  if own then
+    for (old, replacement) in [("rule Detach:\n", "rule Detach:\n    each: Child\n"),
+        ("rule DeleteRoot:\n", "rule DeleteRoot:\n    each: Root\n"),
+        ("remove Parent from C", "remove Parent from self"), ("destroy R", "destroy self")] do
+      let [pre, post] := source.splitOn old | throw (IO.userError s!"Expected one occurrence of {old}")
+      source := pre ++ replacement ++ post
   let rule := s!"rule {second}:"
   let [head, body] := source.splitOn rule | throw (IO.userError "Missing rule to order")
   let before :: on :: tail := body.splitOn "    on " | throw (IO.userError "Missing handler")
   let ordered := head ++ rule ++ before ++ s!"    after:\n        {first}\n    on " ++
     String.intercalate "    on " (on :: tail)
   for variant in ["unordered", "ordered"] do
-    let dir := s!".lake/{name}-{variant}" ++ (if audit then "-audit" else "")
+    let dir := s!".lake/{name}-{variant}" ++ (if audit then "-audit" else if own then "-own" else "")
     IO.FS.createDirAll dir
     let input := s!"{dir}/{name}.cactus"
     let exe := dir ++ "/probe.exe"

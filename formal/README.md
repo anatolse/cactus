@@ -490,7 +490,7 @@ two-field model omits camera rig creation and other native accesses.
 This editor call is outside the reference fragment in §1. Update these
 reproductions when the compiler changes how it handles the pair.
 
-### Compare field, command, occurrence and effect decisions with the scheduler
+### Compare conflict decisions with the scheduler
 
 The optional [comparison](checks/CheckScheduler.lean) runs a [C++ probe](checks/scheduler.cpp)
 against existing Clang release libraries. Run these commands in PowerShell
@@ -512,7 +512,9 @@ in the [scheduler](../src/frontend/execution_graph_scheduler.cpp). It combines
 eight access patterns for an integer and seven for a boolean. Lean compares
 all 56 × 56 field pairs, 16 × 16 command pairs, 16 × 16 delivery chain
 pairs and 64 × 64 effect pairs with and without an explicit left-first
-edge, including rejections. This gives 15,488 decisions. Each effect case
+edge, including rejections. It also checks 3 × 3 own-row pairs, 4 × 4
+projection pairs and 4 × 4 row-command pairs in both modes. This gives
+15,570 decisions. Each effect case
 combines unused, observe, act or both for `input`, `editor` and `external`.
 Chains use emitted events, marker additions and removals, and self-emission
 cycles. Each ends in a write to the same field. This comparison uses the
@@ -520,10 +522,155 @@ isolated policy implemented by the scheduler. Command cases include empty
 and mixed blocks, marker and valued traits, two target traits with the same
 fields, named patches and all-field patches. For accepted cases Lean checks
 the edges and topological order. These comparisons use synthetic contracts.
-Agreement with the table alone cannot establish semantic correctness, as
-the hierarchy and lifecycle examples show. Contract inference, domain exclusions, projection
-and group rules, float accumulation and downstream effects remain outside
-this comparison.
+The new suites cover unary exclusion and a nonlocal access, named targets
+with two projection fields, and marker and valued relation commands.
+The comparison reports F19 and F20 separately. It checks the current free
+decisions and the replacement decisions with a first-row reader or a missing
+end trait. Any unexpected difference fails the check. Contract inference,
+general reachability, group rules, float accumulation and downstream effects
+remain outside this comparison.
+
+## Conflict table
+
+Use this table when an edge is absent. The numbers follow the 17 cases in
+`prove-conflict-table`. Add a row and a checked argument for any new exemption.
+[S](../src/frontend/execution_graph_scheduler.cpp) is the scheduler.
+[A](../src/frontend/archetype_reachability.cpp) checks spawn order.
+Function names locate each decision even when lines move.
+
+**Proved** means a legal swap preserves the stated observation under the
+listed assumptions. **Fixed** means the model proves the pair cannot swap
+in that dispatch or commit. **Refuted** means a checked example breaks the
+rule. The last column gives the condition or correction to use. All proofs
+are about the model. The [compiled witnesses in §10](../spec/activation_semantics.md#10-findings)
+are separate evidence for F15–F20. A narrower model example alone makes no
+claim about an accepted program.
+
+The names below are in `Cactus.Schedule` unless qualified. New proofs are in
+[Footprint](Cactus/Footprint.lean), [ConflictLaws](Cactus/ConflictLaws.lean),
+[RowOrder](Cactus/RowOrder.lean) and [ConflictSchedule](Cactus/ConflictSchedule.lean).
+Their [command](Cactus/ConflictExamples.lean), [law](Cactus/ConflictLawExamples.lean)
+and [schedule](Cactus/ConflictScheduleExamples.lean) examples build by default.
+
+### Fields, projections and commands
+
+| Case and source | Decision and observation | Proof, assumptions and correction |
+|---|---|---|
+| 1a S `produced_overlap`, `observed_overlap`, `pair_conflict` | **Proved** for disjoint field accesses or shared reads. | `separateCommute`, `Fields.freeCommutes`. Cover membership, defaults and every operand read. A projection also conflicts with a membership observer. |
+| 1b S `observed_overlap`, `writes_commute` | **Proved** for matching reductions on the stored value. | `sharedJoin`, `Fields.freeCommutes`, `ConflictLaws.exactInterval` and `clampedRead`. Require independent operands, one associative and commutative operator and a common interval. A separate read of the target invalidates the shortcut. |
+| 2 S `domains_exclude`, `domains_meet`, `domains_disjoint`, `pair_conflict` | **Proved** for own-row fields on disjoint unary selections. | `Footprint.ownRows` and `ConflictLaws.Examples.heroesAndEnemies`. A stable exclusion, exclusive variants of one state or complete reachable sets must rule out a common entity. No cross-read of a changed fact. |
+| 3 S `command_conflicts`, `own_row_command` | **Proved** for actual own-row changes. **Refuted** for own targets alone by F15, even on disjoint selections. | `Footprint.ownRows` applies to every affected fact. `Hierarchy.Examples.detachRace` changes the child's liveness. Use 7a for the subtree and 6b for implicit reads. |
+| 4 S `co_projected_overlap` | **Proved** for disjoint fields on one entry, including creation. | `ConflictLaws.patchIff` needs common defaults and agreement on shared stored fields. `guarded` requires stable effective patches or skips. See `Examples.defaults`, `agree`, `clash` and `effectiveValues` in that namespace. |
+| 5 S `meeting_targets`, `target_domain` | **Proved** for distinct named targets or disjoint self and pair binding domains. | `ConflictLaws.projectors`. Check every possible target pair, stable target resolution and the guards in 4. An unknown domain may meet any entity. |
+| 6a S `commands_conflict` | **Proved** for independent plain traits, two removes, two marker adds or disjoint sets of fields. | `Commands.editCommutes`, `actionCommutes`, `commute` preserve the flat world with fixed values. An absent target in a contract needs a separate proof of no relevant effect. For states and rows use 8–9. |
+| 6b S `commands_conflict`, different targets | **Refuted** by F20. A changed end trait enables an insertion. Loss of a range container blocks an add. | `ConflictExamples.endTrait` and `containerLoss` show both outcomes and detect the overlap. Use `Footprint.commute` with all commit inputs, including old outputs. |
+| 7a S `commands_conflict`, destroy | **Refuted** by F15 and F20. Different targets do not protect descendants or guards. | `Hierarchy.detachDestroyIff`, `Hierarchy.Examples.blockConflict` and `rejectsOldSchedule`. Use `Hierarchy.commute` for the hierarchy fragment and 6b, 8c for other dependencies. Two destroys commute by `Hierarchy.destroysCommute`. |
+| 7b S `commands_conflict`, spawn | **Proved** for a fresh, inaccessible slot in the flat world. **Refuted** for unrestricted order by F18. | `Commands.commute` requires compatible targets. `Hierarchy.Examples.spawnRace` also shows a parent dependency in the model. `Hierarchy.conflict` orders that pair. Check all tree guards, single claims and creation readers separately under 6b, 10 and 14–15. |
+| 8a S `commands_conflict`, row contents | **Proved** for distinct valid pairs with fixed values and stable ends, or two fixed removals. | `RowOrder.contents` compares maps. `RowOrder.updateExisting` also proves identical sequences if one pair is present. `RowOrder.removals` covers two filters, including fixed wildcard removals, and preserves survivor order. Keep add/remove conflicts. |
+| 8b S `commands_conflict`, empty patches | **Refuted** for new fieldless rows by F19. A first-row reader distinguishes their order. | `ConflictLaws.Examples.firstRow` checks the result and rejection. `RowOrder.order` and `readers` protect every listed reader. Require an order for two possible appends to one reader unless its result is permutation invariant. |
+| 8c S `commands_conflict`, row and destroy | **Proved** for final rows with an independent destroyed set. | `RowOrder.eraseAdd` filters both keys and values. Initially valid ends either survive unchanged or invalidate the add. Include row order and incident rows on end loss. F20 excludes changing end guards from this argument. |
+| 9 S `commands_conflict`, state slot | **Proved** for commuting replacements on the same slot or changes to independent slots. | `ConflictLaws.stateIff` tests both compositions on an empty slot. An initial final state stays locked. `Examples.unequalFinal` shows why two different final payloads need an order. Group variants by state and carrier before using `Commands.modifyCommutes`. |
+| 10 S `single_gives_by_handler`, `pair_conflict` | **Proved** for disjoint sets of single claims. | `ConflictLaws.distinctClaims`, `claimIff`, `Examples.twoGivers`. Fix surviving carriers after all departures. Count every giver, including template children and native spawns. An unknown tree can give any single trait. Same-owner writes still need 6a. |
+
+### Deliveries, readers and fixed orders
+
+| Case and source | Decision and observation | Proof, assumptions and correction |
+|---|---|---|
+| 11a S `OccurrenceReach::reach`, `race` | **Fixed** across distinct layers. **Proved** for commuting jobs at one position. | `Occurrences.exactClosure`, `detection`, `acrossLayers`. Cover each job and route. Group delayed runs together. A cached visit may stand for the same handler and position only if it has the same successors and access summary. Preserve every invocation in the layer. |
+| 11b S `OccurrenceReach::race`, isolated routes | **Refuted** by F16. First touch changes the log even though F1 routing is fixed. | `Occurrences.Examples.Merged.counterexample`, `caught`, `mergedRejected` and `orderedAccepted`. Include immediate alternatives via `Occurrences.mergedRoute`, then use `Occurrences.checkedSchedules` on covered layers. Reject an incomplete search. |
+| 12 S `RunConflicts::compute`, `executions_conflict` | **Proved** for repeated runs with the same complete, self-compatible contract. | `ConflictSchedule.repeated` allows different field operands, as in `ConflictSchedule.Examples.twoRuns`. Use `foldsCommute` for all cross-command pairs and `Effects.commute` for observations. Require no acting effect, named projection write or single grant. Check even empty projections for membership changes and apply 6–8 and 14 to each run. |
+| 13 S `pair_conflict`, effects | **Proved** for separate domains or two observations. **Refuted** for the incomplete camera contract by F17. | `Effects.commute` preserves host state and the trace up to observation swaps. `Contracts.Examples.Camera.uncovered`, `enterComplete`, `sampleComplete`, `mustOrder` and `ordered` check the added read and write of `Viewport.active`. Cover other native storage separately. |
+| 14a A `order_observer`, `domain_meets` | **Proved** for unreachable readers, no shared matching domain or commuting folds. | `Spawn.swap`, `commutingReader`, `ConflictSchedule.countMatches`. Require complete reachability, stable matches and reader coverage. An order-free iteration must preserve the whole result, including effects. |
+| 14b A `row_domains`, `order_observer` | **Refuted** by F18. A selectionless query can see both blocks. | `Spawn.Examples.queryResults`, `queryRejected` and `ConflictSchedule.Examples.queries`. Include first-match and order-sensitive fold domains even without a row binding. Apply `Spawn.conflictIff` to distinct labels. |
+| 15a A `spawn_order_conflicts`, `activations` | **Fixed** across separate activations. An unreachable handler or an empty spawn block contributes no pair. | `ConflictSchedule.separateRoots` assumes the root sets cover every actual run, including delayed work. `Spawn.swap` covers empty blocks. Keep the external input order fixed. |
+| 15b A `orderings` | **Fixed** along a forward path of actual jobs. | `ConflictSchedule.orderedPath` requires each schedule or event edge on the path to increase the job's execution rank. Check either direction for every relevant run. A static handler path alone supplies no such proof across missing, delayed or repeated runs. Otherwise use 14. |
+| 15c A `commit_ordered`, `starts_activation` | **Fixed** for a starter followed by lifecycle work of that activation. | `ConflictSchedule.laterCommit`, `roundOrder` and `List.foldl_append`. R5–R8 finish the starting dispatch before a lifecycle delivery in a later round. Check the actual invocation of phase, stage or external/boundary event. |
+| 16 S `record_keep_rounds`, `command_conflicts` | **Proved** for independent keep blocks on different tables. | `ConflictSchedule.keepTables` covers `Keep.run` with stable inputs. `ConflictSchedule.keepBlocks` checks all pairs of R2k commands, preserving each block's internal order. Respect same-phase read dependencies and a unique keeper per table. Include guards, ranges, end loss and row order. `Examples.commitInputs` tests the additional dependency in the model. |
+| 17 S `compute_handler_schedule`, trigger comparison | **Fixed** for one dispatch and a fixed queue. | `ConflictSchedule.differentTriggers`, `List.foldl_append`. R5 and R6 select and drain deliveries, R8 may enqueue more. If unordered producers change the queue, apply 11 to the resulting jobs, even across triggers (F16). |
+
+### Applying the proofs
+
+**T1 and T3.** `Footprint.Change.sound` limits reads to a declared view
+and preserves unmodified facts. A skipped write keeps the previous output,
+so `Change.access` also reads each output. `ConflictExamples.failedGuardReadsOld`
+checks the failure if that dependency is dropped. Use the same bounds on both
+intermediate stores. `Footprint.destroyFootprint` conservatively reads the
+whole hierarchy and covers every descendant that can be affected. A smaller
+bound needs an invariant on parent paths. Check every possible incident row
+and its order separately. Disjointness must hold across both runs. A projection
+can invalidate an exclusion. With derived facts the scheduler checks reachable
+sets and live domains. A missing facts pointer defers the decision to final link.
+
+**T2.** `exactInterval` represents finite binary inputs as integers in a common
+power-of-two unit, sums exactly and applies one deterministic finish function.
+It assumes a single accumulation interval, with no reset or overflow. It does
+not verify a floating-point implementation or special values. `earlyRounding`
+uses the binary32 tie at 2²⁴ + 1. Adding 1 and −2²⁴ to 2²⁴ with intermediate
+rounding gives 0 or 1. With fixed integer bounds [0, 4], starting at 4 and
+settling after +1 and −1 gives 4 in either order. Settling each step gives
+3 or 4. Reading after +1 returns 4 and retains 5 for the next delta. A reader
+between writes can distinguish the orders and needs its own conflict check.
+
+**T4–T6.** A skipped patch leaves even an absent entry unchanged. Accepted
+inputs 5 and 6 can both store 4. Check guards on the whole record before
+applying the patch law. For rows, keep a list of distinct pairs consistent
+with the value map. Updating a pair keeps its position. Two fresh inserts
+exchange two appended keys. `Spawn.Same` preserves the filtered sequence for
+each listed reader. A prior match can hide a change to the first result.
+The conservative test still protects that reader. A last-value fold also
+needs protection, while counting matches is invariant under permutation.
+The full world of §3.6 includes the ordered sequence `Rows`. For that
+observation include the all-rows reader. `Spawn.fullOrder` then requires
+literal equality of the keys after renaming. A smaller reader list proves
+only the corresponding restricted observation.
+
+**T7.** At the empty-conflict exit of S `compute_handler_schedule`, all
+applicable rows must hold together. Explicit, group and writer-first
+orientations fix an order. An unorientable conflict is a diagnostic.
+Excluding edges outside a dispatch requires 17. `checkedOrder` checks a legal
+order and every free pair. `independentIff` lifts legal adjacent swaps that
+preserve the complete observation, including the continuation.
+`Determinism.Plan.verified` also checks the listed downstream jobs against the
+merged graph. `ConflictSchedule.Examples.orderChecks` rejects a cycle and a
+partial fix. `remainingConflict` proves that after ordering 0 before 1, the
+legal orders [0, 1, 2] and [0, 2, 1] still store 2 and 1 respectively.
+`ConflictSchedule.restriction` permits further restrictions of an independent
+schedule when a legal order remains.
+
+The compiler still owes coverage of contracts, roots, jobs, layers, routes,
+guards and observations. In particular, a proof about final slots, row
+contents or the single owner omits notification order, faults and effects.
+Combine proofs only for independent components or prove the joint swap.
+A plan check cannot discover an omitted job. O1 remains open.
+
+### Reproduce the additional cases
+
+Use the same Windows build and headless libraries as for the hierarchy
+example. From `formal/` run
+
+```powershell
+lake env lean --run checks/CheckOrders.lean hierarchy-own
+lake env lean --run checks/CheckOrders.lean row_order
+lake env lean --run checks/CheckOrders.lean end_trait
+lake env lean --run checks/CheckOrders.lean range_loss
+```
+
+[CheckOrders](checks/CheckOrders.lean) changes the two targets in the
+hierarchy fixture to `self` on Child and Root for `hierarchy-own`. Each
+probe checks that the pair is available for reversal in the unordered
+program and unavailable with the explicit edge. The three observations
+are for the original order, reversed order and explicit-order control.
+
+| Finding | Observation | Original | Reversed | Control |
+|---|---|---|---|---|
+| F15, own rows | child alive | yes | no | yes |
+| F19 | first label with two rows | 1 | 2 | 1 |
+| F20, end trait | number of rows | 1 | 0 | 1 |
+| F20, range container | surviving token's Spot | x = 3 | absent | x = 3 |
+
+The range check reports the missing container when destruction runs first.
+The F19 fixture uses a fieldless relation. Moving the label to a relation
+field instead causes an add/add rejection, so that variant gives no swap.
 
 ## Activation termination
 

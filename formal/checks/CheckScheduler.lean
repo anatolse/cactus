@@ -2,6 +2,8 @@ import Cactus.FieldConflicts
 import Cactus.Commands
 import Cactus.Occurrences
 import Cactus.Effects
+import Cactus.ConflictExamples
+import Cactus.Spawn
 
 open Cactus.Schedule Cactus.Schedule.Fields
 
@@ -113,9 +115,40 @@ private def compareSuite {A : Type} (probe name : String) (samples : List (Strin
   IO.println s!"Matched {count * 2} scheduler decisions across {count} pairs of {name} contracts."
   IO.println s!"Verified {accepted} schedules and {count * 2 - accepted} rejections."
 
+private def ownCases : List (String × Option Bool) :=
+  [("#H", some true), ("#E", some false), ("#N", none)]
+
+private def projectCases : List (String × Bool × Bool) :=
+  [("%Ax", false, false), ("%Ay", false, true), ("%Bx", true, false), ("%By", true, true)]
+
+private inductive RowCommand where
+  | insert | erase | valued | giveNode
+  deriving DecidableEq
+
+private def rowCases : List (String × RowCommand) :=
+  [("~+", .insert), ("~-", .erase), ("~v", .valued), ("~n", .giveNode)]
+
+-- Only the valued relation has a field. Node is an end trait of the empty relation.
+private def rowConflict (a b : RowCommand) : Bool :=
+  match a, b with
+  | .insert, .erase | .erase, .insert | .valued, .valued => true
+  | _, _ => false
+
 def main (args : List String) : IO Unit := do
   let [probe] := args | throw (IO.userError "Pass the path of the C++ scheduler probe")
   compareSuite probe "field" fieldCases (Fields.decidePair [false, true])
   compareSuite probe "command" commandCases (Commands.decidePair [false, true])
   compareSuite probe "occurrence" chains prediction
   compareSuite probe "effect" effectCases (decideBlocks Effects.conflict)
+  compareSuite probe "own-row" ownCases fun a b =>
+    decideConflict (a.isNone || b.isNone || a == b)
+  compareSuite probe "projection" projectCases fun a b => decideConflict (a == b)
+  let rows := fun a b => decideConflict (rowConflict a b)
+  compareSuite probe "row-command" rowCases rows
+  let firstRow := Spawn.conflict [fun _ => true] [false] [true]
+  let endTrait := Footprint.conflict (ConflictExamples.give .node) ConflictExamples.insert
+  for (name, other, danger) in [("F19 first row", RowCommand.insert, firstRow),
+      ("F20 missing end", .giveNode, endTrait)] do
+    unless rows .insert other none == .free && decideConflict danger none == .reject do
+      throw (IO.userError s!"Unexpected decision for {name}")
+    IO.println s!"{name}: current scheduler leaves the pair free. The witness needs an order."

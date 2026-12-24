@@ -1,0 +1,33 @@
+module end_trait
+
+use std.core
+
+trait Node
+
+trait Log:
+    var first: int = 0
+
+relation Link:
+    from: Node
+    to: Node
+
+entity A:
+    Log
+
+entity B:
+    Node
+
+pub extern event Inspect
+
+rule First:
+    on Inspect:
+        add Node to A
+
+rule Second:
+    on Inspect:
+        add Link(A, B)
+
+rule Observe:
+    each: Link as row
+    on tick:
+        A[Log].first += 1

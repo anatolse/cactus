@@ -105,12 +105,60 @@ void record_effect(HandlerContract& contract, char code) {
     }
 }
 
+void own_access(HandlerContract& contract, char domain) {
+    const auto data = make_symbol_id(SymbolKind::Trait, "sample", "Data");
+    const auto hero = make_symbol_id(SymbolKind::Trait, "sample", "Hero");
+    contract.domain_kind = HandlerDomainKind::Unary;
+    contract.selection.push_back(data);
+    if (domain == 'H') {
+        contract.selection.push_back(hero);
+    } else {
+        contract.exclusion.push_back(hero);
+    }
+    if (domain != 'N') {
+        contract.own_row_traits.insert(data);
+    }
+    record(contract, "x", '=');
+    finalize_write_kinds(contract);
+}
+
+void projection(HandlerContract& contract, char entity, char field) {
+    const auto trait = make_symbol_id(SymbolKind::Trait, "sample", "Projected");
+    const auto target = make_symbol_id(SymbolKind::Entity, "sample", std::string(1, entity));
+    contract.projects.insert(trait);
+    contract.projections.push_back({.trait = trait,
+                                    .entities = {{.kind = EntityTargetKind::Named, .symbol = target}},
+                                    .fields = {.fields = {std::string(1, field)}}});
+}
+
+InferredHandlerCommand row_command(char code) {
+    const auto target = code == 'n' ? make_symbol_id(SymbolKind::Trait, "sample", "Node")
+                                    : make_symbol_id(SymbolKind::Relation, "sample", code == 'v' ? "Cost" : "Link");
+    if (code == '-') {
+        return {.kind = HandlerCommandKind::Remove, .target = target};
+    }
+    return {.kind = HandlerCommandKind::Add, .target = target,
+            .patched = code == 'v' ? FieldAccess{.fields = {"value"}} : FieldAccess{}};
+}
+
 HandlerNode node(const std::string& name, const std::string& codes) {
     HandlerNode handler;
     handler.identity.rule    = make_symbol_id(SymbolKind::Rule, "sample", name);
     handler.identity.trigger = {.kind   = HandlerTriggerKind::Phase,
                                 .symbol = make_symbol_id(SymbolKind::Phase, "sample", "tick")};
     if (codes.starts_with('@')) {
+        return handler;
+    }
+    if (codes.starts_with('#')) {
+        own_access(handler.contract, codes.at(1));
+        return handler;
+    }
+    if (codes.starts_with('%')) {
+        projection(handler.contract, codes.at(1), codes.at(2));
+        return handler;
+    }
+    if (codes.starts_with('~')) {
+        handler.contract.commands.push_back(row_command(codes.at(1)));
         return handler;
     }
     if (codes.starts_with(':')) {

@@ -1,0 +1,30 @@
+module range_loss
+
+use std.core
+
+trait Board:
+    let size: int = 4
+
+trait Spot:
+    let board: entity_id
+    let x: int in range(0, board[Board].size)
+
+trait Piece
+
+entity Field:
+    Board
+
+entity Token:
+    Piece
+
+pub extern event Inspect
+
+rule First:
+    on Inspect:
+        add Spot to Token:
+            board = Field
+            x = 3
+
+rule Second:
+    on Inspect:
+        destroy Field

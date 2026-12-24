@@ -1,3 +1,5 @@
+import Cactus.ConflictScheduleExamples
+import Cactus.ConflictLawExamples
 import Cactus.SpawnKeepExamples
 import Cactus.SpawnExamples
 import Cactus.DeterminismExamples

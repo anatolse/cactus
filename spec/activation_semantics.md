@@ -1047,12 +1047,13 @@ when, from every reachable configuration, running the pass of `h` then the pass 
 and running them in the other order, each followed by the same remaining steps of the
 activation, end in `≈_ord`-equivalent results (`≈` for their spawns, see C2).
 
-These conditions are sufficient (Model, argued per case). Each gives the same
-configuration up to `π`, up to the order inside each `A(x)`, and up to the
-permutations C2 to C4 allow. No rule looks at raw identities or at the order inside
-`A(x)`, so the remaining steps end equivalently.
+The following argument is conditional on complete coverage of the passes,
+their continuations and their observations. No rule looks at raw identities
+or at the order inside `A(x)`. For every other permutation in C2 to C4,
+check that it preserves the required equivalence through the remaining steps.
 
-- **C1, data.** No cell is accessed by both, except when both write it only with Accum
+- **C1, data.** Shared reads are safe. No cell written by either is accessed
+  by both, except when both write it only with Accum
   writes, or both only with Join writes of one operator. Float Accum writes add to
   the multiset `A(x)`, and `⊎` commutes; `int` Accum writes add with wrapping, which
   commutes. A Join of operator `op` sets
@@ -1062,24 +1063,29 @@ permutations C2 to C4 allow. No rule looks at raw identities or at the order ins
   op(op(v, b), a)`. Also when `h` and `k` are unary and their domains are disjoint
   (`handler-execution-graph`: "Own-row accesses on disjoint domains do not conflict"),
   and each touches the cell's trait only through its own row: each visits only the
-  entities its domain matches, membership changes only at commits, and both run in one
-  generation, so no entity's cell is accessed by both. Every other shared access can
-  change a value the other reads or leaves.
-- **C2, commands.** Each command of `h` and each command of `k` commute by the command
-  table of `handler-execution-graph` ("Channel conflicts"), or both act only on their
-  own entity under disjoint domains, as in C1, so they change different entities. Then
-  the commit gives the same `L`, `M` and `V` in either order. Spawns commute only up to `π`; their ordinals
-  swap, so this gives `≈`, and `≈_ord` needs the spawn-order check (Open).
+  entities its domain matches. Check disjointness across both runs, including
+  membership changes due to projections.
+- **C2, commands.** Each cross-handler pair must commute at its position in
+  the commit, including guard inputs, indirect changes and observable order.
+  Disjoint own rows suffice only when the actual writes stay on those rows
+  and neither side changes a fact the other reads. F15 and F20 show why
+  comparing command targets is insufficient. Preserve what readers observe
+  of row order (F19). For §3.6 itself, preserve the full sequence `Rows`
+  up to `π`. Matching fresh handles by `π` alone does not preserve
+  ordinals or every world query (F18). A proof for selected readers is
+  weaker than `≈_ord`.
 - **C3, occurrences.** At every position (round, generation), each run reached from
   `h` and each run reached from `k` at that position commute, and so do all runs
   reached from them through delayed edges (`handler-execution-graph`: "Channel
   conflicts", occurrences). This covers the order in which their emissions and their
-  commands' lifecycle deliveries enter `Q` and `Δ`.
+  commands' lifecycle deliveries enter `Q` and `Δ`. Include positions made
+  possible by all causes of a merged change. A first touch orders a delivery
+  even when a different cause makes it immediate (F16).
 - **C4, effects.** They share no effect domain on which either acts. Two observations
   of `d` give the same responses in either order by the host contract and are
   equivalent in `τ`.
 - **C5, contracts.** S2 holds for `h` and `k`: every access they make, including inside
-  native calls, is in their contracts.
+  native calls, is in their contracts. This includes native writes to traits (F17).
 
 *Why C3 is needed (Model, sketch).* Swapping `h` and `k` permutes the entries they add
 to `Q`. Entries from one handler keep their relative order. Consider the positions in
@@ -1091,10 +1097,12 @@ entries those runs produce for the next position are permuted in the same way. T
 induction continues at the next position. Delayed entries move to `Δ` in a permuted
 order and are covered because C3 also demands that the delayed runs commute.
 
-C3 assumes that the runs reached from `h` and `k` are fixed by `h` and `k` alone. When
-commands of both cause one net change, R8 makes one delivery. Its route is fixed by the
-set of causes, not by which command came first, and it is a run that `h` or `k` reaches
-on its own, so the swap keeps it (§10 F1, resolved).
+This argument needs a decomposition into covered blocks at every position.
+When several commands cause one net change, R8 makes one delivery. The
+set of causes fixes its route (§10 F1, resolved). Its position in the
+queue depends on first touch. An additional cause can make the delivery
+immediate even when the first cause alone would delay it. The isolated
+search can therefore miss a pair at the same position (§10 F16).
 
 **Global step (Model).** If every two handlers of `D` that `≺_D` does not order
 commute, then all linearizations of `(D, ≺_D)` from one configuration end in
@@ -1111,17 +1119,18 @@ equivalent.
 
 **Activation as a function (Model, conditional).** If every dispatch set of an
 activation meets the global step's hypothesis, its completed result is unique up to
-that equivalence. The cascade order between dispatch sets is fixed by R5, R6 and R8.
+that equivalence. R5, R6 and R8 fix the next dispatch given the current
+queues and commit results. C3 must cover changes to those inputs.
 Under that hypothesis, and under §7.2, a completed activation is a function from
 configurations to configurations and effect traces, both taken up to that
 equivalence.
 
 **Open obligation O1.** The compiler must place a schedule edge between every two
 co-eligible handlers that do not commute (`handler-execution-graph`: "An activation
-denotes a trace"). Its rules implement C1 to C4 and the spawn-order check. Showing that
-they imply local commutation for every accepted program is not done here. §10 lists
-no open accepted class where the obligation fails; F1 and F2 were such classes and are
-resolved.
+denotes a trace"). F1 and F2 are resolved. F15–F20 in §10 demonstrate open
+failures of this obligation. A proof for a modeled plan requires a legal
+schedule, safe swaps in context and complete coverage of downstream work.
+It does not establish that the compiler supplies that coverage.
 
 **Inside one pass (Model).** R2 makes no free choice: the candidates are ordered by
 `ord` and by the sort keys with stable ties, and the fold, the selection and the rows
@@ -2206,8 +2215,9 @@ fixture is `tests/fixtures/interp/states_and_ranges.cactus`.
 | §7.3 C1 | handler-execution-graph: "Contract conflict edges are oriented only by meaningful rules", "Commuting writes add no edge", "Own-row accesses on disjoint domains do not conflict" | `pair_conflict`, `conflict_reasons`, `domains_disjoint`, `own_row_traits` | not in slice 0: the interpreter runs one linearization | Tested: `test_semantic` "Commuting writes: …"; `test_semantic_disjoint_domains`; `test_linearization_disjoint_headless_behavior` |
 | S2 native reads | handler-contracts: "Native stdlib reads are part of the caller's contract" | `native_field_reads` (`native_field_reads.cpp`), `add_contract_call_effects` (`semantic_analyzer.cpp`) | not in slice 0: no interpreter native reads `w` | Tested: `test_semantic` "Native field reads: …", `test_native_result_ordering` "Native field reads: …", `test_native_field_reads_headless_behavior`, `test_native_field_reads_swapped_headless_behavior`, codegen "a native read of a buffered field flushes it on entry" (F2) |
 | S2 contract audit | handler-contracts: "Contracts are audited against real accesses", "Every summarized native runs under audit" | `contract_audit_emitter.cpp`, `contract_audit.hpp` | not in slice 0 | Tested: `test_contract_audit_headless_behavior`, `ContractAuditNativeCoverageTests`, `ContractAuditUntakenFailureTests`, and every headless test built with `CONTRACT_AUDIT` |
-| §7.3 C2, C3, C4 | handler-execution-graph: "Channel conflicts", "Unorientable conflicts are compile errors", "Own-row accesses on disjoint domains do not conflict" | `command_conflicts`, `own_row_command`, `OccurrenceReach`, `RunConflicts`, `ConflictNodes` | not in slice 0 (static) | Tested: `test_semantic` "Channel conflicts: …", "Unorientable conflicts: …"; `test_program_linker` "a cross-module occurrence race is a link error" |
-| §7.3 spawn order | archetype-reachability: "Observable spawn order must be defined" | `archetype_reachability.cpp` | not in slice 0 (static) | Tested: `test_archetype_reachability` "[spawn-order]" |
+| §7.3 C2–C4 | handler-execution-graph, channel conflicts and disjoint domains | `command_conflicts`, `own_row_command`, `OccurrenceReach`, `RunConflicts`, `ConflictNodes` | Static check | `test_semantic` and `test_program_linker` cover ordered conflicts. Open command cases F15, F19, F20 and merged deliveries F16. |
+| §7.3 C5 | handler-contracts, coverage of native accesses | `add_contract_call_effects`, `contract_audit_emitter.cpp` | Static check and runtime audit | F17. The effects probe exposes an undeclared write despite the declared editor effect. |
+| §7.3 spawn order | archetype-reachability, observable spawn order | `spawn_order_conflicts`, `order_observer` | Static check | `test_archetype_reachability` covers row observers. Open query case F18. |
 | §7.4 structural liveness | archetype-reachability; handler-execution-graph: "A trigger with no producer is a compile error" | `archetype_reachability.cpp` | not in slice 0 (static) | Tested: `test_archetype_reachability` |
 | Trace 8.1 | as R2, R3, R8 | — | `test_reference_interpreter` "§8.1: …" | Tested by the reference interpreter only; no native test checks a live value read next to an unchanged membership in one activation |
 | Trace 8.2 | as §7.3 C1 | — | `test_reference_interpreter` "§8.2: …" (the run; the rejection is static) | Tested (see trace) |
@@ -2909,6 +2919,76 @@ nothing for other traits. (b) and (c) are as in F13.
 
 **Resolved.** `clamp-kept-values`, option (a). Both sides now project a complete value.
 
+### F15. Destruction follows the parent links at commit
+
+**Open, determinacy (C2).** In [hierarchy](../formal/checks/hierarchy.cactus), C
+starts under R. Detach removes Parent from C and DeleteRoot destroys R. With
+Detach first C survives. With DeleteRoot first C dies. The same happens with
+two disjoint unary rules acting on their own rows (`hierarchy-own`).
+The scheduler exempts destruction, but the cascade reads links and changes
+descendants outside the root's domain. Require an order unless a hierarchy
+proof excludes the interaction at commit. See `Hierarchy.detachDestroyAll`.
+
+### F16. A merged route exposes two conflicting consumers
+
+**Open, determinacy (C3).** In [occurrences](../formal/checks/occurrences.cactus),
+Loop adds Mark, Paint adds Blue and Other also adds Mark. Other makes OnMark
+immediate even though Loop's own route is delayed. Both notifications are
+immediate in both orders, as required by the F1 fix. Their first touches
+order the writes to Log.last. Loop first gives 2 and Paint first gives 1.
+The isolated search misses the shared position. Include all possible merged
+routes in the search and require an order for conflicting consumers.
+
+### F17. A native camera action also writes viewport state
+
+**Open, determinacy (C5).** In [effects](../formal/checks/effects.cactus),
+Enter calls `editor.camera_enter(false)` with a viewport initially active.
+Sample logs false if Enter runs first and true if Sample runs first.
+The editor effect omits the viewport access. The storage audit also reports
+EditorCamera2D and Camera. Include the native reads and writes in the
+contract and order the writer before the reader. The model checks the
+viewport conflict only. F2 covered a different native read.
+
+### F18. A world query observes spawn order
+
+**Open, determinacy (C2).** In [spawn_query](../formal/checks/spawn_query.cactus),
+SpawnCoins and SpawnGems each create one Pickup. Coin first gives (1, 2)
+for the first and last kind, gem first gives (2, 1). The integer results
+survive any handle renaming. The spawn check looks at row domains, while
+these queries have no row bindings. Include the domain of each first match
+and order-sensitive fold. Counting alone cannot distinguish the orders.
+
+### F19. A reader observes the order of new relation rows
+
+**Open, determinacy (C2).** In [row_order](../formal/checks/row_order.cactus),
+Link has no fields and starts empty. First adds (A, A) and Second adds
+(B, B). Both orders create both rows. A tick rule with `limit: 1` reads
+the first end's label, 1 or 2 respectively. The scheduler treats these
+adds like marker insertions. An alternative with a field on Link is
+rejected for add/add. Protect creation order when both rows can be new
+and a reader can distinguish their order. Updating in place preserves it.
+
+### F20. Commands read other facts at commit
+
+**Open, determinacy (C2).** In [end_trait](../formal/checks/end_trait.cactus)
+only B initially carries Node. Giving A Node before adding Link(A, B)
+produces one row. Adding the link first produces zero. The targets differ
+but the row guard reads membership. In [range_loss](../formal/checks/range_loss.cactus)
+adding Spot with x = 3 before destroying its board leaves Spot present.
+Destroying first leaves Spot absent because the range check fails.
+The token survives both orders. Include end membership and container
+availability in command reads, and include indirect writes such as row
+removal. Check the dependencies at every possible commit position.
+
+**Evidence for F15–F20.** Each case above has a model witness and a compiled
+headless reproduction. [CheckOrders](../formal/checks/CheckOrders.lean)
+builds the accepted program, requests the opposite linearization, then
+adds an explicit edge and requests the swap again. In every ordered control
+the result is the first result listed above. The F17 storage audit is an
+additional check. See the [proof table](../formal/README.md#conflict-table)
+for the Lean declarations, limits and reproduction commands. These findings
+limit O1. A fix needs a separate change.
+
 ### Note on the known gaps list
 
 `language-philosophy` ("Known correctness gaps are listed") says that an accepted class
@@ -2916,3 +2996,4 @@ that may break a correctness property, once found, is listed until a change clos
 F1, F2 and F6 were such classes (determinacy). All are resolved, and that requirement
 lists no row for any of them. F10 (determinacy) and
 F13 (totality) were such classes too, as was F14, and their rows are gone.
+F15–F20 remain open. Each has an accepted witness that breaks determinacy.

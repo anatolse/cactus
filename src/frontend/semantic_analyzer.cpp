@@ -17004,6 +17004,7 @@ void SemanticAnalyzer::validate_after_clauses(ProgramNode& program) {
     (void)compute_handler_schedule(result_.execution_graph,
                                    template_trait_lookup(result_.persistence),
                                    single_trait_facts(result_),
+                                   reachability.has_value() ? find_hierarchy_trait(result_) : std::nullopt,
                                    reachability.has_value() ? &*reachability : nullptr,
                                    errors_);
     validate_lifecycle_trigger_traits(result_.execution_graph, errors_);

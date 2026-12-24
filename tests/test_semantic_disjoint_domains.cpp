@@ -118,7 +118,83 @@ Analysis analyze(const std::string& body) {
     return analysis;
 }
 
+const std::string kParent = "trait Parent:\n    let parent: entity_id\n";
+
 }  // namespace
+
+TEST_CASE("Hierarchy commands compare all recipients", "[hierarchy-order]") {
+    const std::string erase  = "rule Delete:\n    on tick:\n        destroy Knight\n";
+    const std::string detach = "rule Detach:\n    on tick:\n        remove Parent from Orc\n";
+    const auto conflict      = [&](const std::string& rules) {
+        const auto result  = analyze(kParent + rules);
+        const auto message = describe(result);
+        INFO(message);
+        CHECK(result.unorientable("Delete", "Detach"));
+        for (const auto* part : {"game.Parent", "destroy", "remove", "after: Delete", "after: Detach"}) {
+            CHECK(message.contains(part));
+        }
+    };
+    conflict(erase + detach);
+    conflict(detach + erase);
+    conflict(erase + "rule Detach:\n    on tick:\n        remove Parent from Knight\n        remove Parent from Orc\n");
+    conflict(
+        "rule Delete:\n    each: Hero\n    on tick:\n        destroy self\n"
+        "rule Detach:\n    each: Enemy\n    on tick:\n        remove Parent from self\n");
+    conflict("extern rule Delete:\n    each: Hero\n    on tick:\n        commands:\n            destroy\n" + detach);
+    CHECK(analyze(kParent + erase + detach + kHealHero +
+                  "rule Reset:\n    each: Health as h\n    on tick:\n        h.hp = 0\n")
+              .errors()
+              .size() == 2);
+    CHECK(analyze(kParent + erase +
+                  "rule Middle:\n    after: Delete\n    on tick:\n        destroy Knight\n"
+                  "rule Detach:\n    after: Middle\n    on tick:\n        remove Parent from Orc\n")
+              .clean());
+    CHECK_FALSE(analyze(kParent + "rule Delete:\n    after: Detach\n    on tick:\n        destroy Knight\n"
+                                  "rule Detach:\n    after: Delete\n    on tick:\n        remove Parent from Orc\n")
+                    .clean());
+    const auto same = analyze(kParent + erase + "rule Detach:\n    on tick:\n        remove Parent from Knight\n");
+    INFO(describe(same));
+    CHECK(same.clean());
+    CHECK_FALSE(same.has_edge("Delete", "Detach"));
+    CHECK(analyze(kParent + erase + "rule Other:\n    on tick:\n        destroy Orc\n").clean());
+    CHECK(analyze(kParent + detach + "rule Other:\n    on tick:\n        remove Parent from Knight\n").clean());
+    const auto ordered =
+        analyze(kParent + erase + "rule Detach:\n    after: Delete\n    on tick:\n        remove Parent from Orc\n");
+    CHECK(ordered.clean());
+    CHECK(std::ranges::any_of(ordered.program.execution_graph.schedule_edges, [](const auto& edge) {
+        return edge.channel_provenance.size() == 1 && edge.channel_provenance.front().contains("game.Parent");
+    }));
+}
+
+TEST_CASE("Hierarchy commands conflict through deliveries", "[hierarchy-order]") {
+    const std::string setup = kParent +
+                              "event Cut\n"
+                              "event Sweep\n"
+                              "rule A:\n    on tick:\n        emit Cut\n";
+    const std::string cut   = "rule CutLink:\n    on Cut:\n        remove Parent from Orc\n";
+    const std::string sweep = "rule Delete:\n    on Sweep:\n        destroy Knight\n";
+    const std::string emit  = "    on tick:\n        emit Sweep\n";
+    const auto race         = analyze(setup + "rule B:\n" + emit + cut + sweep);
+    INFO(describe(race));
+    CHECK(race.unorientable("A", "B"));
+    CHECK(describe(race).contains("game.CutLink"));
+    CHECK(describe(race).contains("game.Delete"));
+    CHECK(analyze(setup + "rule B:\n    after: A\n" + emit + cut + sweep).clean());
+    CHECK(analyze(setup +
+                  "event Relay\nrule B:\n    on tick:\n        emit Relay\n"
+                  "rule Later:\n    on Relay:\n        emit Sweep\n" +
+                  cut + sweep)
+              .clean());
+    const auto repeated = analyze(kParent +
+                                  "event Act:\n    flag: bool\n"
+                                  "rule A:\n    on tick:\n        emit Act:\n            flag = true\n"
+                                  "rule B:\n    on tick:\n        emit Act:\n            flag = false\n"
+                                  "rule Choose:\n    on Act as a:\n        if a.flag:\n            destroy Knight\n"
+                                  "        else:\n            remove Parent from Orc\n");
+    INFO(describe(repeated));
+    CHECK(repeated.unorientable("A", "B"));
+    CHECK(describe(repeated).contains("game.Choose"));
+}
 
 TEST_CASE("Disjoint domains: two archetypes assign one field with no edge",
           "[semantic][handler-execution-graph][disjoint-domains]") {

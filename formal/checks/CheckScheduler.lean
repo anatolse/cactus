@@ -1,4 +1,5 @@
 import Cactus.FieldConflicts
+import Cactus.Hierarchy
 import Cactus.Commands
 import Cactus.Occurrences
 import Cactus.Effects
@@ -134,6 +135,14 @@ private def rowConflict (a b : RowCommand) : Bool :=
   | .insert, .erase | .erase, .insert | .valued, .valued => true
   | _, _ => false
 
+private def recipients : List (String × List (Option Nat)) :=
+  [("A", [some 0]), ("B", [some 1]), ("S", [none]), ("?", [none]), ("-", []),
+   ("M", [some 0, some 1]), ("U", [some 0, none])]
+
+private def hierarchyCases :=
+  [true, false].flatMap fun destroy => recipients.map fun (code, targets) =>
+    ((if destroy then "^D" else "^R") ++ code, destroy, targets)
+
 def main (args : List String) : IO Unit := do
   let [probe] := args | throw (IO.userError "Pass the path of the C++ scheduler probe")
   compareSuite probe "field" fieldCases (Fields.decidePair [false, true])
@@ -145,6 +154,8 @@ def main (args : List String) : IO Unit := do
   compareSuite probe "projection" projectCases fun a b => decideConflict (a == b)
   let rows := fun a b => decideConflict (rowConflict a b)
   compareSuite probe "row-command" rowCases rows
+  compareSuite probe "hierarchy" hierarchyCases fun (d, xs) (e, ys) =>
+    decideConflict (d != e && !Hierarchy.sameRecipient xs ys)
   let firstRow := Spawn.conflict [fun _ => true] [false] [true]
   let endTrait := Footprint.conflict (ConflictExamples.give .node) ConflictExamples.insert
   for (name, other, danger) in [("F19 first row", RowCommand.insert, firstRow),

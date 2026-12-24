@@ -11,7 +11,7 @@ struct OrderProbe {
     bool swap;
 
     OrderProbe(int argc, char** argv)
-        : ordered(argc == 2 && std::string_view(argv[1]) == "ordered")
+        : ordered(argc == 2 && (std::string_view(argv[1]) == "ordered" || std::string_view(argv[1]) == "delete-first"))
         , swap(ordered || (argc == 2 && std::string_view(argv[1]) == "swap")) {}
 
     [[nodiscard]] bool reversed() const {

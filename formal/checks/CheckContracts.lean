@@ -69,9 +69,9 @@ def main : IO Unit := do
   let _ ← check audit "contract_audit.LayTiles/on std.core.load" [.command "spawn contract_audit.TileAt"]
   let _ ← check audit (tick "Pick") [.read "contract_audit.Cursor.x", .read "contract_audit.Tile.x",
     .write "contract_audit.Cursor.hits" "Assign"]
-  let hierarchy ← generate "checks/hierarchy.cactus"
-  let _ ← check hierarchy "hierarchy.Detach/on hierarchy.Sweep" [.command "remove std.core.Parent"]
-  let _ ← check hierarchy "hierarchy.DeleteRoot/on hierarchy.Sweep" [.command "destroy"]
+  let hierarchy ← generate "../examples/stdlib-fixtures/hierarchy_order.cactus"
+  let _ ← check hierarchy "hierarchy_order.Detach/on hierarchy_order.SaveChild" [.command "remove std.core.Parent"]
+  let _ ← check hierarchy "hierarchy_order.DeleteRoot/on hierarchy_order.SaveChild" [.command "destroy"]
   let camera ← generate "checks/effects.cactus"
   let log ← check camera "effects.Sample/on effects.Inspect" (requirements [false, true] sample).eraseDups
   let control ← check camera "effects.Enter/on effects.Inspect" (requirements [false, true] enter).eraseDups

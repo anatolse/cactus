@@ -1,0 +1,59 @@
+module hierarchy_order
+
+use std.core
+
+trait Root
+trait Child
+
+entity R:
+    Root
+
+entity C:
+    Child
+    Parent:
+        parent = R
+
+pub extern event SaveChild
+pub extern event SaveOwn
+pub extern event DropChild
+pub extern event DropOwn
+
+rule Detach:
+    on SaveChild:
+        remove Parent from C
+
+rule DeleteRoot:
+    after: Detach
+    on SaveChild:
+        destroy R
+
+rule DeleteFirst:
+    on DropChild:
+        destroy R
+
+rule DetachLast:
+    after: DeleteFirst
+    on DropChild:
+        remove Parent from C
+
+rule DetachSelf:
+    each: Child
+    on SaveOwn:
+        remove Parent from self
+
+rule DeleteSelf:
+    each: Root
+    after: DetachSelf
+    on SaveOwn:
+        destroy self
+
+rule DeleteSelfFirst:
+    each: Root
+    on DropOwn:
+        destroy self
+
+rule DetachSelfLast:
+    each: Child
+    after: DeleteSelfFirst
+    on DropOwn:
+        remove Parent from self

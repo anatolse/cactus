@@ -228,7 +228,8 @@ Two handlers' writes to the same trait field SHALL commute when both have kind A
 ### Requirement: Channel conflicts
 Handlers eligible in the same activation SHALL also conflict through shared channels, using the same orientation rules as data conflicts and recording an edge that names the channel:
 
-- **Commands**: per canonical trait, `add` of a marker trait (a trait with no fields) commutes with another `add` of it, and `remove` commutes with `remove`. `destroy` commutes with every command. `spawn` commutes with every command. `add` of a trait with fields conflicts with another `add` of that trait. `add` and `remove` of one trait conflict. `set` of a trait conflicts with `add` or `remove` of that trait, and with another `set` of it when their patched fields overlap.
+- **Commands**: per canonical trait, `add` of a marker trait (a trait with no fields) commutes with another `add` of it, and `remove` commutes with `remove`. `destroy` adds no command conflict except against removal of the hierarchy parent as specified below. `spawn` commutes with every command. `add` of a trait with fields conflicts with another `add` of that trait. `add` and `remove` of one trait conflict. `set` of a trait conflicts with `add` or `remove` of that trait, and with another `set` of it when their patched fields overlap.
+- **Hierarchy**: a `destroy` and a `remove` of the trait that supplies the hierarchy's parent link SHALL conflict unless both commands can only target the same single named entity. Use the resolved hierarchy trait, including a local `Parent` when it supplies the link. All possible targets of both commands count. An unknown target, an implicit target with no identity information, a binding or `self` cannot establish the exception. This rule applies equally to inferred commands and declared command capabilities.
 - **Occurrences**: two handlers P1 and P2 conflict when there is a position (see "Occurrences are delivered in generations"), counted from the position at which P1 and P2 run, where a run reached from P1 and a run reached from P2 do not commute under the data, command and effect rules here. A run is *reached* from P through emitted events, through lifecycle triggers delivered by commands P issues, and transitively through the runs those reach. Two runs of one handler count as two runs. Runs reached through a delayed edge SHALL be treated as sharing one position with every other run reached through a delayed edge from P1 or P2, whatever activation they land in. Runs reached from one handler alone never conflict through this rule, because their order is that handler's production order.
 - **Effects**: two handlers that carry the same effect domain conflict when at least one of them acts on it. Two handlers that only observe a domain do not conflict through it.
 
@@ -284,12 +285,57 @@ Handlers eligible in the same activation SHALL also conflict through shared chan
 - **WHEN** one handler calls `input.pressed(Fire)`, another calls `input.consume(Fire)`, and nothing orders them
 - **THEN** compilation fails with an unorientable-conflict error naming both handlers and the `input` domain
 
+#### Scenario: An unordered detach can save a child
+- **WHEN** Detach removes Parent from C and DeleteRoot destroys R on the same trigger, R is C's parent and no rule or dependency orders them
+- **THEN** compilation fails in either declaration order, naming both handlers, destroy and removal of Parent and suggesting either direction of `after:`
+
+#### Scenario: The author chooses whether to save the child
+- **WHEN** Detach and DeleteRoot are the only commands, C starts under R and an explicit order places Detach first
+- **THEN** R is destroyed and C survives without Parent
+- **AND** reversing the explicit order destroys both R and C
+
+#### Scenario: Both commands name one entity
+- **WHEN** two handlers only destroy R and remove Parent from that same named R respectively
+- **THEN** the commands alone add no conflict, even if R has children
+
+#### Scenario: Multiple targets defeat the exception
+- **WHEN** one handler removes Parent from R and C and another destroys R
+- **THEN** the pair conflicts even though one of the removals targets R
+
+#### Scenario: Extern capabilities have unknown recipients
+- **WHEN** an external rule can destroy an unspecified entity and another handler can remove the hierarchy parent on the same trigger
+- **THEN** their command capabilities conflict even if the second handler names a single entity
+
+#### Scenario: A local trait provides the hierarchy
+- **WHEN** a program uses its local Parent for the hierarchy and two handlers destroy R and remove that Parent from C respectively
+- **THEN** their commands conflict as they would with std.core.Parent
+
+#### Scenario: The trait has a different identity
+- **WHEN** std.core.Parent supplies the hierarchy and one handler removes a different trait also named Parent
+- **THEN** the removal adds no hierarchy conflict with a destroy
+
+#### Scenario: Two deletions or two detachments
+- **WHEN** the only commands are two destroys or two removals of Parent
+- **THEN** the pair adds no command conflict, even for nested subtrees
+
+#### Scenario: Reached consumers can detach and destroy
+- **WHEN** two unordered producers emit different events whose consumers run at the same delivery position and issue conflicting destroy and detach commands
+- **THEN** the producers conflict through the two deliveries and an unresolved order is a compile error
+
+#### Scenario: Repeated runs can disagree
+- **WHEN** unordered producers reach two runs of a single consumer at the same position, and its payload chooses between destroying R and removing Parent from C
+- **THEN** those runs require an order between the producers
+
+#### Scenario: The conflict crosses modules
+- **WHEN** Detach and DeleteRoot are in different modules, have a common trigger and lack a meaningful order after linking
+- **THEN** the final link reports the unresolved hierarchy conflict
+
 ### Requirement: Own-row accesses on disjoint domains do not conflict
 An access is an *own-row access* when a handler of a unary rule reads or writes a trait field through `self` or an `each:` alias, or issues `add`, `remove`, `set` or `destroy` on `self`. Every other access SHALL NOT be an own-row access: a named entity read or write, a read through a link or a relation end, a pair binding, a world query, and a command on any other entity.
 
 The domains of two unary rules SHALL be *disjoint* when no reachable archetype (`archetype-reachability`) carries every trait of both rules' `each:` clauses and none of the traits of their `without:` clauses. Two domains that require different variants of the same state SHALL be disjoint without consulting reachability. A `without:` trait that one of the two handlers projects SHALL NOT count, because the projection can move an entity from one domain to the other between the two runs. `where:` SHALL NOT take part in this test.
 
-When the domains of two handlers' rules are disjoint, a trait field that both handlers touch only through own-row accesses SHALL NOT contribute a data conflict between them, and their own-row commands SHALL NOT contribute a command conflict between them. Every other overlap SHALL conflict as before, and occurrence conflicts SHALL be decided as before. When the domains are not proven disjoint, nothing SHALL change.
+When the domains of two handlers' rules are disjoint, a trait field that both handlers touch only through own-row accesses SHALL NOT contribute a data conflict between them, and their own-row commands SHALL NOT contribute a command conflict between them except for the destroy and parent removal pair in “Channel conflicts”. Disjoint selections SHALL NOT suppress that pair. Every other overlap SHALL conflict as before, and occurrence conflicts SHALL be decided as before. When the domains are not proven disjoint, nothing SHALL change.
 
 #### Scenario: Different archetypes write one field
 - **WHEN** `HealHero` over `each: Hero, Health` assigns `h.hp = 10`, `HurtEnemy` over `each: Enemy, Health` assigns `h.hp = 1`, both on `fixed_tick`, and no reachable archetype carries `Hero` and `Enemy`
@@ -322,6 +368,10 @@ When the domains of two handlers' rules are disjoint, a trait field that both ha
 #### Scenario: A projected trait proves no split
 - **WHEN** `Make` with `each: Node` and `without: Mark` runs `project Mark`, and `Read` with `each: Mark as m` reads `m.glow` in the same phase, with no explicit order
 - **THEN** `Make` runs before `Read`, in either order of their declarations
+
+#### Scenario: A cascade reaches a different selection
+- **WHEN** DeleteRoot destroys `self` on Root and Detach removes Parent from `self` on Child, the selections are disjoint and neither handler has an ordering reason
+- **THEN** the compiler reports the same unresolved command conflict as for named targets
 
 ### Requirement: Unorientable conflicts are compile errors
 When two handlers conflict and no meaningful orientation from "Contract conflict edges are oriented only by meaningful rules" orders them, compilation SHALL fail. The diagnostic SHALL be located at one of the two handlers and SHALL name both canonical handlers; for a data conflict, each overlapping field with both handlers' write kinds (or "read", or "project"); for a command or effect conflict, the commands or effect domain; for an occurrence conflict, the two reached runs that do not commute, and the events or lifecycle triggers through which each producer reaches its run. It SHALL suggest adding `after:` naming either handler to the other. The compiler SHALL report every unorientable conflict in the program, not only the first. A conflict that crosses modules SHALL be reported when the program is linked.

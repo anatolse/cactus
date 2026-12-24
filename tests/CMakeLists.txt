@@ -1619,6 +1619,12 @@ cactus_add_headless_behavior_test(test_transform_hierarchy_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_transform_hierarchy_headless_behavior.cpp
 )
 
+cactus_add_headless_behavior_test(test_hierarchy_order_headless_behavior
+    CACTUS_SOURCE examples/stdlib-fixtures/hierarchy_order.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_hierarchy_order_headless_behavior.cpp
+)
+
 cactus_add_headless_behavior_test(test_hierarchy_reparent_headless_behavior
     CACTUS_SOURCE examples/stdlib-fixtures/hierarchy_reparent.cactus
     BACKEND cpp-entt
@@ -2365,6 +2371,9 @@ endforeach()
 # limits run in every build; time limits only in optimized builds
 # (`ctest --preset clang-o3-release -L perf`).
 add_custom_target(test_generated_performance_benchmarks)
+add_dependencies(test_generated_performance_benchmarks test_hierarchy_order_headless_behavior)
+add_test(NAME test_perf_hierarchy_order COMMAND test_hierarchy_order_headless_behavior "[.hierarchy-perf]")
+set_tests_properties(test_perf_hierarchy_order PROPERTIES LABELS perf)
 cactus_add_headless_behavior_test(test_perf_turing_machine_benchmark
     CACTUS_SOURCE examples/turing-machine/main.cactus
     BACKEND cpp-entt

@@ -16,6 +16,42 @@ private def expectAudit (exe mode : String) : IO Unit := do
     throw (IO.userError s!"Unexpected audit result ({mode})\n{result.stdout}{result.stderr}")
   IO.println s!"{mode} reproduced all three undeclared trait accesses, was_active = {seen}"
 
+private def checkHierarchy (compiler input source : String) : IO Unit := do
+  let dir := if source.contains "destroy self" then ".lake/identity-own" else ".lake/identity"
+  IO.FS.createDirAll dir
+  let path := dir ++ "/hierarchy.cactus"
+  let alias := (source.replace "use std.core" "use std.core as core").replace "Parent" "core.Parent"
+  IO.FS.writeFile path alias
+  for file in [input, path] do
+    let result ← IO.Process.output { cmd := compiler, args := #[file] }
+    let expected := ["unorientable conflict", "hierarchy.Detach", "hierarchy.DeleteRoot",
+      "std.core.Parent", "destroy", "remove"]
+    unless result.exitCode != 0 && expected.all (fun s => result.stderr.contains s) do
+      throw (IO.userError s!"Expected the hierarchy conflict, got {result.stderr}")
+  let localTrait := (alias.replace "trait Root" "trait Parent\ntrait Root").replace
+    "remove core.Parent" "remove Parent"
+  IO.FS.writeFile path localTrait
+  let report ← IO.Process.output { cmd := compiler, args := #[path, "--explain-rule", "hierarchy.Detach"] }
+  unless report.exitCode == 0 && report.stdout.contains "remove hierarchy.Parent" do
+    throw (IO.userError s!"Expected the unrelated local trait, got {report.stderr}{report.stdout}")
+  if source.contains "destroy R" then
+    let data := ((source.replace "trait Child" "trait Child:\n    var flag: bool = false").replace
+      "        remove Parent" "        C[Child].flag = true\n        remove Parent").replace
+      "        destroy R" "        if C[Child].flag:\n            destroy R"
+    IO.FS.writeFile path data
+    let order ← IO.Process.output { cmd := compiler, args := #[path, "--explain-rule", "hierarchy.DeleteRoot"] }
+    unless order.exitCode == 0 && order.stdout.contains
+        "after hierarchy.Detach/on hierarchy.Sweep: commands std.core.Parent: remove / destroy; writer before reader" do
+      throw (IO.userError s!"Expected a data orientation, got {order.stderr}{order.stdout}")
+  IO.println "Hierarchy conflict and unrelated namesake checked"
+
+private def orderSource (source first second : String) : IO String := do
+  let rule := s!"rule {second}:"
+  let [head, body] := source.splitOn rule | throw (IO.userError "Missing rule to order")
+  let before :: on :: tail := body.splitOn "    on " | throw (IO.userError "Missing handler")
+  return head ++ rule ++ before ++ s!"    after:\n        {first}\n    on " ++
+    String.intercalate "    on " (on :: tail)
+
 def main (args : List String) : IO Unit := do
   let audit := args == ["effects-audit"]
   let own := args == ["hierarchy-own"]
@@ -38,17 +74,21 @@ def main (args : List String) : IO Unit := do
         ("remove Parent from C", "remove Parent from self"), ("destroy R", "destroy self")] do
       let [pre, post] := source.splitOn old | throw (IO.userError s!"Expected one occurrence of {old}")
       source := pre ++ replacement ++ post
-  let rule := s!"rule {second}:"
-  let [head, body] := source.splitOn rule | throw (IO.userError "Missing rule to order")
-  let before :: on :: tail := body.splitOn "    on " | throw (IO.userError "Missing handler")
-  let ordered := head ++ rule ++ before ++ s!"    after:\n        {first}\n    on " ++
-    String.intercalate "    on " (on :: tail)
-  for variant in ["unordered", "ordered"] do
+  let variants := if name == "hierarchy" then ["unordered", "ordered", "delete-first"]
+    else ["unordered", "ordered"]
+  for variant in variants do
     let dir := s!".lake/{name}-{variant}" ++ (if audit then "-audit" else if own then "-own" else "")
     IO.FS.createDirAll dir
     let input := s!"{dir}/{name}.cactus"
     let exe := dir ++ "/probe.exe"
-    IO.FS.writeFile input (if variant == "ordered" then ordered else source)
+    let program ← match variant with
+      | "ordered" => orderSource source first second
+      | "delete-first" => orderSource source second first
+      | _ => pure source
+    IO.FS.writeFile input program
+    if name == "hierarchy" && variant == "unordered" then
+      checkHierarchy (build ++ "/cactus.exe") input source
+      continue
     let flags := if audit then #["--contract-audit"] else #[]
     run (build ++ "/cactus.exe") (#[input, "--output", s!"{dir}/{name}.generated.cpp"] ++ flags)
     run "clang++" #[
@@ -61,6 +101,6 @@ def main (args : List String) : IO Unit := do
       build ++ "/_deps/raylib-build/raylib/raylib.lib", build ++ "/cactus_core_math.lib",
       build ++ "/cactus_common.lib", "-lopengl32", "-lglu32", "-lwinmm", "-luser32", "-lgdi32",
       "-lshell32", "-lole32", "-loleaut32", "-luuid", "-lcomdlg32", "-ladvapi32", "-o", exe]
-    let modes := if variant == "ordered" then ["ordered"] else ["stable", "swap"]
+    let modes := if variant == "unordered" then ["stable", "swap"] else [variant]
     for mode in modes do
       if audit then expectAudit exe mode else run exe #[mode]

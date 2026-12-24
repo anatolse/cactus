@@ -141,12 +141,51 @@ InferredHandlerCommand row_command(char code) {
             .patched = code == 'v' ? FieldAccess{.fields = {"value"}} : FieldAccess{}};
 }
 
+InferredHandlerCommand hierarchy_command(char action, char code) {
+    InferredHandlerCommand command;
+    if (action == 'R') {
+        command.kind   = HandlerCommandKind::Remove;
+        command.target = make_symbol_id(SymbolKind::Trait, "std.core", "Parent");
+    }
+    const auto named = [](const std::string& name) {
+        return EntityTarget{.kind   = EntityTargetKind::Named,
+                            .symbol = make_symbol_id(SymbolKind::Entity, "sample", name)};
+    };
+    switch (code) {
+        case 'A':
+        case 'B':
+            command.entities = {named(std::string(1, code))};
+            break;
+        case 'S':
+            command.entities = {{.kind = EntityTargetKind::Self}};
+            break;
+        case '?':
+            command.entities = {EntityTarget{}};
+            break;
+        case '-':
+            break;
+        case 'M':
+            command.entities = {named("A"), named("B")};
+            break;
+        case 'U':
+            command.entities = {named("A"), EntityTarget{}};
+            break;
+        default:
+            throw std::invalid_argument("Unknown hierarchy target");
+    }
+    return command;
+}
+
 HandlerNode node(const std::string& name, const std::string& codes) {
     HandlerNode handler;
     handler.identity.rule    = make_symbol_id(SymbolKind::Rule, "sample", name);
     handler.identity.trigger = {.kind   = HandlerTriggerKind::Phase,
                                 .symbol = make_symbol_id(SymbolKind::Phase, "sample", "tick")};
     if (codes.starts_with('@')) {
+        return handler;
+    }
+    if (codes.starts_with('^')) {
+        handler.contract.commands.push_back(hierarchy_command(codes.at(1), codes.at(2)));
         return handler;
     }
     if (codes.starts_with('#')) {
@@ -227,7 +266,8 @@ std::string schedule(const std::string& first_case, const std::string& second_ca
             {.before = left.identity, .after = right.identity, .kind = ScheduleEdgeKind::ExplicitHandler});
     }
     ErrorReporter errors;
-    if (!compute_handler_schedule(graph, {}, {}, nullptr, errors)) {
+    const auto parent = make_symbol_id(SymbolKind::Trait, "std.core", "Parent");
+    if (!compute_handler_schedule(graph, {}, {}, parent, nullptr, errors)) {
         if (errors.error_count() == 1 && errors.diagnostics().front().message.contains("unorientable conflict")) {
             return "!!";
         }

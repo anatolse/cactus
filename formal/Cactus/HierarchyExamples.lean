@@ -23,6 +23,16 @@ theorem rejectsOldSchedule : check (fun _ _ => none) (fun _ _ => false) = false 
 theorem missingEdge : check preferDetach (fun _ _ => false) = false := by decide
 theorem acceptsOrdered : check preferDetach edge = true := by decide
 
+theorem acceptsDestroyFirst :
+    checkOrder group.members.reverse
+      (fun h k => decideBlocks (conflict [()]) (issue h) (issue k) (some (h == .deleteRoot)))
+      (fun a b => edge b a) = true := by decide
+
+theorem recipientCases :
+    sameRecipient [some 0] [some 0] = true ∧
+    sameRecipient [some 0] [some 0, some 1] = false ∧
+    sameRecipient [none] [none] = false ∧ sameRecipient [] [some 0] = false := by decide
+
 theorem orderedResult (w : State Entity Unit Unit Unit) :
     Independent ⟨group.members, fun a b => edge a b⟩ Eq
       (fun xs => xs.foldl (fun s h => (issue h).foldl commit s) w) :=

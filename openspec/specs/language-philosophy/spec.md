@@ -441,12 +441,12 @@ Every class of definition that the compiler accepts today although it may break 
 | Class | Property |
 |---|---|
 | Declared entities are created in source order: module order, then position in the file. Ties in `best`, `first_hit`, `order by`, spatial queries and draw order go to the oldest entity. So moving an entity declaration within a file or to another module, or renaming a module, can change the result. | Determinacy |
-| F15. A handler destroys a parent and another detaches its child. The child survives only if detached first, even when the handlers select disjoint sets of entities. | Determinacy |
 | F16. Two unordered handlers cause different lifecycle changes. An additional immediate cause brings a delayed consumer into the same round as a conflicting consumer. The scheduler checks the routes separately and misses that first touch can order the two deliveries either way. | Determinacy |
 | F17. A native call writes a trait field outside its contract. For example, `std.editor.camera_enter` changes `Viewport.active` and an unordered reader can observe either value. | Determinacy |
 | F18. Two unordered handlers spawn entities seen by `query.first` or by an order-sensitive fold over `query.all`. The spawn-order check misses readers without row bindings. | Determinacy |
 | F19. Two unordered handlers add distinct new pairs to a fieldless relation. A reader that takes the first row can see either pair. | Determinacy |
 | F20. An unordered command changes a fact that another command checks at commit. Adding an end trait can enable a row insertion. Destroying a range container can prevent a ranged add to a surviving entity. | Determinacy |
+| F21. A handler destroys an entity and an unordered handler attaches a child to it, with `add Parent` or by spawning the child. The child survives only if the destruction runs first. | Determinacy |
 
 The order of every result that crosses the native boundary is declared and enforced as `native-result-ordering` requires, so a native function or emitter cannot leak storage order without a failing test.
 
@@ -482,6 +482,10 @@ The order of every result that crosses the native boundary is declared and enfor
 - **WHEN** two unordered rules give a valid Spot to a token with no Spot and destroy its only range container
 - **THEN** the token survives both orders and carries Spot only if the add runs first. This is also F20.
 
+#### Scenario: Attaching a child races with destroying its parent
+- **WHEN** two unordered rules on one trigger destroy R and either run `add Parent to C` with `parent = R` or spawn a child whose parent is R
+- **THEN** the child is destroyed if the attachment runs first and survives otherwise. This is the determinacy gap F21.
+
 #### Scenario: Unordered native world reads are listed
 - **WHEN** one `tick` rule writes `WorldTransform.position` and another, with no order between them, reads it through `transform.world_position`
 - **THEN** this requirement lists no gap for that class, because `handler-contracts` adds the native's field reads to the caller's contract, so the writer runs first
@@ -501,6 +505,10 @@ The order of every result that crosses the native boundary is declared and enfor
 #### Scenario: Clamped keeps are listed
 - **WHEN** a rule keeps a trait with a clamped field and gives it a value outside the bounds
 - **THEN** this requirement lists no gap for that class, because `dsl-rule-keep` projects the kept value
+
+#### Scenario: Parent destruction and detachment require a defined order
+- **WHEN** a program can destroy a parent and detach its child on the same trigger, including through disjoint selections
+- **THEN** the scheduler requires a defined order or rejects the program. F15 is closed for this command pair. The separate gaps in merged delivery and other commit inputs remain listed.
 
 ### Requirement: Delayed occurrences belong to the producing clock
 Every activation SHALL have a clock. A phase activation's clock is its phase: a non-periodic phase has one activation per batch, and a periodic phase has one activation per repetition. Every other activation — the load and unload boundaries, the startup arrival activation, and an activation of an event that no phase claims as its root — SHALL belong to the host clock.

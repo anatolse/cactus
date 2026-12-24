@@ -221,11 +221,11 @@ the pair.
 
 ### Counterexample to C2 with a hierarchy
 
-The [scheduler](../src/frontend/execution_graph_scheduler.cpp) treats
+The original [scheduler](../src/frontend/execution_graph_scheduler.cpp) treated
 `destroy` as commuting with every command. [R8](../spec/activation_semantics.md#66-commit-rounds)
 deletes the descendants present when the command takes effect. In
 [hierarchy.cactus](checks/hierarchy.cactus), C initially belongs to R.
-Two handlers run on the same Sweep event. No edge orders them.
+Two handlers run on the same Sweep event. The original compiler accepted both orders.
 
 | First command | Second command | Is C alive after commit? |
 |---|---|---|
@@ -249,12 +249,11 @@ leaves a legal order and that C survives every legal order.
 
 Run the [reproduction](checks/CheckOrders.lean) from `formal/` on Windows
 with Clang, the release compiler and the headless libraries from
-`build-clang-o3-release`. It builds both versions under `.lake/`. The
-[headless test](checks/hierarchy.cpp) uses the generated dispatcher's
-linearization harness to try both orders, then requests the swap again
-with the explicit edge. It expects the two different outcomes above and
-a surviving child with the edge. A future compiler fix may reject the
-unordered program, in which case this reproduction should be updated.
+`build-clang-o3-release`. It now checks that the compiler rejects the
+unordered program for this conflict, then builds each explicitly ordered
+version under `.lake/`.
+The [headless test](checks/hierarchy.cpp) checks the two outcomes above
+and verifies that the generated dispatcher offers no swap.
 
 ```powershell
 lake env lean --run checks/CheckOrders.lean hierarchy
@@ -267,7 +266,11 @@ commit. Treat a handler's issued commands as one ordered block. Compare
 every command in one block with every command in the other. If any pair
 requires an order, the handlers need a defined order and a matching
 schedule edge. Reject the pair if its direction is unresolved. The
-current C++ scheduler still uses the original table.
+frontend implements the destroy/detach case below. It requires a single
+common named recipient on both sides, as justified by `Hierarchy.namedCommute`.
+The rest of the table describes the model, including stricter rules for
+attachment and spawn. The compiler does not enforce those yet
+([F21](../spec/activation_semantics.md#f21-attachment-races-with-destruction-of-the-parent)).
 
 | Commands | May remain unordered in this model |
 |---|---|
@@ -278,7 +281,7 @@ current C++ scheduler still uses the original table.
 | An ordinary trait edit and a hierarchy command | Yes, except that an edit and a spawn must target distinct identities. |
 | Two ordinary trait edits | Use the flat command table above. |
 
-Use the canonical `std.core.Parent` identity. A compiler must cover all
+Use the resolved hierarchy trait (`std.core.Parent` or the local fallback). A compiler must cover all
 possible targets and commands, including those from native handlers.
 Unknown target relations give no exemption. Disjoint handler domains alone
 cannot justify dropping a hierarchy conflict.
@@ -513,8 +516,9 @@ eight access patterns for an integer and seven for a boolean. Lean compares
 all 56 × 56 field pairs, 16 × 16 command pairs, 16 × 16 delivery chain
 pairs and 64 × 64 effect pairs with and without an explicit left-first
 edge, including rejections. It also checks 3 × 3 own-row pairs, 4 × 4
-projection pairs and 4 × 4 row-command pairs in both modes. This gives
-15,570 decisions. Each effect case
+projection pairs and 4 × 4 row-command pairs in both modes. A further
+14 × 14 pairs compare destroy and detach summaries in both modes, including
+mixed, missing and unknown targets. This gives 15,962 decisions. Each effect case
 combines unused, observe, act or both for `input`, `editor` and `external`.
 Chains use emitted events, marker additions and removals, and self-emission
 cycles. Each ends in a write to the same field. This comparison uses the
@@ -564,7 +568,7 @@ and [schedule](Cactus/ConflictScheduleExamples.lean) examples build by default.
 | 5 S `meeting_targets`, `target_domain` | **Proved** for distinct named targets or disjoint self and pair binding domains. | `ConflictLaws.projectors`. Check every possible target pair, stable target resolution and the guards in 4. An unknown domain may meet any entity. |
 | 6a S `commands_conflict` | **Proved** for independent plain traits, two removes, two marker adds or disjoint sets of fields. | `Commands.editCommutes`, `actionCommutes`, `commute` preserve the flat world with fixed values. An absent target in a contract needs a separate proof of no relevant effect. For states and rows use 8–9. |
 | 6b S `commands_conflict`, different targets | **Refuted** by F20. A changed end trait enables an insertion. Loss of a range container blocks an add. | `ConflictExamples.endTrait` and `containerLoss` show both outcomes and detect the overlap. Use `Footprint.commute` with all commit inputs, including old outputs. |
-| 7a S `commands_conflict`, destroy | **Refuted** by F15 and F20. Different targets do not protect descendants or guards. | `Hierarchy.detachDestroyIff`, `Hierarchy.Examples.blockConflict` and `rejectsOldSchedule`. Use `Hierarchy.commute` for the hierarchy fragment and 6b, 8c for other dependencies. Two destroys commute by `Hierarchy.destroysCommute`. |
+| 7a S `commands_conflict`, destroy | **Refuted** by F15 (now fixed) and F20. Different targets do not protect descendants or guards. | `Hierarchy.detachDestroyIff`, `Hierarchy.Examples.blockConflict` and `rejectsOldSchedule`. Use `Hierarchy.commute` for the hierarchy fragment and 6b, 8c for other dependencies. Two destroys commute by `Hierarchy.destroysCommute`. |
 | 7b S `commands_conflict`, spawn | **Proved** for a fresh, inaccessible slot in the flat world. **Refuted** for unrestricted order by F18. | `Commands.commute` requires compatible targets. `Hierarchy.Examples.spawnRace` also shows a parent dependency in the model. `Hierarchy.conflict` orders that pair. Check all tree guards, single claims and creation readers separately under 6b, 10 and 14–15. |
 | 8a S `commands_conflict`, row contents | **Proved** for distinct valid pairs with fixed values and stable ends, or two fixed removals. | `RowOrder.contents` compares maps. `RowOrder.updateExisting` also proves identical sequences if one pair is present. `RowOrder.removals` covers two filters, including fixed wildcard removals, and preserves survivor order. Keep add/remove conflicts. |
 | 8b S `commands_conflict`, empty patches | **Refuted** for new fieldless rows by F19. A first-row reader distinguishes their order. | `ConflictLaws.Examples.firstRow` checks the result and rejection. `RowOrder.order` and `readers` protect every listed reader. Require an order for two possible appends to one reader unless its result is permutation invariant. |
@@ -656,7 +660,9 @@ lake env lean --run checks/CheckOrders.lean range_loss
 ```
 
 [CheckOrders](checks/CheckOrders.lean) changes the two targets in the
-hierarchy fixture to `self` on Child and Root for `hierarchy-own`. Each
+hierarchy fixture to `self` on Child and Root for `hierarchy-own`. Its row
+below records the original failure. The current probe requires rejection and
+checks both explicit orders. Each other
 probe checks that the pair is available for reversal in the unordered
 program and unavailable with the explicit edge. The three observations
 are for the original order, reversed order and explicit-order control.

@@ -110,13 +110,28 @@ std::optional<FieldAccess> observed_overlap(const HandlerNode& producer,
     return observes_projected(producer, consumer, trait) ? std::optional<FieldAccess>(all_fields()) : std::nullopt;
 }
 
-// The command table: per trait, marker adds and removes are idempotent,
-// destroy and spawn commute with everything, and the rest assign.
-bool commands_conflict(const InferredHandlerCommand& left, const InferredHandlerCommand& right) {
-    const auto structural = [](HandlerCommandKind kind) {
-        return kind == HandlerCommandKind::Spawn || kind == HandlerCommandKind::Destroy;
-    };
-    if (structural(left.kind) || structural(right.kind) || !left.target.has_value() || left.target != right.target) {
+bool same_named_recipient(const InferredHandlerCommand& left, const InferredHandlerCommand& right) {
+    if (left.entities.empty() || right.entities.empty()) {
+        return false;
+    }
+    const auto& recipient = left.entities.front();
+    const auto same       = [&](const EntityTarget& entity) { return entity == recipient; };
+    return recipient.kind == EntityTargetKind::Named && recipient.symbol.has_value() &&
+           std::ranges::all_of(left.entities, same) && std::ranges::all_of(right.entities, same);
+}
+
+bool commands_conflict(const InferredHandlerCommand& left,
+                       const InferredHandlerCommand& right,
+                       const std::optional<SymbolId>& parent,
+                       bool disjoint) {
+    // A cascade can reach a child outside the destroyer's own selection.
+    if (left.kind == HandlerCommandKind::Destroy || right.kind == HandlerCommandKind::Destroy) {
+        const auto& other = left.kind == HandlerCommandKind::Destroy ? right : left;
+        return other.kind == HandlerCommandKind::Remove && parent.has_value() && other.target == parent &&
+               !same_named_recipient(left, right);
+    }
+    if (left.kind == HandlerCommandKind::Spawn || right.kind == HandlerCommandKind::Spawn || !left.target.has_value() ||
+        left.target != right.target || (disjoint && own_row_command(left) && own_row_command(right))) {
         return false;
     }
     if (left.kind == HandlerCommandKind::Remove || right.kind == HandlerCommandKind::Remove) {
@@ -298,16 +313,19 @@ bool writes_any(const ReachabilityFacts* facts,
     });
 }
 
-// With `disjoint` domains, two commands on each handler's own entity never meet.
-std::vector<std::string> command_conflicts(const HandlerContract& left, const HandlerContract& right, bool disjoint) {
+std::vector<std::string> command_conflicts(const HandlerContract& left,
+                                           const HandlerContract& right,
+                                           const std::optional<SymbolId>& parent,
+                                           bool disjoint) {
     std::vector<std::string> conflicts;
     for (const auto& first : left.commands) {
         for (const auto& second : right.commands) {
-            if (!commands_conflict(first, second) || (disjoint && own_row_command(first) && own_row_command(second))) {
+            if (!commands_conflict(first, second, parent, disjoint)) {
                 continue;
             }
-            auto text = "commands " + make_canonical_id(*first.target) + ": " + handler_command_kind_name(first.kind) +
-                        " / " + handler_command_kind_name(second.kind);
+            const auto& trait = first.target.has_value() ? *first.target : *second.target;
+            auto text = "commands " + make_canonical_id(trait) + ": " + handler_command_kind_name(first.kind) + " / " +
+                        handler_command_kind_name(second.kind);
             if (!std::ranges::contains(conflicts, text)) {
                 conflicts.push_back(std::move(text));
             }
@@ -371,7 +389,7 @@ SingleGives single_gives_by_handler(const std::vector<HandlerNode>& handlers,
 
 // Whether two executions of one handler can give different results in
 // different orders.
-bool executions_conflict(const HandlerContract& contract) {
+bool executions_conflict(const HandlerContract& contract, const std::optional<SymbolId>& parent) {
     const auto names_field = [&](const SymbolId& trait) {
         const auto& fields = contract.projected_fields(trait);
         return fields.all || !fields.fields.empty();
@@ -391,7 +409,7 @@ bool executions_conflict(const HandlerContract& contract) {
     }
     return std::ranges::any_of(contract.commands, [&](const InferredHandlerCommand& command) {
         return std::ranges::any_of(contract.commands, [&](const InferredHandlerCommand& other) {
-            return commands_conflict(command, other);
+            return commands_conflict(command, other, parent, false);
         });
     });
 }
@@ -524,6 +542,7 @@ struct PairConflict {
 
 // With `disjoint` domains, a trait both handlers touch only through their own rows doesn't conflict.
 PairConflict pair_conflict(const ReachabilityFacts* facts,
+                           const std::optional<SymbolId>& parent,
                            const HandlerNode& left,
                            const HandlerNode& right,
                            const std::unordered_set<SymbolId>& left_produced,
@@ -565,7 +584,7 @@ PairConflict pair_conflict(const ReachabilityFacts* facts,
         }
     }
     std::ranges::sort(conflict.effects);
-    conflict.commands = command_conflicts(left.contract, right.contract, disjoint);
+    conflict.commands = command_conflicts(left.contract, right.contract, parent, disjoint);
     for (const auto& trait : left_gives) {
         if (std::ranges::contains(right_gives, trait)) {
             conflict.commands.push_back("single trait " + make_canonical_id(trait) + ": both give it");
@@ -687,9 +706,10 @@ private:
 // Why two runs do not commute, filled lazily per handler pair; empty when they commute.
 class RunConflicts {
 public:
-    RunConflicts(const ConflictNodes& nodes, const ReachabilityFacts* facts)
+    RunConflicts(const ConflictNodes& nodes, const ReachabilityFacts* facts, const std::optional<SymbolId>& parent)
         : nodes_(&nodes)
-        , facts_(facts) {}
+        , facts_(facts)
+        , parent_(parent) {}
 
     const std::string& reason(std::size_t left, std::size_t right) {
         const auto key   = std::pair(std::min(left, right), std::max(left, right));
@@ -704,10 +724,11 @@ private:
     [[nodiscard]] std::string compute(std::size_t left, std::size_t right) const {
         const auto& first  = nodes_->node(left);
         const auto& second = nodes_->node(right);
-        if (left == right && !executions_conflict(first.contract) && nodes_->gives(left).empty()) {
+        if (left == right && !executions_conflict(first.contract, parent_) && nodes_->gives(left).empty()) {
             return {};
         }
         const auto conflict = pair_conflict(facts_,
+                                            parent_,
                                             first,
                                             second,
                                             nodes_->produced(left),
@@ -723,6 +744,7 @@ private:
 
     const ConflictNodes* nodes_;
     const ReachabilityFacts* facts_;
+    std::optional<SymbolId> parent_;
     std::map<std::pair<std::size_t, std::size_t>, std::string> cache_;
 };
 
@@ -1031,6 +1053,7 @@ void record_keep_rounds(ExecutionGraph& graph) {
 bool compute_handler_schedule(ExecutionGraph& graph,
                               const TemplateTraitLookup& templates,
                               const SingleTraitFacts& singles,
+                              const std::optional<SymbolId>& parent,
                               const ReachabilityFacts* reachability,
                               ErrorReporter& errors) {
     std::unordered_map<HandlerIdentity, const HandlerNode*, HandlerIdentityHash> nodes;
@@ -1126,7 +1149,7 @@ bool compute_handler_schedule(ExecutionGraph& graph,
 
     const PublicGroupOrder public_group_order(graph, produced_by_handler, reachability);
     const ConflictNodes conflict_nodes(graph, produced_by_handler, gives_by_handler);
-    RunConflicts run_conflicts(conflict_nodes, reachability);
+    RunConflicts run_conflicts(conflict_nodes, reachability, parent);
     OccurrenceReach occurrence_reach(graph, conflict_nodes, run_conflicts);
     std::vector<UnorientableConflict> unorientable;
 
@@ -1187,6 +1210,7 @@ bool compute_handler_schedule(ExecutionGraph& graph,
 
             const auto pair = [&](bool disjoint) {
                 return pair_conflict(reachability,
+                                     parent,
                                      left,
                                      right,
                                      produced_by_handler[left_index],

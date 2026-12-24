@@ -5,6 +5,7 @@
 #include "frontend/encoding_diagnostics.hpp"
 #include "frontend/delivery_cycles.hpp"
 #include "frontend/execution_graph_scheduler.hpp"
+#include "frontend/hierarchy_forest.hpp"
 #include "frontend/module_artifact.hpp"
 #include "frontend/pair_plans.hpp"
 #include "frontend/projection_fusion.hpp"
@@ -316,11 +317,13 @@ bool ProgramLinker::rebuild_execution_graph(DecoratedProgram& program,
     if (final_run != nullptr) {
         final_run->emplace(program);
     }
-    const bool schedule_ok = compute_handler_schedule(graph,
-                                                      template_trait_lookup(program.persistence),
-                                                      single_trait_facts(program),
-                                                      final_run != nullptr ? &(*final_run)->facts() : nullptr,
-                                                      errors_);
+    const bool schedule_ok =
+        compute_handler_schedule(graph,
+                                 template_trait_lookup(program.persistence),
+                                 single_trait_facts(program),
+                                 final_run != nullptr ? find_hierarchy_trait(program) : std::nullopt,
+                                 final_run != nullptr ? &(*final_run)->facts() : nullptr,
+                                 errors_);
     check_phase_lineage_cycles(graph.phases, errors_);
     validate_lifecycle_trigger_traits(graph, errors_);
 

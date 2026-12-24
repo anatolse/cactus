@@ -138,6 +138,22 @@ theorem detachDestroyAll (v : A) (a r : E) :
 def edit (w : World E A) (a : E) (f : A → A) : World E A :=
   Commands.modify a (Option.map fun n => (n.1, f n.2)) w
 
+-- A missing name covers every possible recipient, including a different self.
+def sameRecipient (xs ys : List (Option Nat)) : Bool :=
+  match xs, ys with
+  | some e :: rest, y :: tail => (rest ++ y :: tail).all (· == some e)
+  | _, _ => false
+
+theorem namedCommute {xs ys : List (Option Nat)} (same : sameRecipient xs ys)
+    {a r : Nat} (ha : some a ∈ xs) (hr : some r ∈ ys) (v : A) :
+    ∀ w : World Nat A, destroy (detach w a) r = detach (destroy w r) a := by
+  apply (detachDestroyAll v a r).mpr
+  unfold sameRecipient at same
+  split at same
+  · simp at same ha hr
+    grind
+  · contradiction
+
 theorem editPreservesParent (w : World E A) (a : E) (f : A → A) :
     Parent (edit w a f) = Parent w := by
   funext x y

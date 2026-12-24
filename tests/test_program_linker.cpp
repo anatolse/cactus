@@ -1458,9 +1458,10 @@ public:
         for (const auto& used : uses) {
             ErrorReporter errors;
             ModuleArtifact artifact(errors);
-            auto symbols = artifact.extract_pub_symbols(artifacts_.at(used));
+            const auto split = used.find(" as ");
+            auto symbols     = artifact.extract_pub_symbols(artifacts_.at(used.substr(0, split)));
             REQUIRE(symbols.has_value());
-            imports.add(used, std::move(*symbols));
+            imports.add(split == std::string::npos ? used : used.substr(split + 4), std::move(*symbols));
         }
         ErrorReporter errors;
         Lexer lexer(source, module + ".cactus", errors);
@@ -1796,6 +1797,67 @@ TEST_CASE("program_linker: projections of two modules conflict where one entity 
 
     std::error_code ec;
     fs::remove_all(build, ec);
+}
+
+TEST_CASE("program_linker: hierarchy commands conflict across modules", "[linker][hierarchy-order]") {
+    ModuleSet modules(linker_build_dir() / "hierarchy_commands");
+    modules.compile("std.core", {}, core_source() + "pub trait Parent:\n    let parent: entity_id\n");
+    modules.compile("roots",
+                    {"std.core"},
+                    "module roots\nuse std.core\nentity R:\n    Score\n"
+                    "rule Delete:\n    on tick:\n        destroy R\n");
+    modules.compile("links",
+                    {"std.core"},
+                    "module links\nuse std.core\nentity C:\n    Score\n"
+                    "rule Detach:\n    on tick:\n        remove Parent from C\n");
+    ErrorReporter errors;
+    const auto linked = modules.link(errors);
+    REQUIRE(errors.has_errors());
+    const auto& message = errors.diagnostics().front().message;
+    INFO(message);
+    CHECK(message.contains("roots.Delete"));
+    CHECK(message.contains("links.Detach"));
+    CHECK(message.contains("std.core.Parent"));
+
+    std::error_code ec;
+    fs::remove_all(linker_build_dir() / "hierarchy_commands", ec);
+}
+
+TEST_CASE("program_linker: hierarchy commands follow the trait identity", "[linker][hierarchy-order]") {
+    const auto dir  = linker_build_dir() / "hierarchy_identity";
+    const auto link = [&](const std::string& rules) {
+        ModuleSet modules(dir);
+        modules.compile("std.core", {}, core_source() + "pub trait Parent:\n    let parent: entity_id\n");
+        modules.compile("game",
+                        {"std.core as core"},
+                        "module game\n"
+                        "use std.core as core\n"
+                        "trait Parent\n"
+                        "trait Flag:\n"
+                        "    var lit: bool = false\n"
+                        "entity R:\n"
+                        "    Flag\n"
+                        "entity C:\n"
+                        "    Flag\n" +
+                            rules);
+        ErrorReporter errors;
+        (void)modules.link(errors);
+        return errors.has_errors() ? errors.diagnostics().front().message : std::string{};
+    };
+    const std::string erase = "rule Delete:\n    on core.tick:\n        destroy R\n";
+
+    const auto aliased = link(erase + "rule Detach:\n    on core.tick:\n        remove core.Parent from C\n");
+    INFO(aliased);
+    CHECK(aliased.contains("unorientable conflict"));
+    CHECK(aliased.contains("std.core.Parent"));
+
+    CHECK(link(erase + "rule Detach:\n    on core.tick:\n        remove Parent from C\n") == "");
+
+    CHECK(link("rule Delete:\n    on core.tick:\n        if R[Flag].lit:\n            destroy R\n"
+               "rule Detach:\n    on core.tick:\n        R[Flag].lit = true\n        remove core.Parent from C\n") == "");
+
+    std::error_code ec;
+    fs::remove_all(dir, ec);
 }
 
 TEST_CASE("program_linker: a cross-module occurrence race is a link error",

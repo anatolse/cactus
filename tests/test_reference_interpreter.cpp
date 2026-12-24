@@ -617,6 +617,23 @@ bool carries(const Loaded& run, std::string_view trait, std::uint64_t entity) {
 
 }  // namespace
 
+TEST_CASE("Explicit hierarchy order determines child survival", "[interp][hierarchy-order]") {
+    for (const std::string_view event : {"SaveChild", "SaveOwn", "DropChild", "DropOwn"}) {
+        CAPTURE(event);
+        auto run = load_file(std::filesystem::path(CACTUS_TEST_SOURCE_DIR) /
+                             "examples/stdlib-fixtures/hierarchy_order.cactus");
+        INFO(run.diagnostics);
+        REQUIRE(run.interpreter != nullptr);
+        run->start();
+        const auto child = run->entity("C");
+        REQUIRE(carries(run, "Parent", child));
+        send(run, event);
+        CHECK(run->carriers("Root").empty());
+        CHECK(carries(run, "Child", child) == event.starts_with("Save"));
+        CHECK_FALSE(carries(run, "Parent", child));
+    }
+}
+
 TEST_CASE("Template uses build the composed archetype", "[interp][templates]") {
     auto run = load("hierarchy_trees");
     run->start();

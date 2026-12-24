@@ -70,3 +70,35 @@ Each published law SHALL identify its Lean declaration, source claim, observatio
 
 - **WHEN** a contributor looks up the repeated-write theorem while F13 is open
 - **THEN** its entry identifies the proposed guard and excludes backend conformance, diagnostic counts and delivery order from the claim
+
+### Requirement: Range checks survive renaming of fresh handles
+
+For two permutations of the same distinct creation labels, match fresh handles by label and fix old handles. The proofs SHALL establish that a ranged keep accepts the same candidates when each checked integer is preserved, each checked reference is renamed, and each container's availability and bounds follow its handle.
+
+#### Scenario: Swapped containers have different ranges
+
+- **WHEN** containers with ranges [0, 4) and [0, 2) exchange handles and a candidate of 3 follows the first container
+- **THEN** the check passes in both orders
+
+#### Scenario: A reference still uses the original handle
+
+- **WHEN** the same containers exchange handles but the candidate of 3 still uses the original handle
+- **THEN** a checked counterexample shows that the check changes from success to failure
+
+### Requirement: A full ranged keep run commutes with renaming
+
+Under the same renaming and field conditions, the proofs SHALL establish for every initial slot table that moving recipients, slot contents and commands before a full run gives the same slots as moving the result afterwards. This law SHALL cover accepted and rejected writes, removal and skipping.
+
+#### Scenario: A rejected write preserves the renamed slot
+
+- **WHEN** a candidate of 4 follows the container with range [0, 4) to a new handle
+- **THEN** the write leaves any renamed slot unchanged, including an empty slot
+
+### Requirement: A narrowed ranged keep run respects renamed recipients
+
+Under the same renaming, the proofs SHALL equate a full first run and a masked second run on renamed inputs with two full runs followed by renaming of the result. The mask follows recipients. Each omitted recipient must repeat its previous action with no intervening slot change. A repeated write uses the same candidate and settled references whose bounds can disappear but cannot appear or change. Equality covers stored slots only.
+
+#### Scenario: A selected removal and an omitted write after container loss
+
+- **WHEN** two fresh recipients exchange handles, both first receive 3 in [0, 4), and the second run selects one for removal and omits the other's repeated write after its container disappears
+- **THEN** the selected recipient's renamed slot is empty and the other retains its renamed value, exactly as in the renamed result of two full runs

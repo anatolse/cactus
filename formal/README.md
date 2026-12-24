@@ -544,3 +544,38 @@ pass later. Starting empty, skipping leaves the slot empty while a full run
 stores 2. Changing the candidate or removing the trait between writes can
 also make a skip observable. With two recipients, `narrowedAgrees` skips one
 whose board is gone, and `skippedChangeDiffers` skips one whose candidate changed.
+
+### Ranged keeps after renaming new entities
+
+[SpawnKeep.lean](Cactus/SpawnKeep.lean) applies the handle matching of
+[C2 in §7.3](../spec/activation_semantics.md#73-schedule-independence) to
+[ranged keeps in §7.8](../spec/activation_semantics.md#78-states-ranged-values-and-match).
+The two creation lists must contain the same distinct labels.
+[`Spawn.rename`](Cactus/Spawn.lean) matches fresh handles by label and
+fixes old handles. Each container keeps its availability and bounds.
+`Preserves` requires each checked integer to stay the same and each
+checked reference to follow its container.
+
+| Law in `Cactus.Schedule.Spawn.Ranged` | What the proof establishes |
+|---|---|
+| `sameCheck` | Each lookup reaches the same bounds, so the guard gives the same answer. |
+| `sameStep` | Renaming a slot before a translated write, removal or skip gives the same result as renaming it afterwards. |
+| `sameRun` | The step law holds for the whole table when the slots and commands follow their recipients. |
+
+`sameNarrowed` applies K6 to two consecutive runs. The first run is full.
+For the second, the evaluation mask follows each recipient to its new
+handle. Only omitted recipients need `Repeats`. Each repeats a removal,
+a skip or a write of the same candidate with settled references whose
+bounds can stay fixed or disappear. With no intervening slot change,
+the final slots equal the renamed result of two full runs.
+
+The [examples](Cactus/SpawnKeepExamples.lean) swap two containers.
+In `boardMoves`, 3 passes for [0, 4). Keeping the old handle would check
+3 against [0, 2) and fail. In `upperBound`, 4 still fails for [0, 4).
+In `slotsAfterLoss`, the removal empties slot 0 and slot 1 keeps 3 with
+a reference to container 1. `skipAfterLoss` checks the whole table for
+every starting state.
+
+The proofs compare stored slots only. They assume the same settlement
+and loss history up to renaming. They leave diagnostic counts, delivery
+order and backend conformance outside the model.

@@ -102,3 +102,155 @@ Under the same renaming, the proofs SHALL equate a full first run and a masked s
 
 - **WHEN** two fresh recipients exchange handles, both first receive 3 in [0, 4), and the second run selects one for removal and omits the other's repeated write after its container disappears
 - **THEN** the selected recipient's renamed slot is empty and the other retains its renamed value, exactly as in the renamed result of two full runs
+
+### Requirement: Every rule that leaves handlers unordered is decided
+
+The proof documentation SHALL map every reason the compiler omits an ordering edge to a table row. Each row SHALL name the code path and be *proved* or *refuted*. A proved row SHALL give the theorem, observations and assumptions that justify a swap or show why only one order can occur. A refuted row SHALL give a checked counterexample, a finding and a replacement. Evidence about the model and about compiled executions SHALL be labeled separately.
+
+#### Scenario: A proved rule
+
+- **WHEN** a contributor looks up two commuting writes of one field
+- **THEN** the row names the theorem, and lists contract coverage as an assumption
+
+#### Scenario: A refuted rule
+
+- **WHEN** a contributor looks up `destroy` against `remove Parent`
+- **THEN** the row names the counterexample, the finding and the replacement rule
+
+#### Scenario: A new exemption is added
+
+- **WHEN** a later change lets the compiler leave another kind of pair unordered
+- **THEN** that change adds a row with a theorem
+
+#### Scenario: An accepted program has no execution comparison yet
+
+- **WHEN** a probe shows only that the compiler accepts a program
+- **THEN** the record reports acceptance and leaves the difference between compiled executions unconfirmed
+
+### Requirement: A refuted rule has a proved replacement
+
+For each refuted rule the proofs SHALL justify a replacement for the modeled cases. For an omitted access, the entry SHALL identify it and check that the completed contract exposes the conflict. A claim of schedule independence SHALL require a legal schedule and preservation of the observation under every legal adjacent swap, including downstream work. The proof SHALL state assumptions about the completeness of contracts, jobs and routes.
+
+#### Scenario: The replacement rejects the counterexample
+
+- **WHEN** the replacement rule decides the pair from the counterexample with no explicit order
+- **THEN** it requires an order
+
+#### Scenario: An omitted native write
+
+- **WHEN** the contract of the native camera call gains its read and write of the viewport's active field
+- **THEN** the checked decision finds the conflict with the rule that reads that field
+
+#### Scenario: A cycle removes every legal order
+
+- **WHEN** the proposed ordering edges form a cycle within a dispatch
+- **THEN** the check rejects the schedule even if no unordered pair remains
+
+#### Scenario: An edge settles only one of two conflicts
+
+- **WHEN** one conflict is ordered but a second legal swap still changes the observation
+- **THEN** the proof cannot certify the schedule as independent
+
+#### Scenario: Merged causes bring conflicting consumers together
+
+- **WHEN** an immediate cause moves a notification into the same round as another notification and first touch can order their conflicting consumers either way
+- **THEN** the replacement detects the conflict even when checking each producer in isolation would miss it
+
+### Requirement: Own-row changes on disjoint entities commute
+
+The proofs SHALL establish that two passes commute on the modeled store when their target sets stay disjoint, all their writes are confined to facts of their own entities and neither reads a fact the other changes. The proofs SHALL show how destroying a parent can change facts of a child outside that set.
+
+#### Scenario: Two archetypes write one field
+
+- **WHEN** one pass assigns a field on heroes, another assigns it on enemies, and no entity is both
+- **THEN** both orders give the same world
+
+#### Scenario: A parent and its child are in different sets
+
+- **WHEN** one pass destroys its own row, another removes `Parent` from its own row, and the second entity is a child of the first
+- **THEN** a checked counterexample shows that the child's survival depends on the order
+
+### Requirement: Projection patches commute exactly when they agree where they meet
+
+The proofs SHALL establish that two fixed, unconditional patches with common defaults commute from every state if and only if their stored values agree on each shared field of each shared target. Creation of an absent entry SHALL be modeled. Applying the law to a guarded or clamped projection SHALL require proof that each operation reduces to the same effective patch or skip in both orders.
+
+#### Scenario: Different fields of one entry
+
+- **WHEN** one patch names `shift` and another names `turn` on the same entity with no entry yet
+- **THEN** both orders give one entry with both values
+
+#### Scenario: One field with two values
+
+- **WHEN** two unconditional patches store different values in one field of one entity
+- **THEN** a checked counterexample shows two results
+
+#### Scenario: Two raw values clamp to the same value
+
+- **WHEN** two accepted patches assign 5 and 6 to the same field with a fixed maximum of 4 and have no other effect
+- **THEN** both orders store 4 and the unequal inputs alone do not witness a conflict
+
+### Requirement: Relation row commands are decided with row order
+
+For stored rows keyed by distinct pairs, the proofs SHALL compare row contents and creation order separately. Adds to different pairs with fixed payloads and stable ends SHALL commute on contents. Swapping two new rows SHALL require an order or a proof that all relevant readers are insensitive to the swap. For fixed end guards and a destroyed set independent of the add, the proofs SHALL compare the surviving rows in both orders of add and destroy.
+
+#### Scenario: A reader that takes the first row
+
+- **WHEN** an empty relation receives valid rows `Link(A, A)` and `Link(B, B)` for distinct A and B, and a reader takes the first row in creation order using `limit: 1`
+- **THEN** a checked counterexample shows that the reader sees a different row in each order
+
+#### Scenario: An existing pair keeps its position
+
+- **WHEN** one accepted add updates an existing pair and another appends a different pair with stable ends
+- **THEN** both orders leave the same ordered rows and values
+
+#### Scenario: An end dies in the same commit
+
+- **WHEN** one handler destroys `A` and another adds `Link(A, B)`
+- **THEN** both orders leave no row with `A`
+
+### Requirement: Command conflicts follow from footprints
+
+For every modeled command the proofs SHALL bound the facts it may read and change across both orders, including intermediate states, old values preserved by failed checks and indirect changes. They SHALL establish commutation when neither command changes a fact the other reads or changes.
+
+#### Scenario: A row needs its end trait
+
+- **WHEN** A and B are distinct live entities, only B carries `Node`, both ends of `Link` require `Node`, and the commands are `add Node to A` and `add Link(A, B)`
+- **THEN** the footprints meet on `Node` of `A`, and a checked counterexample shows that the row exists in one order only
+
+#### Scenario: A range check reads a different entity
+
+- **WHEN** a valid ranged add targets an empty slot on a surviving entity and another command destroys its only range container
+- **THEN** the model stores the value only if the add runs first, since container loss leaves an existing value intact
+
+#### Scenario: Unrelated traits
+
+- **WHEN** two commands add different plain traits to one entity and neither trait is read by the other command
+- **THEN** the checked decision leaves them unordered
+
+### Requirement: Exact accumulation preserves commuting writes
+
+The proofs SHALL establish order independence of exact sums with independent deltas within one accumulation interval. For clamped cells with fixed bounds, reading a projected value SHALL leave the exact sum intact. The proof SHALL identify the interval and rounding assumptions.
+
+#### Scenario: An intermediate read does not discard an excess
+
+- **WHEN** a clamped integer starts at 4 in [0, 4], receives +1, is read and then receives −1 in the same interval
+- **THEN** the read returns 4 and the final value is 4, as it is with the two deltas reversed
+
+### Requirement: World queries count as readers of creation order
+
+The proofs SHALL treat a query that returns the first match, and a fold over all matches whose steps do not commute, as readers of creation order. A count of matches SHALL NOT be such a reader.
+
+#### Scenario: First match
+
+- **WHEN** two unordered handlers spawn entities that both match the domain of a first-match query
+- **THEN** the checked decision requires an order
+
+#### Scenario: An order-sensitive fold over all matches
+
+- **WHEN** two matching spawns have distinct values and a fold over all matches retains the last value
+- **THEN** the checked decision requires an order for the spawns
+
+#### Scenario: Count
+
+- **WHEN** the only reader of both spawns counts the matches and there is no other conflict
+- **THEN** the checked decision leaves the spawns unordered

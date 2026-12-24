@@ -1210,6 +1210,14 @@ cactus_add_headless_behavior_test(test_range_churn_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_range_churn_headless_behavior.cpp
 )
 
+# Every keep run is also evaluated fully and compared (CACTUS_INCREMENTAL_CHECK).
+cactus_add_headless_behavior_test(test_range_keeps_headless_behavior
+    CACTUS_SOURCE tests/fixtures/interp/range_keeps.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_range_keeps_headless_behavior.cpp
+)
+target_compile_definitions(test_range_keeps_headless_behavior PRIVATE CACTUS_INCREMENTAL_CHECK)
+
 cactus_add_headless_behavior_test(test_keep_churn_headless_behavior
     CACTUS_SOURCE tests/fixtures/interp/keep_churn.cactus
     BACKEND cpp-entt
@@ -2362,7 +2370,8 @@ foreach(shape IN ITEMS static_keep union_fold equality_reduce grid_region row_jo
         incremental_keep drawing_rule dimension_spread timers clamped sum_encodings color_fade
         unused_transform_kind effect_folds effect_channels sprite_rows viewport_selection viewport_plain
         shape_rectangles shape_lines projected_read earlier_reader ui_frame semi_join route_repair still_transforms state_transitions field_folds origin_widening
-        incremental_tick spawn_waves every_frame relation_keep_delta maintained_rows relation_keeps full_keeps)
+        incremental_tick spawn_waves every_frame relation_keep_delta maintained_rows relation_keeps full_keeps
+        ranged_keep)
     set(perf_target test_perf_${shape}_benchmark)
     set(perf_codegen_flags)
     if(shape STREQUAL "wide_level")

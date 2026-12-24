@@ -37,7 +37,7 @@ Each bound SHALL be an `int` expression that reads only literals, constants, `le
 - **THEN** compilation fails with a diagnostic naming `owner`
 
 ### Requirement: A container trait is given only when its entity is made
-A container trait SHALL get its value only when its entity is made: from an entity or template body, a `spawn` override block, or a `children:` override block. An `add T:` or `project T:` of a container trait anywhere in the program, including an extern rule's `add` capability, SHALL be a compile error that names the trait and a ranged field that reads it. Removing a container trait or destroying its entity SHALL remain allowed and SHALL NOT change values already made.
+A container trait SHALL get its value only when its entity is made: from an entity or template body, a `spawn` override block, or a `children:` override block. An `add T:`, `project T:` or `keep T` of a container trait anywhere in the program, including an extern rule's `add` capability, SHALL be a compile error that names the trait and a ranged field that reads it. Removing a container trait or destroying its entity SHALL remain allowed and SHALL NOT change values already made.
 
 #### Scenario: Adding a container trait is rejected
 - **WHEN** `Volume` is a container trait and a handler runs `add Volume: max_x = 8` on some entity
@@ -47,8 +47,12 @@ A container trait SHALL get its value only when its entity is made: from an enti
 - **WHEN** a volume entity is destroyed while cells ranged against it exist
 - **THEN** those cells keep their values and remain selectable
 
+#### Scenario: Keeping a container trait is rejected
+- **WHEN** `Volume` is a container trait and a rule declares `keep Volume`
+- **THEN** compilation fails with a diagnostic naming `Volume` and the ranged field that reads it
+
 ### Requirement: A ranged value is checked when its trait value is made
-Whenever a value of a trait with ranged fields is made — when declared entities load, when a `spawn` command applies at commit, when an `add T:` command applies, when a `project T:` block runs, and when a document is restored — each ranged field SHALL be checked at that point, after its bounds are evaluated against the world state at the command's position. The check SHALL fail when a container handle is stale or names an entity that does not carry the container trait, or when the value is outside the range. A failed check SHALL make the whole operation do nothing: a spawn creates no entity and no children, so its handle stays stale and no lifecycle trigger fires; an `add` leaves the entity as it was; a `project` leaves the trait unprojected; a declared entity is not created and its named handle is stale. The runtime SHALL report each failure with the trait, the field, the value and the evaluated range. Restore SHALL check a ranged value only when its container handle refers to an entity in the restored document; a value whose container handle is stale in the document is restored unchanged, as it was valid when made. A restore whose document holds a value that fails the check SHALL fail as invalid data and keep the current world.
+Whenever a value of a trait with ranged fields is made — when declared entities load, when a `spawn` command applies at commit, when an `add T:` command applies, when a keep run gives `T` to a recipient, when a `project T:` block runs, and when a document is restored — each ranged field SHALL be checked at that point, after its bounds are evaluated against the world state at the command's position. The check SHALL fail when a container handle is stale or names an entity that does not carry the container trait, or when the value is outside the range. A failed check SHALL make the whole operation do nothing: a spawn creates no entity and no children, so its handle stays stale and no lifecycle trigger fires; an `add` leaves the entity as it was; a keep run leaves that recipient as it was and treats the others as usual; a `project` leaves the trait unprojected; a declared entity is not created and its named handle is stale. The runtime SHALL report each failure with the trait, the field, the value and the evaluated range. Restore SHALL check a ranged value only when its container handle refers to an entity in the restored document; a value whose container handle is stale in the document is restored unchanged, as it was valid when made. A restore whose document holds a value that fails the check SHALL fail as invalid data and keep the current world.
 
 #### Scenario: An out-of-range spawn creates nothing
 - **WHEN** a handler spawns a cell with `x = 16` against a volume whose `max_x` is 15
@@ -73,3 +77,7 @@ Whenever a value of a trait with ranged fields is made — when declared entitie
 #### Scenario: In-range values behave as before
 - **WHEN** every made value is inside its range
 - **THEN** the program's observable behaviour is the same as if the fields declared no ranges
+
+#### Scenario: A kept value out of range is not written
+- **WHEN** `Level.value` has the range `range(0, 4)`, a keep run gives `value = 3` to a carrier, and a later run gives it `value = 4`
+- **THEN** the carrier still holds 3 after the second run, and the runtime reports `Level.value`, the value 4 and the range 0..4

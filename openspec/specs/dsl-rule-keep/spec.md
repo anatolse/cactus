@@ -110,7 +110,7 @@ At each run of a keep rule, the rule SHALL compute which recipients carry `T`:
 - Reduced form without a condition: every group with at least one row after `where:`.
 - Reduced form with a condition: every live group, including a group with no rows, whose condition is true.
 
-Each such recipient SHALL carry `T` after the activation commit, with every assigned field set to this run's value. Every other carrier of `T`, including an entity that has left the domain or `b`'s membership, SHALL lose `T` at the commit. Adding and removing `T` SHALL happen at the activation commit, like `add` and `remove`, and SHALL fire `on added T` and `on removed T` triggers. Rewriting fields of a `T` that stays present SHALL fire no trigger. Changes SHALL be applied in creation order of the recipients.
+Each such recipient SHALL carry `T` after the activation commit, with every assigned field set to this run's value, except a recipient whose value fails its range check ("A kept value out of range leaves its recipient unchanged"). Every other carrier of `T`, including an entity that has left the domain or `b`'s membership, SHALL lose `T` at the commit. Adding and removing `T` SHALL happen at the activation commit, like `add` and `remove`, and SHALL fire `on added T` and `on removed T` triggers. Rewriting fields of a `T` that stays present SHALL fire no trigger. Changes SHALL be applied in creation order of the recipients.
 
 #### Scenario: Enter fires once
 - **WHEN** a body starts touching one lava zone and stays three ticks
@@ -164,6 +164,44 @@ Each such recipient SHALL carry `T` after the activation commit, with every assi
 #### Scenario: All conditions false
 - **WHEN** every group's condition is false while earlier carriers exist
 - **THEN** the run removes `T` from every carrier
+
+### Requirement: A kept value out of range leaves its recipient unchanged
+When `T` has a ranged field, a keep run SHALL check the value of each recipient as `add T:` does (`dsl-ranged-let-fields`), at the position of the keep's commands. A recipient whose value fails SHALL stay as it was: a carrier keeps its earlier value, and any other entity does not get `T`. No trigger SHALL fire for it, and the other recipients SHALL NOT be affected.
+
+#### Scenario: A carrier keeps its earlier value
+- **WHEN** `keep Level: value = u.n` runs with `u.n == 3` and then with `u.n == 4`, and `value` has the range `range(0, 4)`
+- **THEN** `Level.value` stays 3, and no trigger fires
+
+#### Scenario: A newcomer out of range gets no trait
+- **WHEN** a recipient that does not carry `Level` gets the value 9
+- **THEN** it does not carry `Level` after the commit, and `on added Level` does not fire
+
+#### Scenario: A value back in range is written
+- **WHEN** a recipient's value failed in one run and is 2 in the next
+- **THEN** the recipient carries `Level` with `value == 2` after that commit
+
+#### Scenario: A row that ends still removes the trait
+- **WHEN** a carrier's last value failed and in the next run it is no recipient
+- **THEN** it loses `Level`, and `on removed Level` binds the last value it held
+
+#### Scenario: A destroyed container leaves kept values
+- **WHEN** a carrier's value is ranged against a volume, the volume is destroyed, and the next run gives the same value
+- **THEN** the carrier keeps its value, whether or not the backend evaluates it again
+
+#### Scenario: A recipient that returns is checked again
+- **WHEN** a carrier's value is ranged against a volume, the carrier stops being a recipient and loses the trait, the volume is destroyed, and a later run gives the same value
+- **THEN** the entity does not get the trait, and `on added` does not fire
+
+#### Scenario: A container spawned in the same activation counts
+- **WHEN** a handler that runs before the keep spawns a volume and stores its handle, and the keep gives a value ranged against that volume and inside it
+- **THEN** the recipient carries the trait after that commit
+
+### Requirement: A failed kept value is reported when it is evaluated
+The runtime SHALL report each failed range check of a value that a keep run evaluates, with the trait, the field, the value and the range. A run or a recipient that a backend does not evaluate again, because nothing it reads changed, SHALL report nothing.
+
+#### Scenario: A lasting fault on a still tick
+- **WHEN** a recipient's value failed in one run, and in the next activation the backend skips the run because nothing the keep reads changed
+- **THEN** no new fault is reported, and the world is the same as after a full run
 
 ### Requirement: Keep rules run on phase activations only
 

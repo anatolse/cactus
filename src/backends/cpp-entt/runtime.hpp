@@ -1173,11 +1173,21 @@ void discard_construction(entt::registry& registry, entt::entity entity) {
 
 // ── Kept traits ───────────────────────────────────────────────────────────────
 // A keep rule's commit: each recipient gets the trait (added, or patched in
-// place, which fires no trigger), and every other carrier loses it.
+// place, which fires no trigger), and every other carrier loses it. A recipient whose
+// value fails `check` stays as it was.
 
-template <typename Trait, bool Tracked>
-void apply_kept(entt::registry& registry, entt::entity target, const Trait& value) {
-    if (!registry.valid(target)) {
+template <typename Check, typename Trait>
+[[nodiscard]] bool kept_value_passes(const entt::registry& registry, const Trait& value, const Check& check) {
+    if constexpr (std::is_same_v<Check, NoRangeCheck>) {
+        return true;
+    } else {
+        return passes_range_check(check(registry, value));
+    }
+}
+
+template <typename Trait, bool Tracked, typename Check>
+void apply_kept(entt::registry& registry, entt::entity target, const Trait& value, const Check& check) {
+    if (!registry.valid(target) || !kept_value_passes(registry, value, check)) {
         return;
     }
     if (auto* current = registry.try_get<Trait>(target)) {
@@ -1191,9 +1201,9 @@ void apply_kept(entt::registry& registry, entt::entity target, const Trait& valu
 }
 
 // All fields at their defaults, so a present trait needs no patch.
-template <typename Trait, bool Tracked>
-void apply_kept(entt::registry& registry, entt::entity target) {
-    if (!registry.valid(target) || registry.all_of<Trait>(target)) {
+template <typename Trait, bool Tracked, typename Check>
+void apply_kept(entt::registry& registry, entt::entity target, const Check& check) {
+    if (!registry.valid(target) || registry.all_of<Trait>(target) || !kept_value_passes(registry, Trait{}, check)) {
         return;
     }
     registry.emplace<Trait>(target);
@@ -1215,8 +1225,11 @@ void apply_unkept(entt::registry& registry, entt::entity target) {
 
 // One keep run as one commit command: `kept` and `leaving` are each oldest first, and
 // their changes apply merged in creation order, so lifecycle deliveries follow it too.
-template <typename Trait, bool Tracked, typename Kept>
-void apply_keep_block(entt::registry& registry, const std::vector<Kept>& kept, const std::vector<entt::entity>& leaving) {
+template <typename Trait, bool Tracked, typename Kept, typename Check = NoRangeCheck>
+void apply_keep_block(entt::registry& registry,
+                      const std::vector<Kept>& kept,
+                      const std::vector<entt::entity>& leaving,
+                      const Check& check = {}) {
     const auto target_of = [](const Kept& entry) {
         if constexpr (std::is_same_v<Kept, entt::entity>) {
             return entry;
@@ -1226,9 +1239,9 @@ void apply_keep_block(entt::registry& registry, const std::vector<Kept>& kept, c
     };
     const auto keep = [&](const Kept& entry) {
         if constexpr (std::is_same_v<Kept, entt::entity>) {
-            apply_kept<Trait, Tracked>(registry, entry);
+            apply_kept<Trait, Tracked>(registry, entry, check);
         } else {
-            apply_kept<Trait, Tracked>(registry, entry.first, entry.second);
+            apply_kept<Trait, Tracked>(registry, entry.first, entry.second, check);
         }
     };
     std::size_t next_kept    = 0;

@@ -1,0 +1,49 @@
+module perf_ranged_keep
+
+use std.core
+
+# size movers stand on one board. The first `moving` movers step every tick, and
+# each keeps its place, whose range the board gives.
+
+trait Board:
+    let size: int = 16
+    var moving: int = 0
+
+trait Mover:
+    let id: int = 0
+    let board: entity_id
+    var x: int = 0
+
+trait Place:
+    let board: entity_id
+    let x: int in range(0, board[Board].size)
+
+group keeps:
+    phase: fixed_tick
+
+entity Field:
+    Board
+
+template Runner(id: int):
+    Mover:
+        id = id
+        board = Field
+
+rule Fill:
+    on load:
+        for id in range(0, Field[Board].size):
+            spawn Runner(id = id)
+
+rule Move:
+    each: Mover as m
+    before: keeps
+    on fixed_tick:
+        if m.id < Field[Board].moving:
+            m.x = (m.x + 1) % 8
+
+rule PlaceFact:
+    each: Mover as m
+    group: keeps
+    keep Place:
+        board = m.board
+        x = m.x

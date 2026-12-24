@@ -475,7 +475,7 @@ The interpreter SHALL give each carrier of a state exactly one variant. `add S.V
 - **THEN** the entity is in `Dying`, and no trigger for `Attacking` fires
 
 ### Requirement: A ranged value is checked before it is made
-The interpreter SHALL check the ranged fields of every trait value that load, `spawn`, `add` or `project` makes, against the world at that position, as `dsl-ranged-let-fields` defines. A failed check SHALL make the whole operation leave the world unchanged.
+The interpreter SHALL check the ranged fields of every trait value that load, `spawn`, `add`, `project` or a keep run makes, against the world at that position, as `dsl-ranged-let-fields` defines. A failed check SHALL make the whole operation leave the world unchanged. In a keep run each recipient SHALL be an operation of its own.
 
 #### Scenario: A child out of range stops the whole spawn
 - **WHEN** a `spawn` creates a parent and a child, and a ranged field of the child is outside its range
@@ -484,6 +484,10 @@ The interpreter SHALL check the ranged fields of every trait value that load, `s
 #### Scenario: A container made earlier in the commit counts
 - **WHEN** one commit spawns a volume and then a cell ranged against it, inside the range
 - **THEN** both entities exist after the commit
+
+#### Scenario: One kept value out of range
+- **WHEN** a keep run gives a ranged trait to two entities, and only the first value is outside its range
+- **THEN** the first entity is unchanged, and the second carries the trait with this run's value
 
 ### Requirement: A lifecycle trigger binds its trait value
 `on added T as t` SHALL bind `t` to the live value of `T` on the recipient. `on removed T as t` SHALL bind `t` to the value `T` had just before it was removed.

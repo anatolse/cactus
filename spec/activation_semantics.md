@@ -121,7 +121,8 @@ Excluding a construct restricts the propositions, not the language.
   match"), as a statement and as an expression, and on a state (`dsl-exclusive-states`:
   "State match").
 - Ranged `let` fields and their container traits (`dsl-ranged-let-fields`: "A ranged value
-  is checked when its trait value is made"), except in a trait a rule keeps.
+  is checked when its trait value is made"; for kept traits, `dsl-rule-keep`: "A kept value
+  out of range leaves its recipient unchanged").
 - The alias of a lifecycle trigger, `on added T as t` and `on removed T as t`
   (`dsl-trait-lifecycle-triggers`).
 - Asset handles as values: an asset constant, copy, store, `==` and `!=`
@@ -131,8 +132,7 @@ Excluding a construct restricts the propositions, not the language.
 traits; hierarchy queries and other world queries; the scene `load`
 statement; persistence save and restore; every other `extern rule` handler, such as
 `std.physics.volume.FollowBodies` and `std.render.models.ModelAnimation`; `extern func`s
-with no reference implementation; a `keep` of a trait with a ranged field (§10 F13); cell bindings and required
-links; `std.text.format` of an `entity_id` or an asset handle, whose text is a raw
+with no reference implementation; cell bindings and required links; `std.text.format` of an `entity_id` or an asset handle, whose text is a raw
 backend handle that `π` (§3.6) never relates; a `spawn` or `add` of a `single` trait,
 whose second carrier is a fault the model does not define.
 
@@ -1199,9 +1199,13 @@ commands on one `R` (a relation keep). Its cells are pairwise distinct: R2k issu
 most one command per recipient or carrier, its `add` pairs are distinct, and a `remove`
 names a pair that no `add` of the block names.
 
-(a) `add T to e` reads the liveness of `e`, and writes `(e, T)`. `remove T from e` reads
-and writes `(e, T)`, and drops the rows that have `e` at an end whose trait is `T`. None
-of these reads or writes touches another command's entity, so the commands commute.
+(a) `add T to e` reads the liveness of `e`, and writes `(e, T)`. When `T` has a ranged
+field, `ok_T` (R8) also reads the liveness of the containers and their container traits.
+`T` is no container trait, since `keep` of one is a compile error, so no command of the
+block writes what `ok_T` reads, and every check of the block has the same result in every
+order. `remove T from e` reads and writes `(e, T)`, and drops the rows that have `e` at an
+end whose trait is `T`. No command writes what another reads or writes, so the commands
+commute.
 
 (b) A row command reads the liveness and end traits of its two ends, which no row
 command changes, and writes only the row on its own pair. Deleting a row keeps the
@@ -1211,7 +1215,7 @@ of a new pair appends, so two such `add`s commute up to the order of their posit
 
 So a keep run sets its extension in one step: after `B`, `T` is carried exactly by the
 recipients that hold and are live and not destroyed earlier in the round, with this
-run's values, and `Rows(R)` holds exactly the kept pairs whose ends are valid. Only the
+run's values (a recipient whose value fails `ok_T` stays as it was, T7 of §7.8), and `Rows(R)` holds exactly the kept pairs whose ends are valid. Only the
 positions of new rows and the order of lifecycle changes are left to define.
 
 **L2 (the order of a block's changes is observable).** *Claim (Model).* There are
@@ -1479,6 +1483,30 @@ the arrow or the container condition, so `P_H` would not compile. For the third,
 `c = add T` fail and `d` follow it. `d` was chosen legal in the world where `c` succeeded;
 without `T` the entity's trait set may not be reachable. When `c` is last there is no such
 `d`, and the identity keeps every fact true. ∎
+
+**T7 (ranged keeps).** Let `T` be a kept trait with a ranged field, and take one keep run
+of `T` whose commands apply in the world `w`. By R2k and R8 each entity's slot of `T`
+gets one action: `g(ν)`, which gives `ν` when `ok_T(ν, w)` holds and keeps the slot
+otherwise, for a recipient with value `ν`; `⊥` for a carrier that is no recipient; and the
+identity for any other entity. *Claims (Model).* The proofs are in
+[Keep.lean](../formal/Cactus/Keep.lean); the last column is what they assume about the
+language.
+
+| Claim | Statement | Theorems | Holds because |
+|---|---|---|---|
+| K1 | Every carrier of `T` holds a value that was in range when it was made | `validRun`, `failed` | only the keep rule writes `T` |
+| K2 | Once the containers a value names are spawned or failed, its check can only turn from pass to fail | `Ref.stable`, `laterSuccess` | a dead handle stays dead; a container trait is given only when its entity is made; the bounds it gives are `let` fields |
+| K3 | At a keep's command, the `spawn` of every handle the run read has applied | `Ref.settledAtKeep` | a handle exists only after its `spawn` was issued, and R8 applies commands in order |
+| K4 | A second run that gives a recipient the same value does not change it | `skipIff`, `skipSettled` | K2, K3, and no other write of `T` between the runs |
+| K5 | When every check passes, or `T` has no range, the run is a plain one | `accepted`, `unrestricted` | — |
+| K6 | A run that evaluates only some recipients gives the world of a full run, when every other entity has the action of the last run | `narrowedRun` | K4 for each entity, and L1(a) of §7.5 |
+
+So an implementation may skip a keep run whose inputs did not change, and the liveness of
+a container is no input. *What fails without K2.* If `keep C` of a container trait
+compiled, a container could appear after a failed check; a full run would then give `T`,
+and a skipped one would not. K6 is about the world only: a skipped recipient reports no
+fault, so how often a lasting fault is reported depends on the implementation, and `≈` does
+not compare reports.
 
 **Degenerate cases.** With `Fin(S) = ∅`, `G_S` without `id` is the right-zero band: the
 last command wins. A plain trait `T` is a state with one variant that is not final, so
@@ -2192,6 +2220,7 @@ fixture is `tests/fixtures/interp/states_and_ranges.cactus`.
 | §3.1 `Σ_S`, R8 state commands, §7.8 T1–T3 | dsl-exclusive-states: "Exactly one variant per carrier", "Add swaps the variant", "Removing a state", "Final variants are never left" | the slot and the variant as two components: `enter_state`, `leave_state` (`runtime.hpp`) | `World::variant` computes the slot from the variant's record; `Machine::add`, `Machine::remove` | Tested: `test_exclusive_states_headless_behavior`; `test_reference_interpreter` "[state]" |
 | R3 Match | dsl-trait-pattern-match; dsl-exclusive-states: "State match"; dsl-entity-id-total-semantics | generated membership tests and slot switches (`system_emitter.cpp`) | `Machine::run_match`, `Machine::match_value` | Tested: `test_reference_interpreter` "[match]" |
 | R8 `ok_T`, §7.8 T4, T5 | dsl-ranged-let-fields: "A ranged value is checked when its trait value is made" | generated `check_ranges_*` functions (`range_checks.cpp`) | `Machine::in_range` | Tested: `test_ranged_fields_headless_behavior`; `test_reference_interpreter` "[range]" |
+| §7.8 T7 | dsl-rule-keep: "A kept value out of range leaves its recipient unchanged", "A failed kept value is reported when it is evaluated" | the check argument of `apply_keep_block` (`emit_keep_range_check`); in check mode, of `check_kept_unchanged` and `check_kept_delta` | `Machine::keep_trait` issues `add` commands, which `Machine::add` guards | Proved for the model in `formal/Cactus/Keep.lean`. Tested: `test_range_keeps_headless_behavior`; `test_reference_interpreter` "[range]" |
 | R3 lifecycle alias | dsl-trait-lifecycle-triggers | the trigger's alias in generated handlers | the alias as a trait argument, with the occurrence's snapshot | Tested: `test_reference_interpreter` "[lifecycle-binding]" |
 | Trace 8.14 | as R8 | — | `test_reference_interpreter` "§8.14: …" | Tested by the reference interpreter |
 
@@ -2225,8 +2254,8 @@ failure prints it with every edit submitted. The two world dumps (entities by cr
 rank, fields as exact values, delayed occurrences with clock and recipient) must be
 equal after every step. This is whole-world evidence for R1–R12, for the startup
 arrivals and for host edits (§7.6) on each fixture compared: the test checks every
-field, not only the fields a test names. 194 headless fixtures and 46 perf benchmarks
-are attached. 119 headless fixtures and 36 benchmarks are compared and equal at every
+field, not only the fields a test names. 195 headless fixtures and 47 perf benchmarks
+are attached. 120 headless fixtures and 37 benchmarks are compared and equal at every
 step, all but five of the headless ones with 20 to 41 host edits, among them `delivery_clocks`,
 `commit_notify_loop`, `exact_accumulation`, the two `lifecycle_route_*` orders,
 `lifecycle_without_delay`, `accumulation_per_cell`, `game_pace`, `phase_rate` and
@@ -2245,8 +2274,8 @@ projections and the render stack `projection_patches`, `propagation_reparent`,
 `reference_dump_assets`, `fused_projection_changes`, `drawn_picture`,
 `drawn_picture_volume`, `transform_hierarchy`, `camera_view` and `flat_renderers`; and
 for states, `match` and ranged fields `exclusive_states`, `state_transitions`,
-`ranged_fields`, `trait_lifecycle`, `host_edit_states` and the two churn fixtures
-`state_churn` and `range_churn`. 75 headless fixtures are skipped as outside the
+`ranged_fields`, `trait_lifecycle`, `host_edit_states` and the three churn fixtures
+`state_churn`, `range_churn` and `range_keeps`. 75 headless fixtures are skipped as outside the
 interpreter's fragment. A skip names every reason; the most common are extern rules with
 no definition (31 fixtures), extern functions with no reference (30), world queries (21),
 native calls (16), `on lost` (16) and `first_hit` (13).
@@ -2293,7 +2322,7 @@ resolved F4 and F5. `flush-accumulation-per-cell` resolved F3.
 `order-projected-membership-observers` resolved F6. `add-reference-interpreter` found F7. `add-pair-passes-to-reference-model` resolved F7, and found and resolved F8.
 `add-relations-and-keep-to-reference-model` found and resolved F9.
 `add-render-stack-to-reference-model` found F10, and found and resolved F11.
-`make-projection-conflicts-field-precise` resolved F10.
+`make-projection-conflicts-field-precise` resolved F10. `check-ranged-keep-values` resolved F13.
 
 ### F1. One net lifecycle change from two producers takes the first producer's route
 
@@ -2814,12 +2843,13 @@ the defaults and the named fields. The carried value is no longer read.
 ### F13. A kept value with a range is not checked
 
 **Gap.** By R2k a keep run is a word of `add T` and `remove T`, and `add T` of a ranged
-trait is guarded by `ok_T`. The compiler accepts `keep T` for such a trait, but the backend
-writes the kept values with no check (`apply_keep_block`). `dsl-ranged-let-fields` lists
-the places that check a value and does not name keep.
+trait is guarded by `ok_T`. The compiler accepted `keep T` for such a trait, but the backend
+wrote the kept values with no check (`apply_keep_block`). `dsl-ranged-let-fields` listed
+the places that check a value and did not name keep.
 
-**Witness (Probe).** `keep Level: value = u.n`, where `value` has the range `range(0, 4)`
-and `u.n` grows past 4: the generated keep run calls no range check.
+**Witness (Tested, before the fix).** `keep Level: value = u.n`, where `value` has the range
+`range(0, 4)` and `u.n` becomes 4: the backend stored 4
+(`test_range_keeps_headless_behavior`).
 
 **Claim it limits.** T5 of §7.8, and every use of a range as a fact about stored values.
 
@@ -2831,14 +2861,14 @@ and `u.n` grows past 4: the generated keep run calls no range check.
 (b) costs nothing, but such a rule must then use `add` and `remove`. (c) breaks the
 guarantee that a range gives.
 
-**Decision.** (a). The gap stays open until a change adds the check to the backend and the
-interpreter. Until then the interpreter rejects such a program, and `language-philosophy`
-lists the class.
+**Resolved.** `check-ranged-keep-values`, option (a): the keep's commit checks each value of
+a ranged trait, and the interpreter runs such keeps. T7 of §7.8 states why a skipped or
+narrowed run stays unobservable.
 
 ### Note on the known gaps list
 
 `language-philosophy` ("Known correctness gaps are listed") says that an accepted class
 that may break a correctness property, once found, is listed until a change closes it.
 F1, F2 and F6 were such classes (determinacy). All are resolved, and that requirement
-lists no row for any of them. F10 was such a class too, and its row is gone. F13 is
-such a class (totality), and its row stays until the check is added.
+lists no row for any of them. F10 (determinacy) and
+F13 (totality) were such classes too, and their rows are gone.

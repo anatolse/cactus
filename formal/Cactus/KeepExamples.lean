@@ -51,4 +51,25 @@ theorem lossAllowsSkip (s : Slot Int) :
   intro f _
   exact ⟨by simp [board], .lose .refl⟩
 
+-- Two recipients: `true` is evaluated again, `false` is not.
+def firstRun : Bool → Command Int Unit := fun _ => .write 2 board
+def secondRun : Bool → Command Int Unit
+  | true => .write 4 board
+  | false => .write 2 gone
+def changedRun : Bool → Command Int Unit := fun _ => .write 3 board
+def empty : Bool → Slot Int := fun _ => none
+
+theorem narrowedAgrees :
+    run fields (narrowed id secondRun) (run fields firstRun empty) =
+    run fields secondRun (run fields firstRun empty) := by
+  apply narrowedRun
+  intro e skipped
+  cases e with
+  | true => contradiction
+  | false => exact .write fun _ _ => ⟨by simp [board], .lose .refl⟩
+
+theorem skippedChangeDiffers :
+    run fields (narrowed id changedRun) (run fields firstRun empty) false ≠
+    run fields changedRun (run fields firstRun empty) false := by decide
+
 end Cactus.Keep.Examples

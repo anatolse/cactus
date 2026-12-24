@@ -27,6 +27,12 @@ namespace cactus {
                                                   const std::string& value,
                                                   bool check_links = true);
 
+// The last argument, with its comma, of a runtime call that applies or compares a keep of the named trait:
+// a function giving the fault of a value. Empty when no field of the trait has a range.
+[[nodiscard]] std::string emit_keep_range_check(const DecoratedProgram& program,
+                                                const std::optional<SymbolId>& symbol,
+                                                const std::string& source_name);
+
 // Reports and runs `on_fault` when `value` of `trait` fails its check.
 [[nodiscard]] std::string emit_range_check_statement(const ResolvedTrait& trait,
                                                      const std::string& value,

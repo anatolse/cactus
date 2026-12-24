@@ -152,15 +152,3 @@ rule Crowning:
     each: Unit
     on tick:
         add Crown
-
-trait Rank:
-    let level: int in range(0, 4)
-
-group facts:
-    phase: tick
-
-rule RankFact:
-    each: Unit as u
-    group: facts
-    keep Rank:
-        level = 2

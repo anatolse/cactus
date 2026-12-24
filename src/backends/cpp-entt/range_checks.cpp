@@ -232,6 +232,18 @@ std::string emit_range_check_functions(const DecoratedProgram& program) {
     return "// ── Range Checks ────────────────────────────────────────────────────\n\n" + result;
 }
 
+std::string emit_keep_range_check(const DecoratedProgram& program,
+                                  const std::optional<SymbolId>& symbol,
+                                  const std::string& source_name) {
+    const auto* trait = find_ranged_trait(program, symbol, source_name);
+    if (trait == nullptr ||
+        std::ranges::none_of(trait->fields, [](const ResolvedField& field) { return field.range.has_value(); })) {
+        return {};
+    }
+    return ", [](const entt::registry& cactus_world, const " + resolved_trait_cpp(*trait, program) +
+           "& cactus_made) { return " + check_ref(*trait) + "(cactus_world, cactus_made); }";
+}
+
 std::string emit_range_check_statement(const ResolvedTrait& trait,
                                        const std::string& value,
                                        const std::string& on_fault,

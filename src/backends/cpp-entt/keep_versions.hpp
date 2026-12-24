@@ -797,30 +797,45 @@ private:
     return "(" + std::to_string(entt::to_integral(from)) + ", " + std::to_string(entt::to_integral(to)) + ")";
 }
 
+// Stands for the range check of a kept trait with no ranged field; any other check returns a value's fault, if any.
+struct NoRangeCheck {};
+
+template <typename Trait, typename Check>
+[[nodiscard]] bool passes_quietly(const entt::registry& registry, const Trait& value, const Check& check) {
+    if constexpr (std::is_same_v<Check, NoRangeCheck>) {
+        return true;
+    } else {
+        return !check(registry, value).has_value();
+    }
+}
+
 // A trait keep's full result: `kept` carriers and no `leaving` ones. When the
-// keep sets fields, `same` compares the fields it sets.
-template <typename Trait, typename Kept, typename Same>
+// keep sets fields, `same` compares the fields it sets. A value that fails `check` now
+// may have failed when its run applied, so its recipient proves nothing.
+template <typename Trait, typename Kept, typename Same, typename Check = NoRangeCheck>
 void check_kept_unchanged(const entt::registry& registry,
                           const std::vector<Kept>& kept,
                           std::span<const entt::entity> leaving,
                           std::string_view rule,
-                          const Same& same) {
+                          const Same& same,
+                          const Check& check = {}) {
     if (!leaving.empty()) {
         fail_keep_check(rule, keep_row_name(leaving.front()), "is still kept after a skipped run");
     }
     for (const auto& target : kept) {
         if constexpr (std::is_same_v<Kept, entt::entity>) {
-            if (!registry.all_of<Trait>(target)) {
+            if (!registry.all_of<Trait>(target) && passes_quietly(registry, Trait{}, check)) {
                 fail_keep_check(rule, keep_row_name(target), "is missing after a skipped run");
             }
         } else {
             const auto* current = registry.try_get<Trait>(target.first);
-            if (current == nullptr) {
-                fail_keep_check(rule, keep_row_name(target.first), "is missing after a skipped run");
+            if ((current != nullptr && same(*current, target.second)) ||
+                !passes_quietly(registry, target.second, check)) {
+                continue;
             }
-            if (!same(*current, target.second)) {
-                fail_keep_check(rule, keep_row_name(target.first), "has stale values after a skipped run");
-            }
+            fail_keep_check(rule,
+                            keep_row_name(target.first),
+                            current == nullptr ? "is missing after a skipped run" : "has stale values after a skipped run");
         }
     }
 }
@@ -843,18 +858,19 @@ template <typename Trait>
 
 // A trait keep's delta run over `units` against its full run: the same
 // targets and values among the units, and the world already right elsewhere.
-template <typename Trait, typename Kept, typename Same>
+template <typename Trait, typename Kept, typename Same, typename Check = NoRangeCheck>
 void check_kept_delta(const entt::registry& registry,
                       const KeptTraitResult<Kept>& full,
                       const KeptTraitResult<Kept>& delta,
                       std::span<const entt::entity> units,
                       std::string_view rule,
-                      const Same& same) {
+                      const Same& same,
+                      const Check& check = {}) {
     const std::unordered_set<entt::entity> unit_set(units.begin(), units.end());
     const auto of_units = [&](const Kept& target) { return unit_set.contains(kept_target(target)); };
     std::vector<Kept> outside;
     std::ranges::copy_if(full.kept, std::back_inserter(outside), std::not_fn(of_units));
-    check_kept_unchanged<Trait>(registry, outside, {}, rule, same);
+    check_kept_unchanged<Trait>(registry, outside, {}, rule, same, check);
     std::vector<Kept> full_units;
     std::vector<Kept> delta_units;
     std::ranges::copy_if(full.kept, std::back_inserter(full_units), of_units);

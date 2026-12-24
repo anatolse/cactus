@@ -271,7 +271,7 @@ trait Cell:
     let x: int in range(volume[Volume].min_x, volume[Volume].max_x + 1)
 ```
 
-A container trait gets its value only when its entity is made: from an entity or template body, a `spawn` override block, or a `children:` override block. An `add T:` or `project T:` of a container trait anywhere in the program, including an extern rule's `add` capability, is a compile error that names the trait and a ranged field that reads it. So the bounds a range reads never change. Removing a container trait or destroying its entity stays allowed and leaves values already made unchanged.
+A container trait gets its value only when its entity is made: from an entity or template body, a `spawn` override block, or a `children:` override block. An `add T:`, `project T:` or `keep T` of a container trait anywhere in the program, including an extern rule's `add` capability, is a compile error that names the trait and a ranged field that reads it. So the bounds a range reads never change. Removing a container trait or destroying its entity stays allowed and leaves values already made unchanged.
 
 A ranged value is checked whenever a value of its trait is made (§4.4, §5.3). A range is a domain fact, not a performance control; the backend may use it to choose storage.
 
@@ -1349,6 +1349,8 @@ rule Burn:
 
 **Presence follows rows.** At each run, every recipient that is present by its form gets `T` with this run's field values: added at the commit round after the run, which fires `on added T`, or patched in place, which fires nothing. Every other carrier of `T`, including an entity that has left the domain or `b`'s membership, loses it at the commit, which fires `on removed T` with the last kept value. Changes apply in the recipients' creation order. A destroyed carrier fires nothing (§4.4). The set of carriers is the previous run's result, so a restored world reconciles at the next run.
 
+**Ranged fields.** When `T` has a ranged field (§3.6), a run checks each recipient's value at the commit, as `add T:` does (§4.4). A recipient whose value fails stays as it was: a carrier keeps its earlier value, and any other entity does not get `T`. No trigger fires for it, and the other recipients are not affected. A carrier that is no longer a recipient still loses `T`. The runtime reports each failed value it evaluates; a run or a recipient that a backend skips, because nothing it reads changed, reports nothing.
+
 **No handler.** A keep rule runs once per activation of its `group:`'s phase; one without a `group:` is rejected. Every handler on a keep rule is an error that names `T` and asks to move the body to another rule and react with `on added T` / `on removed T` or a filter on `T`. `order by:` and `limit:` are errors too: they have no effect on `keep T`; narrow the rows with `where:` or store `best(...)` in a kept field.
 
 **`when:` pauses updates.** While `when:` is false the rule doesn't run, and kept traits keep their presence and values until it runs again. A frame with no activation of the phase changes nothing.
@@ -2277,9 +2279,9 @@ rule StopBurning:
 
 For ranged `let` fields (§3.6):
 
-- Each ranged field is checked whenever a value of its trait is made: when declared entities load, when a `spawn` command applies at commit, when an `add T:` command applies, when a `project T:` block runs, and when a document is restored (§7.6). The bounds are evaluated against the world state at the command's position.
+- Each ranged field is checked whenever a value of its trait is made: when declared entities load, when a `spawn` command applies at commit, when an `add T:` command applies, when a keep run gives `T` to a recipient (§3.8.6), when a `project T:` block runs, and when a document is restored (§7.6). The bounds are evaluated against the world state at the command's position.
 - The check fails when a container handle is stale, when it names an entity without the container trait, or when the value is out of range.
-- A failed check makes the whole operation do nothing: a spawn creates no entity and no children, so its handle stays stale and no trigger fires; an `add` leaves the entity as it was; a `project` leaves the trait unprojected; a declared entity is not created and its named handle is stale. The runtime reports a fault naming the trait, the field, the value and the evaluated range. Game code observes only that the command had no effect.
+- A failed check makes the whole operation do nothing: a spawn creates no entity and no children, so its handle stays stale and no trigger fires; an `add` leaves the entity as it was; a keep run leaves that recipient as it was and treats the others as usual; a `project` leaves the trait unprojected; a declared entity is not created and its named handle is stale. The runtime reports a fault naming the trait, the field, the value and the evaluated range. Game code observes only that the command had no effect.
 - Native code that creates entities directly, bypassing commands, is outside the check.
 
 For required links (§3.6):

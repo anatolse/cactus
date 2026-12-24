@@ -274,8 +274,7 @@ TEST_CASE("Programs outside the fragment are rejected with their locations", "[i
                                  "outside_fragment.cactus:74: an accumulation into a clamped field is not supported",
                                  "outside_fragment.cactus:101: an `extern rule` is not supported",
                                  "outside_fragment.cactus:115: a call of `input.axis` is not supported",
-                                 "outside_fragment.cactus:154: a spawn or `add` of a single trait is not supported",
-                                 "a `keep` of a trait with a ranged field is not supported"}) {
+                                 "outside_fragment.cactus:154: a spawn or `add` of a single trait is not supported"}) {
         CHECK(run.diagnostics.contains(expected));
     }
 }
@@ -1663,6 +1662,42 @@ TEST_CASE("A ranged value is checked where it is made", "[interp][range]") {
     CHECK(alive("fresh_cell"));  // a destroyed container keeps its cells
     run->activate("tick");
     CHECK_FALSE(alive("after_destroy"));
+}
+
+TEST_CASE("A keep run checks each kept value by itself", "[interp][range][keep]") {
+    auto run = load("range_keeps");
+    run->start();
+    const auto set = [&](std::string_view entity, const std::string& trait, const Fields& fields) {
+        run->submit(HostEdit{set_fields(rank_of(run, entity), trait, fields)});
+        run->drain_host();
+    };
+    const auto kept  = [&](std::string_view trait) { return run->has(run->entity("Solo"), trait); };
+    const auto level = [&] { return as_int(run->field("Solo", "Level", "value")); };
+    set("Journal", "Log", Fields{{"driven", Value{false}}});
+    run->activate("tick");
+    CHECK(level() == 1);
+    CHECK(run->carriers("Level").size() == 11);
+    CHECK_FALSE(run->has(run->entity("North"), "Crowd"));  // four units on a board of four
+    set("Solo", "Unit", Fields{{"n", Value{4}}});
+    run->activate("tick");
+    CHECK(level() == 1);
+    CHECK_FALSE(kept("High"));
+    CHECK(kept("Star"));
+    set("Solo", "Unit", Fields{{"n", Value{2}}, {"x", Value{3}}});
+    run->activate("tick");
+    CHECK(level() == 2);
+    CHECK(kept("High"));
+    CHECK(as_int(run->field("Solo", "Place", "x")) == 1);
+    set("Solo", "Unit", Fields{{"away", Value{true}}, {"n", Value{9}}});
+    run->activate("tick");
+    CHECK_FALSE(kept("Level"));
+    CHECK(as_int(run->field("Journal", "Log", "last_level")) == 2);
+    set("Solo", "Unit", Fields{{"away", Value{false}}});
+    run->activate("tick");
+    CHECK_FALSE(kept("Level"));  // a newcomer outside the range
+    set("Solo", "Unit", Fields{{"x", Value{2}}, {"fresh", Value{true}}});
+    run->activate("tick");
+    CHECK(as_int(run->field("Solo", "Place", "x")) == 2);  // its board was spawned earlier in the commit
 }
 
 TEST_CASE("A handler that names a destroyed or stripped entity does not run", "[interp][named-entity]") {

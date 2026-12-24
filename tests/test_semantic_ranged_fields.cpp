@@ -183,6 +183,25 @@ TEST_CASE("Ranged fields: adding or projecting a container trait is rejected", "
     CHECK(analysis.has("rule 'Host' can't add " + reason));
 }
 
+TEST_CASE("Ranged fields: keeping a container trait is rejected", "[semantic][ranged-fields]") {
+    const auto analysis = analyze(
+        "trait Box:\n"
+        "    let size: int = 4\n"
+        "trait Item:\n"
+        "    let box: entity_id\n"
+        "    let slot: int in range(0, box[Box].size)\n"
+        "group facts:\n"
+        "    phase: tick\n"
+        "rule Boxed:\n"
+        "    each: Cell\n"
+        "    group: facts\n"
+        "    keep Box:\n"
+        "        size = 3\n");
+    INFO(describe(analysis.diagnostics));
+    REQUIRE(analysis.errors().size() == 1);
+    CHECK(analysis.has("rule 'Boxed' can't add container trait 'Box': ranged field 'Item.slot' reads it"));
+}
+
 TEST_CASE("Ranged fields: spawning, removing and setting other traits stay allowed", "[semantic][ranged-fields]") {
     const auto analysis = analyze(
         "template VolumeT:\n"

@@ -11652,6 +11652,48 @@ group links:
     }
 }
 
+TEST_CASE("Codegen EnTT: only a keep of a ranged trait checks its values", "[codegen-entt][keep][ranged-fields]") {
+    const std::string source = R"(pub extern event frame:
+    dt: float
+pub phase tick:
+    from:
+        frame
+trait Unit:
+    var n: int = 0
+trait Level:
+    let value: int in range(0, 4)
+trait Star:
+    let points: int in range(0, 4) = 2
+trait Plain:
+    let value: int = 0
+entity A:
+    Unit
+group facts:
+    phase: tick
+rule Ranged:
+    each: Unit as u
+    group: facts
+    keep Level:
+        value = u.n
+rule Defaults:
+    each: Unit as u
+    group: facts
+    keep Star
+rule Unranged:
+    each: Unit as u
+    group: facts
+    keep Plain:
+        value = u.n
+)";
+    const auto ranged = emit_named_rule(source, "Ranged");
+    CHECK(ranged.contains("(registry, cactus_kept_block, cactus_leaving_block, [](const entt::registry& "));
+    CHECK(ranged.contains("check_ranges_level("));
+    CHECK(emit_named_rule(source, "Defaults").contains("check_ranges_star("));
+    const auto plain = emit_named_rule(source, "Unranged");
+    CHECK(plain.contains("(registry, cactus_kept_block, cactus_leaving_block);"));
+    CHECK_FALSE(plain.contains("check_ranges_"));
+}
+
 TEST_CASE("Codegen EnTT: reduced and kept pair passes fold only the plan's tuples", "[codegen-entt][planned-fold]") {
     const std::string prelude = R"(pub extern event frame:
     dt: float

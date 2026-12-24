@@ -7815,7 +7815,8 @@ static void emit_keep_block_command(std::ostringstream& out,
     out << "            [cactus_kept_block = std::move(" << added
         << "), cactus_leaving_block = std::move(cactus_leaving)](entt::registry& registry) {\n";
     out << "                " << keep_block_command(keep, program)
-        << "(registry, cactus_kept_block, cactus_leaving_block);\n";
+        << "(registry, cactus_kept_block, cactus_leaving_block"
+        << emit_keep_range_check(program, keep.resolved_target, keep.target_name) << ");\n";
     const auto* plan = KeepSlotScope::active();
     if (plan != nullptr && keep_patches(keep) && keep.resolved_target.has_value()) {
         if (const auto slot = plan->trait_slot(*keep.resolved_target)) {
@@ -7840,6 +7841,7 @@ static void emit_kept_check(std::ostringstream& out,
         return;
     }
     const auto cpp    = EnttCodegenUtils::trait_cpp_name(keep.resolved_target, keep.target_name, program);
+    const auto check  = emit_keep_range_check(program, keep.resolved_target, keep.target_name);
     const auto result = "cactus::runtime::entt_backend::KeptTraitResult<std::ranges::range_value_t<decltype(" + added +
                         ")>>";
     out << "#ifdef CACTUS_INCREMENTAL_CHECK\n";
@@ -7862,7 +7864,7 @@ static void emit_kept_check(std::ostringstream& out,
     out << "        }\n";
     out << "        if (cactus_keep_unchanged) {\n";
     out << "            cactus::runtime::entt_backend::check_kept_unchanged<" << cpp << ">(registry, " << added
-        << ", cactus_leaving, \"" << rule << "\", cactus_same);\n";
+        << ", cactus_leaving, \"" << rule << "\", cactus_same" << check << ");\n";
     out << "            return;\n";
     out << "        }\n";
     out << "        if (cactus_units.has_value() && cactus::runtime::entt_backend::incremental_check_enabled()) {\n";
@@ -7873,7 +7875,8 @@ static void emit_kept_check(std::ostringstream& out,
     out << "            const auto cactus_full_run = std::any_cast<" << result
         << ">(cactus::runtime::entt_backend::keep_check_expected());\n";
     out << "            cactus::runtime::entt_backend::check_kept_delta<" << cpp << ">(registry, cactus_full_run, " << result
-        << "{.kept = " << added << ", .leaving = cactus_leaving}, *cactus_units, \"" << rule << "\", cactus_same);\n";
+        << "{.kept = " << added << ", .leaving = cactus_leaving}, *cactus_units, \"" << rule << "\", cactus_same"
+        << check << ");\n";
     out << "        }\n";
     out << "    }\n";
     out << "#endif\n";

@@ -513,11 +513,14 @@ patches, destruction and the compiler's checks on permitted transitions.
 
 ## Guarded trait writes
 
-[Keep.lean](Cactus/Keep.lean) models the guard proposed for `check-ranged-keep-values`.
-It observes the slot of one surviving recipient. This is a proof about a model.
-[Finding F13](../spec/activation_semantics.md#f13-a-kept-value-with-a-range-is-not-checked)
-remains open. The results establish neither backend conformance nor equivalence
-of diagnostic counts, lifecycle delivery order or full incremental runs.
+[Keep.lean](Cactus/Keep.lean) models the range check of a keep run, T7 of
+[§7.8](../spec/activation_semantics.md#78-states-ranged-values-and-match). It resolved
+[finding F13](../spec/activation_semantics.md#f13-a-kept-value-with-a-range-is-not-checked).
+The model observes the slots of surviving entities. K1 to K5 take one slot, and K6 takes
+one slot for each entity. These are proofs about a model. They do not establish that the
+C++ code follows it, that a backend finds every recipient whose action changed, or
+anything about diagnostic counts and lifecycle delivery order. Tests and the comparison
+with the reference interpreter cover the first two.
 
 Each checked field selects a key and an integer from the candidate. Its key
 looks up bounds in the world at commit. A constant range uses a key that always
@@ -531,9 +534,13 @@ It assumes a stable identity for each key throughout the run.
 | K3 | `Ref.settledAtKeep` | Given spawn issue < publication ≤ read ≤ keep issue, a commit that preserves issue order settles the spawn before the keep. Real command ordering remains a backend obligation. |
 | K4 | `skipIff`, `skipSettled` | For the same candidate with no intervening slot change, skipping preserves **every** starting slot exactly when later success implies earlier success. K2 supplies this condition for settled references. |
 | K5 | `accepted`, `unrestricted` | A passing candidate replaces the value. With no checked fields every candidate passes. |
+| K6 | `Repeats`, `repeated`, `narrowedRun` | If every entity outside the evaluated set repeats its last action (the same candidate with settled references, a removal, or none), the narrowed run and the full run give the same slots. |
+| Keeps that name no field | `defaultsKept` | When every write is the default value, a present trait already holds it, so the check matters only for a new carrier. |
+| Check mode | `quietCheck` | A candidate that passes now is the value its last run stored. So a missing or different value is an error only when the candidate passes. |
 
 [Keep examples](Cactus/KeepExamples.lean) use the half-open range [0, 4).
 If a container appears between checks, a candidate of 2 can fail first and
 pass later. Starting empty, skipping leaves the slot empty while a full run
 stores 2. Changing the candidate or removing the trait between writes can
-also make a skip observable.
+also make a skip observable. With two recipients, `narrowedAgrees` skips one
+whose board is gone, and `skippedChangeDiffers` skips one whose candidate changed.

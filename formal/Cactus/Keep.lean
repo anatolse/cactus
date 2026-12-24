@@ -144,4 +144,72 @@ theorem skipSettled {v : α} {before after : World Key} (h : SettledRun fields v
     step fields s (.write v before) :=
   (skipIff v _ _).mpr (laterSuccess fields h) s
 
+-- A defaults-only keep never changes a trait that is present.
+theorem defaultsKept (d : α) (commands : List (Command α Key))
+    (only : ∀ c ∈ commands, ∀ v w, c = .write v w → v = d) (w : World Key) :
+    let s := commands.foldl (step fields) none
+    s ≠ none → step fields s (.write d w) = s := by
+  have holds : ∀ (cs : List (Command α Key)) (s : Slot α),
+      (∀ c ∈ cs, ∀ v w, c = .write v w → v = d) → s = none ∨ s = some d →
+      cs.foldl (step fields) s = none ∨ cs.foldl (step fields) s = some d := by
+    intro cs
+    induction cs with
+    | nil => exact fun _ _ start => start
+    | cons c cs ih =>
+      intro s only start
+      refine ih _ (fun c' h => only c' (List.mem_cons_of_mem _ h)) ?_
+      cases c with
+      | skip => exact start
+      | remove => exact .inl rfl
+      | write v w =>
+        have eq := only _ List.mem_cons_self v w rfl
+        subst eq
+        cases ok : passes fields v w with
+        | false => simpa [step, guarded, ok] using start
+        | true => exact .inr (by simp [step, guarded, ok])
+  intro s carried
+  rcases holds commands none only (.inl rfl) with eq | eq
+  · exact (carried eq).elim
+  · simp [s, eq, step, guarded]
+
+-- A value that passes now is the one its last run stored.
+theorem quietCheck {v : α} {before now : World Key} (h : SettledRun fields v before now)
+    (ok : passes fields v now = true) (s : Slot α) :
+    step fields s (.write v before) = some v :=
+  accepted fields s v before (laterSuccess fields h ok)
+
+inductive Repeats : Command α Key → Command α Key → Prop where
+  | write {v : α} {before after : World Key} :
+      SettledRun fields v before after → Repeats (.write v before) (.write v after)
+  | remove : Repeats .remove .remove
+  | skip : Repeats .skip .skip
+
+theorem repeated {previous next : Command α Key} (h : Repeats fields previous next)
+    (s : Slot α) :
+    step fields (step fields s previous) next = step fields s previous := by
+  cases h with
+  | write settled => exact skipSettled fields settled s
+  | remove => rfl
+  | skip => rfl
+
+variable {Entity : Type}
+
+def run (commands : Entity → Command α Key) (slots : Entity → Slot α) : Entity → Slot α :=
+  fun e => step fields (slots e) (commands e)
+
+def narrowed (evaluated : Entity → Bool) (commands : Entity → Command α Key) :
+    Entity → Command α Key :=
+  fun e => if evaluated e then commands e else .skip
+
+theorem narrowedRun (evaluated : Entity → Bool) {previous next : Entity → Command α Key}
+    (same : ∀ e, evaluated e = false → Repeats fields (previous e) (next e))
+    (slots : Entity → Slot α) :
+    run fields (narrowed evaluated next) (run fields previous slots) =
+    run fields next (run fields previous slots) := by
+  funext e
+  cases chosen : evaluated e with
+  | true => simp [run, narrowed, chosen]
+  | false =>
+    simpa [run, narrowed, chosen, step] using (repeated fields (same e chosen) (slots e)).symm
+
 end Cactus.Keep

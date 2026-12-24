@@ -109,10 +109,6 @@ private:
             reduce(*rule.reduce);
         }
         if (rule.keep.has_value()) {
-            const auto* kept = index_->trait(*rule.keep->resolved_target);
-            if (kept != nullptr && kept->ranged) {
-                reject(rule.keep->location, "a `keep` of a trait with a ranged field");
-            }
             for (const auto& field : rule.keep->fields) {
                 expression(*field.value);
             }

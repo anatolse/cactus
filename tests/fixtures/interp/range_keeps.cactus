@@ -1,0 +1,273 @@
+module range_keeps
+
+use std.core
+use std.random as random
+
+# Keeps of ranged traits, whose values sometimes lie outside. A seeded driver moves the
+# units, sends them away and back, and replaces or destroys the boards that give a range.
+
+trait Board:
+    let size: int = 4
+    var doomed: bool = false
+
+trait Unit:
+    let id: int = 0
+    var n: int = 0
+    var x: int = 0
+    var zone: int = 0
+    var board: entity_id
+    var away: bool = false
+    var fresh: bool = false
+
+trait Zone:
+    let id: int = 0
+    let board: entity_id
+
+trait Level:
+    let value: int in range(0, 4)
+
+trait Place:
+    let board: entity_id
+    let x: int in range(0, board[Board].size)
+
+trait Star:
+    let points: int in range(0, 4) = 2
+
+trait Near:
+    let slot: int in range(0, 3)
+
+trait Crowd:
+    let board: entity_id
+    let n: int in range(0, board[Board].size)
+
+trait High
+
+trait Log:
+    var driven: bool = true
+    var frame: int = 0
+    var seq: int = 0
+    var adds: int = 0
+    var removes: int = 0
+    var last_level: int = -1
+
+event Note:
+    kind: int
+
+entity Journal:
+    Log
+
+entity Yard:
+    Board
+
+entity Hall:
+    Board:
+        size = 3
+
+template Arena(size: int):
+    Board:
+        size = size
+
+template Soldier(id: int):
+    Unit:
+        id = id
+        n = id % 4
+        x = id % 4
+        zone = id % 3
+        board = Yard
+
+entity Solo:
+    Unit:
+        id = 100
+        n = 1
+        x = 1
+        zone = 9
+        board = Hall
+
+entity North:
+    Zone:
+        id = 0
+        board = Yard
+
+entity South:
+    Zone:
+        id = 1
+        board = Hall
+
+rule Fill:
+    on load:
+        for id in range(0, 10):
+            spawn Soldier(id = id)
+
+group facts:
+    phase: tick
+
+rule Drive:
+    each:
+        Unit as u
+    before: facts
+    on tick:
+        if not Journal[Log].driven:
+            return
+        let rng = random.seeded(Journal[Log].frame * 131 + u.id)
+        let more = random.advance(rng)
+        let last = random.advance(more)
+        if random.chance(rng, 0.3):
+            u.n = random.sample_int(more, random.uniform_int(-1, 6))
+        if random.chance(more, 0.3):
+            u.x = random.sample_int(last, random.uniform_int(-1, 5))
+        if random.chance(last, 0.2):
+            u.zone = random.sample_int(rng, random.uniform_int(0, 2))
+        if random.chance(random.advance(last), 0.15):
+            u.away = not u.away
+        if random.chance(random.advance(random.advance(last)), 0.05):
+            u.fresh = true
+
+rule Doom:
+    each:
+        Board as b
+    after: Drive
+    before: facts
+    on tick:
+        if Journal[Log].driven and Journal[Log].frame % 23 == 22 and b.size < 3:
+            b.doomed = true
+
+# The board of a unit that keeps its place in this activation is spawned here.
+rule Renew:
+    each:
+        Unit as u
+    after: Doom
+    before: facts
+    where:
+        u.fresh
+    on tick:
+        u.board = spawn Arena(size = 2 + u.id % 3)
+        u.fresh = false
+
+rule Recruit:
+    each:
+        Log as log
+    after: Renew
+    before: facts
+    on tick:
+        if log.driven and log.frame % 40 == 5:
+            let arena = spawn Arena(size = 2)
+            spawn Soldier(id = 20 + log.frame):
+                Unit:
+                    board = arena
+
+rule Clear:
+    each:
+        Board as b
+    after: Recruit
+    before: facts
+    where:
+        b.doomed
+    on tick:
+        destroy
+
+rule LevelFact:
+    each:
+        Unit as u
+    group: facts
+    where:
+        not u.away
+    keep Level:
+        value = u.n
+
+rule PlaceFact:
+    each:
+        Unit as u
+    group: facts
+    after: LevelFact
+    where:
+        not u.away
+    keep Place:
+        board = u.board
+        x = u.x
+
+rule StarFact:
+    each:
+        Unit as u
+    group: facts
+    where:
+        u.n > 1
+    keep Star
+
+rule NearFact:
+    pairs:
+        u: Unit
+        z: Zone
+    group: facts
+    where:
+        u[Unit].zone == z[Zone].id
+    keep Near on u:
+        slot = u[Unit].x
+
+rule CrowdFact:
+    pairs:
+        z: Zone
+        u: Unit
+    group: facts
+    after: HighFact
+    where:
+        u[Unit].zone == z[Zone].id
+    reduce per z:
+        n = count()
+    keep Crowd on z:
+        board = z[Zone].board
+        n = n
+
+rule HighFact:
+    each:
+        Level as level
+    group: facts
+    after:
+        LevelFact
+        PlaceFact
+    where:
+        level.value > 1
+    keep High
+
+rule LevelAdded:
+    on added Level as level:
+        emit Note:
+            kind = 1 + 2 * level.value
+
+rule LevelRemoved:
+    on removed Level as old:
+        Journal[Log].last_level = old.value
+        emit Note:
+            kind = 2
+
+rule PlaceAdded:
+    on added Place:
+        emit Note:
+            kind = 11
+
+rule PlaceRemoved:
+    on removed Place:
+        emit Note:
+            kind = 4
+
+rule HighAdded:
+    on added High:
+        emit Note:
+            kind = 13
+
+rule CrowdRemoved:
+    on removed Crowd:
+        emit Note:
+            kind = 6
+
+rule Record:
+    on Note:
+        Journal[Log].seq = (Journal[Log].seq * 7 + Note.kind) % 1000003
+        if Note.kind % 2 == 1:
+            Journal[Log].adds += 1
+        else:
+            Journal[Log].removes += 1
+
+rule Advance:
+    after: facts
+    on tick:
+        Journal[Log].frame += 1

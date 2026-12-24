@@ -688,10 +688,11 @@ in order; each acts on the world left by the previous one:
 | `add R(a, b): vals` | when both ends carry their end traits: replace the fields of the row on `(a, b)` in place, or append a new row at the end of `Rows(R)`; fields `vals` leaves out take their defaults | no-op |
 | `remove R(a, b)` | delete every row of `R` that matches, `_` matching any entity | n/a: a stale end matches no row |
 
-**Ranged values.** For a trait `T` with ranged fields, `ok_T(ν, w)` holds when each
-container handle that a range of `T` reads through `ν` is live in `w` and carries its
-container trait, and each ranged field of `ν` lies in its half-open range, evaluated in
-`w`. For any other trait it is always true. `spawn` and `add` act as in the table when
+**Ranged values.** For a trait `T` with ranged or clamped fields, `ok_T(ν, w)` holds when
+each container handle that a range of `T` reads through `ν` is live in `w` and carries its
+container trait, each ranged field of `ν` lies in its half-open range, evaluated in
+`w`, and the bounds of each clamped field, read from `ν`, do not cross (`b(ν)`). For any
+other trait it is always true. `spawn` and `add` act as in the table when
 `ok_T(ν, w)` holds for every value `ν` they make, with `w` the world the command acts on
 and the children's values included, and are the identity otherwise. `project` (R3) has the
 same guard at its statement, on the whole record it would store. At load, each declared
@@ -699,6 +700,12 @@ entity is guarded the same way in creation order; one that fails, with its child
 becomes live, and its handle is stale (`dsl-ranged-let-fields`: "A ranged value is checked
 when its trait value is made"). The runtime also reports the fault, which `≈` does not
 compare.
+
+**Clamped values.** Every value `ν` of a trait with clamped fields that load, `spawn`,
+`add`, `project` or a keep run makes is stored as `p(ν)`: `ν` with each clamped field moved
+into its bounds by the `p` of §6.4. The bounds are constants or `let` fields of `ν` itself,
+so `p` applies once every field of `ν` is set, defaults and overrides included, and
+`ok_T(p(ν), w) = ok_T(ν, w)` (`dsl-clamped-fields`).
 
 `set S.V on t` is an ordinary `set`, on a final variant too. `destroy` drops a slot, final
 or not. A row whose end trait is `S` survives a swap, and one whose end trait is a variant
@@ -1508,11 +1515,21 @@ and a skipped one would not. K6 is about the world only: a skipped recipient rep
 fault, so how often a lasting fault is reported depends on the implementation, and `≈` does
 not compare reports.
 
+**Clamped keeps.** For a `T` with clamped fields the action of a recipient is `g(p(ν))`, and
+K1 to K6 hold for it. `p` reads only `ν`, so equal values have equal candidates (K4, K6).
+Crossed bounds are one more checked field, whose key is the value's own upper bound and whose
+world never changes, so K2 and K3 hold for it at once (`crossing`, `crossingChecks`). After a
+run every carrier holds clamped fields inside their bounds (`keptInside`), and projecting
+again changes nothing (`projectTwice`), so storage may do it too. *What fails without `p`.*
+With bounds 0 and 4 the guard passes for 7, and 7 is stored (`rawEscapes`). *What fails when a
+bound reads another entity.* A skipped run would miss a change of the bound;
+`dsl-clamped-fields` forbids such bounds.
+
 **Degenerate cases.** With `Fin(S) = ∅`, `G_S` without `id` is the right-zero band: the
 last command wins. A plain trait `T` is a state with one variant that is not final, so
 `add T` and `remove T` are `a(T, ν)` and `r`. With no ranged field `ok_T` is always true.
 So a program with no state, no `match` and no ranged field gets the rules without this
-section.
+section. With no clamped field `p` is the identity.
 
 ## 8. Worked traces
 
@@ -2221,6 +2238,7 @@ fixture is `tests/fixtures/interp/states_and_ranges.cactus`.
 | R3 Match | dsl-trait-pattern-match; dsl-exclusive-states: "State match"; dsl-entity-id-total-semantics | generated membership tests and slot switches (`system_emitter.cpp`) | `Machine::run_match`, `Machine::match_value` | Tested: `test_reference_interpreter` "[match]" |
 | R8 `ok_T`, §7.8 T4, T5 | dsl-ranged-let-fields: "A ranged value is checked when its trait value is made" | generated `check_ranges_*` functions (`range_checks.cpp`) | `Machine::in_range` | Tested: `test_ranged_fields_headless_behavior`; `test_reference_interpreter` "[range]" |
 | §7.8 T7 | dsl-rule-keep: "A kept value out of range leaves its recipient unchanged", "A failed kept value is reported when it is evaluated" | the check argument of `apply_keep_block` (`emit_keep_range_check`); in check mode, of `check_kept_unchanged` and `check_kept_delta` | `Machine::keep_trait` issues `add` commands, which `Machine::add` guards | Proved for the model in `formal/Cactus/Keep.lean`. Tested: `test_range_keeps_headless_behavior`; `test_reference_interpreter` "[range]" |
+| R8 `p(ν)`, §7.8 T7 clamped keeps | dsl-clamped-fields: "A clamped field holds only values inside its bounds"; dsl-rule-keep: "A kept value is projected onto its clamped bounds"; reference-interpreter: "Clamped fields are projected when a value is complete" | storage listeners (`emit_clamp_listeners`); `emit_clamp_projections` in `emit_keep_add` for a kept value | `Machine::project_clamped`; crossed bounds in `Machine::in_range` | Proved for the model, over integers, in `formal/Cactus/Keep.lean`. Tested: `test_clamped_keeps_headless_behavior`; `test_reference_interpreter` "[clamped]" |
 | R3 lifecycle alias | dsl-trait-lifecycle-triggers | the trigger's alias in generated handlers | the alias as a trait argument, with the occurrence's snapshot | Tested: `test_reference_interpreter` "[lifecycle-binding]" |
 | Trace 8.14 | as R8 | — | `test_reference_interpreter` "§8.14: …" | Tested by the reference interpreter |
 
@@ -2254,8 +2272,8 @@ failure prints it with every edit submitted. The two world dumps (entities by cr
 rank, fields as exact values, delayed occurrences with clock and recipient) must be
 equal after every step. This is whole-world evidence for R1–R12, for the startup
 arrivals and for host edits (§7.6) on each fixture compared: the test checks every
-field, not only the fields a test names. 195 headless fixtures and 47 perf benchmarks
-are attached. 120 headless fixtures and 37 benchmarks are compared and equal at every
+field, not only the fields a test names. 196 headless fixtures and 47 perf benchmarks
+are attached. 121 headless fixtures and 37 benchmarks are compared and equal at every
 step, all but five of the headless ones with 20 to 41 host edits, among them `delivery_clocks`,
 `commit_notify_loop`, `exact_accumulation`, the two `lifecycle_route_*` orders,
 `lifecycle_without_delay`, `accumulation_per_cell`, `game_pace`, `phase_rate` and
@@ -2274,8 +2292,8 @@ projections and the render stack `projection_patches`, `propagation_reparent`,
 `reference_dump_assets`, `fused_projection_changes`, `drawn_picture`,
 `drawn_picture_volume`, `transform_hierarchy`, `camera_view` and `flat_renderers`; and
 for states, `match` and ranged fields `exclusive_states`, `state_transitions`,
-`ranged_fields`, `trait_lifecycle`, `host_edit_states` and the three churn fixtures
-`state_churn`, `range_churn` and `range_keeps`. 75 headless fixtures are skipped as outside the
+`ranged_fields`, `trait_lifecycle`, `host_edit_states` and the four churn fixtures
+`state_churn`, `range_churn`, `range_keeps` and `clamped_keeps`. 75 headless fixtures are skipped as outside the
 interpreter's fragment. A skip names every reason; the most common are extern rules with
 no definition (31 fixtures), extern functions with no reference (30), world queries (21),
 native calls (16), `on lost` (16) and `first_hit` (13).
@@ -2323,6 +2341,7 @@ resolved F4 and F5. `flush-accumulation-per-cell` resolved F3.
 `add-relations-and-keep-to-reference-model` found and resolved F9.
 `add-render-stack-to-reference-model` found F10, and found and resolved F11.
 `make-projection-conflicts-field-precise` resolved F10. `check-ranged-keep-values` resolved F13.
+`clamp-kept-values` resolved F14.
 
 ### F1. One net lifecycle change from two producers takes the first producer's route
 
@@ -2865,10 +2884,35 @@ guarantee that a range gives.
 a ranged trait, and the interpreter runs such keeps. T7 of §7.8 states why a skipped or
 narrowed run stays unobservable.
 
+### F14. A kept value of a clamped field is not clamped
+
+**Gap.** `dsl-clamped-fields` promises that every value read from a clamped field is inside
+its bounds, and `add T` projects the value it makes. A keep run is a word of `add T` and
+`remove T`, but for a present carrier the backend stored the kept value as given. It also
+never tested crossed `let` bounds, and check mode compared the value before the projection
+with the stored one, so a new carrier could give a false error. The interpreter projected
+only the fields that a statement names, and its defaults too early, and accepted crossed
+bounds. The new fixture's comparison then found one more early projection, in the backend: a
+`spawn` override that changed a `let` bound met a value already cut to the template's bound.
+
+**Witness (Tested, before the fix).** `keep Level: value = u.n`, where `value` has
+`clamped(min = 0, max = 4)` and `u.n` becomes 7: the backend stored 7
+(`test_clamped_keeps_headless_behavior`).
+
+**Claim it limits.** The bounds as a fact about stored values, and R2k.
+
+**Options.** (a) Project each kept value where the pass builds it. (b) Reject `keep` of a
+trait with a clamped field. (c) Leave it undefined.
+
+**Impact.** (a) costs two comparisons for each clamped field of an evaluated recipient, and
+nothing for other traits. (b) and (c) are as in F13.
+
+**Resolved.** `clamp-kept-values`, option (a). Both sides now project a complete value.
+
 ### Note on the known gaps list
 
 `language-philosophy` ("Known correctness gaps are listed") says that an accepted class
 that may break a correctness property, once found, is listed until a change closes it.
 F1, F2 and F6 were such classes (determinacy). All are resolved, and that requirement
 lists no row for any of them. F10 (determinacy) and
-F13 (totality) were such classes too, and their rows are gone.
+F13 (totality) were such classes too, as was F14, and their rows are gone.

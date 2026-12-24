@@ -38,6 +38,9 @@ struct ClampedWrite {
                                             const DecoratedProgram& program);
 [[nodiscard]] bool has_clamped_field(const ResolvedTrait& trait);
 
+// Whether a bound of `clamp` is a `let` field, so that a made value's bounds can cross.
+[[nodiscard]] bool reads_let_bound(const ResolvedFieldClamp& clamp);
+
 // Statements moving every clamped field of the trait value `object` into its bounds; empty when it has none.
 // For values written in place, which no storage listener sees.
 [[nodiscard]] std::string emit_clamp_projections(const ResolvedTrait& trait,

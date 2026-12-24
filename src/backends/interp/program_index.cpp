@@ -48,8 +48,9 @@ ProgramIndex::ProgramIndex(const DecoratedProgram& program)
         trait_by_id_.emplace(canonical, index);
     }
     for (auto& entry : traits_) {
-        entry.ranged = std::ranges::any_of(entry.resolved->fields,
-                                           [](const ResolvedField& field) { return field.range.has_value(); });
+        entry.ranged = std::ranges::any_of(entry.resolved->fields, [](const ResolvedField& field) {
+            return field.range.has_value() || field.clamp.has_value();
+        });
         if (!entry.resolved->state.has_value()) {
             continue;
         }

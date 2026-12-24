@@ -236,8 +236,9 @@ std::string emit_keep_range_check(const DecoratedProgram& program,
                                   const std::optional<SymbolId>& symbol,
                                   const std::string& source_name) {
     const auto* trait = find_ranged_trait(program, symbol, source_name);
-    if (trait == nullptr ||
-        std::ranges::none_of(trait->fields, [](const ResolvedField& field) { return field.range.has_value(); })) {
+    if (trait == nullptr || std::ranges::none_of(trait->fields, [](const ResolvedField& field) {
+            return field.range.has_value() || (field.clamp.has_value() && reads_let_bound(*field.clamp));
+        })) {
         return {};
     }
     return ", [](const entt::registry& cactus_world, const " + resolved_trait_cpp(*trait, program) +

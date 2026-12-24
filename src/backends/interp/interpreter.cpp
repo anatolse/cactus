@@ -281,15 +281,11 @@ Command Machine::host_command(const HostCommand& command) {
                                             "` is a container trait: it is given only when its entity is made");
             }
             auto record = default_record(trait.index);
-            std::vector<std::size_t> given;
             for (const auto& value : command.fields) {
                 auto [field, coerced] = host_field(trait.index, value);
                 record[field]         = std::move(coerced);
-                given.push_back(field);
             }
-            for (const auto field : given) {
-                record[field] = clamp_value(trait.index, field, record, record[field]);
-            }
+            project_clamped(trait.index, record);
             return Command{.kind   = CommandKind::Add,
                            .target = ranked(command.rank),
                            .traits = {{trait.index, std::move(record)}},

@@ -2,7 +2,9 @@
 
 ## Purpose
 Run a linked Cactus program headless, by the activation semantics model and without generating or compiling C++, so language work and tests get results in seconds and the native backend later has an executable reference to be checked against.
+
 ## Requirements
+
 ### Requirement: A linked program runs without a C++ build
 The reference interpreter SHALL run a program that the frontend has parsed, analyzed and linked, in the same process, with no generated C++, no C++ compiler call, no window and no graphics device.
 
@@ -502,3 +504,18 @@ The dump SHALL write a carried state as its slot with the declaration index of t
 #### Scenario: A state in the dump
 - **WHEN** an entity is in the second variant of `EnemyMode`
 - **THEN** the dump lists `EnemyMode` on it with variant index 1, and that variant with its fields
+
+### Requirement: Clamped fields are projected when a value is complete
+When load, `spawn`, `add`, `project` or a keep run makes the value of a trait, the interpreter SHALL first set every field, defaults included, and then project every clamped field of the trait onto its bounds, read from that value. When bounds cross, the whole operation SHALL leave the world unchanged, as a failed range check does.
+
+#### Scenario: A default is projected onto given bounds
+- **WHEN** a trait declares `let cap: int = 10` and `var fill: int clamped(max = cap) = 100`, and a handler runs `add` of it with only `cap = 200`
+- **THEN** `fill` is 100 after the commit
+
+#### Scenario: Crossed bounds stop a spawn
+- **WHEN** a `spawn` gives `lo = 5` and `hi = 1` to a trait whose field declares `clamped(min = lo, max = hi)`
+- **THEN** no entity exists for it after the commit
+
+#### Scenario: Native and interpreter agree on clamped keeps
+- **WHEN** the same program keeps a trait with clamped fields in both, with host edits
+- **THEN** the worlds are equal after every step

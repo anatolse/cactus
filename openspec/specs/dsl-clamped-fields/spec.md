@@ -24,7 +24,7 @@ A `var` field of type `int`, `float` or `duration` SHALL accept `clamped(min = a
 - **THEN** the compiler reports an error suggesting `in range` for `let` fields
 
 ### Requirement: A clamped field holds only values inside its bounds
-Every value read from a clamped field SHALL be inside its bounds. A value given at creation (a declared entity, `spawn`, `add`, `project`), by an Assign or General write, or by `set` SHALL be projected onto the interval at that write: below `min` becomes `min`, above `max` becomes `max`, and NaN becomes `min`, or `max` when there is no `min`. When `let` bounds evaluate to `min > max` at creation, the creation SHALL do nothing and report a fault naming the trait and field, as a failed ranged check does.
+Every value read from a clamped field SHALL be inside its bounds. A value given at creation (a declared entity, `spawn`, `add`, `project`), by a keep run, by an Assign or General write, or by `set` SHALL be projected onto the interval at that write: below `min` becomes `min`, above `max` becomes `max`, and NaN becomes `min`, or `max` when there is no `min`. A made value SHALL be projected only when all its fields are set: defaults, the template's fields and the `spawn` site's overrides. When `let` bounds evaluate to `min > max` as a value is made, the operation SHALL do nothing and report a fault naming the trait and field, as a failed ranged check does.
 
 #### Scenario: Assignment above the maximum
 - **WHEN** a handler assigns `hp = 150.0` and `max_hp` is 100
@@ -37,6 +37,18 @@ Every value read from a clamped field SHALL be inside its bounds. A value given 
 #### Scenario: Spawn with crossed let bounds
 - **WHEN** a spawn gives `lo = 5` and `hi = 1` to a trait whose field declares `clamped(min = lo, max = hi)`
 - **THEN** no entity is created and a fault naming the field is reported
+
+#### Scenario: A kept value above the maximum
+- **WHEN** a field declares `clamped(min = 0, max = 4)` and a keep run gives 7 to an entity that already carries the trait
+- **THEN** the field holds 4
+
+#### Scenario: A spawn override raises a bound
+- **WHEN** a template gives `cap = 20` and `fill = 60` to a trait whose `fill` declares `clamped(max = cap)`, and a `spawn` overrides `cap = 90`, on the root or on a child node
+- **THEN** `fill` holds 60
+
+#### Scenario: A default outside changed bounds
+- **WHEN** a trait declares `let cap: int = 10` and `var fill: int clamped(max = cap) = 10`, and a handler runs `add` of it with only `cap = 5`
+- **THEN** `fill` holds 5
 
 ### Requirement: Accumulation is projected once per activation
 During an activation, a clamped field SHALL have an exact value: the value it held when the activation began, plus the exact sum of every Accum delta written to it so far in that activation, with no rounding, wrapping or projection between deltas. An Assign or General write SHALL replace the exact value with its projected value. A read SHALL give the projection of the exact value, rounded once for `float`, and SHALL NOT change the exact value. When the activation ends, the field SHALL hold the projection of the exact value. So the value the field holds after an activation SHALL NOT depend on the order of unordered Accum writes, nor on whether or where any handler reads the field. Join writes SHALL be projected and SHALL keep commuting. Clamping SHALL NOT change a write's kind or add a schedule edge.

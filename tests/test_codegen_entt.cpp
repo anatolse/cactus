@@ -11694,6 +11694,55 @@ rule Unranged:
     CHECK_FALSE(plain.contains("check_ranges_"));
 }
 
+TEST_CASE("Codegen EnTT: a keep of a clamped trait projects the value it builds", "[codegen-entt][keep][clamped]") {
+    const std::string source = R"(pub extern event frame:
+    dt: float
+pub phase tick:
+    from:
+        frame
+trait Unit:
+    var n: int = 0
+trait Heat:
+    var level: int clamped(min = 0, max = 4) = 0
+trait Tank:
+    let cap: int = 4
+    var fill: int clamped(max = cap) = 0
+trait Plain:
+    var level: int = 0
+entity A:
+    Unit
+group facts:
+    phase: tick
+rule Constant:
+    each: Unit as u
+    group: facts
+    keep Heat:
+        level = u.n
+rule Bounded:
+    each: Unit as u
+    group: facts
+    keep Tank:
+        fill = u.n
+rule Free:
+    each: Unit as u
+    group: facts
+    keep Plain:
+        level = u.n
+)";
+    const std::string unchecked = "(registry, cactus_kept_block, cactus_leaving_block);";
+    const auto constant         = emit_named_rule(source, "Constant");
+    CHECK(constant.contains("cactus_value.level = cactus::runtime::clamp_field(cactus_value.level, 0, 4, true);"));
+    CHECK(constant.contains(unchecked));
+    const auto bounded = emit_named_rule(source, "Bounded");
+    CHECK(bounded.contains("cactus_value.fill = cactus::runtime::clamp_field(cactus_value.fill, "));
+    CHECK(bounded.contains("cactus_value.cap, false);"));
+    CHECK(bounded.contains("check_ranges_tank("));
+    CHECK_FALSE(bounded.contains(unchecked));
+    const auto free = emit_named_rule(source, "Free");
+    CHECK(free.contains(unchecked));
+    CHECK_FALSE(free.contains("clamp_field"));
+}
+
 TEST_CASE("Codegen EnTT: reduced and kept pair passes fold only the plan's tuples", "[codegen-entt][planned-fold]") {
     const std::string prelude = R"(pub extern event frame:
     dt: float

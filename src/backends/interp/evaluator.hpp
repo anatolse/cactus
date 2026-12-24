@@ -282,12 +282,21 @@ private:
     [[nodiscard]] Value read_place(const FieldPlace& place);
     void write_place(const FieldPlace& place, const std::vector<std::string>& lanes, Value value);
     void accumulate(const FieldPlace& place, const std::vector<std::string>& lanes, const Value& delta, bool subtract);
+    // `visit(value, lo, hi)` with the bounds of a clamped field read from `record`.
+    template <typename Visit>
+    [[nodiscard]] auto with_clamp_bounds(TraitIndex trait,
+                                         std::size_t field,
+                                         const Record& record,
+                                         const Value& value,
+                                         const Visit& visit);
     [[nodiscard]] Value clamp_value(TraitIndex trait, std::size_t field, const Record& record, Value value);
+    // Moves every clamped field into its bounds; `record` is complete, since a bound may be a field set later.
+    void project_clamped(TraitIndex trait, Record& record);
     [[nodiscard]] Value field_default(const std::vector<FieldNode>* declarations, const ResolvedField& field);
     [[nodiscard]] Value zero_of(const TypeInfo& type);
 
-    // `ok_T`: every container of the value's ranges is live and carries its trait, and every
-    // ranged field lies in its range.
+    // `ok_T`: every container of the value's ranges is live and carries its trait, every
+    // ranged field lies in its range, and no clamped field's bounds cross.
     [[nodiscard]] bool in_range(TraitIndex trait, const Record& record);
     [[nodiscard]] bool in_range(const TraitRecords& traits, const std::vector<SpawnNode>& children);
 

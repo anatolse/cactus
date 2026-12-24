@@ -1218,6 +1218,14 @@ cactus_add_headless_behavior_test(test_range_keeps_headless_behavior
 )
 target_compile_definitions(test_range_keeps_headless_behavior PRIVATE CACTUS_INCREMENTAL_CHECK)
 
+# Every keep run is also evaluated fully and compared (CACTUS_INCREMENTAL_CHECK).
+cactus_add_headless_behavior_test(test_clamped_keeps_headless_behavior
+    CACTUS_SOURCE tests/fixtures/interp/clamped_keeps.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_clamped_keeps_headless_behavior.cpp
+)
+target_compile_definitions(test_clamped_keeps_headless_behavior PRIVATE CACTUS_INCREMENTAL_CHECK)
+
 cactus_add_headless_behavior_test(test_keep_churn_headless_behavior
     CACTUS_SOURCE tests/fixtures/interp/keep_churn.cactus
     BACKEND cpp-entt

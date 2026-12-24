@@ -457,11 +457,13 @@ Value Machine::field_default(const std::vector<FieldNode>* declarations, const R
     return zero_of(field.type);
 }
 
-Value Machine::clamp_value(TraitIndex trait, std::size_t field, const Record& record, Value value) {
+template <typename Visit>
+auto Machine::with_clamp_bounds(TraitIndex trait,
+                                std::size_t field,
+                                const Record& record,
+                                const Value& value,
+                                const Visit& visit) {
     const auto& declared = field_decl(trait, field);
-    if (!declared.clamp.has_value()) {
-        return value;
-    }
     Frame constant_frame;
     const auto bound = [&](const std::optional<ResolvedClampBound>& side) -> std::optional<Value> {
         if (!side.has_value()) {
@@ -472,20 +474,35 @@ Value Machine::clamp_value(TraitIndex trait, std::size_t field, const Record& re
         }
         return coerce(evaluate(constant_frame, *side->expr), declared.type);
     };
-    const auto lo      = bound(declared.clamp->min);
-    const auto hi      = bound(declared.clamp->max);
-    const bool has_min = lo.has_value();
+    const auto lo = bound(declared.clamp->min);
+    const auto hi = bound(declared.clamp->max);
     return std::visit(
-        [&]<typename T>(const T& held) -> Value {
+        [&]<typename T>(const T& held) -> decltype(visit(0, 0, 0)) {
             if constexpr (std::is_same_v<T, float> || std::is_same_v<T, int> || std::is_same_v<T, Duration>) {
-                const T low  = lo.has_value() ? lo->as<T>() : runtime::clamp_lowest<T>();
-                const T high = hi.has_value() ? hi->as<T>() : runtime::clamp_highest<T>();
-                return Value{runtime::clamp_field(held, low, high, has_min)};
+                return visit(held,
+                             lo.has_value() ? lo->template as<T>() : runtime::clamp_lowest<T>(),
+                             hi.has_value() ? hi->template as<T>() : runtime::clamp_highest<T>());
             } else {
-                return Value{held};
+                throw std::logic_error("a clamped field that is not a number");
             }
         },
         value.data);
+}
+
+Value Machine::clamp_value(TraitIndex trait, std::size_t field, const Record& record, Value value) {
+    const auto& clamp = field_decl(trait, field).clamp;
+    if (!clamp.has_value()) {
+        return value;
+    }
+    return with_clamp_bounds(trait, field, record, value, [&](auto held, auto lo, auto hi) {
+        return Value{runtime::clamp_field(held, lo, hi, clamp->min.has_value())};
+    });
+}
+
+void Machine::project_clamped(TraitIndex trait, Record& record) {
+    for (std::size_t field = 0; field < record.size(); ++field) {
+        record[field] = clamp_value(trait, field, record, record[field]);
+    }
 }
 
 Record Machine::default_record(TraitIndex trait) {
@@ -496,9 +513,6 @@ Record Machine::default_record(TraitIndex trait) {
     Record record;
     for (const auto& field : entry.resolved->fields) {
         record.push_back(field_default(entry.node == nullptr ? nullptr : &entry.node->fields, field));
-    }
-    for (std::size_t field = 0; field < record.size(); ++field) {
-        record[field] = clamp_value(trait, field, record, record[field]);
     }
     defaults_.emplace(trait, record);
     return record;
@@ -525,6 +539,12 @@ bool Machine::in_range(TraitIndex trait, const Record& record) {
         return hold;
     };
     for (std::size_t field = 0; field < fields.size(); ++field) {
+        if (fields[field].clamp.has_value() &&
+            with_clamp_bounds(trait, field, record, record.at(field), [](auto /*held*/, auto lo, auto hi) {
+                return runtime::clamp_bounds_cross(lo, hi);
+            })) {
+            return false;
+        }
         const auto& range = fields[field].range;
         if (!range.has_value()) {
             continue;
@@ -928,6 +948,7 @@ void Machine::project(Frame& frame, const ProjectTraitStmt& project) {
     const auto* entry  = world_.record(target, trait);
     auto record        = entry == nullptr ? default_record(trait) : *entry;
     apply_assignments(frame, trait, record, project.args);
+    project_clamped(trait, record);
     if (in_range(trait, record)) {
         world_.project(target, trait, std::move(record));
     }
@@ -941,15 +962,12 @@ void Machine::apply_assignments(Frame& frame,
         const auto field = field_index(trait, assignment.name);
         record[field]    = coerce(evaluate(frame, *assignment.value), field_decl(trait, field).type);
     }
-    for (const auto& assignment : assignments) {
-        const auto field = field_index(trait, assignment.name);
-        record[field]    = clamp_value(trait, field, record, record[field]);
-    }
 }
 
 Record Machine::record_with(Frame& frame, TraitIndex trait, const std::vector<FieldAssignment>& assignments) {
     auto record = default_record(trait);
     apply_assignments(frame, trait, record, assignments);
+    project_clamped(trait, record);
     return record;
 }
 
@@ -1017,7 +1035,9 @@ TraitRecords Machine::node_traits(Frame& building,
     std::map<TraitIndex, Record> traits;
     for (const auto& entry : entries) {
         const auto trait = index_.trait(*entry.resolved_trait_id)->index;
-        traits.insert_or_assign(trait, record_with(building, trait, entry.assignments));
+        auto record      = default_record(trait);
+        apply_assignments(building, trait, record, entry.assignments);
+        traits.insert_or_assign(trait, std::move(record));
     }
     for (const auto& entry : overrides) {
         const auto& given = *index_.trait(*entry.resolved_trait_id);
@@ -1025,11 +1045,11 @@ TraitRecords Machine::node_traits(Frame& building,
         std::erase_if(traits, [&](const auto& made) {
             return given.slot.has_value() && made.first != trait && index_.trait_at(made.first).slot == given.slot;
         });
-        if (auto found = traits.find(trait); found != traits.end()) {
-            apply_assignments(caller, trait, found->second, entry.assignments);
-        } else {
-            traits.emplace(trait, record_with(caller, trait, entry.assignments));
-        }
+        const auto made = traits.try_emplace(trait, default_record(trait)).first;
+        apply_assignments(caller, trait, made->second, entry.assignments);
+    }
+    for (auto& [trait, record] : traits) {
+        project_clamped(trait, record);
     }
     return traits | std::ranges::to<TraitRecords>();
 }

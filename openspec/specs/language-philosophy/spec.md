@@ -1,7 +1,9 @@
 ## Purpose
 
 Define the design philosophy and guiding principles behind the Cactus language: a genre-neutral notation for games and tools, its gameplay-core teaching profile, the error classes it rules out by construction, predictability and total-semantics goals, its ECS-centric model, the declarative/imperative boundary, and the author/backend responsibility split.
+
 ## Requirements
+
 ### Requirement: Cactus language identity
 Cactus SHALL be defined as a declarative, data-oriented notation for interactive simulations that compiles to an engine backend. Games come first. UI applications and tools, such as a game editor, SHALL be expressible with the same primitives. This identity statement SHALL be the authoritative reference for evaluating proposed language features.
 
@@ -439,7 +441,6 @@ Every class of definition that the compiler accepts today although it may break 
 | Class | Property |
 |---|---|
 | Declared entities are created in source order: module order, then position in the file. Ties in `best`, `first_hit`, `order by`, spatial queries and draw order go to the oldest entity. So moving an entity declaration within a file or to another module, or renaming a module, can change the result. | Determinacy |
-| A `keep` of a trait with a `clamped` field rewrites a present carrier with the kept value as given, not projected onto the bounds. So a stored value can be outside its bounds, against `dsl-clamped-fields`. | Totality |
 
 The order of every result that crosses the native boundary is declared and enforced as `native-result-ordering` requires, so a native function or emitter cannot leak storage order without a failing test.
 
@@ -474,6 +475,10 @@ The order of every result that crosses the native boundary is declared and enfor
 #### Scenario: Ranged keeps are listed
 - **WHEN** a rule keeps a trait with a ranged field and gives it a value outside the range
 - **THEN** this requirement lists no gap for that class, because `dsl-rule-keep` leaves the recipient unchanged
+
+#### Scenario: Clamped keeps are listed
+- **WHEN** a rule keeps a trait with a clamped field and gives it a value outside the bounds
+- **THEN** this requirement lists no gap for that class, because `dsl-rule-keep` projects the kept value
 
 ### Requirement: Delayed occurrences belong to the producing clock
 Every activation SHALL have a clock. A phase activation's clock is its phase: a non-periodic phase has one activation per batch, and a periodic phase has one activation per repetition. Every other activation — the load and unload boundaries, the startup arrival activation, and an activation of an event that no phase claims as its root — SHALL belong to the host clock.

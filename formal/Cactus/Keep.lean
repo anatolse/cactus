@@ -212,4 +212,38 @@ theorem narrowedRun (evaluated : Entity → Bool) {previous next : Entity → Co
   | false =>
     simpa [run, narrowed, chosen, step] using (repeated fields (same e chosen) (slots e)).symm
 
+def project (lo hi x : Int) : Int := max lo (min x hi)
+
+theorem projectBounds {lo hi : Int} (h : lo ≤ hi) (x : Int) :
+    lo ≤ project lo hi x ∧ project lo hi x ≤ hi := by
+  unfold project; omega
+
+theorem projectInside {lo hi x : Int} (low : lo ≤ x) (high : x ≤ hi) : project lo hi x = x := by
+  unfold project; omega
+
+theorem projectTwice {lo hi : Int} (h : lo ≤ hi) (x : Int) :
+    project lo hi (project lo hi x) = project lo hi x :=
+  projectInside (projectBounds h x).1 (projectBounds h x).2
+
+structure Clamped where
+  lo : Int
+  hi : Int
+  x : Int
+
+def Clamped.normal (v : Clamped) : Clamped := { v with x := project v.lo v.hi v.x }
+
+-- The bounds cross exactly when this check fails. Its key is the value's own `hi`.
+def crossing : Field Clamped Int := ⟨Clamped.lo, Clamped.hi⟩
+def own (least : Int) : World Int := fun hi => .available ⟨least, hi + 1⟩
+
+theorem crossingChecks (v : Clamped) (least : Int) (h : least ≤ v.lo) :
+    passes [crossing] v (own least) = true ↔ v.lo ≤ v.hi := by
+  simp [passes, crossing, own, Ref.admits]; omega
+
+theorem keptInside (v : Clamped) (least : Int) (h : least ≤ v.lo)
+    (ok : passes [crossing] v.normal (own least) = true) :
+    step [crossing] none (.write v.normal (own least)) = some v.normal ∧
+      v.lo ≤ v.normal.x ∧ v.normal.x ≤ v.hi :=
+  ⟨accepted _ _ _ _ ok, projectBounds ((crossingChecks v.normal least h).mp ok) v.x⟩
+
 end Cactus.Keep

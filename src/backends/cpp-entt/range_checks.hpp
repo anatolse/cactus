@@ -28,7 +28,7 @@ namespace cactus {
                                                   bool check_links = true);
 
 // The last argument, with its comma, of a runtime call that applies or compares a keep of the named trait:
-// a function giving the fault of a value. Empty when no field of the trait has a range.
+// a function giving the fault of a value. Empty when no field of the trait has a range or clamped `let` bounds.
 [[nodiscard]] std::string emit_keep_range_check(const DecoratedProgram& program,
                                                 const std::optional<SymbolId>& symbol,
                                                 const std::string& source_name);

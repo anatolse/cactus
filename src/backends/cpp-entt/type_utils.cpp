@@ -262,6 +262,37 @@ DetailName range_check_function_name(const std::string& module_name, const std::
     return detail_name(module_name, "check_ranges_" + snake_case(undotted(trait_name)));
 }
 
+const std::vector<ArchetypeTraitEntry>* archetype_node_traits(const ProgramNode& ast, const ArchetypeNodeId& node) {
+    const std::vector<ArchetypeTraitEntry>* traits   = nullptr;
+    const std::vector<ChildArchetypeNode>* children = nullptr;
+    for (const auto& decl : ast.declarations) {
+        if (const auto* entity = std::get_if<EntityNode>(&decl);
+            entity != nullptr && entity->resolved_entity_id == node.archetype) {
+            traits   = &entity->traits;
+            children = &entity->children;
+            break;
+        }
+        if (const auto* tmpl = std::get_if<TemplateNode>(&decl);
+            tmpl != nullptr && tmpl->resolved_template_id == node.archetype) {
+            traits   = &tmpl->traits;
+            children = &tmpl->children;
+            break;
+        }
+    }
+    for (const auto& role : node.role_path) {
+        if (children == nullptr) {
+            return nullptr;
+        }
+        const auto child = std::ranges::find(*children, role, &ChildArchetypeNode::role);
+        if (child == children->end()) {
+            return nullptr;
+        }
+        traits   = &child->traits;
+        children = &child->children;
+    }
+    return traits;
+}
+
 DetailName range_value_function_name(const std::string& module_name,
                                      const std::string& archetype_name,
                                      const std::vector<std::string>& role_path,

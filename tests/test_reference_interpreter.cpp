@@ -1700,6 +1700,61 @@ TEST_CASE("A keep run checks each kept value by itself", "[interp][range][keep]"
     CHECK(as_int(run->field("Solo", "Place", "x")) == 2);  // its board was spawned earlier in the commit
 }
 
+TEST_CASE("A clamped value is projected when it is complete", "[interp][clamped]") {
+    auto run        = load("clamped_keeps");
+    const auto fill = [&](std::string_view entity) { return as_int(run->field(entity, "Pot", "fill")); };
+    run->start();
+    CHECK(fill("Declared") == 100);
+    CHECK_FALSE(is_alive(run, run->entity("Stray")));
+    CHECK(fill("Small") == 5);
+    CHECK(fill("Large") == 100);
+    const auto carried = [&](int cap, int held) {
+        return std::ranges::any_of(run->carriers("Pot"), [&](std::uint64_t pot) {
+            return as_int(run->field(pot, "Pot", "cap")) == cap && as_int(run->field(pot, "Pot", "fill")) == held;
+        });
+    };
+    CHECK(carried(90, 60));
+    CHECK(carried(80, 70));  // a child node, from a template argument
+    for (int frame = 0; frame < 6; ++frame) {
+        run->activate("tick");
+    }
+    CHECK(as_int(run->field("Seen", "Probe", "glow")) == 3);
+    CHECK(as_int(run->field("Unseen", "Probe", "glow")) == -1);  // the projection made nothing
+    CHECK_FALSE(run->has(run->entity("Crossed"), "Span"));
+    CHECK(run->carriers("Span").size() == 1);
+
+    SECTION("a host `add`") {
+        run->submit(HostEdit{add_trait(rank_of(run, "Small"), "Pot", Fields{{"cap", Value{300}}})});
+        run->submit(HostEdit{add_trait(rank_of(run, "Large"), "Pot", Fields{{"cap", Value{7}}})});
+        run->submit(HostEdit{add_trait(rank_of(run, "Crossed"), "Span", Fields{{"lo", Value{5}}, {"hi", Value{1}}})});
+        run->drain_host();
+        CHECK(fill("Small") == 100);
+        CHECK(fill("Large") == 7);
+        CHECK_FALSE(run->has(run->entity("Crossed"), "Span"));
+    }
+}
+
+TEST_CASE("A keep run projects clamped fields and skips crossed bounds", "[interp][clamped][keep]") {
+    auto run = load("clamped_keeps");
+    run->start();
+    const auto set = [&](std::string_view entity, const std::string& trait, const Fields& fields) {
+        run->submit(HostEdit{set_fields(rank_of(run, entity), trait, fields)});
+        run->drain_host();
+        run->activate("tick");
+    };
+    const auto band = [&](std::string_view field) { return as_int(run->field("Solo", "Band", field)); };
+    set("Journal", "Log", Fields{{"driven", Value{false}}});
+    CHECK(band("value") == 1);
+    set("Solo", "Unit", Fields{{"n", Value{7}}, {"hi", Value{5}}});
+    CHECK(as_int(run->field("Solo", "Level", "value")) == 4);
+    CHECK(band("value") == 5);
+    CHECK(as_int(run->field("Solo", "Star", "points")) == 4);
+    set("Solo", "Unit", Fields{{"lo", Value{6}}, {"n", Value{0}}});
+    CHECK(as_int(run->field("Solo", "Level", "value")) == 0);
+    CHECK(band("lo") == 0);
+    CHECK(band("value") == 5);
+}
+
 TEST_CASE("A handler that names a destroyed or stripped entity does not run", "[interp][named-entity]") {
     auto run = load_file(std::filesystem::path(CACTUS_TEST_SOURCE_DIR) / "examples" / "named_entity_access.cactus");
     INFO(run.diagnostics);

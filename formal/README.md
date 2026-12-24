@@ -515,7 +515,8 @@ patches, destruction and the compiler's checks on permitted transitions.
 
 [Keep.lean](Cactus/Keep.lean) models the range check of a keep run, T7 of
 [§7.8](../spec/activation_semantics.md#78-states-ranged-values-and-match). It resolved
-[finding F13](../spec/activation_semantics.md#f13-a-kept-value-with-a-range-is-not-checked).
+[finding F13](../spec/activation_semantics.md#f13-a-kept-value-with-a-range-is-not-checked)
+and [finding F14](../spec/activation_semantics.md#f14-a-kept-value-of-a-clamped-field-is-not-clamped).
 The model observes the slots of surviving entities. K1 to K5 take one slot, and K6 takes
 one slot for each entity. These are proofs about a model. They do not establish that the
 C++ code follows it, that a backend finds every recipient whose action changed, or
@@ -537,6 +538,8 @@ It assumes a stable identity for each key throughout the run.
 | K6 | `Repeats`, `repeated`, `narrowedRun` | If every entity outside the evaluated set repeats its last action (the same candidate with settled references, a removal, or none), the narrowed run and the full run give the same slots. |
 | Keeps that name no field | `defaultsKept` | When every write is the default value, a present trait already holds it, so the check matters only for a new carrier. |
 | Check mode | `quietCheck` | A candidate that passes now is the value its last run stored. So a missing or different value is an error only when the candidate passes. |
+| Clamped values | `projectBounds`, `projectInside`, `projectTwice` | When the bounds do not cross, a projected value is inside them, and projecting again changes nothing. |
+| Clamped keeps | `crossingChecks`, `keptInside` | Crossed bounds are a failed check whose key is the value's own upper bound. A passing keep stores a value inside its bounds. |
 
 [Keep examples](Cactus/KeepExamples.lean) use the half-open range [0, 4).
 If a container appears between checks, a candidate of 2 can fail first and
@@ -544,6 +547,10 @@ pass later. Starting empty, skipping leaves the slot empty while a full run
 stores 2. Changing the candidate or removing the trait between writes can
 also make a skip observable. With two recipients, `narrowedAgrees` skips one
 whose board is gone, and `skippedChangeDiffers` skips one whose candidate changed.
+`rawEscapes` stores 7 under the bounds 0 and 4 when the keep does not project.
+
+The clamped model has one integer field. It does not cover floats, NaN (which goes to a
+bound) or a value with several clamped fields; the tests do.
 
 ### Ranged keeps after renaming new entities
 

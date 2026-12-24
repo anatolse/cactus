@@ -19,7 +19,7 @@ struct TraitEntry {
     const TraitNode* node         = nullptr;
     const ResolvedState* state    = nullptr;  // of a state's slot and its variants
     std::optional<TraitIndex> slot;           // of a variant: its state's slot
-    bool ranged = false;                      // some field has a range
+    bool ranged = false;                      // some field has a range or is clamped
 };
 
 // A relation; `index` numbers the stored and kept ones in canonical order, as the world holds them.

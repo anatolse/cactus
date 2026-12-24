@@ -2,6 +2,7 @@
 
 ## Purpose
 Define kept traits: a rule names a trait that the compiler keeps on each recipient exactly while the rule's rows say so (an entity passing `where:`, a pair binding with a matching row, or a reduced group whose condition holds), so entering and leaving a fact (a state, a contact, a zone, a range) become ordinary `on added` / `on removed` triggers.
+
 ## Requirements
 
 ### Requirement: Keep clause shape
@@ -110,7 +111,7 @@ At each run of a keep rule, the rule SHALL compute which recipients carry `T`:
 - Reduced form without a condition: every group with at least one row after `where:`.
 - Reduced form with a condition: every live group, including a group with no rows, whose condition is true.
 
-Each such recipient SHALL carry `T` after the activation commit, with every assigned field set to this run's value, except a recipient whose value fails its range check ("A kept value out of range leaves its recipient unchanged"). Every other carrier of `T`, including an entity that has left the domain or `b`'s membership, SHALL lose `T` at the commit. Adding and removing `T` SHALL happen at the activation commit, like `add` and `remove`, and SHALL fire `on added T` and `on removed T` triggers. Rewriting fields of a `T` that stays present SHALL fire no trigger. Changes SHALL be applied in creation order of the recipients.
+Each such recipient SHALL carry `T` after the activation commit, with every assigned field set to this run's value ("A kept value is projected onto its clamped bounds" for a clamped field), except a recipient whose value fails its range check ("A kept value out of range leaves its recipient unchanged") or whose clamped bounds cross. Every other carrier of `T`, including an entity that has left the domain or `b`'s membership, SHALL lose `T` at the commit. Adding and removing `T` SHALL happen at the activation commit, like `add` and `remove`, and SHALL fire `on added T` and `on removed T` triggers. Rewriting fields of a `T` that stays present SHALL fire no trigger. Changes SHALL be applied in creation order of the recipients.
 
 #### Scenario: Enter fires once
 - **WHEN** a body starts touching one lava zone and stays three ticks
@@ -343,3 +344,26 @@ A run of a trait keep SHALL be equivalent to one pass, in creation order, over i
 #### Scenario: A rewrite fires nothing
 - **WHEN** a carrier stays in the fact and its kept field changes
 - **THEN** its field holds this run's value after the commit and no trigger fires for it
+
+### Requirement: A kept value is projected onto its clamped bounds
+When `T` has a clamped field, a keep run SHALL project the value of each recipient as `add T:` does (`dsl-clamped-fields`), whether or not the recipient already carries `T`. Bounds SHALL be read from the same run's value. When they give `min > max`, that recipient SHALL stay as it was, no trigger SHALL fire for it, the runtime SHALL report a fault that names the trait and the field, and the other recipients SHALL NOT be affected.
+
+#### Scenario: A carrier's value is moved to the bound
+- **WHEN** `keep Heat: level = u.n` runs with `u.n == 3` and then with `u.n == 7`, and `level` declares `clamped(min = 0, max = 4)`
+- **THEN** `Heat.level` is 3 and then 4, and no trigger fires in the second run
+
+#### Scenario: A newcomer's value is moved to the bound
+- **WHEN** a recipient that does not carry `Heat` gets the value -2
+- **THEN** it carries `Heat` with `level == 0`, and `on added Heat` binds 0
+
+#### Scenario: Bounds kept in the same run
+- **WHEN** a keep gives `cap = 5` and `fill = 9` to a carrier that holds `cap == 10`, and `fill` declares `clamped(max = cap)`
+- **THEN** the carrier holds `cap == 5` and `fill == 5`
+
+#### Scenario: Crossed bounds leave a carrier unchanged
+- **WHEN** a keep gives `lo = 5` and `hi = 1` to a carrier, and a field declares `clamped(min = lo, max = hi)`
+- **THEN** the carrier keeps its earlier values, no trigger fires, and the runtime reports the trait and the field
+
+#### Scenario: Skipping a projected value is unobservable
+- **WHEN** a kept value was moved to a bound, and in the next activation nothing the keep reads changed
+- **THEN** the world is the same whether or not the backend evaluates the run again

@@ -242,6 +242,10 @@ DetailName archetype_create_at_function_name(const std::string& module_name, con
 DetailName archetype_node_create_function_name(const std::string& module_name,
                                                const std::string& archetype_name,
                                                const std::vector<std::string>& role_path);
+// The trait entries the program declares for an archetype node, after template composition;
+// null when it declares no such node.
+[[nodiscard]] const std::vector<ArchetypeTraitEntry>* archetype_node_traits(const ProgramNode& ast,
+                                                                            const ArchetypeNodeId& node);
 // The check of a trait with ranged fields, and the value an archetype node gives such a trait.
 DetailName range_check_function_name(const std::string& module_name, const std::string& trait_name);
 DetailName range_value_function_name(const std::string& module_name,

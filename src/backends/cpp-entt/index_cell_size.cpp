@@ -36,38 +36,6 @@ bool constant_expression(const ExprNode& expr) {
         expr.expr);
 }
 
-// The trait entries the program declares for an archetype node, after template composition.
-const std::vector<ArchetypeTraitEntry>* node_traits(const ProgramNode& ast, const ArchetypeNodeId& node) {
-    const std::vector<ArchetypeTraitEntry>* traits   = nullptr;
-    const std::vector<ChildArchetypeNode>* children = nullptr;
-    for (const auto& decl : ast.declarations) {
-        if (const auto* entity = std::get_if<EntityNode>(&decl);
-            entity != nullptr && entity->resolved_entity_id == node.archetype) {
-            traits   = &entity->traits;
-            children = &entity->children;
-            break;
-        }
-        if (const auto* tmpl = std::get_if<TemplateNode>(&decl);
-            tmpl != nullptr && tmpl->resolved_template_id == node.archetype) {
-            traits   = &tmpl->traits;
-            children = &tmpl->children;
-            break;
-        }
-    }
-    for (const auto& role : node.role_path) {
-        if (children == nullptr) {
-            return nullptr;
-        }
-        const auto child = std::ranges::find(*children, role, &ChildArchetypeNode::role);
-        if (child == children->end()) {
-            return nullptr;
-        }
-        traits   = &child->traits;
-        children = &child->children;
-    }
-    return traits;
-}
-
 // C++ for one field of a shape: its constant assignment, or the trait's
 // default read from the generated component. Nullopt for a runtime value.
 std::optional<std::string> shape_field(const ArchetypeTraitEntry& entry,
@@ -144,7 +112,7 @@ std::optional<std::string> constant_collider_cell_size(const DecoratedProgram& p
         if (node.archetype.kind != SymbolKind::Entity && node.archetype.kind != SymbolKind::Template) {
             return std::nullopt;
         }
-        const auto* traits = node_traits(*program.ast, node);
+        const auto* traits = archetype_node_traits(*program.ast, node);
         if (traits == nullptr) {
             return std::nullopt;
         }

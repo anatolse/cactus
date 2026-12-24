@@ -1,0 +1,339 @@
+module clamped_keeps
+
+use std.core
+use std.random as random
+
+# Keeps of clamped traits, whose values often lie outside their bounds. A seeded driver
+# changes the units, crosses the bounds they give, and sends them away and back. The other
+# makers of clamped values run beside it: declared entities, `spawn`, `add` and `project`.
+
+trait Unit:
+    let id: int = 0
+    var n: int = 0
+    var part: float = 1.0
+    var whole: float = 2.0
+    var lo: int = 0
+    var hi: int = 3
+    var zone: int = 0
+    var away: bool = false
+
+trait Zone:
+    let id: int = 0
+    var cap: int = 2
+
+trait Level:
+    var value: int clamped(min = 0, max = 4)
+
+trait Warm:
+    var heat: float clamped(min = 0.25)
+
+trait Cool:
+    var heat: float clamped(max = 0.75)
+
+trait Wait:
+    var left: duration clamped(min = 0s, max = 3s)
+
+trait Band:
+    let lo: int = 0
+    let hi: int = 3
+    var value: int clamped(min = lo, max = hi) = 0
+
+trait Span:
+    let lo: int = 0
+    let hi: int = 3
+    var value: int clamped(min = lo, max = hi) = 0
+
+trait Star:
+    let cap: int = 4
+    var points: int clamped(max = cap) = 9
+
+trait Near:
+    var slot: int clamped(max = 2)
+
+trait Crowd:
+    let cap: int = 0
+    var n: int clamped(max = cap) = 0
+
+trait High
+
+trait Pot:
+    let cap: int = 10
+    var fill: int clamped(max = cap) = 100
+
+trait Glow:
+    let lo: int = 0
+    let hi: int = 3
+    var value: int clamped(min = lo, max = hi) = 0
+
+trait Probe:
+    let lo: int = 0
+    var glow: int = -1
+
+trait Jar
+
+trait Log:
+    var driven: bool = true
+    var frame: int = 0
+    var seq: int = 0
+    var adds: int = 0
+    var removes: int = 0
+    var added_level: int = -1
+    var last_level: int = -1
+
+event Note:
+    kind: int
+
+entity Journal:
+    Log
+
+entity Declared:
+    Pot:
+        cap = 200
+
+entity Stray:
+    Span:
+        lo = 5
+        hi = 1
+
+entity Seen:
+    Probe
+
+entity Unseen:
+    Probe:
+        lo = 5
+
+entity Small:
+    Jar
+
+entity Large:
+    Jar
+
+entity Crossed:
+    Jar
+
+template Soldier(id: int):
+    Unit:
+        id = id
+        n = id % 4
+        zone = id % 3
+
+template Strip(lo: int, hi: int):
+    Span:
+        lo = lo
+        hi = hi
+
+template Rack(fill: int):
+    Jar
+    children:
+        entity Jug:
+            Pot:
+                cap = 20
+                fill = fill
+
+template Brew:
+    Pot:
+        cap = 20
+        fill = 60
+
+entity Solo:
+    Unit:
+        id = 100
+        n = 1
+        zone = 9
+
+entity North:
+    Zone:
+        id = 0
+
+entity South:
+    Zone:
+        id = 1
+        cap = 5
+
+rule Fill:
+    on load:
+        for id in range(0, 10):
+            spawn Soldier(id = id)
+        add Pot to Small:
+            cap = 5
+        add Pot to Large:
+            cap = 200
+        spawn Brew:
+            Pot:
+                cap = 90
+        spawn Rack(fill = 70):
+            children:
+                Jug:
+                    Pot:
+                        cap = 80
+
+group facts:
+    phase: tick
+
+rule Drive:
+    each:
+        Unit as u
+    before: facts
+    on tick:
+        if not Journal[Log].driven:
+            return
+        let rng = random.seeded(Journal[Log].frame * 131 + u.id)
+        let more = random.advance(rng)
+        let last = random.advance(more)
+        if random.chance(rng, 0.3):
+            u.n = random.sample_int(more, random.uniform_int(-3, 9))
+        if random.chance(more, 0.3):
+            u.part = random.sample_int(last, random.uniform_int(-1, 1)) * 1.0
+            u.whole = random.sample_int(rng, random.uniform_int(0, 2)) * 1.0
+        if random.chance(last, 0.3):
+            u.lo = random.sample_int(rng, random.uniform_int(-2, 3))
+            u.hi = random.sample_int(more, random.uniform_int(0, 5))
+        if random.chance(random.advance(last), 0.2):
+            u.zone = random.sample_int(rng, random.uniform_int(0, 2))
+        if random.chance(random.advance(random.advance(last)), 0.15):
+            u.away = not u.away
+
+rule Shine:
+    each:
+        Probe as p
+    on tick:
+        project Glow:
+            lo = p.lo
+            value = 7
+
+rule Look:
+    each:
+        Probe as p
+        Glow as g
+    after: Shine
+    on tick:
+        p.glow = g.value
+
+rule Recruit:
+    each:
+        Log as log
+    after: Drive
+    before: facts
+    on tick:
+        if log.driven and log.frame % 20 == 5:
+            spawn Strip(lo = 5, hi = 1)
+            spawn Strip(lo = 2, hi = 3)
+            add Span to Crossed:
+                lo = 5
+                hi = 1
+
+rule LevelFact:
+    each:
+        Unit as u
+    group: facts
+    where:
+        not u.away
+    keep Level:
+        value = u.n
+
+rule WarmFact:
+    each:
+        Unit as u
+    group: facts
+    keep Warm:
+        heat = u.part / u.whole
+
+rule CoolFact:
+    each:
+        Unit as u
+    group: facts
+    keep Cool:
+        heat = u.part / u.whole
+
+rule WaitFact:
+    each:
+        Unit as u
+    group: facts
+    keep Wait:
+        left = 1s * u.n
+
+rule BandFact:
+    each:
+        Unit as u
+    group: facts
+    where:
+        not u.away
+    keep Band:
+        lo = u.lo
+        hi = u.hi
+        value = u.n
+
+rule StarFact:
+    each:
+        Unit as u
+    group: facts
+    where:
+        u.n > 1
+    keep Star
+
+rule NearFact:
+    pairs:
+        u: Unit
+        z: Zone
+    group: facts
+    where:
+        u[Unit].zone == z[Zone].id
+    keep Near on u:
+        slot = u[Unit].n
+
+rule CrowdFact:
+    pairs:
+        z: Zone
+        u: Unit
+    group: facts
+    where:
+        u[Unit].zone == z[Zone].id
+    reduce per z:
+        n = count()
+    keep Crowd on z:
+        cap = z[Zone].cap
+        n = n
+
+rule HighFact:
+    each:
+        Level as level
+    group: facts
+    after: LevelFact
+    where:
+        level.value == 4
+    keep High
+
+rule LevelAdded:
+    on added Level as level:
+        Journal[Log].added_level = level.value
+        emit Note:
+            kind = 1 + 2 * level.value
+
+rule LevelRemoved:
+    on removed Level as old:
+        Journal[Log].last_level = old.value
+        emit Note:
+            kind = 2
+
+rule HighAdded:
+    on added High:
+        emit Note:
+            kind = 13
+
+rule HighRemoved:
+    on removed High:
+        emit Note:
+            kind = 4
+
+rule Record:
+    on Note:
+        Journal[Log].seq = (Journal[Log].seq * 7 + Note.kind) % 1000003
+        if Note.kind % 2 == 1:
+            Journal[Log].adds += 1
+        else:
+            Journal[Log].removes += 1
+
+rule Advance:
+    after: facts
+    on tick:
+        Journal[Log].frame += 1

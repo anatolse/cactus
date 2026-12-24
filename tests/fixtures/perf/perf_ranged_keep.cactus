@@ -3,7 +3,8 @@ module perf_ranged_keep
 use std.core
 
 # size movers stand on one board. The first `moving` movers step every tick, and
-# each keeps its place, whose range the board gives.
+# each keeps its place, whose range the board gives, and a shade that a bound of the
+# same value clamps.
 
 trait Board:
     let size: int = 16
@@ -17,6 +18,8 @@ trait Mover:
 trait Place:
     let board: entity_id
     let x: int in range(0, board[Board].size)
+    let cap: int = 0
+    var shade: int clamped(min = 0, max = cap) = 0
 
 group keeps:
     phase: fixed_tick
@@ -47,3 +50,5 @@ rule PlaceFact:
     keep Place:
         board = m.board
         x = m.x
+        cap = 7
+        shade = m.x

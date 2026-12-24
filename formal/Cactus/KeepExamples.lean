@@ -72,4 +72,8 @@ theorem skippedChangeDiffers :
     run fields (narrowed id changedRun) (run fields firstRun empty) false ≠
     run fields changedRun (run fields firstRun empty) false := by decide
 
+-- Without the projection a passing check stores a value outside the bounds.
+theorem rawEscapes :
+    step [crossing] none (.write ⟨0, 4, 7⟩ (own 0)) = some ⟨0, 4, 7⟩ := by rfl
+
 end Cactus.Keep.Examples

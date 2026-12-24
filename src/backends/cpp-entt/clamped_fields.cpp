@@ -40,11 +40,6 @@ std::string owner_of(const std::string& lhs, const ResolvedField& field, const V
     return lhs.substr(0, lhs.size() - suffix.size());
 }
 
-bool reads_let_bound(const ResolvedFieldClamp& clamp) {
-    return (clamp.min.has_value() && !clamp.min->let_field.empty()) ||
-           (clamp.max.has_value() && !clamp.max->let_field.empty());
-}
-
 const char* bool_cpp(bool value) {
     return value ? "true" : "false";
 }
@@ -71,6 +66,11 @@ std::optional<TraitFieldRef> written_field(const VarAssign& assign) {
 }
 
 }  // namespace
+
+bool reads_let_bound(const ResolvedFieldClamp& clamp) {
+    return (clamp.min.has_value() && !clamp.min->let_field.empty()) ||
+           (clamp.max.has_value() && !clamp.max->let_field.empty());
+}
 
 const ResolvedTrait* find_written_trait(const DecoratedProgram& program, const SymbolId& trait) {
     const auto* found = EnttCodegenUtils::find_trait(program, make_canonical_id(trait));

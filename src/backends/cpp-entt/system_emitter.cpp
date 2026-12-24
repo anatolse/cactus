@@ -1970,6 +1970,59 @@ static void emit_deferred_override_values(std::ostringstream& out,
     }
 }
 
+static const TemplateNode* find_template_definition(const DecoratedProgram& program, const SymbolId& template_id) {
+    if (program.ast == nullptr) {
+        return nullptr;
+    }
+    for (const auto& decl : program.ast->declarations) {
+        const auto* tmpl = std::get_if<TemplateNode>(&decl);
+        if (tmpl != nullptr && tmpl->resolved_template_id == template_id) {
+            return tmpl;
+        }
+    }
+    return nullptr;
+}
+
+// The arguments of `tmpl`'s range value functions, by its slots in scope at a spawn.
+static std::string range_value_arguments(const TemplateNode& tmpl) {
+    std::string arguments;
+    for (const auto& slot : tmpl.initializers) {
+        if (slot.value == nullptr) {
+            arguments += (arguments.empty() ? "" : ", ") + initializer_slot_name(slot.index);
+        }
+    }
+    return arguments;
+}
+
+// The template's value of an overridden trait before its clamped fields moved into their bounds, when the
+// override changes a bound; else empty, and the stored value serves.
+static std::string emit_unclamped_node_value(const ArchetypeNodeId& node,
+                                             const ArchetypeTraitEntry& override_entry,
+                                             const DecoratedProgram& program) {
+    const auto* trait = find_ranged_trait(program, override_entry.resolved_trait_id, override_entry.trait_name);
+    const auto* tmpl  = find_template_definition(program, node.archetype);
+    if (trait == nullptr || tmpl == nullptr) {
+        return {};
+    }
+    const auto moves = [&](const std::optional<ResolvedClampBound>& bound) {
+        return bound.has_value() && !bound->let_field.empty() &&
+               std::ranges::contains(override_entry.assignments, bound->let_field, &FieldAssignment::name);
+    };
+    const bool moves_bound = std::ranges::any_of(trait->fields, [&](const ResolvedField& field) {
+        return field.clamp.has_value() && (moves(field.clamp->min) || moves(field.clamp->max));
+    });
+    const auto* carried    = archetype_node_traits(*program.ast, node);
+    const bool carries     = carried != nullptr && std::ranges::any_of(*carried, [&](const auto& entry) {
+        return find_ranged_trait(program, entry.resolved_trait_id, entry.trait_name) == trait;
+    });
+    if (!moves_bound || !carries) {
+        return {};
+    }
+    const auto& module = template_creation_module(node.archetype, program);
+    return range_value_function_name(module, node.archetype.local_name, node.role_path, trait->name).ref() + "(" +
+           range_value_arguments(*tmpl) + ")";
+}
+
 // An override is evaluated once at construction, so when the spawned node's
 // creation path retains provenance the override belongs to the construction
 // data rather than counting as a later mutation. `deferred` overrides read the
@@ -1981,9 +2034,10 @@ static std::string emit_spawn_overrides(const std::string& entity_name,
                                         const DecoratedProgram& program,
                                         const std::unordered_set<std::string>& pointer_aliases,
                                         const PairCodegenScope* pair_scope,
-                                        std::optional<std::uint32_t> origin,
+                                        const ArchetypeNodeId& node,
                                         bool deferred) {
     const std::string ind(static_cast<std::size_t>(indent) * 4U, ' ');
+    const auto origin = EnttPersistenceEmitter::archetype_origin_index(program, node.archetype, node.role_path);
     std::ostringstream out;
     for (const auto& override_entry : overrides) {
         if (override_entry.assignments.empty()) {
@@ -1994,10 +2048,14 @@ static std::string emit_spawn_overrides(const std::string& entity_name,
         const std::string existing_name = gen_temp_name("existing", override_entry.location);
         const std::string value_name    = gen_temp_name("override_value", override_entry.location);
         out << ind << "{\n";
-        out << ind << "    auto* " << existing_name << " = registry.try_get<" << cpp_name << ">(" << entity_name
-            << ");\n";
-        out << ind << "    auto " << value_name << " = " << existing_name << " ? *" << existing_name << " : "
-            << cpp_name << "{};\n";
+        if (const auto unclamped = emit_unclamped_node_value(node, override_entry, program); !unclamped.empty()) {
+            out << ind << "    auto " << value_name << " = " << unclamped << ";\n";
+        } else {
+            out << ind << "    auto* " << existing_name << " = registry.try_get<" << cpp_name << ">(" << entity_name
+                << ");\n";
+            out << ind << "    auto " << value_name << " = " << existing_name << " ? *" << existing_name << " : "
+                << cpp_name << "{};\n";
+        }
         for (const auto& assignment : override_entry.assignments) {
             out << ind << "    " << value_name << "." << assignment.name << " = "
                 << (deferred ? deferred_field_value_name(assignment)
@@ -2019,19 +2077,6 @@ static std::string emit_spawn_overrides(const std::string& entity_name,
 
 // The text an override assigns to a field at the check: its hoisted value, or the expression itself.
 using OverrideValue = std::function<std::string(const FieldAssignment&)>;
-
-static const TemplateNode* find_template_definition(const DecoratedProgram& program, const SymbolId& template_id) {
-    if (program.ast == nullptr) {
-        return nullptr;
-    }
-    for (const auto& decl : program.ast->declarations) {
-        const auto* tmpl = std::get_if<TemplateNode>(&decl);
-        if (tmpl != nullptr && tmpl->resolved_template_id == template_id) {
-            return tmpl;
-        }
-    }
-    return nullptr;
-}
 
 struct NodeRangeChecks {
     std::string module;
@@ -2123,15 +2168,9 @@ static std::string emit_spawn_range_precheck(const SymbolId& template_id,
     if (tmpl == nullptr) {
         return {};
     }
-    std::string arguments;
-    for (const auto& slot : tmpl->initializers) {
-        if (slot.value == nullptr) {
-            arguments += (arguments.empty() ? "" : ", ") + initializer_slot_name(slot.index);
-        }
-    }
     NodeRangeChecks context{.module         = template_creation_module(template_id, program),
                             .archetype      = template_id.local_name,
-                            .arguments      = std::move(arguments),
+                            .arguments      = range_value_arguments(*tmpl),
                             .ind            = ind,
                             .override_value = &override_value,
                             .program        = &program,
@@ -2282,16 +2321,15 @@ static void emit_spawn_child_expansion(std::ostringstream& out,
             }
         }
         if (override_node != nullptr) {
-            out << emit_spawn_overrides(
-                var,
-                override_node->traits,
-                1,
-                trait_names,
-                program,
-                pointer_aliases,
-                pair_scope,
-                EnttPersistenceEmitter::archetype_origin_index(program, archetype, role_path),
-                deferred);
+            out << emit_spawn_overrides(var,
+                                        override_node->traits,
+                                        1,
+                                        trait_names,
+                                        program,
+                                        pointer_aliases,
+                                        pair_scope,
+                                        {.archetype = archetype, .role_path = role_path},
+                                        deferred);
         }
 
         emit_spawn_child_expansion(out,
@@ -2364,7 +2402,7 @@ static std::string emit_hierarchical_spawn_expansion(const SymbolId& template_id
                                     program,
                                     pointer_aliases,
                                     pair_scope,
-                                    EnttPersistenceEmitter::archetype_origin_index(program, template_id),
+                                    {.archetype = template_id, .role_path = {}},
                                     graph_runtime);
     };
     const std::string ranges_ok = gen_temp_name("ranges_ok", location);
@@ -2485,7 +2523,7 @@ static std::string emit_spawn_expression(const SpawnExpr& spawn,
                                     program,
                                     pointer_aliases,
                                     pair_scope,
-                                    EnttPersistenceEmitter::archetype_origin_index(program, tmpl_id),
+                                    {.archetype = tmpl_id, .role_path = {}},
                                     graph_runtime);
     };
     const std::string ranges_ok = gen_temp_name("ranges_ok", spawn.location);
@@ -3849,7 +3887,7 @@ static std::string emit_spawn_stmt(const SpawnStmt& s,
                                     program,
                                     pointer_aliases,
                                     pair_scope,
-                                    EnttPersistenceEmitter::archetype_origin_index(program, tmpl_id),
+                                    {.archetype = tmpl_id, .role_path = {}},
                                     graph_runtime);
     };
     const std::string ranges_ok = gen_temp_name("ranges_ok", s.location);
@@ -7799,6 +7837,9 @@ static void emit_keep_add(std::ostringstream& out,
         << " cactus_value{};\n";
     for (const auto& field : keep.fields) {
         out << ind << "cactus_value." << field.name << " = " << rewrite(*field.value) << ";\n";
+    }
+    if (const auto* trait = find_ranged_trait(program, keep.resolved_target, keep.target_name)) {
+        out << emit_clamp_projections(*trait, "cactus_value", ind, program);
     }
     out << ind << "cactus_kept_targets.emplace_back(" << recipient << ", cactus_value);\n";
 }

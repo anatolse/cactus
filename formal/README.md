@@ -106,8 +106,9 @@ The work projection tracks pending producers through a final commit.
 The proof assumes the projection, fixed jobs and routes describe the
 intended execution. Checking a listed job's reachability cannot discover
 an omitted job. A delayed layer models the relative order of future work.
-It does not construct the runtime queue. Fresh identity renaming, spawn
-ordinals and the translation of arbitrary generated code remain open.
+It does not construct the runtime queue. The spawn model below handles
+fresh identities and order for fixed creation blocks. Translating arbitrary
+generated code into these models remains open.
 In particular, this theorem does not establish compiler obligation O1.
 
 ### O1 for field conflicts
@@ -145,6 +146,78 @@ The model uses distinct, preassigned spawn identities that other unordered
 blocks cannot target. It observes liveness, membership and values. It omits
 creation ordinals, range guards, special state transitions, relation rows,
 lifecycle delivery and recursive destruction.
+
+### C2, fresh identities and spawn order
+
+[Spawn.lean](Cactus/Spawn.lean) gives each creation a stable label, such as
+an invocation, a local index and a child path. Two copies of the same
+template must get distinct labels. A slot in the creation list represents
+the new handle. The old handle space includes stale handles.
+
+* `certify` checks the schedule and uniqueness of labels in the listed
+  order, including jobs in delivery layers. `allocation` transfers uniqueness
+  to every legal order.
+* `checkedWorlds` constructs a bijection between any two legal orders. It
+  fixes old handles, matches new handles by label and carries each row's
+  references along with it. Data and references are fixed by label.
+  `preservesOrdinals` shows that this matching preserves every creation
+  position exactly when the two lists agree.
+* Supply one predicate for each order-sensitive reader. `Same` requires
+  the same labels up to permutation and the same ordered list for each
+  predicate. `conflictIff` proves that two disjoint blocks conflict exactly
+  when swapping them changes the first matching label for some listed
+  reader on those blocks alone. A prior match can hide this difference.
+* `narrow` proves that a conservative domain also protects every fixed
+  subfilter of that domain. `commutingReader` covers a fold whose steps
+  commute. Listing the universal predicate forces full order by `fullOrder`.
+
+[Examples](Cactus/SpawnExamples.lean) cover a child pointing to its
+renumbered parent, duplicate labels and a full activation. In `mixed`,
+the event consumers in the score example also create a coin and a gem.
+An order-sensitive reader selecting coins alone is safe. A reader
+selecting both pickups introduces a conflict even though the spawns occur
+downstream.
+
+The model uses one fixed block per handler and assumes a complete set
+of readers. It does not derive successful creations from range guards,
+simulate the backend allocator, or track intervening destruction.
+Successive plans need distinct labels across the whole activation.
+The order of successful creations can differ from handle reservation
+order in the runtime. Equivalence for the listed readers is weaker than
+preserving every ordinal in §3.6.
+
+### Spawn order observed by world queries
+
+In [spawn_query.cactus](checks/spawn_query.cactus), both templates have
+`KeepOnLoad` so scene cleanup does not already impose an order. Two
+handlers spawn on load. One tick handler reads `query.first[Pickup]()`.
+The other copies the kind of each item in `query.all[Pickup]()` into
+the same field, keeping the last. Both handlers have no row bindings.
+The [analyzer](../src/frontend/archetype_reachability.cpp) looks for
+order observers in row domains. It misses these two query domains.
+
+| Load order | First kind | Last kind |
+|---|---|---|
+| Coin then Gem | 1 | 2 |
+| Gem then Coin | 2 | 1 |
+| Gems after Coins, swap requested | 1 | 2 |
+
+These are integer fields, so no change of entity names can equate the
+two unordered results. World queries lie outside the reference fragment
+in §1. To reproduce from `formal/` with the Windows build after `lake build`, run
+
+```powershell
+lake env lean --run checks/CheckSpawn.lean
+lake env lean --run checks/CheckOrders.lean spawn_query
+```
+
+The [comparison](checks/CheckSpawn.lean) isolates six readers with three
+order choices each. The two expected discrepancies are unordered
+`query.first` and order-sensitive `query.all`. The other 16 decisions
+agree, including `limit: 1` and `query.count`. The [headless probe](checks/spawn_query.cpp)
+runs both queries together and checks both entity counts and results.
+Update these expectations if the compiler starts rejecting or ordering
+the pair.
 
 ### Counterexample to C2 with a hierarchy
 

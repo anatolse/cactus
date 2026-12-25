@@ -747,6 +747,7 @@ void ModuleArtifact::write_contract(std::ostream& out, const HandlerContract& co
         for (const auto& site : command.sites) {
             write_location(out, site);
         }
+        write_bool(out, command.attaches);
     }
     write_symbol_vector(out, contract.native_spawns);
     write_feed(out, contract.feed);
@@ -1673,6 +1674,7 @@ HandlerContract ModuleArtifact::read_contract(std::istream& in) {
         for (uint32_t j = 0; j < sites && in.good(); ++j) {
             command.sites.push_back(read_location(in));
         }
+        command.attaches = read_bool(in);
         contract.commands.push_back(std::move(command));
     }
     contract.native_spawns      = read_symbol_vector(in);

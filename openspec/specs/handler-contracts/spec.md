@@ -187,6 +187,8 @@ A handler with neither positive filter entries nor exclude entries SHALL execute
 ### Requirement: Command vocabulary and validation
 Handler commands SHALL use the forms `spawn Template`, `destroy`, `add Trait`, `remove Trait`, and `set Trait`. Regular inference and external declarations SHALL store canonical template/trait identities, and an external implementation MUST NOT issue a command absent from its handler contract. A `set Trait` command SHALL be recorded only in `commands`; it SHALL NOT add the trait to the handler's `reads` or `writes`, because the patch applies after the activation commit. An external handler that declares `set Trait` SHALL receive a patch capability for that trait only, and it SHALL NOT receive read or write access to that trait through it.
 
+A `spawn Template` command SHALL record whether it can attach a created entity to an entity outside the new tree. It can when the template body or any `spawn` block of the handler names the hierarchy parent trait explicitly, on the root or on a child. The parent links that a `children:` block generates stay inside the tree and do not count. A `spawn` whose template is unknown SHALL count as attaching.
+
 #### Scenario: Contracted structural changes validate
 - **WHEN** an external handler declares `spawn Particle`, `destroy`, `add Disabled`, `remove Active`, and `set Health`
 - **THEN** all names resolve and the five operations are available to that callback
@@ -198,6 +200,14 @@ Handler commands SHALL use the forms `spawn Template`, `destroy`, `add Trait`, `
 #### Scenario: Extern set capability is limited to the declared trait
 - **WHEN** an external handler declares `set Health` under `commands:` and no `reads:` or `writes:` for `Health`
 - **THEN** its generated callback can queue a `Health` patch on a target entity and cannot read or directly mutate `Health`
+
+#### Scenario: A spawn block attaches the root
+- **WHEN** a handler spawns the same template twice and only one `spawn` block adds `Parent`
+- **THEN** its contract records that `spawn` as able to attach
+
+#### Scenario: A tree has a free root
+- **WHEN** a handler spawns a template with a `children:` block and no `Parent` on its root
+- **THEN** its contract records that the `spawn` attaches nothing outside its tree
 
 ### Requirement: Contracts record trait access per field
 Every handler contract SHALL record, for each trait in its reads and writes, which fields of that trait are accessed, or that all fields are accessed. Precision SHALL stop at the trait's own fields: an access to a nested member of a field (`transform.position.x`) SHALL count as an access to that field (`position`). A write to a field SHALL also count as a read of that field, matching the existing rule that contract writes are read/write capabilities. The trait-level reads, writes, and projected outputs SHALL keep their existing meaning, and each trait in them SHALL have a field-level entry.

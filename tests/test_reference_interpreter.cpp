@@ -634,6 +634,32 @@ TEST_CASE("Explicit hierarchy order determines child survival", "[interp][hierar
     }
 }
 
+TEST_CASE("Explicit order decides what commands on parent links do", "[interp][hierarchy-order]") {
+    const auto after = [](std::string_view event) {
+        CAPTURE(event);
+        auto run = load_file(std::filesystem::path(CACTUS_TEST_SOURCE_DIR) /
+                             "examples/stdlib-fixtures/hierarchy_links.cactus");
+        INFO(run.diagnostics);
+        REQUIRE(run.interpreter != nullptr);
+        run->start();
+        send(run, event);
+        return run;
+    };
+    for (const std::string_view event : {"AttachFirst", "AttachLast", "SpawnFirst", "SpawnLast"}) {
+        const auto run = after(event);
+        CAPTURE(event);
+        CHECK(run->carriers("Root").empty());
+        const auto* child = event.starts_with("Attach") ? "Child" : "Kid";
+        CHECK(run->carriers(child).size() == (event.ends_with("Last") ? 1U : 0U));
+    }
+    for (const std::string_view event : {"LeftFirst", "RightFirst"}) {
+        const auto run = after(event);
+        CAPTURE(event);
+        CHECK(carries(run, "Parent", run->entity("A")) == (event == "LeftFirst"));
+        CHECK(carries(run, "Parent", run->entity("B")) == (event == "RightFirst"));
+    }
+}
+
 TEST_CASE("Template uses build the composed archetype", "[interp][templates]") {
     auto run = load("hierarchy_trees");
     run->start();

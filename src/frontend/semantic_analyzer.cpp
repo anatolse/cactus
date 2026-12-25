@@ -9996,13 +9996,28 @@ void insert_entity_target(std::vector<EntityTarget>& targets, EntityTarget targe
     }
 }
 
-void SemanticAnalyzer::add_spawn_command(HandlerContract& contract,
-                                         const std::optional<SymbolId>& template_id,
-                                         const SourceLocation& site) {
-    auto& sites = add_contract_command(contract, HandlerCommandKind::Spawn, template_id, std::nullopt).sites;
-    if (!std::ranges::contains(sites, site)) {
-        sites.push_back(site);
+bool SemanticAnalyzer::names_parent_link(const std::vector<ArchetypeTraitEntry>& entries) const {
+    const auto core = make_symbol_id(SymbolKind::Trait, "std.core", "Parent");
+    return std::ranges::any_of(entries, [&](const ArchetypeTraitEntry& entry) {
+        const auto& trait = entry.resolved_trait_id;
+        return trait.has_value() && is_hierarchy_trait(*trait) &&
+               (*trait == core || find_resolved_trait(core) == nullptr);
+    });
+}
+
+bool SemanticAnalyzer::names_parent_link(const std::vector<ChildOverrideNode>& children) const {
+    return std::ranges::any_of(children, [&](const ChildOverrideNode& child) {
+        return names_parent_link(child.traits) || names_parent_link(child.children);
+    });
+}
+
+template <typename Spawn>
+void SemanticAnalyzer::add_spawn_command(HandlerContract& contract, const Spawn& spawn) const {
+    auto& command = add_contract_command(contract, HandlerCommandKind::Spawn, spawn.resolved_template_id, std::nullopt);
+    if (!std::ranges::contains(command.sites, spawn.location)) {
+        command.sites.push_back(spawn.location);
     }
+    command.attaches = command.attaches || names_parent_link(spawn.overrides) || names_parent_link(spawn.child_overrides);
 }
 
 InferredHandlerCommand& SemanticAnalyzer::add_contract_command(HandlerContract& contract,
@@ -10158,7 +10173,7 @@ void SemanticAnalyzer::walk_expression_reads(  // NOLINT(readability-function-co
                     visit(*element, locals);
                 }
             } else if constexpr (std::is_same_v<E, SpawnExpr>) {
-                add_spawn_command(contract, node.resolved_template_id, node.location);
+                add_spawn_command(contract, node);
                 for (const auto& argument : node.arguments.values) {
                     visit(*argument.value, locals);
                 }
@@ -10422,7 +10437,7 @@ struct SemanticAnalyzer::HandlerBodyVisitor {
     }
 
     void operator()(const SpawnStmt& node) const {
-        add_spawn_command(*contract, node.resolved_template_id, node.location);
+        analyzer->add_spawn_command(*contract, node);
         for (const auto& argument : node.arguments.values) {
             visit_expr(*argument.value, *locals);
         }
@@ -17004,7 +17019,7 @@ void SemanticAnalyzer::validate_after_clauses(ProgramNode& program) {
     (void)compute_handler_schedule(result_.execution_graph,
                                    template_trait_lookup(result_.persistence),
                                    single_trait_facts(result_),
-                                   reachability.has_value() ? find_hierarchy_trait(result_) : std::nullopt,
+                                   reachability.has_value() ? find_parent_links(result_) : std::nullopt,
                                    reachability.has_value() ? &*reachability : nullptr,
                                    errors_);
     validate_lifecycle_trigger_traits(result_.execution_graph, errors_);

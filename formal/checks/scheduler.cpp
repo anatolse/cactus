@@ -56,7 +56,7 @@ InferredHandlerCommand command(char code) {
     const FieldAccess both{.fields = {"x", "y"}};
     switch (code) {
         case 's':
-            return {.kind = Spawn, .target = make_symbol_id(SymbolKind::Template, "sample", "Body")};
+            return {.kind = Spawn, .target = make_symbol_id(SymbolKind::Template, "sample", "Free")};
         case 'd':
             return {.kind = Destroy};
         case '+':
@@ -141,11 +141,32 @@ InferredHandlerCommand row_command(char code) {
             .patched = code == 'v' ? FieldAccess{.fields = {"value"}} : FieldAccess{}};
 }
 
+const SymbolId& parent_trait() {
+    static const SymbolId trait = make_symbol_id(SymbolKind::Trait, "std.core", "Parent");
+    return trait;
+}
+
+// F: a template that never names Parent. X: the same one with a block that adds it.
+// T: a template outside the free ones. N: a `spawn` with no known template.
+InferredHandlerCommand spawn_command(char code) {
+    InferredHandlerCommand command{.kind = HandlerCommandKind::Spawn, .attaches = code == 'X'};
+    if (code != 'N') {
+        command.target = make_symbol_id(SymbolKind::Template, "sample", code == 'T' ? "Attached" : "Free");
+    }
+    return command;
+}
+
 InferredHandlerCommand hierarchy_command(char action, char code) {
+    if (action == 'S') {
+        return spawn_command(code);
+    }
     InferredHandlerCommand command;
-    if (action == 'R') {
-        command.kind   = HandlerCommandKind::Remove;
-        command.target = make_symbol_id(SymbolKind::Trait, "std.core", "Parent");
+    if (action != 'D') {
+        command.kind   = action == 'R' ? HandlerCommandKind::Remove : HandlerCommandKind::Add;
+        command.target = parent_trait();
+    }
+    if (action == 'A') {
+        command.patched = FieldAccess{.fields = {"parent"}};
     }
     const auto named = [](const std::string& name) {
         return EntityTarget{.kind   = EntityTargetKind::Named,
@@ -157,6 +178,8 @@ InferredHandlerCommand hierarchy_command(char action, char code) {
             command.entities = {named(std::string(1, code))};
             break;
         case 'S':
+        case 'H':
+        case 'E':
             command.entities = {{.kind = EntityTargetKind::Self}};
             break;
         case '?':
@@ -186,6 +209,12 @@ HandlerNode node(const std::string& name, const std::string& codes) {
     }
     if (codes.starts_with('^')) {
         handler.contract.commands.push_back(hierarchy_command(codes.at(1), codes.at(2)));
+        // H and E select disjoint rows.
+        if (codes.at(1) != 'S' && (codes.at(2) == 'H' || codes.at(2) == 'E')) {
+            handler.contract.domain_kind = HandlerDomainKind::Unary;
+            handler.contract.selection   = {
+                make_symbol_id(SymbolKind::Trait, "sample", codes.at(2) == 'H' ? "Hero" : "Enemy")};
+        }
         return handler;
     }
     if (codes.starts_with('#')) {
@@ -266,8 +295,9 @@ std::string schedule(const std::string& first_case, const std::string& second_ca
             {.before = left.identity, .after = right.identity, .kind = ScheduleEdgeKind::ExplicitHandler});
     }
     ErrorReporter errors;
-    const auto parent = make_symbol_id(SymbolKind::Trait, "std.core", "Parent");
-    if (!compute_handler_schedule(graph, {}, {}, parent, nullptr, errors)) {
+    const ParentLinks links{.trait          = parent_trait(),
+                            .free_templates = {make_symbol_id(SymbolKind::Template, "sample", "Free")}};
+    if (!compute_handler_schedule(graph, {}, {}, links, nullptr, errors)) {
         if (errors.error_count() == 1 && errors.diagnostics().front().message.contains("unorientable conflict")) {
             return "!!";
         }

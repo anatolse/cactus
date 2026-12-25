@@ -446,7 +446,6 @@ Every class of definition that the compiler accepts today although it may break 
 | F18. Two unordered handlers spawn entities seen by `query.first` or by an order-sensitive fold over `query.all`. The spawn-order check misses readers without row bindings. | Determinacy |
 | F19. Two unordered handlers add distinct new pairs to a fieldless relation. A reader that takes the first row can see either pair. | Determinacy |
 | F20. An unordered command changes a fact that another command checks at commit. Adding an end trait can enable a row insertion. Destroying a range container can prevent a ranged add to a surviving entity. | Determinacy |
-| F21. A handler destroys an entity and an unordered handler attaches a child to it, with `add Parent` or by spawning the child. The child survives only if the destruction runs first. | Determinacy |
 
 The order of every result that crosses the native boundary is declared and enforced as `native-result-ordering` requires, so a native function or emitter cannot leak storage order without a failing test.
 
@@ -484,7 +483,7 @@ The order of every result that crosses the native boundary is declared and enfor
 
 #### Scenario: Attaching a child races with destroying its parent
 - **WHEN** two unordered rules on one trigger destroy R and either run `add Parent to C` with `parent = R` or spawn a child whose parent is R
-- **THEN** the child is destroyed if the attachment runs first and survives otherwise. This is the determinacy gap F21.
+- **THEN** this requirement lists no gap for that class, because `handler-execution-graph` makes the unordered pair a compile error. F21 is closed.
 
 #### Scenario: Unordered native world reads are listed
 - **WHEN** one `tick` rule writes `WorldTransform.position` and another, with no order between them, reads it through `transform.world_position`

@@ -6,6 +6,7 @@
 
 #include "common/cactus_runtime.hpp"
 
+#include <entt/entity/entity.hpp>
 #include <raylib.h>
 
 #include <algorithm>
@@ -17,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -226,13 +228,23 @@ public:
         digest_value(*this, value);
     }
 
+    // By first appearance: raw handle values are not part of the world.
+    void handle(entt::entity entity) {
+        add(entity == entt::null ? ~std::size_t{0} : handles_.try_emplace(entity, handles_.size()).first->second);
+    }
+
     [[nodiscard]] std::uint64_t value() const {
         return hash_;
     }
 
 private:
     std::uint64_t hash_ = cactus::runtime::kFnv1aBasis;
+    std::unordered_map<entt::entity, std::size_t> handles_;
 };
+
+inline void digest_value(WorldDigest& digest, entt::entity value) {
+    digest.handle(value);
+}
 
 template <typename T>
     requires(std::is_integral_v<T> || std::is_enum_v<T>)
@@ -291,9 +303,8 @@ void digest_value(WorldDigest& digest, const std::vector<T>& values) {
 // The world walk's hash sink.
 class WorldDigestSink {
 public:
-    template <typename Entity>
-    void entity(Entity entity) {
-        digest_.add(static_cast<std::underlying_type_t<Entity>>(entity));
+    void entity(entt::entity entity) {
+        digest_.handle(entity);
     }
     void trait(std::size_t index, std::string_view /*canonical*/, std::size_t /*field_count*/) {
         digest_.add(std::uint64_t{index});
@@ -314,8 +325,7 @@ public:
         digest_.add(~std::uint64_t{0});
         digest_.add(std::uint64_t{index});
     }
-    template <typename Entity>
-    void row(Entity from, Entity to) {
+    void row(entt::entity from, entt::entity to) {
         entity(from);
         entity(to);
     }

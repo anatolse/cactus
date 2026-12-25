@@ -3,6 +3,7 @@
 #include "backends/cpp-entt/linearization_harness.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <entt/entity/entity.hpp>
 
 #include <algorithm>
 #include <array>
@@ -95,9 +96,11 @@ TEST_CASE("a pair swap leaves sets without both handlers in stable order", "[lin
 
 TEST_CASE("the world digest sees relation rows and their order", "[linearization-harness]") {
     using cactus::runtime::entt_backend::WorldDigestSink;
-    enum class Entity : std::uint32_t {};
+    using Entity = entt::entity;
     const auto digest = [](Entity first, Entity second) {
         WorldDigestSink sink;
+        sink.entity(Entity{1});
+        sink.entity(Entity{2});
         sink.relation(0, "m.R", 0);
         sink.row(first, second);
         sink.row(second, first);
@@ -112,5 +115,21 @@ TEST_CASE("the world digest sees relation rows and their order", "[linearization
     empty.relation(0, "m.R", 0);
     CHECK(digest(Entity{1}, Entity{2}) != digest(Entity{2}, Entity{1}));
     CHECK(digest(Entity{1}, Entity{2}) != empty.value());
+}
+
+TEST_CASE("the world digest ignores raw handle values, not links", "[linearization-harness]") {
+    const auto digest = [](std::uint32_t root, std::uint32_t other, entt::entity link) {
+        backend::WorldDigestSink sink;
+        sink.entity(entt::entity{root});
+        sink.entity(entt::entity{other});
+        sink.field("link", link);
+        return sink.value();
+    };
+    const auto base = digest(1, 2, entt::entity{1});
+    CHECK(digest(7, 5, entt::entity{7}) == base);
+    CHECK(digest(1, 2, entt::entity{2}) != base);
+    const auto stale = digest(1, 2, entt::entity{3});
+    CHECK(stale != base);
+    CHECK(digest(1, 2, entt::null) != stale);
 }
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison)

@@ -259,26 +259,28 @@ and verifies that the generated dispatcher offers no swap.
 lake env lean --run checks/CheckOrders.lean hierarchy
 ```
 
-### Proposed C2 rule for hierarchies
+### C2 rule for hierarchies
 
 [Hierarchy.lean](Cactus/Hierarchy.lean) gives a sufficient rule for a
 commit. Treat a handler's issued commands as one ordered block. Compare
 every command in one block with every command in the other. If any pair
 requires an order, the handlers need a defined order and a matching
 schedule edge. Reject the pair if its direction is unresolved. The
-frontend implements the destroy/detach case below. It requires a single
-common named recipient on both sides, as justified by `Hierarchy.namedCommute`.
-The rest of the table describes the model, including stricter rules for
-attachment and spawn. The compiler does not enforce those yet
-([F21](../spec/activation_semantics.md#f21-attachment-races-with-destruction-of-the-parent)).
+frontend implements every row below. For `destroy` against a link command
+it requires a single common named recipient on both sides, as justified by
+`Hierarchy.namedCommute`.
 
 | Commands | May remain unordered in this model |
 |---|---|
 | Two `destroy` commands | Yes, even for nested subtrees. |
 | Two `remove Parent` commands | Yes. |
 | `destroy R` and `remove Parent from A` | Yes if A is provably R. A stronger analysis can also prove that A is never a strict descendant of R at the swap. |
-| Any other pair among `destroy`, `remove Parent`, `add Parent` and `spawn` | Require an order conservatively. |
-| An ordinary trait edit and a hierarchy command | Yes, except that an edit and a spawn must target distinct identities. |
+| `destroy R` and `add Parent to A` | Yes if A is provably R. |
+| `add Parent` and `add Parent` or `remove Parent` | No, even for different targets. The cycle check reads the links. |
+| `spawn` without a parent and any other command | Yes. |
+| `spawn` attached to an existing entity and `destroy` | No. |
+| `spawn` attached to an existing entity and `add Parent`, `remove Parent` or another `spawn` | Yes. |
+| An ordinary trait edit and a hierarchy command | Yes. |
 | Two ordinary trait edits | Use the flat command table above. |
 
 Use the resolved hierarchy trait (`std.core.Parent` or the local fallback). A compiler must cover all
@@ -299,12 +301,23 @@ unconditional exemption. For any distinct identities a two-node tree
 with A directly under R witnesses the conflict. Earlier commands can
 change the tree, so checking the initial world alone would be unsound.
 
+`attachDestroy` extends the same exemption to `add Parent`: paths into a
+root never use the root's own link. `spawnDestroy`, `spawnAttach` and
+`spawnDetach` free the spawn rows. They need `Fresh w x`: no live entity is
+x or stores it. `Hierarchy.Examples.staleSpawnRace` shows a race without it.
+The rows for `spawn` also assume that the other handler does not name the new
+entity, so `Hierarchy.conflict` still orders a pair that shares its identity.
+`State` keeps every identity that a command created or stored, and all others
+stay fresh. The compiler reserves a new identity for each spawn, so the
+model's guard against spawning a known one never applies to it.
+
 `Hierarchy.commute` proves equality of the resulting worlds for every
 pair the rule leaves unordered. `Hierarchy.checkedSchedules` lifts this
 to fixed blocks and all legal orders of one complete group using
 [the shared order check](Cactus/Order.lean). [Examples](Cactus/HierarchyExamples.lean)
 reject the original missing edge, accept the explicit order, and show
-why attaching or spawning a child can race with deleting its parent.
+why attaching or spawning a child can race with deleting its parent. They
+also show that two opposite attachments race (`attachmentsRace`).
 
 The checker is executable. The proof models reachability as a proposition.
 The result covers liveness, stored parent handles and ordinary traits.
@@ -517,8 +530,9 @@ all 56 × 56 field pairs, 16 × 16 command pairs, 16 × 16 delivery chain
 pairs and 64 × 64 effect pairs with and without an explicit left-first
 edge, including rejections. It also checks 3 × 3 own-row pairs, 4 × 4
 projection pairs and 4 × 4 row-command pairs in both modes. A further
-14 × 14 pairs compare destroy and detach summaries in both modes, including
-mixed, missing and unknown targets. This gives 15,962 decisions. Each effect case
+31 × 31 pairs compare destroy, attach, detach and spawn summaries in both
+modes, including mixed, missing and unknown targets, disjoint selections, and
+free, attached and unknown templates. This gives 17,492 decisions. Each effect case
 combines unused, observe, act or both for `input`, `editor` and `external`.
 Chains use emitted events, marker additions and removals, and self-emission
 cycles. Each ends in a write to the same field. This comparison uses the
@@ -547,7 +561,7 @@ listed assumptions. **Fixed** means the model proves the pair cannot swap
 in that dispatch or commit. **Refuted** means a checked example breaks the
 rule. The last column gives the condition or correction to use. All proofs
 are about the model. The [compiled witnesses in §10](../spec/activation_semantics.md#10-findings)
-are separate evidence for F15–F20. A narrower model example alone makes no
+are separate evidence for F15–F21. A narrower model example alone makes no
 claim about an accepted program.
 
 The names below are in `Cactus.Schedule` unless qualified. New proofs are in
@@ -563,13 +577,13 @@ and [schedule](Cactus/ConflictScheduleExamples.lean) examples build by default.
 | 1a S `produced_overlap`, `observed_overlap`, `pair_conflict` | **Proved** for disjoint field accesses or shared reads. | `separateCommute`, `Fields.freeCommutes`. Cover membership, defaults and every operand read. A projection also conflicts with a membership observer. |
 | 1b S `observed_overlap`, `writes_commute` | **Proved** for matching reductions on the stored value. | `sharedJoin`, `Fields.freeCommutes`, `ConflictLaws.exactInterval` and `clampedRead`. Require independent operands, one associative and commutative operator and a common interval. A separate read of the target invalidates the shortcut. |
 | 2 S `domains_exclude`, `domains_meet`, `domains_disjoint`, `pair_conflict` | **Proved** for own-row fields on disjoint unary selections. | `Footprint.ownRows` and `ConflictLaws.Examples.heroesAndEnemies`. A stable exclusion, exclusive variants of one state or complete reachable sets must rule out a common entity. No cross-read of a changed fact. |
-| 3 S `command_conflicts`, `own_row_command` | **Proved** for actual own-row changes. **Refuted** for own targets alone by F15, even on disjoint selections. | `Footprint.ownRows` applies to every affected fact. `Hierarchy.Examples.detachRace` changes the child's liveness. Use 7a for the subtree and 6b for implicit reads. |
+| 3 S `command_conflicts`, `own_row_command` | **Proved** for actual own-row changes. **Refuted** for own targets alone by F15 and F21 (both fixed), even on disjoint selections. | `Footprint.ownRows` applies to every affected fact. `Hierarchy.Examples.detachRace` changes the child's liveness, and `attachmentsRace` the links. Use 7a for the subtree and 6b for implicit reads. |
 | 4 S `co_projected_overlap` | **Proved** for disjoint fields on one entry, including creation. | `ConflictLaws.patchIff` needs common defaults and agreement on shared stored fields. `guarded` requires stable effective patches or skips. See `Examples.defaults`, `agree`, `clash` and `effectiveValues` in that namespace. |
 | 5 S `meeting_targets`, `target_domain` | **Proved** for distinct named targets or disjoint self and pair binding domains. | `ConflictLaws.projectors`. Check every possible target pair, stable target resolution and the guards in 4. An unknown domain may meet any entity. |
 | 6a S `commands_conflict` | **Proved** for independent plain traits, two removes, two marker adds or disjoint sets of fields. | `Commands.editCommutes`, `actionCommutes`, `commute` preserve the flat world with fixed values. An absent target in a contract needs a separate proof of no relevant effect. For states and rows use 8–9. |
 | 6b S `commands_conflict`, different targets | **Refuted** by F20. A changed end trait enables an insertion. Loss of a range container blocks an add. | `ConflictExamples.endTrait` and `containerLoss` show both outcomes and detect the overlap. Use `Footprint.commute` with all commit inputs, including old outputs. |
-| 7a S `commands_conflict`, destroy | **Refuted** by F15 (now fixed) and F20. Different targets do not protect descendants or guards. | `Hierarchy.detachDestroyIff`, `Hierarchy.Examples.blockConflict` and `rejectsOldSchedule`. Use `Hierarchy.commute` for the hierarchy fragment and 6b, 8c for other dependencies. Two destroys commute by `Hierarchy.destroysCommute`. |
-| 7b S `commands_conflict`, spawn | **Proved** for a fresh, inaccessible slot in the flat world. **Refuted** for unrestricted order by F18. | `Commands.commute` requires compatible targets. `Hierarchy.Examples.spawnRace` also shows a parent dependency in the model. `Hierarchy.conflict` orders that pair. Check all tree guards, single claims and creation readers separately under 6b, 10 and 14–15. |
+| 7a S `commands_conflict`, destroy | **Refuted** by F15, F21 (both fixed) and F20. Different targets do not protect descendants or guards. | `Hierarchy.detachDestroyIff`, `attachDestroy`, `spawnDestroy`, `Hierarchy.Examples.blockConflict` and `rejectsOldSchedule`. Use `Hierarchy.commute` for the hierarchy fragment and 6b, 8c for other dependencies. Two destroys commute by `Hierarchy.destroysCommute`. |
+| 7b S `commands_conflict`, spawn | **Proved** for a fresh, inaccessible slot in the flat world. **Refuted** for unrestricted order by F18. | `Commands.commute` requires compatible targets. `Hierarchy.Examples.spawnRace` shows why an attached spawn needs an order against `destroy` (F21, fixed). `Hierarchy.spawnCommutes` frees the other pairs. Check the remaining tree guards, single claims and creation readers separately under 6b, 10 and 14–15. |
 | 8a S `commands_conflict`, row contents | **Proved** for distinct valid pairs with fixed values and stable ends, or two fixed removals. | `RowOrder.contents` compares maps. `RowOrder.updateExisting` also proves identical sequences if one pair is present. `RowOrder.removals` covers two filters, including fixed wildcard removals, and preserves survivor order. Keep add/remove conflicts. |
 | 8b S `commands_conflict`, empty patches | **Refuted** for new fieldless rows by F19. A first-row reader distinguishes their order. | `ConflictLaws.Examples.firstRow` checks the result and rejection. `RowOrder.order` and `readers` protect every listed reader. Require an order for two possible appends to one reader unless its result is permutation invariant. |
 | 8c S `commands_conflict`, row and destroy | **Proved** for final rows with an independent destroyed set. | `RowOrder.eraseAdd` filters both keys and values. Initially valid ends either survive unchanged or invalidate the add. Include row order and incident rows on end loss. F20 excludes changing end guards from this argument. |

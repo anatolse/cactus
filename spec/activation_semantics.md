@@ -1068,7 +1068,7 @@ check that it preserves the required equivalence through the remaining steps.
 - **C2, commands.** Each cross-handler pair must commute at its position in
   the commit, including guard inputs, indirect changes and observable order.
   Disjoint own rows suffice only when the actual writes stay on those rows
-  and neither side changes a fact the other reads. F15 and F20 show why
+  and neither side changes a fact the other reads. F15, F20 and F21 show why
   comparing command targets is insufficient. Preserve what readers observe
   of row order (F19). For §3.6 itself, preserve the full sequence `Rows`
   up to `π`. Matching fresh handles by `π` alone does not preserve
@@ -1127,8 +1127,8 @@ equivalence.
 
 **Open obligation O1.** The compiler must place a schedule edge between every two
 co-eligible handlers that do not commute (`handler-execution-graph`: "An activation
-denotes a trace"). F1, F2 and F15 are resolved. F16–F20 in §10 demonstrate open
-failures of this obligation, as does F21. A proof for a modeled plan requires a legal
+denotes a trace"). F1, F2, F15 and F21 are resolved. F16–F20 in §10 demonstrate open
+failures of this obligation. A proof for a modeled plan requires a legal
 schedule, safe swaps in context and complete coverage of downstream work.
 It does not establish that the compiler supplies that coverage.
 
@@ -2215,7 +2215,7 @@ fixture is `tests/fixtures/interp/states_and_ranges.cactus`.
 | §7.3 C1 | handler-execution-graph: "Contract conflict edges are oriented only by meaningful rules", "Commuting writes add no edge", "Own-row accesses on disjoint domains do not conflict" | `pair_conflict`, `conflict_reasons`, `domains_disjoint`, `own_row_traits` | not in slice 0: the interpreter runs one linearization | Tested: `test_semantic` "Commuting writes: …"; `test_semantic_disjoint_domains`; `test_linearization_disjoint_headless_behavior` |
 | S2 native reads | handler-contracts: "Native stdlib reads are part of the caller's contract" | `native_field_reads` (`native_field_reads.cpp`), `add_contract_call_effects` (`semantic_analyzer.cpp`) | not in slice 0: no interpreter native reads `w` | Tested: `test_semantic` "Native field reads: …", `test_native_result_ordering` "Native field reads: …", `test_native_field_reads_headless_behavior`, `test_native_field_reads_swapped_headless_behavior`, codegen "a native read of a buffered field flushes it on entry" (F2) |
 | S2 contract audit | handler-contracts: "Contracts are audited against real accesses", "Every summarized native runs under audit" | `contract_audit_emitter.cpp`, `contract_audit.hpp` | not in slice 0 | Tested: `test_contract_audit_headless_behavior`, `ContractAuditNativeCoverageTests`, `ContractAuditUntakenFailureTests`, and every headless test built with `CONTRACT_AUDIT` |
-| §7.3 C2–C4 | handler-execution-graph, channel conflicts and disjoint domains | `command_conflicts`, `own_row_command`, `OccurrenceReach`, `RunConflicts`, `ConflictNodes` | Static check | `test_semantic` and `test_program_linker` cover ordered conflicts. F15 is covered by the hierarchy order tests. Open command cases F19, F20 and merged deliveries F16. |
+| §7.3 C2–C4 | handler-execution-graph, channel conflicts and disjoint domains | `command_conflicts`, `own_row_command`, `OccurrenceReach`, `RunConflicts`, `ConflictNodes` | Static check | `test_semantic` and `test_program_linker` cover ordered conflicts. F15 and F21 are covered by the hierarchy order tests, `test_semantic_disjoint_domains` and `test_linearization_hierarchy_headless_behavior`. Open command cases F19, F20 and merged deliveries F16. |
 | §7.3 C5 | handler-contracts, coverage of native accesses | `add_contract_call_effects`, `contract_audit_emitter.cpp` | Static check and runtime audit | F17. The effects probe exposes an undeclared write despite the declared editor effect. |
 | §7.3 spawn order | archetype-reachability, observable spawn order | `spawn_order_conflicts`, `order_observer` | Static check | `test_archetype_reachability` covers row observers. Open query case F18. |
 | §7.4 structural liveness | archetype-reachability; handler-execution-graph: "A trigger with no producer is a compile error" | `archetype_reachability.cpp` | not in slice 0 (static) | Tested: `test_archetype_reachability` |
@@ -2985,14 +2985,22 @@ removal. Check the dependencies at every possible commit position.
 
 ### F21. Attachment races with destruction of the parent
 
-**Open, determinacy (C2).** R is live and a rule destroys it. A second rule
+**Resolved, determinacy (C2).** R is live and a rule destroys it. A second rule
 on the same trigger attaches C to R with `add Parent`, or spawns a child whose
 parent is R. With the attachment first the cascade deletes the child. With the
-destruction first the child survives. The scheduler accepts both programs. The
-F15 rule covers only removal of the parent link. The model already orders these
-pairs, see `Hierarchy.conflict`, `Hierarchy.Examples.attachRace` and `spawnRace`. Both
-outcomes were reproduced for each variant in generated C++ with the
-linearization harness. No check in the repository covers them yet.
+destruction first the child survives. Two attachments race as well: with roots
+A and B, `add Parent` of A to B and of B to A each block the other through the
+cycle check, so the first one wins. The scheduler accepted all three.
+
+A command now conflicts when it reads the parent links and the other changes
+one. `destroy` and `add Parent` read them. `add Parent`, `remove Parent` and an
+attached `spawn` change one. Disjoint selections do not matter. `destroy` and a
+link command on one named entity stay free (`Hierarchy.attachDestroy`), as does
+every `spawn` pair except an attached one with `destroy`
+(`Hierarchy.spawnCommutes`). See `Hierarchy.Examples.attachRace`, `spawnRace` and
+`attachmentsRace`. The interpreter and generated C++ tests cover both explicit
+orders in [hierarchy_links](../examples/stdlib-fixtures/hierarchy_links.cactus).
+F20 keeps the guards on relation ends and range containers.
 
 **Evidence for F15–F20.** Each of these cases above has a model witness and a compiled
 headless reproduction. [CheckOrders](../formal/checks/CheckOrders.lean)
@@ -3011,4 +3019,4 @@ that may break a correctness property, once found, is listed until a change clos
 F1, F2 and F6 were such classes (determinacy). All are resolved, and that requirement
 lists no row for any of them. F10 (determinacy) and
 F13 (totality) were such classes too, as was F14, and their rows are gone.
-F15 is resolved. F16–F21 remain open. Each has an accepted witness that breaks determinacy.
+F15 and F21 are resolved. F16–F20 remain open. Each has an accepted witness that breaks determinacy.

@@ -1,0 +1,114 @@
+module linearization_hierarchy_runtime
+
+use std.core
+
+# Commands on parent links that need no order: every order gives the same world.
+
+trait Tag:
+    var n: int = 0
+
+entity Root:
+    Tag:
+        n = 1
+
+entity Leaf:
+    Tag:
+        n = 2
+    Parent:
+        parent = Root
+
+entity Twig:
+    Tag:
+        n = 3
+    Parent:
+        parent = Leaf
+
+entity Stem:
+    Tag:
+        n = 4
+
+entity Bud:
+    Tag:
+        n = 5
+    Parent:
+        parent = Stem
+
+entity Trunk:
+    Tag:
+        n = 6
+
+entity Old:
+    Tag:
+        n = 7
+
+entity Dry:
+    Tag:
+        n = 8
+    Parent:
+        parent = Old
+
+template Free:
+    Tag:
+        n = 10
+
+template Tree:
+    Tag:
+        n = 20
+    children:
+        entity Branch:
+            Tag:
+                n = 21
+
+template Shoot:
+    Tag:
+        n = 30
+
+# Attach, destroy and spawn: the two commands on links name one entity.
+rule AttachLeaf:
+    on input:
+        add Parent to Leaf:
+            parent = Trunk
+
+rule DeleteLeaf:
+    on input:
+        destroy Leaf
+
+rule SpawnFree:
+    on input:
+        spawn Free()
+
+rule SpawnTree:
+    on fixed_tick:
+        spawn Tree()
+
+rule DeleteOld:
+    on fixed_tick:
+        destroy Old
+
+rule AttachStem:
+    on tick:
+        add Parent to Stem:
+            parent = Trunk
+
+rule SpawnBesideStem:
+    on tick:
+        spawn Shoot:
+            Parent:
+                parent = Trunk
+
+rule DetachBud:
+    on late_tick:
+        remove Parent from Bud
+
+rule SpawnBesideBud:
+    on late_tick:
+        spawn Shoot:
+            Parent:
+                parent = Stem
+
+rule Clear:
+    each: Tag
+    on Reset:
+        destroy self
+
+pub extern event Reset

@@ -354,6 +354,7 @@ struct InferredHandlerCommand {
     std::vector<EntityTarget> entities;  // every entity class it acts on; empty for Spawn
     std::vector<TransitionSource> sources;  // Add of a state variant: possible sources, in declaration order
     std::vector<SourceLocation> sites;      // Spawn: every `spawn` of the template, in source order
+    bool attaches = false;                  // Spawn: some `spawn` block names the hierarchy parent trait
 
     friend bool operator==(const InferredHandlerCommand&, const InferredHandlerCommand&) = default;
 };
@@ -1207,7 +1208,7 @@ enum class ParentSourceKind : std::uint8_t { Structural, Attached, Detach, Repar
 
 struct ParentSource {
     ParentSourceKind kind = ParentSourceKind::Structural;
-    std::string site;  // canonical node string, or canonical handler id for Detach and Reparent
+    std::string site;  // canonical node string, or canonical handler id for a command
 
     friend bool operator==(const ParentSource&, const ParentSource&)  = default;
     friend auto operator<=>(const ParentSource&, const ParentSource&) = default;
@@ -2595,9 +2596,11 @@ private:
                                                         std::optional<SymbolId> target,
                                                         std::optional<EntityTarget> entity,
                                                         const FieldAccess& patched = all_fields());
-    static void add_spawn_command(HandlerContract& contract,
-                                  const std::optional<SymbolId>& template_id,
-                                  const SourceLocation& site);
+    // `Spawn` is a `spawn` statement or expression.
+    template <typename Spawn>
+    void add_spawn_command(HandlerContract& contract, const Spawn& spawn) const;
+    [[nodiscard]] bool names_parent_link(const std::vector<ArchetypeTraitEntry>& entries) const;
+    [[nodiscard]] bool names_parent_link(const std::vector<ChildOverrideNode>& children) const;
     void add_contract_call_effects(HandlerContract& contract, const std::optional<SymbolId>& callee) const;
 
     // `second_stage`, when given, is a drawing rule's other stage handler, read into the same contract.

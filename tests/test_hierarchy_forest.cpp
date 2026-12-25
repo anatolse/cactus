@@ -412,8 +412,108 @@ TEST_CASE("Hierarchy facts: a Parent in a template body is attached", "[hierarch
     const auto& facts = analysis.program.hierarchy;
     CHECK_FALSE(facts.has_reparent);
     CHECK_FALSE(facts.depth_bound.has_value());
+    CHECK(kinds(facts) == std::vector{ParentSourceKind::Attached, ParentSourceKind::Attached});
+    CHECK(facts.sources.front().site == "game.Grow/on game.tick");
+    CHECK(facts.sources.back().site == "game.Segment");
+}
+
+TEST_CASE("Hierarchy facts: a Parent only in a spawn block is attached", "[hierarchy-forest][hierarchy-facts]") {
+    const auto analysis = link("template Segment:\n"
+                               "    Item\n"
+                               "rule Grow:\n"
+                               "    each:\n"
+                               "        Hand\n"
+                               "    on tick:\n"
+                               "        spawn Segment:\n"
+                               "            Parent:\n"
+                               "                parent = self\n"
+                               "entity Root:\n"
+                               "    Hand\n");
+    const auto& facts = analysis.program.hierarchy;
+    CHECK_FALSE(facts.has_reparent);
+    CHECK_FALSE(facts.depth_bound.has_value());
     CHECK(kinds(facts) == std::vector{ParentSourceKind::Attached});
-    CHECK(facts.sources.front().site == "game.Segment");
+    CHECK(facts.sources.front().site == "game.Grow/on game.tick");
+}
+
+namespace {
+
+// Whether the one handler's `spawn` can attach to an entity outside its tree.
+bool spawn_attaches(const Analysis& analysis) {
+    INFO(analysis.describe());
+    REQUIRE(analysis.clean());
+    const auto& commands = analysis.program.execution_graph.handlers.front().contract.commands;
+    const auto spawn     = std::ranges::find(commands, HandlerCommandKind::Spawn, &InferredHandlerCommand::kind);
+    REQUIRE(spawn != commands.end());
+    const auto links = find_parent_links(analysis.program);
+    REQUIRE(links.has_value());
+    return links->attaches(*spawn);
+}
+
+const std::string kRoot = "entity Root:\n    Hand\n";
+const std::string kKid  = "template Kid:\n    Item\n";
+const std::string kTree = "template Kid:\n    Item\n    children:\n        entity Leaf:\n            Item\n";
+
+}  // namespace
+
+TEST_CASE("Spawn contracts: Parent in the template body attaches", "[hierarchy-order]") {
+    const std::string make = "rule Make:\n    on tick:\n        spawn Kid()\n";
+    CHECK(spawn_attaches(analyze(kRoot + kKid + "    Parent:\n        parent = Root\n" + make)));
+    CHECK_FALSE(spawn_attaches(analyze(kRoot + kKid + make)));
+    CHECK_FALSE(spawn_attaches(analyze(kRoot + kTree + make)));
+}
+
+TEST_CASE("Spawn contracts: one attaching block of several is enough", "[hierarchy-order]") {
+    const std::string attach = "        spawn Kid:\n            Parent:\n                parent = Root\n";
+    const std::string free   = "        spawn Kid()\n";
+    const std::string rule   = "rule Make:\n    on tick:\n";
+    CHECK(spawn_attaches(analyze(kRoot + kKid + rule + attach + free)));
+    CHECK(spawn_attaches(analyze(kRoot + kKid + rule + free + attach)));
+    CHECK_FALSE(spawn_attaches(analyze(kRoot + kKid + rule + free + free)));
+    CHECK(spawn_attaches(analyze(kRoot + kKid + rule +
+                                 "        let kid = spawn Kid:\n            Parent:\n                parent = Root\n")));
+}
+
+TEST_CASE("Spawn contracts: a spawn block can attach a child", "[hierarchy-order]") {
+    // `children:` rejects the bare name but takes the qualified one.
+    const std::string prelude = "trait Item\nentity Root:\n    Item\n" + kTree;
+    const std::string body    = "            core.Parent:\n                parent = Root\n";
+    const std::string make    = "rule Make:\n    on core.tick:\n        spawn Kid";
+    const auto attaches       = [&](const std::string& block) {
+        const auto analysis = analyze_with_core(prelude + body + make + block);
+        INFO(analysis.describe());
+        REQUIRE(analysis.clean());
+        return analysis.program.execution_graph.handlers.front().contract.commands.front().attaches;
+    };
+    CHECK_FALSE(attaches("()\n"));
+    CHECK(attaches(":\n"
+                   "            children:\n"
+                   "                Leaf:\n"
+                   "                    core.Parent:\n"
+                   "                        parent = Root\n"));
+}
+
+TEST_CASE("Spawn contracts: an unrelated Parent does not attach", "[hierarchy-order]") {
+    const auto analysis = analyze_with_core("trait Parent:\n    let parent: entity_id\ntrait Item\n"
+                                            "entity Root:\n    Item\n" +
+                                            kKid +
+                                            "rule Make:\n    on core.tick:\n        spawn Kid:\n"
+                                            "            Parent:\n                parent = Root\n");
+    INFO(analysis.describe());
+    REQUIRE(analysis.clean());
+    const auto& command = analysis.program.execution_graph.handlers.front().contract.commands.front();
+    CHECK(command.kind == HandlerCommandKind::Spawn);
+    CHECK_FALSE(command.attaches);
+}
+
+TEST_CASE("Spawn contracts: an unknown template attaches", "[hierarchy-order]") {
+    const auto links = find_parent_links(analyze(kRoot + kKid).program);
+    REQUIRE(links.has_value());
+    CHECK(links->attaches(InferredHandlerCommand{.kind = HandlerCommandKind::Spawn}));
+    CHECK(links->attaches(InferredHandlerCommand{.kind   = HandlerCommandKind::Spawn,
+                                                 .target = make_symbol_id(SymbolKind::Template, "other", "Kid")}));
+    CHECK_FALSE(links->attaches(InferredHandlerCommand{.kind   = HandlerCommandKind::Spawn,
+                                                       .target = make_symbol_id(SymbolKind::Template, "game", "Kid")}));
 }
 
 TEST_CASE("Hierarchy facts: remove Parent is a detach", "[hierarchy-forest][hierarchy-facts]") {

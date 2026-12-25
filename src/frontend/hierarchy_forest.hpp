@@ -5,6 +5,7 @@
 
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace cactus {
@@ -14,6 +15,17 @@ namespace cactus {
 
 // `std.core.Parent` when the program has it, else a local trait named `Parent`.
 [[nodiscard]] std::optional<SymbolId> find_hierarchy_trait(const DecoratedProgram& program);
+
+// The trait that supplies parent links, and the templates whose bodies never name it.
+struct ParentLinks {
+    SymbolId trait;
+    std::unordered_set<SymbolId, SymbolIdHash> free_templates;
+
+    // Whether a `spawn` command can link a created entity to one outside its tree.
+    [[nodiscard]] bool attaches(const InferredHandlerCommand& spawn) const;
+};
+
+[[nodiscard]] std::optional<ParentLinks> find_parent_links(const DecoratedProgram& program);
 
 // The entity's canonical id, else its name.
 [[nodiscard]] std::string declared_entity_identity(const EntityNode& entity);

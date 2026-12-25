@@ -1490,6 +1490,7 @@ TEST_CASE("Never destroyed: destroying an ancestor silences it", "[archetype-rea
         "rule Smash:\n"
         "    each:\n"
         "        Crate\n"
+        "    after: Emit\n"
         "    on tick:\n"
         "        destroy\n");
     INFO(analysis.describe());

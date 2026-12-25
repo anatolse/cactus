@@ -166,6 +166,124 @@ TEST_CASE("Hierarchy commands compare all recipients", "[hierarchy-order]") {
     }));
 }
 
+namespace {
+
+const std::string kSprout = "template Sprout:\n    Health\n";
+const std::string kVine   = "template Vine:\n    Health\n    Parent:\n        parent = Knight\n";
+
+// A rule on `tick` over `domain` ("each: Hero"), or over no entity when it is empty.
+std::string rule(const std::string& name, const std::string& body, const std::string& domain = {}) {
+    return "rule " + name + ":\n" + (domain.empty() ? "" : "    " + domain + "\n") + "    on tick:\n" + body;
+}
+
+std::string attach(const std::string& target, const std::string& parent) {
+    return "        add Parent to " + target + ":\n            parent = " + parent + "\n";
+}
+
+const std::string kDestroyKnight = "        destroy Knight\n";
+const std::string kSpawnAttached = "        spawn Sprout:\n            Parent:\n                parent = Knight\n";
+
+}  // namespace
+
+TEST_CASE("Commands that read parent links conflict with commands that change them", "[hierarchy-order]") {
+    const auto conflict = [](const std::string& first, const std::string& second, const std::string& pair) {
+        for (const auto& rules : {first + second, second + first}) {
+            const auto result  = analyze(kParent + kSprout + kVine + rules);
+            const auto message = describe(result);
+            INFO(message);
+            CHECK((result.unorientable("One", "Two") || result.unorientable("Two", "One")));
+            const auto slash = pair.find('/');
+            for (const auto& part : {std::string{"game.Parent"}, pair.substr(0, slash), pair.substr(slash + 1),
+                                     std::string{"after: One"}, std::string{"after: Two"}}) {
+                CHECK(message.contains(part));
+            }
+        }
+    };
+    const auto erase = rule("One", kDestroyKnight);
+    conflict(erase, rule("Two", attach("Orc", "Knight")), "destroy/add");
+    conflict(erase, rule("Two", attach("Knight", "Orc") + attach("Orc", "Knight")), "destroy/add");
+    conflict(rule("One", "        destroy self\n", "each: Hero"),
+             rule("Two", attach("self", "Knight"), "each: Enemy"),
+             "destroy/add");
+    conflict(rule("One", "        destroy self\n", "each: Hero"),
+             rule("Two", attach("self", "Orc"), "each: Hero"),
+             "destroy/add");
+    conflict("extern rule One:\n    on tick:\n        commands:\n            destroy\n",
+             rule("Two", attach("Orc", "Knight")),
+             "destroy/add");
+    conflict(erase, "extern rule Two:\n    on tick:\n        commands:\n            add Parent\n", "destroy/add");
+
+    conflict(erase, rule("Two", "        spawn Vine()\n"), "destroy/spawn");
+    conflict(erase, rule("Two", kSpawnAttached), "destroy/spawn");
+    conflict(erase, rule("Two", "        let kid = spawn Vine()\n"), "destroy/spawn");
+    conflict(erase, "extern rule Two:\n    on tick:\n        commands:\n            spawn Vine\n", "destroy/spawn");
+
+    conflict(rule("One", attach("self", "Orc"), "each: Hero"),
+             rule("Two", attach("self", "Knight"), "each: Enemy"),
+             "add/add");
+    conflict(rule("One", attach("Knight", "Orc")), rule("Two", attach("Orc", "Knight")), "add/add");
+    conflict(rule("One", attach("self", "Orc"), "each: Hero"),
+             rule("Two", "        remove Parent from self\n", "each: Enemy"),
+             "add/remove");
+}
+
+TEST_CASE("Commands on parent links that commute stay free", "[hierarchy-order]") {
+    const std::string tree = "template Tree:\n    Health\n    children:\n        entity Leaf:\n            Health\n";
+    const auto free        = [&](const std::string& first, const std::string& second) {
+        const auto result = analyze(kParent + kSprout + kVine + tree + first + second);
+        INFO(describe(result));
+        CHECK(result.clean());
+        CHECK_FALSE(result.has_edge("One", "Two"));
+    };
+    const auto erase = rule("One", kDestroyKnight);
+    free(erase, rule("Two", attach("Knight", "Orc")));
+    free(erase, rule("Two", "        spawn Sprout()\n"));
+    free(erase, rule("Two", "        spawn Tree()\n"));
+    free(erase, "extern rule Two:\n    on tick:\n        commands:\n            spawn Sprout\n");
+    for (const auto& spawn : {std::string{"        spawn Vine()\n"}, kSpawnAttached}) {
+        free(rule("One", spawn), rule("Two", attach("Orc", "Knight")));
+        free(rule("One", spawn), rule("Two", "        remove Parent from Orc\n"));
+        free(rule("One", spawn), rule("Two", "        spawn Vine()\n"));
+    }
+}
+
+TEST_CASE("An attachment and a destroy take an order from the author or from data", "[hierarchy-order]") {
+    CHECK(analyze(kParent + rule("One", kDestroyKnight) + rule("Two", attach("Orc", "Knight"), "after: One")).clean());
+    CHECK(analyze(kParent + kSprout + rule("One", kDestroyKnight, "after: Two") + rule("Two", kSpawnAttached)).clean());
+    CHECK(analyze(kParent + rule("One", attach("Orc", "Knight")) + rule("Two", attach("Knight", "Orc"), "after: One"))
+              .clean());
+}
+
+TEST_CASE("Attachments and destroys conflict through deliveries", "[hierarchy-order]") {
+    const std::string setup = kParent + kSprout + "event Grow\nevent Sweep\n" + rule("A", "        emit Grow\n") +
+                              rule("B", "        emit Sweep\n") + "rule Delete:\n    on Sweep:\n" + kDestroyKnight;
+    for (const auto& grow : {kSpawnAttached, attach("Orc", "Knight")}) {
+        const auto race = analyze(setup + "rule Link:\n    on Grow:\n" + grow);
+        INFO(describe(race));
+        CHECK(race.unorientable("A", "B"));
+        CHECK(describe(race).contains("game.Link"));
+        CHECK(describe(race).contains("game.Delete"));
+    }
+    CHECK(analyze(setup + "rule Link:\n    on Grow:\n        spawn Sprout()\n").clean());
+}
+
+TEST_CASE("Two runs of one handler that destroys or spawns an attached child conflict", "[hierarchy-order]") {
+    const auto runs = [](const std::string& other) {
+        return analyze(kParent + kSprout + "event Act:\n    flag: bool\n" +
+                       rule("A", "        emit Act:\n            flag = true\n") +
+                       rule("B", "        emit Act:\n            flag = false\n") +
+                       "rule Choose:\n    on Act as a:\n        if a.flag:\n            destroy Knight\n        else:\n" +
+                       other);
+    };
+    const auto attached = runs("            spawn Sprout:\n                Parent:\n                    parent = Knight\n");
+    INFO(describe(attached));
+    CHECK(attached.unorientable("A", "B"));
+    CHECK(describe(attached).contains("game.Choose"));
+    const auto free = runs("            spawn Sprout()\n");
+    INFO(describe(free));
+    CHECK(free.clean());
+}
+
 TEST_CASE("Hierarchy commands conflict through deliveries", "[hierarchy-order]") {
     const std::string setup = kParent +
                               "event Cut\n"

@@ -1823,6 +1823,39 @@ TEST_CASE("program_linker: hierarchy commands conflict across modules", "[linker
     fs::remove_all(linker_build_dir() / "hierarchy_commands", ec);
 }
 
+TEST_CASE("program_linker: the final link knows whether an imported template attaches", "[linker][hierarchy-order]") {
+    const auto dir  = linker_build_dir() / "hierarchy_templates";
+    const auto link = [&](const std::string& kid) {
+        ModuleSet modules(dir);
+        modules.compile("std.core", {}, core_source() + "pub trait Parent:\n    let parent: entity_id\n");
+        modules.compile("roots",
+                        {"std.core"},
+                        "module roots\nuse std.core\nentity R:\n    Score\n"
+                        "pub template Kid:\n    Score\n" +
+                            kid + "rule Delete:\n    on tick:\n        destroy R\n");
+        modules.compile("links",
+                        {"std.core", "roots"},
+                        "module links\nuse std.core\nuse roots\n"
+                        "rule Grow:\n    on tick:\n        spawn roots.Kid()\n");
+        ErrorReporter errors;
+        (void)modules.link(errors);
+        return errors.has_errors() ? errors.diagnostics().front().message : std::string{};
+    };
+    const auto attached = link("    Parent:\n        parent = R\n");
+    INFO(attached);
+    CHECK(attached.contains("unorientable conflict"));
+    CHECK(attached.contains("roots.Delete"));
+    CHECK(attached.contains("links.Grow"));
+    CHECK(attached.contains("std.core.Parent"));
+    CHECK(link("") == "");
+    const std::string leaf = "    children:\n        entity Leaf:\n            Score\n";
+    CHECK(link(leaf) == "");
+    CHECK(link(leaf + "            std.core.Parent:\n                parent = R\n").contains("std.core.Parent"));
+
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 TEST_CASE("program_linker: hierarchy commands follow the trait identity", "[linker][hierarchy-order]") {
     const auto dir  = linker_build_dir() / "hierarchy_identity";
     const auto link = [&](const std::string& rules) {
@@ -1852,6 +1885,13 @@ TEST_CASE("program_linker: hierarchy commands follow the trait identity", "[link
     CHECK(aliased.contains("std.core.Parent"));
 
     CHECK(link(erase + "rule Detach:\n    on core.tick:\n        remove Parent from C\n") == "");
+
+    const std::string kid = "template Kid:\n    Flag\n";
+    CHECK(link(kid + erase + "rule Grow:\n    on core.tick:\n        spawn Kid:\n            Parent\n") == "");
+    CHECK(link(kid + erase +
+               "rule Grow:\n    on core.tick:\n        spawn Kid:\n            core.Parent:\n"
+               "                parent = C\n")
+              .contains("std.core.Parent"));
 
     CHECK(link("rule Delete:\n    on core.tick:\n        if R[Flag].lit:\n            destroy R\n"
                "rule Detach:\n    on core.tick:\n        R[Flag].lit = true\n        remove core.Parent from C\n") == "");

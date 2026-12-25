@@ -9,6 +9,15 @@
 
 namespace cactus {
 
+namespace {
+
+// The links a `children:` block generates are not baseline traits.
+bool names_trait(const PersistenceArchetypeDescriptor& archetype, const SymbolId& trait) {
+    return std::ranges::contains(archetype.baseline_traits, trait, &PersistenceBaselineTrait::trait);
+}
+
+}  // namespace
+
 bool is_hierarchy_trait(const SymbolId& trait) {
     return trait.kind == SymbolKind::Trait && trait.local_name == "Parent";
 }
@@ -25,6 +34,28 @@ std::optional<SymbolId> find_hierarchy_trait(const DecoratedProgram& program) {
         local = trait.symbol_id;
     }
     return local;
+}
+
+bool ParentLinks::attaches(const InferredHandlerCommand& spawn) const {
+    return spawn.attaches || !spawn.target.has_value() || !free_templates.contains(*spawn.target);
+}
+
+std::optional<ParentLinks> find_parent_links(const DecoratedProgram& program) {
+    const auto trait = find_hierarchy_trait(program);
+    if (!trait.has_value()) {
+        return std::nullopt;
+    }
+    ParentLinks links{.trait = *trait};
+    const auto& archetypes = program.persistence.archetypes;
+    for (const auto& archetype : archetypes) {
+        links.free_templates.insert(archetype.node.archetype);
+    }
+    for (const auto& archetype : archetypes) {
+        if (names_trait(archetype, *trait)) {
+            links.free_templates.erase(archetype.node.archetype);
+        }
+    }
+    return links;
 }
 
 std::string declared_entity_identity(const EntityNode& entity) {
@@ -122,8 +153,7 @@ void add_archetype_sources(const DecoratedProgram& program,
             facts.sources.push_back({.kind = ParentSourceKind::Structural, .site = site});
             depth = std::max(depth, static_cast<std::uint32_t>(archetype.node.role_path.size()));
         }
-        if (std::ranges::any_of(archetype.baseline_traits,
-                                [&](const PersistenceBaselineTrait& baseline) { return baseline.trait == parent; })) {
+        if (names_trait(archetype, parent)) {
             facts.sources.push_back({.kind = ParentSourceKind::Attached, .site = site});
         }
     }
@@ -136,6 +166,9 @@ void add_handler_sources(const DecoratedProgram& program, const SymbolId& parent
             continue;
         }
         for (const auto& command : handler.contract.commands) {
+            if (command.attaches) {
+                facts.sources.push_back({.kind = ParentSourceKind::Attached, .site = handler.identity.canonical_id()});
+            }
             if (command.target != parent) {
                 continue;
             }

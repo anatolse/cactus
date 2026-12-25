@@ -1,0 +1,107 @@
+module hierarchy_links
+
+use std.core
+
+trait Root
+trait Child
+trait Kid
+trait Left
+trait Right
+
+entity R:
+    Root
+
+entity C:
+    Child
+
+entity A:
+    Left
+
+entity B:
+    Right
+
+template Sprout:
+    Kid
+
+pub extern event AttachFirst
+pub extern event AttachLast
+pub extern event SpawnFirst
+pub extern event SpawnLast
+pub extern event LeftFirst
+pub extern event RightFirst
+
+rule Attach:
+    on AttachFirst:
+        add Parent to C:
+            parent = R
+
+rule DestroyAttached:
+    after: Attach
+    on AttachFirst:
+        destroy R
+
+rule DestroyBeforeAttach:
+    on AttachLast:
+        destroy R
+
+rule AttachToDead:
+    after: DestroyBeforeAttach
+    on AttachLast:
+        add Parent to C:
+            parent = R
+
+rule Grow:
+    on SpawnFirst:
+        spawn Sprout:
+            Parent:
+                parent = R
+
+rule DestroyGrown:
+    after: Grow
+    on SpawnFirst:
+        destroy R
+
+rule DestroyBeforeGrow:
+    on SpawnLast:
+        destroy R
+
+rule GrowOnDead:
+    after: DestroyBeforeGrow
+    on SpawnLast:
+        spawn Sprout:
+            Parent:
+                parent = R
+
+rule LeftUnderRight:
+    each: Left
+    on LeftFirst:
+        add Parent to self:
+            parent = B
+
+rule RightUnderLeft:
+    each: Right
+    after: LeftUnderRight
+    on LeftFirst:
+        add Parent to self:
+            parent = A
+
+rule RightUnderLeftFirst:
+    each: Right
+    on RightFirst:
+        add Parent to self:
+            parent = A
+
+rule LeftUnderRightLast:
+    each: Left
+    after: RightUnderLeftFirst
+    on RightFirst:
+        add Parent to self:
+            parent = B
+
+# Keeps the sample free of a leak warning.
+pub extern event Clear
+
+rule ClearKids:
+    each: Kid
+    on Clear:
+        destroy self

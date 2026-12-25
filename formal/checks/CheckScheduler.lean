@@ -136,12 +136,31 @@ private def rowConflict (a b : RowCommand) : Bool :=
   | _, _ => false
 
 private def recipients : List (String × List (Option Nat)) :=
-  [("A", [some 0]), ("B", [some 1]), ("S", [none]), ("?", [none]), ("-", []),
-   ("M", [some 0, some 1]), ("U", [some 0, none])]
+  [("A", [some 0]), ("B", [some 1]), ("S", [none]), ("H", [none]), ("E", [none]), ("?", [none]),
+   ("-", []), ("M", [some 0, some 1]), ("U", [some 0, none])]
 
-private def hierarchyCases :=
-  [true, false].flatMap fun destroy => recipients.map fun (code, targets) =>
-    ((if destroy then "^D" else "^R") ++ code, destroy, targets)
+private abbrev LinkCommand := Hierarchy.Command Nat Unit Unit Unit
+
+private structure LinkCase where
+  targets : List (Option Nat)
+  -- The command on a target, or the spawn of a new identity.
+  issue : Nat → LinkCommand
+  spawns : Bool := false
+
+-- Commands name 0, 1 and 2. The two handlers create 3 and 4.
+private def hierarchyCases : List (String × LinkCase) :=
+  let actions : List (String × (Nat → LinkCommand)) :=
+    [("^D", .destroy), ("^R", .detach), ("^A", (.attach · 2))]
+  let spawn := fun parent => { targets := [], spawns := true, issue := fun x => .spawn x parent fun _ => none }
+  (actions.flatMap fun (action, issue) => recipients.map fun (code, targets) =>
+    (action ++ code, { targets, issue })) ++
+  [("^SF", spawn none), ("^SX", spawn (some 2)), ("^ST", spawn (some 2)), ("^SN", spawn (some 2))]
+
+-- The compiler must assume different targets unless both can only be one named entity.
+private def linkConflict (a b : LinkCase) : Bool :=
+  let first := if a.spawns then 3 else 0
+  let second := if b.spawns then 4 else if Hierarchy.sameRecipient a.targets b.targets then 0 else 1
+  Hierarchy.conflict [()] (a.issue first) (b.issue second)
 
 def main (args : List String) : IO Unit := do
   let [probe] := args | throw (IO.userError "Pass the path of the C++ scheduler probe")
@@ -154,8 +173,7 @@ def main (args : List String) : IO Unit := do
   compareSuite probe "projection" projectCases fun a b => decideConflict (a == b)
   let rows := fun a b => decideConflict (rowConflict a b)
   compareSuite probe "row-command" rowCases rows
-  compareSuite probe "hierarchy" hierarchyCases fun (d, xs) (e, ys) =>
-    decideConflict (d != e && !Hierarchy.sameRecipient xs ys)
+  compareSuite probe "hierarchy" hierarchyCases fun a b => decideConflict (linkConflict a b)
   let firstRow := Spawn.conflict [fun _ => true] [false] [true]
   let endTrait := Footprint.conflict (ConflictExamples.give .node) ConflictExamples.insert
   for (name, other, danger) in [("F19 first row", RowCommand.insert, firstRow),

@@ -730,7 +730,7 @@ add_test(NAME RuleTraceRuntimeTests COMMAND test_rule_trace_runtime)
 
 add_executable(test_linearization_harness test_linearization_harness.cpp)
 target_include_directories(test_linearization_harness PRIVATE "${CMAKE_SOURCE_DIR}/src")
-target_link_libraries(test_linearization_harness PRIVATE raylib Catch2::Catch2WithMain)
+target_link_libraries(test_linearization_harness PRIVATE raylib EnTT::EnTT Catch2::Catch2WithMain)
 add_test(NAME LinearizationHarnessTests COMMAND test_linearization_harness)
 
 add_executable(test_runtime_entity_allocator test_runtime_entity_allocator.cpp)
@@ -1625,6 +1625,12 @@ cactus_add_headless_behavior_test(test_hierarchy_order_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_hierarchy_order_headless_behavior.cpp
 )
 
+cactus_add_headless_behavior_test(test_hierarchy_links_headless_behavior
+    CACTUS_SOURCE examples/stdlib-fixtures/hierarchy_links.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_hierarchy_links_headless_behavior.cpp
+)
+
 cactus_add_headless_behavior_test(test_hierarchy_reparent_headless_behavior
     CACTUS_SOURCE examples/stdlib-fixtures/hierarchy_reparent.cactus
     BACKEND cpp-entt
@@ -1692,6 +1698,20 @@ cactus_add_headless_behavior_test(test_linearization_disjoint_headless_behavior
     CACTUS_SOURCE tests/fixtures/linearization_disjoint_runtime.cactus
     BACKEND cpp-entt
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_linearization_disjoint_headless_behavior.cpp
+    LINEARIZATION_HARNESS
+)
+
+cactus_add_headless_behavior_test(test_linearization_hierarchy_headless_behavior
+    CACTUS_SOURCE tests/fixtures/linearization_hierarchy_runtime.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_linearization_hierarchy_headless_behavior.cpp
+    LINEARIZATION_HARNESS
+)
+
+cactus_add_headless_behavior_test(test_linearization_editor_spawn_headless_behavior
+    CACTUS_SOURCE tests/fixtures/linearization_editor_spawn_runtime.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_linearization_editor_spawn_headless_behavior.cpp
     LINEARIZATION_HARNESS
 )
 

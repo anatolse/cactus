@@ -3020,3 +3020,248 @@ F1, F2 and F6 were such classes (determinacy). All are resolved, and that requir
 lists no row for any of them. F10 (determinacy) and
 F13 (totality) were such classes too, as was F14, and their rows are gone.
 F15 and F21 are resolved. F16–F20 remain open. Each has an accepted witness that breaks determinacy.
+
+## 11. One rule from source to execution
+
+This section follows one unary rule from its source to the generated code. It says what
+a reader can check in the source, which freedom the backend may take, and what evidence
+connects the two. It adds no rule to the model. [The proof guide](../formal/README.md#semantic-core-for-one-pass)
+maps the argument to Lean and lists the stages that would extend it.
+
+### 11.1 What the reader checks
+
+```cactus
+use std.core
+
+trait Request:
+    var velocity: float = 0.0
+
+trait Motion:
+    var velocity: float = 0.0
+
+trait Frozen
+
+entity A:
+    Request:
+        velocity = 3.0
+    Motion
+
+entity B:
+    Request:
+        velocity = -2.0
+    Motion
+
+entity C:
+    Request:
+        velocity = 5.0
+    Motion
+    Frozen
+
+rule ApplyRequest:
+    each:
+        Request as request
+        Motion as motion
+    without:
+        Frozen
+    where:
+        request.velocity >= 0.0
+    on tick:
+        motion.velocity = request.velocity
+```
+
+| Question | Answer | Where in the source |
+|---|---|---|
+| Who is selected? | Every entity with `Request` and `Motion` and without `Frozen`. | `each:`, `without:` |
+| When does it run? | Once in each `tick` activation. | `on tick` |
+| Under which condition? | The row's own requested velocity is at least zero. | `where:` |
+| What changes? | Only the row's own `Motion.velocity`. It becomes the requested velocity. | the handler body |
+| Which values does it see? | Membership as of the start of the commit round, and the latest field values. A later handler of the same activation reads the new velocity. | the language rules: R2, R3 |
+
+After one frame A has velocity 3, B has 0 because `where:` refuses it, and C has 0
+because it is not selected. Probe: the program compiles and gives `3 0 0`.
+
+### 11.2 The same behavior in a second form
+
+Here the condition moves into a function. The declarations above stay the same.
+
+```cactus
+func accepted(requested: float, current: float) float:
+    return if requested >= 0.0: requested else: current
+
+rule ApplyRequest:
+    each:
+        Request as request
+        Motion as motion
+    without:
+        Frozen
+    on tick:
+        motion.velocity = accepted(request.velocity, motion.velocity)
+```
+
+A refused row assigns its own velocity to itself, so both forms give the same final
+world. Probe: this form also gives `3 0 0`.
+
+| | `where:` form | Function form |
+|---|---|---|
+| Nonblank lines of the rule | 10 | 8 |
+| Nonblank lines with the helper | 10 | 10 |
+| Conditional nesting | none | one `if` expression, in the helper |
+| Selection by traits | `each:`, `without:` | `each:`, `without:` |
+| Condition | `where:` in the rule | in the helper; its name only hints at it |
+| Change | the assignment | the assignment, then the helper, which shows that a refused row keeps its value |
+| Timing | `on tick` | `on tick` |
+| Places to read | the rule | the rule and the helper |
+
+The rule alone is two lines shorter in the second form, but the helper takes them back
+and the reader must visit it to learn that some rows do not change. The `where:` form is
+clearer here. A helper earns its place when several rules share the condition or when
+the calculation needs a name.
+
+The forms also give the compiler different facts. The first writes `Motion.velocity`
+with kind Assign. The second reads the field it writes, so its write is General and the
+handler runs on every activation (`--explain-rule`). The forms agree on the final world
+only: an `emit` added to the handler would run for refused rows in the second form.
+
+Compare any proposed notation in this way: the same behavior, every helper included, and
+for each question of §11.1 the place where the reader finds the answer. If a new
+expression replaces several rules, name the machinery it removes as well.
+
+### 11.3 The fragment
+
+- **Rows.** A finite set `D` of distinct entities, fixed when the pass starts.
+- **World.** One local state per entity, and an input `I` that the pass does not change.
+  `I` holds membership, phase fields and every other cell the pass only reads.
+- **Row update.** A total deterministic `f_e` computes the new state of `e` from the old
+  state of `e` and `I`. `F_e` applies `f_e` at `e` and leaves every other row unchanged.
+  The `where:` test is part of `f_e`: a refused row keeps its state.
+- **Traversal.** A list that holds each member of `D` exactly once. The pass applies the
+  `F_e` in list order.
+- **Observation.** The final world.
+
+Events, commands, shared accumulation, reductions, limits, named writes and effects are
+outside the fragment. Each needs its own observation and its own argument.
+
+For `ApplyRequest`, with `r` the requested and `m` the current velocity of the row,
+`f_e(r, m) = (r, r)` when `r ≥ 0` and `(r, m)` otherwise.
+
+### 11.4 Any row order gives the same world
+
+**Claim (Model).** All traversals of `D` give the same final world.
+
+*Argument.* Take distinct rows `e` and `d` and a world `w`. `F_e` changes only the state
+of `e`, and `f_d` reads only the state of `d` and `I`. So `f_d` gets the same input
+before and after `F_e`, and the other way round. Compare `F_d(F_e(w))` with
+`F_e(F_d(w))` entity by entity: at `e` both hold `f_e(w_e)`, at `d` both hold
+`f_d(w_d)`, and every other entity is unchanged. The two updates commute. Two traversals
+of `D` are permutations of each other, and swaps of neighbors connect any two
+permutations. Each swap keeps the final world. An empty `D` leaves the world unchanged.
+
+**Check on two rows.** Let A have `r = 3, m = 0` and B have `r = 4, m = 1`.
+
+| Order | `m` of A, B at the start | After the first row | After the second row |
+|---|---|---|---|
+| A, B | 0, 1 | 3, 1 | 3, 4 |
+| B, A | 0, 1 | 0, 4 | 3, 4 |
+
+**A read of another row.** Here B copies A's velocity while A changes from 0 to 1.
+
+```cactus
+trait Copy:
+    let follow: int = 0
+    let push: int = 0
+
+trait Motion:
+    var velocity: int = 0
+
+entity A:
+    Copy:
+        push = 1
+    Motion
+
+entity B:
+    Copy:
+        follow = 1
+    Motion
+
+rule CopyFromA:
+    each:
+        Copy as copy
+        Motion as motion
+    on tick:
+        motion.velocity = A[Motion].velocity * copy.follow + copy.push
+```
+
+| Order | First row | Second row | A, B at the end |
+|---|---|---|---|
+| A, B | A becomes 0 · 0 + 1 = 1 | B becomes 1 · 1 + 0 = 1 | 1, 1 |
+| B, A | B becomes 0 · 1 + 0 = 0 | A becomes 0 · 0 + 1 = 1 | 1, 0 |
+
+The failed premise: `f_B` reads a cell of A that `F_A` writes. The language still gives
+one answer, because this pass runs in creation order (DSL spec §4.7). Probe: B is 1 when
+A is declared first and 0 when B is declared first. A contract that omitted the named
+read would lose this protection.
+
+**A repeated row.** Let the body be `motion.velocity += 1` on `int` fields, both 0. The
+order A, B gives 1, 1. The list A, A, B gives 2, 1. Each `F_e` is still correct and
+distinct rows still commute. The failed premise is the traversal: A occurs twice. With
+`ApplyRequest` the repetition would leave no trace, since assigning the same request twice
+changes nothing. A test of that rule alone cannot show that a traversal visits each row
+once.
+
+**An omitted handler.** Suppose a second rule `Integrate` adds `Motion.velocity` to a
+position after `ApplyRequest`. The program requires both. A plan that lists only
+`ApplyRequest` has no duplicate and breaks no edge between its members, so a check of the
+list alone accepts it. A's position stays 0 instead of 3. The failed premise is coverage:
+the members are not the required handlers. The required set must come from the linked
+program, not from the plan.
+
+### 11.5 From source to backend
+
+Source meaning, derived facts, a candidate plan and the check that accepts it are four
+separate things. Search heuristics propose plans and are not trusted. A flag set by the
+optimizer is not evidence.
+
+Each step below has one status. **Assumed** is Open in the sense of §0. **Tested** is as
+in §0. **Proved** means checked by Lean about the model. **Proposed** means that nothing
+in the tree does it yet. A Code or Probe note says what else is known.
+
+| Step | For `ApplyRequest` | Status and evidence |
+|---|---|---|
+| Lowering: the resolved rule means what the source says | the domain, guard and body of §11.1 | Assumed. The [reference interpreter](../src/backends/interp/interpreter.hpp) and the backend share one frontend, so their comparison (§9) cannot find a fault in it. |
+| Access facts: the contract covers every access | reads `Request.velocity` and `Motion.velocity`, writes `Motion.velocity` | Tested in general by `test_contract_audit_headless_behavior`. Probe: this rule passes under `--contract-audit`. The audit checks fields and traits, not whose row was accessed. |
+| Own rows: each access goes through the row's own entity | `named_reads` and `named_writes` are empty | Assumed. Code: `finalize_own_row_traits` and `derive_iteration_order` in [the analyzer](../src/frontend/semantic_analyzer.cpp). |
+| Freedom: own-row access lets the rows run in any order | §11.4 | Proved for a model whose accesses and rows are supplied. |
+| Decision: this rule gets that freedom | `IterationOrder::Free` | Tested on samples by `test_codegen_entt` "a self-only pass keeps unordered view iteration" and "a unary pass that observes its order iterates in creation order". Nothing binds the proof to this rule. That check is Proposed. |
+| Candidate traversal: the view holds each row of `D` once | method `view` in `--explain-rule` | Tested on one fixture by `test_creation_order_iteration_headless_behavior` "a self-only pass still visits every row once". In general Assumed of EnTT and the emitted filter. |
+| Incremental traversal: only changed rows run | level `delta` in `--explain-rule` | Tested by `test_incremental_phase_handlers_headless_behavior` in check mode. Outside §11.4, see below. |
+| Execution: the generated body computes `f_e` | the emitted lambda and the C++ compiler | Assumed. Probe: `3 0 0`. The fixtures in §9 are Tested against the interpreter. This rule is not one of them. |
+
+**Skipped rows need another argument.** An incremental run is not a traversal of `D`,
+because it leaves rows out. A skipped row is safe when `F_e` would change nothing. For
+`ApplyRequest`, `f_e(f_e(s)) = f_e(s)`, so a row that ran before and whose `r` and `m`
+did not change since is already at its result. This needs a complete record of changes,
+including rows that enter `D` and writes by the host. Finding F11 was a gap in that
+record.
+
+**Composition (Model, conditional).** Suppose lowering preserves the observations, a
+check shows that the proposed and the reference traversal are equivalent for this lowered
+program, and the backend runs the accepted traversal. Then the generated program gives the
+observations of the source, by transitivity. For a sequence of activations the relation
+must also keep every state that a later step can read. Each premise is a separate
+obligation in the table. No theorem in the tree covers the whole chain.
+
+**A claim about one program** must name the resolved rule, the required rows or handlers
+and the plan it was checked against. If one of them changes, the check runs again. If a
+proof rests on a supplied contract that omits an access, such as a native write (F17), it
+holds only for the contract and says nothing about the real handlers.
+
+**The freedom is limited.** It allows any sequential order of the rows. It does not show
+that rows may run at the same moment, that the backend visits the right rows, or that any
+order is faster. Parallel rows need a proof that no memory location is shared, storage and
+bookkeeping included. Speed needs a measurement. A program whose handlers conflict without
+an order stays an error: a plan must not hide the conflict by picking an order (O1).
+
+**New expressions.** If a new expression lowers to operations of §6, its obligation is
+that the lowering keeps every observable choice of the source. The laws about those
+operations then apply as they are. Add a primitive only when existing operations cannot
+express an observable difference.

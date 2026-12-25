@@ -254,3 +254,29 @@ The proofs SHALL treat a query that returns the first match, and a fold over all
 
 - **WHEN** the only reader of both spawns counts the matches and there is no other conflict
 - **THEN** the checked decision leaves the spawns unordered
+
+### Requirement: Evidence connects each optimization to its semantic inputs
+
+The semantic core account SHALL separate source meaning, derived facts, candidate plans and acceptance conditions. For each optimization claim it SHALL state the supported fragment, observations, trusted inputs, checked evidence and remaining obligations from source through backend execution. A claim about a specific program SHALL identify how the evidence is bound to that program and plan.
+
+#### Scenario: An operation is missing from a contract
+
+- **WHEN** a plan check uses a supplied contract that omits a native write
+- **THEN** the result is conditional on contract coverage
+- **AND** the account identifies the missing evidence needed to claim independence for the actual handlers
+
+#### Scenario: An order omits a handler
+
+- **WHEN** a plan is internally ordered but omits a handler from the linked program
+- **THEN** checking the listed members alone cannot establish that the plan covers the program
+- **AND** the account requires comparison with an independently established set of required handlers
+
+#### Scenario: A row permutation preserves the result
+
+- **WHEN** a proof permits any sequential permutation of a fixed selection
+- **THEN** the account distinguishes that permission from evidence of race freedom, correct backend iteration and measured speedup
+
+#### Scenario: A new expression reuses known operations
+
+- **WHEN** a proposed expression lowers to existing semantic operations
+- **THEN** the account identifies the obligation to preserve observable source behavior during lowering and the laws that can be reused

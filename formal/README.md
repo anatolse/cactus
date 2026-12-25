@@ -16,6 +16,61 @@ of every declaration in those modules. It allows only `propext`, `Quot.sound`
 and `Classical.choice`. Put new laws and named examples under `Cactus/` and
 import them from the target so the same check covers them.
 
+## Semantic core for one pass
+
+[§11](../spec/activation_semantics.md#11-one-rule-from-source-to-execution) follows one
+unary rule from source to generated code. The table maps its argument to Lean. The names
+are in `Cactus.Schedule`.
+
+| Step in §11 | Declaration | Hypotheses the caller supplies |
+|---|---|---|
+| A row update changes only its own cells and reads only declared ones. | [`Respects`](Cactus/Access.lean) (`unchanged`, `depends`). [`Footprint.Change.sound`](Cactus/Footprint.lean) proves it for an update given by input and output lists. | The lists describe the real body. A refused `where:` keeps the old value, so the output is also an input. |
+| Two distinct rows commute. | [`Footprint.ownRows`](Cactus/Footprint.lean), from [`separateCommute`](Cactus/Access.lean) | Each cell has one owner. Writes stay with the owner, the owners differ, and neither row reads a cell the other writes. |
+| Neighbor swaps connect all traversals. | [`connected`, `swapLegal`, `localToGlobal`](Cactus/Schedule.lean) | `Legal`: the list is a permutation of the members and holds no member twice. |
+| Every traversal gives the same world. | [`separateSchedules`](Cactus/Access.lean), or [`commutingFold`](Cactus/Schedule.lean) for a swap law proved another way | `Respects` for each member, `Separate` for each unordered pair. |
+| A supplied handler order respects its edges and leaves only free pairs unordered. | [`checkOrder`, `checkedOrder`](Cactus/Order.lean) | The complete member list and correct pair decisions. |
+| A modeled plan with downstream work has one result. | [`Determinism.Plan.verified`](Cactus/Determinism.lean) | Complete members, graph, layers and accesses. |
+| A contract covers each access of a modeled body. | [`Contracts.certified`, `Contracts.sound`](Cactus/Contracts.lean) | A `Program` that describes the real body, natives included, and an exhaustive list of values. |
+
+For rows, use `separateSchedules` with the entities of the pass as members, `before` always
+false, and cells keyed by entity and field. Its conclusion is then the claim of §11.4. The
+package has no separate theorem for this instance and none about a real rule.
+
+The three failures in §11.4 break these hypotheses.
+
+* The read of A's velocity breaks `Separate`: A writes a cell that B reads.
+* The list A, A, B is not `Legal`.
+* `checkOrder` accepts a list that omits a handler, because it knows only the members it
+  receives. The same holds for `Plan.verified`.
+
+**Missing work.** No declaration covers lowering, the origin of the member list, whether a
+contract covers the real body, the EnTT traversal, skipped rows of an incremental run, or
+the generated C++. `Contracts` has one key per field for all entities, so it cannot state
+that a row stays on its own entity. The camera call in
+[C5 and native writes to traits](#c5-and-native-writes-to-traits) shows a native write that
+a contract omits. A result for such a contract does not apply to the real handlers.
+
+**What a free order means.** These laws permit any sequential order. They do not prove
+freedom from data races: `sharedJoin` lets two updates of one cell swap, and running them at
+the same moment would still race. They say nothing about speed.
+
+### Stages
+
+Only stage 1 is done, and it is documentation. It needs no CIR. The other stages are
+proposed. The names are possible OpenSpec changes, and each needs its own proposal.
+
+| Stage | Scope | Acceptance example |
+|---|---|---|
+| 1. `define-verified-semantic-core` | The model, the trust boundary, the comparison of two forms and the worked cases in §11. | A reader can say which premise fails in each case of §11.4. |
+| 2. `verify-linked-execution-plans` | Check one real linked schedule against independently listed work and required order. Supplied contracts stay explicit assumptions. Use CIR if it exists and is sufficient. Otherwise try a test adapter over linked data before defining a public format. | For `ApplyRequest` before `Integrate`, accept the linked order. Reject the plan without `Integrate` and the plan with the edge reversed. |
+| 3. `verify-handler-footprints` | Derive coverage from resolved operations for a restricted unary fragment. Reassess the proposed CIR body representation then. | Accept `CopyFromA` with its read of `A[Motion].velocity`. Reject the same contract without that read. Report a call to an unknown native as unsupported. |
+| 4. `verify-free-row-iteration` | Connect a real rule to a checked freedom to omit sorting. Measure the cost. Parallel rows need separate evidence. | Accept `ApplyRequest` in storage order and compare it with creation order. Refuse that freedom to `CopyFromA`. Reject a traversal changed to repeat or drop a row. |
+| 5. One transformation at a time | Keep, fusion, index completeness, storage representation. Reuse existing laws and state each new obligation. | Fusion: when the source of a fused projection changes, its reader runs again. Reject a plan whose reader does not follow the source ([F11](../spec/activation_semantics.md#f11-an-incremental-reader-of-a-fused-projection-missed-changes-of-its-source)). Keep: reject a run that skips a recipient whose input changed. Index: reject an index that misses a matching row. Storage: reject a layout that loses a field value when a row moves. |
+
+If a check does not support an optimization, the compiler may keep a reference traversal
+that is already justified. The source must be free of unordered conflicts on its own: a plan
+that picks an order does not resolve one.
+
 ## Schedule independence
 
 [Schedule.lean](Cactus/Schedule.lean) checks the argument in

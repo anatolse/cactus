@@ -600,3 +600,24 @@ A handler that a frame phase activates and that only sets fields from other stat
 #### Scenario: One construct makes a rule pay every frame
 - **WHEN** such a rule also emits an event on every tick
 - **THEN** it runs on every activation, and the cost report names the emit as the reason
+
+### Requirement: Source is a human-readable compilable specification
+
+Cactus notation SHALL let a reader determine the affected data, trigger, conditions, changes and observable timing from the source and language rules. This applies equally to human and AI output. Proposals to simplify notation or increase expressive power SHALL compare equivalent examples for size and clarity, including any extra definitions needed to understand them.
+
+#### Scenario: An AI writes a rule
+
+- **WHEN** a reader reviews a generated rule
+- **THEN** the reader can explain who is affected, when and how from Cactus alone
+- **AND** the review requires no generator prompt, execution plan, proof terms or generated C++
+
+#### Scenario: Shorter spelling hides a decision
+
+- **WHEN** a shorter form moves a selection condition or a timing choice into a helper
+- **THEN** the comparison includes the helper and explains how the reader recovers that choice
+- **AND** fewer lines alone do not establish an improvement
+
+#### Scenario: A richer expression removes boilerplate
+
+- **WHEN** a proposed expression replaces several rules for the same behavior
+- **THEN** the comparison identifies the repeated machinery removed and shows where each observable choice remains visible

@@ -34,10 +34,11 @@ are in `Cactus.Schedule`.
 | A modeled plan with downstream work has one result. | [`Determinism.Plan.verified`](Cactus/Determinism.lean) | Complete members, graph, layers and accesses. |
 | A contract covers each access of a modeled body. | [`Contracts.certified`, `Contracts.sound`](Cactus/Contracts.lean) | A `Program` that describes the real body, natives included, and an exhaustive list of values. |
 | A contract covers each access of a real body in a small fragment. | [`Bodies.covers`](Cactus/Bodies.lean) with `footprint`, `coverage` and `reduction`. [CheckFootprints](checks/CheckFootprints.lean) evaluates `covers` on exported bodies. | The [assumptions of the contract check](#check-contracts-against-handler-bodies). |
+| A real pass in the same fragment gives one world for every order of its rows. | [`Bodies.anyOrder`](Cactus/Rows.lean) with `rowsCommute` and `acceptedVisit`. [CheckFootprints](checks/CheckFootprints.lean) decides `Contract.free`. | A covered contract and the [assumptions of the row order check](#check-the-order-of-rows). |
 
-For rows, use `separateSchedules` with the entities of the pass as members, `before` always
-false, and cells keyed by entity and field. Its conclusion is then the claim of §11.4. The
-package has no separate theorem for this instance and none about a real rule.
+For the rows of a supported rule, use `anyOrder`. For another update, use `separateSchedules`
+with the entities of the pass as members, `before` always false, and cells keyed by entity and
+field. Its conclusion is then the claim of §11.4.
 
 The three failures in §11.4 break these hypotheses.
 
@@ -48,24 +49,25 @@ The three failures in §11.4 break these hypotheses.
   handlers and rejects the list.
 
 **Missing work.** The plan check takes the member list from the merged AST, but only for the
-field model. The contract check covers one row of one handler in a small fragment. No theorem
-joins the rows and handlers of a plan into one result that starts from the bodies. No
-declaration covers lowering, the EnTT traversal, skipped rows of an incremental run, or the
-generated C++. The camera call in
+field model. The contract and row order checks cover one pass in a small fragment. No theorem
+joins the handlers of a plan into one result that starts from the bodies. The visits of three
+generated passes are checked in one world. No declaration covers lowering, EnTT views in
+general, skipped rows of an incremental run, or the generated C++. The camera call in
 [C5 and native writes to traits](#c5-and-native-writes-to-traits) shows a native write that
 a contract omits. A result for such a contract does not apply to the real handlers.
 
 **What a free order means.** These laws permit any sequential order. They do not prove
 freedom from data races: `sharedJoin` lets two updates of one cell swap, and running them at
-the same moment would still race. They say nothing about speed.
+the same moment would still race. They say nothing about speed. The cost of row order is
+[measured](#cost-of-row-order).
 
 ### Stages
 
 Stage 1 is done, and it is documentation. Stage 2 is done for the field model, see
 [the plan check](#check-the-plan-of-a-linked-program). Stage 3 is done for a small fragment, see
-[the contract check](#check-contracts-against-handler-bodies). None of them needs CIR: a private
-export of the resolved body was enough. The other stages are
-proposed. The names are possible OpenSpec changes, and each needs its own proposal.
+[the contract check](#check-contracts-against-handler-bodies), and stage 4 for the same fragment,
+see [the row order check](#check-the-order-of-rows). None of them needs CIR: a private export of
+the resolved body was enough. The other stages are proposed. The names are possible OpenSpec changes, and each needs its own proposal.
 
 | Stage | Scope | Acceptance example |
 |---|---|---|
@@ -724,8 +726,8 @@ reduction. It rejects each copy and names the access.
 * for `reduction`, an operation that is commutative, with `x or true` equal to `true` and
   `x and false` equal to `false`.
 
-It describes one row of one handler. It says nothing about the order of rows, when a deferred
-sum commits, the backend or the generated C++. In an accepted plan, a covered handler no longer
+It describes one row of one handler. The next section adds the order of rows. It says nothing
+about when a deferred sum commits, the backend or the generated C++. In an accepted plan, a covered handler no longer
 needs the assumption that its contract covers its body. The other handlers still do.
 
 **Unsupported handlers.** The check names every reason it finds and does not count the handler
@@ -740,6 +742,78 @@ as covered. The reasons are
   `on added`, `on removed` and `on lost`;
 * a trait passed to a function or used as a whole, and a name that the probe cannot resolve;
 * a reduction on one component of a value.
+
+### Check the order of rows
+
+The compiler lets some rules visit their rows in any order. The others run in creation order.
+CheckFootprints decides this again for each covered handler with an `each:` selection. The
+order is free if the contract names no read by entity of a field that the pass writes. The
+check compares its answer with the compiler's and never uses the compiler's answer as evidence.
+A free order without this reason is an error. An order that the contract does not need is only
+reported.
+
+`ApplyRequest` is free. `CopyFromA` is not: it writes `Motion.velocity` and reads it from A.
+A write to a named entity is never free, because a covering contract also lists it as a read.
+The names below are in `Cactus.Schedule.Bodies`. The first four are theorems.
+
+| Declaration | What it says |
+|---|---|
+| `rowsCommute` | Two rows of a free pass with a covering contract commute. |
+| `anyOrder` | All orders of the same rows give the same world. This holds for any meaning of the operations, so also for `float`. |
+| `acceptedVisit` | A visit that `accepts` allows gives the result of creation order. |
+| `noNamedWrite` | A free pass with a covering contract writes no named entity. |
+| `Contract.free` | The decision that the check evaluates and the theorems assume. |
+
+[RowExamples](Cactus/RowExamples.lean) shows two orders of a copy from A with different results,
+and the traces that a repeated or dropped row leaves.
+
+**A real visit.** A second test runs the generated code of [rows.cactus](checks/rows.cactus) on a
+world whose storage order differs from creation order. A [probe](checks/rows.cpp) calls the
+emitted function of each pass and reads the rows it wrote from the change feed. It lists the
+required rows separately, by testing the traits of every entity. Lean accepts the visit only if
+it holds each required row once and no other row. It also requires creation order for
+`CopyFromA`, and the final values must equal those of the model, both in the visited order and
+in creation order. Then it repeats, drops, adds and reorders rows of the recording and expects
+a rejection.
+
+`ctest -L formal` runs both. To run the visit check by hand, build the probes and then use
+these commands in PowerShell from `formal/` after `lake build`.
+
+```powershell
+$tests = '../build-clang-o3-release/tests'
+lake env lean --run checks/CheckFootprints.lean $tests/footprint_probe.exe --rows $tests/rows_probe.exe
+```
+
+**Limits.** The result needs the assumptions of the contract check. In addition
+
+* the rows of the pass do not change while it runs. This holds for bodies that only write fields;
+* the visit check covers the recorded runs, not every world. EnTT views stay an assumption;
+* the feed lists writes, so every visited row of the fixture changes a value;
+* a run that visits only changed rows needs another argument, see §11.5;
+* the order is sequential. To run rows at the same moment, also show that the emitted code
+  shares nothing else between rows, such as the change feed, and that the split covers each row
+  once.
+
+#### Cost of row order
+
+`rows_probe.exe --time` compares three loops with the body `visits += push`. They copy the forms
+that the backend emits: a view in storage order, a walk of a storage kept in creation order, and
+a sorted list. Between passes it can replace 1% of the rows. The table gives the range of the
+median time in microseconds over three runs of the release build with `-O3`, on one Windows
+machine.
+
+| Rows | Replaced | Free order | Storage walk | Sorted list |
+|---|---|---|---|---|
+| 1,000 | 0 | 3.2–3.8 | 4.4–5.1 | 30–35 |
+| 1,000 | 10 | 3.4–6.3 | 37–62 | 69–82 |
+| 10,000 | 0 | 33–38 | 44–51 | 444–513 |
+| 10,000 | 100 | 37–68 | 538–618 | 949–1,140 |
+| 100,000 | 0 | 319–380 | 465–487 | 4,790–6,680 |
+| 100,000 | 1,000 | 549–1,680 | 8,240–21,600 | 11,900–13,200 |
+
+In a stable world the walk costs about a third more than a free order. After a removal it sorts
+its storage again and costs about ten times as much. The body here is minimal, so a rule that
+does more work gains less.
 
 ## Conflict table
 

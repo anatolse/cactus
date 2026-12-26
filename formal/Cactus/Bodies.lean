@@ -304,6 +304,12 @@ private theorem writeListed (ok : c.readsWrites) (p : Place N F) (w : c.allowsWr
   · obtain ⟨⟨x, mem, rfl⟩, named⟩ := w
     exact ⟨by simpa using ok.1 x mem, by simpa using ok.2 _ named⟩
 
+omit [DecidableEq E] in
+theorem writtenRead (ok : covers c b) (row : E) (entity : N → E) (k : E × F)
+    (w : (c.access row entity).writes k) : (c.access row entity).reads k :=
+  let ⟨p, h, eq⟩ := w
+  ⟨p, writeListed (parts ok).2.2.2 p h, eq⟩
+
 -- T2. A covering contract bounds the body in the same way.
 theorem coverage (ok : covers c b) (slots : Nat → V) :
     Respects (c.access row entity) (fun s => (run I row entity b ⟨slots, s, false⟩).cells) := by

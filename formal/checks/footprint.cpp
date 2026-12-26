@@ -540,6 +540,14 @@ const HandlerContract* contract_of(const DecoratedProgram& program,
     return found == handlers.end() ? nullptr : &found->contract;
 }
 
+// Only a pass over single entities has a row order of its own.
+std::string row_order(const HandlerContract* contract) {
+    if (contract == nullptr || contract->domain_kind != HandlerDomainKind::Unary) {
+        return "none";
+    }
+    return contract->iteration_order == IterationOrder::Free ? "free" : "creation";
+}
+
 template <typename Rule>
 void print_handlers(const DecoratedProgram& program, const Functions& functions, const Rule& rule, bool& first) {
     for (const auto& handler : rule.handlers) {
@@ -566,7 +574,7 @@ void print_handlers(const DecoratedProgram& program, const Functions& functions,
         const auto name  = [](const std::string& text) { return quoted(text); };
         const auto entry = [](const auto& item) { return "[" + quoted(item.first) + "," + quoted(item.second) + "]"; };
         std::cout << (first ? "\n" : ",\n") << "{\"handler\":" << quoted(id)
-                  << ",\"trigger\":" << quoted(trigger.debug_string())
+                  << ",\"trigger\":" << quoted(trigger.debug_string()) << ",\"order\":" << quoted(row_order(contract))
                   << ",\n \"unsupported\":" << json_list(reasons, name)
                   << ",\n \"body\":" << (reasons.empty() ? body : "[]")
                   << ",\n \"reads\":" << json_list(facts.reads, name)

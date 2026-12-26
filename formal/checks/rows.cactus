@@ -1,0 +1,113 @@
+module rows
+use std.core
+
+trait Request:
+    var velocity: int = 0
+
+trait Motion:
+    var velocity: int = 0
+
+trait Copy:
+    let follow: int = 0
+    let push: int = 1
+
+trait Echo:
+    var level: int = 0
+
+trait Tally:
+    var visits: int = 0
+
+trait Total:
+    var sum: int = 0
+
+trait Frozen
+
+entity A:
+    Request:
+        velocity = 3
+    Motion
+    Copy
+    Echo
+    Tally
+    Total
+
+entity Still:
+    Request:
+        velocity = 9
+    Motion
+    Copy
+    Echo
+    Tally
+    Total
+    Frozen
+
+template Mover(velocity: int):
+    Request:
+        velocity = velocity
+    Motion
+    Copy:
+        follow = 1
+        push = velocity
+    Echo
+    Tally
+    Total
+
+pub extern event Arrive:
+    velocity: int
+
+pub extern event Leave:
+    velocity: int
+
+rule Enter:
+    on Arrive:
+        spawn Mover(velocity = Arrive.velocity)
+
+rule Exit:
+    each:
+        Request as request
+    on Leave:
+        if request.velocity == Leave.velocity:
+            destroy self
+
+rule ApplyRequest:
+    each:
+        Request as request
+        Motion as motion
+    without:
+        Frozen
+    where:
+        request.velocity >= 0
+    on tick:
+        motion.velocity = request.velocity
+
+rule Count:
+    each:
+        Tally as tally
+        Copy
+    without:
+        Frozen
+    on tick:
+        tally.visits += 1
+
+rule CopyFromA:
+    each:
+        Copy as copy
+        Echo as echo
+    without:
+        Frozen
+    on tick:
+        echo.level = A[Echo].level * copy.follow + copy.push
+
+# The change feed records only fields that some rule reads incrementally.
+rule Reader:
+    each:
+        Motion as motion
+        Echo as echo
+        Tally as tally
+        Total as total
+    after:
+        ApplyRequest
+        Count
+        CopyFromA
+    on tick:
+        total.sum = motion.velocity + echo.level + tally.visits

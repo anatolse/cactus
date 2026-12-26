@@ -2495,6 +2495,16 @@ if(LAKE_EXE)
     target_link_libraries(plan_probe PRIVATE cactus_frontend)
     add_executable(footprint_probe EXCLUDE_FROM_ALL "${CMAKE_SOURCE_DIR}/formal/checks/footprint.cpp")
     target_link_libraries(footprint_probe PRIVATE cactus_frontend)
+    # The harness mode leaves out the comparison with the interpreter, which needs Catch2's main.
+    cactus_add_headless_behavior_test(rows_probe
+        CACTUS_SOURCE formal/checks/rows.cactus
+        BACKEND cpp-entt
+        TEST_SOURCE "${CMAKE_SOURCE_DIR}/formal/checks/rows.cpp"
+        LINEARIZATION_HARNESS
+        NO_CTEST
+    )
+    # It also measures the cost of row order.
+    target_compile_options(rows_probe PRIVATE -O3)
     add_test(NAME SemanticProofs COMMAND "${LAKE_EXE}" build WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/formal")
     add_test(NAME LinkedPlanCheck
              COMMAND "${LAKE_EXE}" env lean --run checks/CheckPlans.lean $<TARGET_FILE:plan_probe>
@@ -2510,7 +2520,12 @@ if(LAKE_EXE)
              COMMAND "${LAKE_EXE}" env lean --run checks/CheckFootprints.lean $<TARGET_FILE:footprint_probe>
                      ../examples/cactus-dungeon/main.cactus ../examples/cactus-dungeon
              WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/formal")
-    set(formal_checks LinkedPlanCheck LinkedPlanCheck.cactus-dungeon FootprintCheck FootprintCheck.cactus-dungeon)
+    add_test(NAME RowVisitCheck
+             COMMAND "${LAKE_EXE}" env lean --run checks/CheckFootprints.lean $<TARGET_FILE:footprint_probe>
+                     --rows $<TARGET_FILE:rows_probe>
+             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/formal")
+    set(formal_checks LinkedPlanCheck LinkedPlanCheck.cactus-dungeon FootprintCheck FootprintCheck.cactus-dungeon
+        RowVisitCheck)
     set_tests_properties(SemanticProofs PROPERTIES FIXTURES_SETUP semantic_proofs)
     set_tests_properties(${formal_checks} PROPERTIES FIXTURES_REQUIRED semantic_proofs)
     set_tests_properties(SemanticProofs ${formal_checks} PROPERTIES LABELS formal)

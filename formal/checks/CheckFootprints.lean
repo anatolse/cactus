@@ -1,4 +1,4 @@
-import Cactus.Bodies
+import Cactus.Rows
 import Lean.Data.Json
 
 open Cactus.Schedule Cactus.Schedule.Bodies
@@ -11,6 +11,7 @@ private abbrev Facts := Contract String String
 private structure Handler where
   name : String
   trigger : String
+  order : String
   unsupported : List String
   body : Code
   contract : Facts
@@ -55,7 +56,7 @@ private def parse (json : Lean.Json) : Except String Handler := do
     | some m => return (f, m)
     | none => throw s!"Unknown write kind {kind}"
   return {
-    name := ← get String "handler", trigger := ← get String "trigger"
+    name := ← get String "handler", trigger := ← get String "trigger", order := ← get String "order"
     unsupported := ← get (List String) "unsupported"
     body := ← parseBody (← json.getObjVal? "body")
     contract := ⟨← get (List String) "reads", writes, ← get (List (String × String)) "namedReads",
@@ -97,6 +98,27 @@ private def judge (h : Handler) : Verdict := Id.run do
     return .rejected s!"{f} is not only a {kindText m}"
   return .rejected "a write that is not listed as a read"
 
+private inductive RowOrder where
+  | none | free | creation | missed
+  | unjustified (reason : String)
+  deriving BEq
+
+private def RowOrder.text : RowOrder → String
+  | .none => ""
+  | .free => ", free row order"
+  | .creation => ", creation order"
+  | .missed => ", creation order that the contract does not need"
+  | .unjustified reason => s!", free row order without a reason, {reason}"
+
+-- The order follows from the covered contract. The compiler's answer is only compared.
+private def rowOrder (h : Handler) : RowOrder := Id.run do
+  unless h.order != "none" && judge h == .covered do return .none
+  if h.contract.free then return if h.order == "free" then .free else .missed
+  if h.order != "free" then return .creation
+  if let (n, f) :: _ := h.contract.namedWrites then return .unjustified s!"the pass writes {f} of {n}"
+  if let (n, f) :: _ := h.contract.exposed then return .unjustified s!"the pass writes {f} and reads it from {n}"
+  return .unjustified "unknown"
+
 private def fail {A : Type} (text : String) : IO A := throw (IO.userError text)
 
 private def load (probe program : String) (search : List String := []) : IO (List Handler) := do
@@ -106,12 +128,14 @@ private def load (probe program : String) (search : List String := []) : IO (Lis
   if result.exitCode != 0 then fail s!"Footprint probe failed ({result.exitCode}) {result.stderr}"
   IO.ofExcept do (← (← Lean.Json.parse result.stdout).getArr?).toList.mapM parse
 
-private def report (h : Handler) : IO Unit := IO.println s!"{h.name} on {h.trigger}: {(judge h).text}"
+private def report (h : Handler) : IO Unit :=
+  IO.println s!"{h.name} on {h.trigger}: {(judge h).text}{(rowOrder h).text}"
 
 private def damage (h : Handler) (change : String) (contract : Facts) (reason : String) : IO Unit := do
   let found := judge { h with contract }
   unless found == .rejected reason do
     fail s!"{h.name}, {change}: expected a rejection, {reason}, found {found.text}"
+  unless rowOrder { h with contract } == .none do fail s!"{h.name}, {change}: a rejected contract got a row order"
   IO.println s!"  {change} → rejected, {reason}"
 
 -- Each field access of the fixture is made in one way only, except the own and named velocity.
@@ -167,6 +191,17 @@ private def reasons : List (String × String) :=
   [("Resize", "native call std.math.abs"), ("Enter", "native call std.editor.camera_enter"),
     ("Remove", "commands"), ("Ambiguous", "one name for two traits")]
 
+private def ordered : List String := ["CopyFromA", "Report"]
+
+private def damageOrder (h : Handler) (expected : RowOrder) : IO Unit := do
+  unless rowOrder h == expected do fail s!"{h.name}: expected{expected.text}, found{(rowOrder h).text}"
+  let flipped := rowOrder { h with order := if h.order == "free" then "creation" else "free" }
+  let reason := if h.name == "footprint.Report" then "the pass writes footprint.Log.level of footprint.A"
+    else "the pass writes footprint.Motion.velocity and reads it from footprint.A"
+  unless flipped == (if expected == .free then .missed else .unjustified reason) do
+    fail s!"{h.name}, other order: found{flipped.text}"
+  IO.println s!"  other order{flipped.text}"
+
 private def checkFixture (probe : String) : IO Unit := do
   let handlers := (← load probe "checks/footprint.cactus").filter (·.name.startsWith "footprint.")
   unless handlers.map (·.name) == (bodies.map (·.1) ++ reasons.map (·.1)).map ("footprint." ++ ·) do
@@ -180,14 +215,99 @@ private def checkFixture (probe : String) : IO Unit := do
       unless bodies.lookup name == some h.body do fail s!"{h.name}: the exported body differs from the source"
       unless judge h == .covered do fail s!"{h.name}: expected covered"
       damageEach h
+      damageOrder h (if ordered.contains name then .creation else .free)
+
+private structure Visit where
+  handler : String
+  required : List Nat
+  visit : List Nat
+  start : List ((Nat × String) × Int)
+  finish : List ((Nat × String) × Int)
+
+private def parseVisit (json : Lean.Json) : Except String Visit := do
+  let values := fun key => do
+    let list ← json.getObjValAs? (List (Nat × String × Int)) key
+    return list.map fun (row, field, value) => ((row, field), value)
+  return {
+    handler := ← json.getObjValAs? String "handler"
+    required := ← json.getObjValAs? (List Nat) "required", visit := ← json.getObjValAs? (List Nat) "visit"
+    start := ← values "start", finish := ← values "end" }
+
+-- The integer operations of rows.cactus. Anything else has no value, so the comparison fails.
+private def integers : Meaning (List Int) where
+  input name := name.toInt?.toList
+  pair x y := x ++ y
+  truth x := x != [0]
+  call
+    | "+", [x, y] => [x + y]
+    | "*", [x, y] => [x * y]
+    | ">=", [x, y] => [if x >= y then 1 else 0]
+    | _, _ => []
+
+private def visitFault (h : Handler) (named : String → Nat) (v : Visit) : Option String := Id.run do
+  if let some row := v.visit.find? (v.visit.count · > 1) then return s!"row {row} is repeated"
+  if let some row := v.required.find? (!v.visit.contains ·) then return s!"row {row} is not visited"
+  if let some row := v.visit.find? (!v.required.contains ·) then return s!"row {row} is outside the domain"
+  unless accepts v.required v.visit do return "the rows differ"
+  if rowOrder h != .free && v.visit != v.required then return "the rows are not in creation order"
+  let start : Store (Nat × String) (List Int) := fun k => (v.start.lookup k).toList
+  for (name, rows) in [("visited", v.visit), ("creation", v.required)] do
+    let finish := pass integers named h.body (fun _ => []) rows start
+    if let some (k, _) := v.finish.find? fun (k, x) => finish k != [x] then
+      return s!"{k.2} of row {k.1} differs from the model in {name} order"
+  return none
+
+private def rejectVisit (h : Handler) (named : String → Nat) (v : Visit) (change reason : String) : IO Unit := do
+  let found := visitFault h named v
+  unless found == some reason do
+    fail s!"{h.name}, {change}: expected a rejection, {reason}, found {found.getD "none"}"
+  IO.println s!"  {change} → rejected, {reason}"
+
+private def checkVisits (probe rowsProbe : String) : IO Unit := do
+  let handlers ← load probe "checks/rows.cactus"
+  let result ← IO.Process.output { cmd := rowsProbe }
+  if result.exitCode != 0 then fail s!"Rows probe failed ({result.exitCode}) {result.stderr}"
+  let json ← IO.ofExcept (Lean.Json.parse result.stdout)
+  let names ← IO.ofExcept (json.getObjValAs? (List (String × Nat)) "named")
+  let named := fun n => (names.lookup n).getD 0
+  let visits ← IO.ofExcept do (← json.getObjValAs? (List Lean.Json) "passes").mapM parseVisit
+  let expected := [("rows.ApplyRequest", RowOrder.free), ("rows.Count", .free), ("rows.CopyFromA", .creation)]
+  unless visits.map (·.handler) == expected.map (·.1) do fail "The recorded passes differ from the expected ones"
+  for v in visits do
+    let some h := handlers.find? (·.name == v.handler) | fail s!"{v.handler} is not exported"
+    report h
+    unless expected.lookup h.name == some (rowOrder h) do fail s!"{h.name}: unexpected row order"
+    if let some fault := visitFault h named v then fail s!"{h.name}: {fault}"
+    IO.println s!"  visited {v.visit}, creation order {v.required}: accepted"
+    if rowOrder h == .free && v.visit == v.required then fail s!"{h.name}: the visit shows no other order"
+    for row in v.required do
+      rejectVisit h named { v with visit := row :: v.visit } s!"repeated row {row}" s!"row {row} is repeated"
+      rejectVisit h named { v with visit := v.visit.erase row } s!"dropped row {row}" s!"row {row} is not visited"
+    let outside := (v.start.map (·.1.1)).filter (!v.required.contains ·)
+    let row :: _ := outside | fail "The world has no row outside the domain"
+    rejectVisit h named { v with visit := row :: v.visit } s!"added row {row}" s!"row {row} is outside the domain"
+    let reversed := { v with visit := v.visit.reverse }
+    if rowOrder h == .free then
+      if let some fault := visitFault h named reversed then fail s!"{h.name}, reversed: {fault}"
+      IO.println "  reversed → accepted"
+    else
+      rejectVisit h named reversed "reversed" "the rows are not in creation order"
+      -- The order matters here: the model itself gives another world.
+      let start : Store (Nat × String) (List Int) := fun k => (v.start.lookup k).toList
+      let finish := pass integers named h.body (fun _ => []) reversed.visit start
+      if v.finish.all fun (k, x) => finish k == [x] then fail s!"{h.name}: the order does not show"
 
 def main (args : List String) : IO Unit := do
   match args with
   | [probe] => checkFixture probe
+  | [probe, "--rows", rowsProbe] => checkVisits probe rowsProbe
   | probe :: program :: search =>
     let handlers ← load probe program search
     handlers.forM report
     let count := fun (test : Verdict → Bool) => (handlers.filter (test ∘ judge)).length
     IO.println s!"{count (· == .covered)} of {handlers.length} handlers covered"
+    let orders := fun (order : RowOrder) => (handlers.filter (rowOrder · == order)).length
+    IO.println s!"{orders .free} free row orders, {orders .creation} creation orders, {orders .missed} not needed"
+    if handlers.any (rowOrder · matches .unjustified _) then fail "A free row order has no reason"
     if count (· matches .rejected _) > 0 then fail "A contract does not cover its handler"
   | [] => fail "Pass the path of the C++ footprint probe, then optionally a program and its module directories"

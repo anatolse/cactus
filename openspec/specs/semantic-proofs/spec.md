@@ -461,3 +461,86 @@ The proofs SHALL establish, for every meaning of the operations, that a body cov
 - **WHEN** a contributor reads the entry for a covered contract
 - **THEN** it lists as assumptions the parser, name resolution and the exported body
 - **AND** it excludes unsupported handlers, the pass over many rows and the generated C++ from the claim
+
+### Requirement: Free row order has a proved condition
+
+The proofs SHALL establish, for every meaning of the operations, that all orders of the same rows give the same final world when the contract covers the body and names no read by entity of a field that the pass writes. They SHALL establish that such a pass writes no named entity. The program-specific decision SHALL use the same definitions as the theorem.
+
+#### Scenario: Each row changes only itself
+
+- **WHEN** a rule assigns its own `Motion.velocity` from its own `Request.velocity`
+- **THEN** the proof covers every order of its rows
+
+#### Scenario: A row reads what another row writes
+
+- **WHEN** `CopyFromA` writes its own `Motion.velocity` from `A[Motion].velocity`
+- **THEN** the condition fails
+- **AND** an example shows two orders of the same rows with different results
+
+#### Scenario: The claim is sequential
+
+- **WHEN** a contributor reads the entry for free row order
+- **THEN** it says that the result does not cover rows that run at the same moment or runs that skip rows
+
+### Requirement: The compiler's row order decision is checked
+
+For each supported rule over single entities, the documented check SHALL decide the condition from the contract it has checked against the body, and compare the result with the compiler's decision. It SHALL NOT use the compiler's decision as evidence. A free order without the condition SHALL be an error. A creation order that the condition does not need SHALL be reported without an error. Rules that the body model does not support SHALL be reported as unsupported.
+
+#### Scenario: The decisions agree
+
+- **WHEN** the check runs on `ApplyRequest` and `CopyFromA`
+- **THEN** it reports a free order for the first and creation order for the second
+
+#### Scenario: A freedom without justification
+
+- **WHEN** the compiler's decision for `CopyFromA` is changed to a free order
+- **THEN** the check fails and names the field that the pass writes and reads by name
+
+#### Scenario: A lost named read
+
+- **WHEN** the read of `A[Motion].velocity` is removed from the contract of `CopyFromA`
+- **THEN** the rule is rejected and does not count as free
+
+#### Scenario: An order that is not needed
+
+- **WHEN** the compiler keeps creation order for a rule that satisfies the condition
+- **THEN** the check reports the missed freedom and does not fail
+
+### Requirement: A recorded visit holds each required row once
+
+The check SHALL run generated code on a world whose storage order differs from creation order, and SHALL compare the rows that the pass visited with a list of required rows built without the pass's own row selection. It SHALL accept a visit with a free order only if it holds each required row exactly once and no other row. A pass in creation order SHALL also visit the rows in that order.
+
+#### Scenario: Storage order
+
+- **WHEN** the generated `ApplyRequest` visits its rows in an order other than creation order
+- **THEN** the check accepts the visit
+- **AND** the final values equal those of the model in the visited order and in creation order
+
+#### Scenario: A repeated row
+
+- **WHEN** one row of the recorded visit is repeated
+- **THEN** the check rejects the visit and names the row
+
+#### Scenario: A dropped row
+
+- **WHEN** one row is removed from the recorded visit
+- **THEN** the check rejects the visit and names the row
+
+#### Scenario: Creation order is required
+
+- **WHEN** the recorded visit of `CopyFromA` is replaced by another order of the same rows
+- **THEN** the check rejects the visit
+
+#### Scenario: The evidence is one run
+
+- **WHEN** a contributor reads the entry for the visit check
+- **THEN** it says that the result covers the recorded runs and not every world
+
+### Requirement: The cost of row order is recorded
+
+The proof guide SHALL state the measured time of a pass in free order and in creation order, for a world without removals and for a world where entities are removed between passes, together with the build and the number of rows. The measurement SHALL NOT be a pass or fail limit.
+
+#### Scenario: Reading the cost
+
+- **WHEN** a contributor asks what the freedom is worth
+- **THEN** the guide gives the measured times and the command that reproduces them

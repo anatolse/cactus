@@ -35,6 +35,7 @@ are in `Cactus.Schedule`.
 | A contract covers each access of a modeled body. | [`Contracts.certified`, `Contracts.sound`](Cactus/Contracts.lean) | A `Program` that describes the real body, natives included, and an exhaustive list of values. |
 | A contract covers each access of a real body in a small fragment. | [`Bodies.covers`](Cactus/Bodies.lean) with `footprint`, `coverage` and `reduction`. [CheckFootprints](checks/CheckFootprints.lean) evaluates `covers` on exported bodies. | The [assumptions of the contract check](#check-contracts-against-handler-bodies). |
 | A real pass in the same fragment gives one world for every order of its rows. | [`Bodies.anyOrder`](Cactus/Rows.lean) with `rowsCommute` and `acceptedVisit`. [CheckFootprints](checks/CheckFootprints.lean) decides `Contract.free`. | A covered contract and the [assumptions of the row order check](#check-the-order-of-rows). |
+| A run over the changed rows gives the world of a full run. | [`Bodies.everyRun`](Cactus/Incremental.lean) with `settled` and `narrowedPass`. [CheckFootprints](checks/CheckFootprints.lean) decides `settles`. | A complete record of changes and the [assumptions of the skipped row check](#check-skipped-rows). |
 
 For the rows of a supported rule, use `anyOrder`. For another update, use `separateSchedules`
 with the entities of the pass as members, `before` always false, and cells keyed by entity and
@@ -52,7 +53,7 @@ The three failures in §11.4 break these hypotheses.
 field model. The contract and row order checks cover one pass in a small fragment. No theorem
 joins the handlers of a plan into one result that starts from the bodies. The visits of three
 generated passes are checked in one world. No declaration covers lowering, EnTT views in
-general, skipped rows of an incremental run, or the generated C++. The camera call in
+general, the change feed of an incremental run, or the generated C++. The camera call in
 [C5 and native writes to traits](#c5-and-native-writes-to-traits) shows a native write that
 a contract omits. A result for such a contract does not apply to the real handlers.
 
@@ -66,7 +67,8 @@ the same moment would still race. They say nothing about speed. The cost of row 
 Stage 1 is done, and it is documentation. Stage 2 is done for the field model, see
 [the plan check](#check-the-plan-of-a-linked-program). Stage 3 is done for a small fragment, see
 [the contract check](#check-contracts-against-handler-bodies), and stage 4 for the same fragment,
-see [the row order check](#check-the-order-of-rows). None of them needs CIR: a private export of
+see [the row order check](#check-the-order-of-rows). In stage 5, runs that skip unchanged rows
+are done for simple rules, see [the skipped row check](#check-skipped-rows). None of them needs CIR: a private export of
 the resolved body was enough. The other stages are proposed. The names are possible OpenSpec changes, and each needs its own proposal.
 
 | Stage | Scope | Acceptance example |
@@ -75,7 +77,7 @@ the resolved body was enough. The other stages are proposed. The names are possi
 | 2. `verify-linked-execution-plans` | Check one real linked schedule against independently listed work and required order. Supplied contracts stay explicit assumptions. A test adapter exports the linked data, and its format is private. | For `ApplyRequest` before `Integrate`, accept the linked order. Reject the plan without `Integrate` and the plan with the edge reversed. |
 | 3. `verify-handler-footprints` | Derive coverage from the resolved body for handlers without pairs, commands or events. | Accept `CopyFromA` with its read of `A[Motion].velocity`. Reject the same contract without that read. Report a call to an unknown native as unsupported. |
 | 4. `verify-free-row-iteration` | Connect a real rule to a checked freedom to omit sorting. Measure the cost. Parallel rows need separate evidence. | Accept `ApplyRequest` in storage order and compare it with creation order. Refuse that freedom to `CopyFromA`. Reject a traversal changed to repeat or drop a row. |
-| 5. One transformation at a time | Keep, fusion, index completeness, storage representation. Reuse existing laws and state each new obligation. | Fusion: when the source of a fused projection changes, its reader runs again. Reject a plan whose reader does not follow the source ([F11](../spec/activation_semantics.md#f11-an-incremental-reader-of-a-fused-projection-missed-changes-of-its-source)). Keep: reject a run that skips a recipient whose input changed. Index: reject an index that misses a matching row. Storage: reject a layout that loses a field value when a row moves. |
+| 5. One transformation at a time | Keep, fusion, index completeness, storage representation. Reuse existing laws and state each new obligation. | Fusion: when the source of a fused projection changes, its reader runs again. Reject a plan whose reader does not follow the source ([F11](../spec/activation_semantics.md#f11-an-incremental-reader-of-a-fused-projection-missed-changes-of-its-source)). Keep: reject a run that skips a recipient whose input changed. Skipped rows (`verify-incremental-rows`, done for simple rules): reject a rule that does not follow a field it reads. Index: reject an index that misses a matching row. Storage: reject a layout that loses a field value when a row moves. |
 
 If a check does not support an optimization, the compiler may keep a reference traversal
 that is already justified. The source must be free of unordered conflicts on its own: a plan
@@ -693,8 +695,9 @@ PowerShell from `formal/` after `lake build`.
 ```powershell
 clang++ -std=c++23 -O2 -DNDEBUG -D_DLL -D_MT -Xclang --dependent-lib=msvcrt `
   -Wall -Wextra -Wpedantic -Werror -Wno-missing-field-initializers `
-  -I../src checks/footprint.cpp ../build-clang-o3-release/cactus_frontend.lib `
-  ../build-clang-o3-release/cactus_common.lib -o .lake/footprint.exe
+  -I../src checks/footprint.cpp ../build-clang-o3-release/cactus_backend_cpp_entt.lib `
+  ../build-clang-o3-release/cactus_frontend.lib ../build-clang-o3-release/cactus_common.lib `
+  -o .lake/footprint.exe
 if ($LASTEXITCODE -ne 0) { throw 'Probe build failed' }
 lake env lean --run checks/CheckFootprints.lean .lake/footprint.exe
 ```
@@ -786,10 +789,12 @@ lake env lean --run checks/CheckFootprints.lean $tests/footprint_probe.exe --row
 
 **Limits.** The result needs the assumptions of the contract check. In addition
 
+* every input has the same value in all rows. A body that uses `self` as a value does not fit
+  this model, although the check accepts it. Six handlers of the example and test programs do so;
 * the rows of the pass do not change while it runs. This holds for bodies that only write fields;
 * the visit check covers the recorded runs, not every world. EnTT views stay an assumption;
 * the feed lists writes, so every visited row of the fixture changes a value;
-* a run that visits only changed rows needs another argument, see §11.5;
+* a run that visits only changed rows needs [another argument](#check-skipped-rows);
 * the order is sequential. To run rows at the same moment, also show that the emitted code
   shares nothing else between rows, such as the change feed, and that the split covers each row
   once.
@@ -814,6 +819,71 @@ machine.
 In a stable world the walk costs about a third more than a free order. After a removal it sorts
 its storage again and costs about ten times as much. The body here is minimal, so a rule that
 does more work gains less.
+
+### Check skipped rows
+
+The backend runs some phase rules only for the rows that changed since the last run. A skipped
+row is safe if running it again would change nothing. This needs two things: the body gives the
+same result when it runs twice, and every change that matters is recorded.
+
+The names below are in `Cactus.Schedule.Bodies`. The first five are theorems.
+
+| Declaration | What it says |
+|---|---|
+| `settled` | A row that ran once does not change when it runs again. |
+| `staysSettled` | This stays true while the fields that the contract names keep their values in that row. |
+| `narrowedPass` | If every row outside the record is settled, the run over the record equals the full run. |
+| `allSettled` | After a full run every row is settled. |
+| `everyRun` | With complete records, every sequence of activations and outside changes gives the world of the full runs. |
+| `settles` | The decision that the check evaluates and the theorems assume. The rule reads no field that it writes, names no entity and uses no input that varies, such as `tick.dt` or `self`. |
+| `Step.complete` | The record holds each row that entered the selection, and each row whose read or written field was changed by anything but the rule. |
+
+The theorems hold for any meaning of the operations, so also for `float`. Another rule is an
+outside change like a host edit. [IncrementalExamples](Cactus/IncrementalExamples.lean) shows a
+different world for each condition that is dropped.
+
+**What a rule follows.** For each rule that the compiler runs by changes, CheckFootprints lists
+the fields of the checked contract and the traits under `each:` and `without:`. The rule must
+follow each of them. A `let` field needs only its trait. A missing entry is an error. The check
+removes each entry of `ApplyRequest` in turn and expects a rejection that names it.
+
+**A real run.** The rows probe takes a world through ten steps: the first run, no change, host
+edits of a read and of a written field, a spawn, a removal, and a row that leaves the selection,
+changes outside it and enters it. `Reader` runs after `ApplyRequest` and reads what it writes.
+After each step Lean compares the world with full runs of both rules. In two more runs the probe
+changes a request without reporting it. The rule leaves that row out, and Lean must reject the run
+and name the row.
+
+`ctest -L formal` runs both checks. To run them by hand, build the probes and then use these
+commands in PowerShell from `formal/` after `lake build`.
+
+```powershell
+$tests = '../build-clang-o3-release/tests'
+lake env lean --run checks/CheckFootprints.lean $tests/footprint_probe.exe --steps $tests/rows_probe.exe
+```
+
+**Not covered.** The check reports these rules with a reason and does not count them:
+
+* rules that write one field together and share one record;
+* rules that read a named entity, also in `when:`. One change there concerns every row;
+* readers of a fused projection;
+* rules that read a field they write, also by `or`, `max` or a write to one component. A second
+  run can be harmless there, but that needs laws about the operations;
+* rules outside the [contract check](#check-contracts-against-handler-bodies).
+
+On 2026-12-26 the check ran on 348 example and test programs. Of the 205 distinct handlers that
+run by changes, 62 may skip rows by this proof. 101 are outside the contract check, 18 read a
+named entity, 17 share a written field, 4 read a fused projection and 3 read a field that they
+write. No handler missed an entry.
+
+**Limits.** The result needs the assumptions of the contract check. In addition
+
+* the record is complete. The check covers what a rule follows. That every write in the runtime,
+  in a native or in host code reaches the record is an assumption, tested only by the recorded
+  steps and by the runtime's own check mode;
+* the probe marks which inputs are constant. Functions that only compute a value give the same
+  result for the same arguments;
+* the recorded steps cover one small world, not every world.
 
 ## Conflict table
 

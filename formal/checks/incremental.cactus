@@ -1,0 +1,105 @@
+module incremental
+use std.core
+
+# Rules that run by changes. All but `Weigh` are outside the proof, each for its own reason.
+
+trait Source:
+    var value: int = 0
+
+trait Copy:
+    var value: int = 0
+
+trait Echo:
+    var total: int = 0
+
+trait Paint:
+    var color: int = 0
+
+trait Glow:
+    var lit: bool = false
+
+trait Shown:
+    var level: int = 0
+
+trait Limit:
+    var most: int = 0
+
+trait Owned:
+    var by_board: bool = false
+
+trait Weight:
+    let grams: int = 5
+
+trait Scale:
+    var reading: int = 0
+
+entity Board:
+    Limit
+
+entity Tile:
+    Source
+    Paint
+    Glow
+    Shown
+    Echo
+    Weight
+    Scale
+    Owned
+
+rule Mirror:
+    each:
+        Source as s
+    on tick:
+        project Copy:
+            value = s.value
+
+rule Total:
+    each:
+        Copy as c
+        Echo as e
+    on late_tick:
+        e.total = c.value + 1
+
+rule Base:
+    each:
+        Source as s
+        Paint as p
+    on tick:
+        p.color = s.value
+
+rule Mark:
+    each:
+        Source as s
+        Paint as p
+    after:
+        Base
+    where:
+        s.value > 3
+    on tick:
+        p.color = 9
+
+rule Light:
+    each:
+        Source as s
+        Glow as g
+    on tick:
+        g.lit = g.lit or s.value > 5
+
+rule Show:
+    each:
+        Shown as shown
+    on tick:
+        shown.level = Board[Limit].most
+
+rule Own:
+    each:
+        Owned as owned
+    on tick:
+        owned.by_board = self == Board
+
+rule Weigh:
+    each:
+        Weight as weight
+        Scale as scale
+    on tick:
+        scale.reading = weight.grams

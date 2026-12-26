@@ -1,5 +1,6 @@
-import Cactus.Rows
+import Cactus.Incremental
 import Lean.Data.Json
+import Std.Data.HashMap
 
 open Cactus.Schedule Cactus.Schedule.Bodies
 open Cactus.Schedule.Fields (Mode)
@@ -8,6 +9,17 @@ private abbrev Code := Body String String
 private abbrev Value := Expr String String
 private abbrev Facts := Contract String String
 
+-- What the compiler follows for a handler that it runs by changes, and the selection of its rule.
+private structure Followed where
+  level : String
+  requires : List String
+  excludes : List String
+  follows : List String
+  lets : List String
+  fold : Nat
+  fused : Nat
+  deriving Lean.FromJson
+
 private structure Handler where
   name : String
   trigger : String
@@ -15,6 +27,8 @@ private structure Handler where
   unsupported : List String
   body : Code
   contract : Facts
+  constants : List String
+  unit : Option Followed
 
 private def kinds : List (String × Mode) :=
   [("Assign", .assign), ("General", .general), ("Accum", .accum), ("Join max", .max),
@@ -60,7 +74,8 @@ private def parse (json : Lean.Json) : Except String Handler := do
     unsupported := ← get (List String) "unsupported"
     body := ← parseBody (← json.getObjVal? "body")
     contract := ⟨← get (List String) "reads", writes, ← get (List (String × String)) "namedReads",
-      ← get (List (String × String)) "namedWrites"⟩ }
+      ← get (List (String × String)) "namedWrites"⟩
+    constants := ← get (List String) "constants", unit := ← get (Option Followed) "unit" }
 
 private inductive Verdict where
   | covered
@@ -119,6 +134,38 @@ private def rowOrder (h : Handler) : RowOrder := Id.run do
   if let (n, f) :: _ := h.contract.exposed then return .unjustified s!"the pass writes {f} and reads it from {n}"
   return .unjustified "unknown"
 
+private inductive Skipping where
+  | none | accepted
+  | notCovered (reason : String)
+  | missing (entry : String)
+  deriving BEq
+
+private def Skipping.text : Skipping → String
+  | .none => ""
+  | .accepted => ", skips unchanged rows"
+  | .notCovered reason => s!", skipping not covered, {reason}"
+  | .missing entry => s!", skipping without following {entry}"
+
+-- A `let` field changes only when its trait does.
+private def needed (h : Handler) (u : Followed) : List String :=
+  let trait := fun (f : String) => ".".intercalate (f.splitOn "." |>.dropLast)
+  let fields := (h.contract.reads ++ h.contract.writes.map (·.1)).map fun f => if u.lets.contains f then trait f else f
+  (u.requires ++ u.excludes ++ fields).eraseDups
+
+private def skipping (h : Handler) : Skipping := Id.run do
+  let some u := h.unit | return .none
+  unless judge h == .covered do return .notCovered "outside the body model"
+  if h.order == "none" then return .notCovered "no selection of single entities"
+  if u.fold > 1 then return .notCovered "a group of rules that write one field"
+  if u.fused > 0 then return .notCovered "a fused projection"
+  unless settles h.constants h.contract h.body do
+    unless h.contract.namedReads.isEmpty do return .notCovered "a read of a named entity"
+    unless (reread h.contract h.body).isEmpty do return .notCovered "a read of a field that it writes"
+    return .notCovered "an input that varies"
+  match (needed h u).find? (!u.follows.contains ·) with
+  | some entry => return .missing entry
+  | none => return .accepted
+
 private def fail {A : Type} (text : String) : IO A := throw (IO.userError text)
 
 private def load (probe program : String) (search : List String := []) : IO (List Handler) := do
@@ -129,7 +176,7 @@ private def load (probe program : String) (search : List String := []) : IO (Lis
   IO.ofExcept do (← (← Lean.Json.parse result.stdout).getArr?).toList.mapM parse
 
 private def report (h : Handler) : IO Unit :=
-  IO.println s!"{h.name} on {h.trigger}: {(judge h).text}{(rowOrder h).text}"
+  IO.println s!"{h.name} on {h.trigger}: {(judge h).text}{(rowOrder h).text}{(skipping h).text}"
 
 private def damage (h : Handler) (change : String) (contract : Facts) (reason : String) : IO Unit := do
   let found := judge { h with contract }
@@ -224,14 +271,15 @@ private structure Visit where
   start : List ((Nat × String) × Int)
   finish : List ((Nat × String) × Int)
 
+private def parseValues (json : Lean.Json) (key : String) : Except String (List ((Nat × String) × Int)) := do
+  let list ← json.getObjValAs? (List (Nat × String × Int)) key
+  return list.map fun (row, field, value) => ((row, field), value)
+
 private def parseVisit (json : Lean.Json) : Except String Visit := do
-  let values := fun key => do
-    let list ← json.getObjValAs? (List (Nat × String × Int)) key
-    return list.map fun (row, field, value) => ((row, field), value)
   return {
     handler := ← json.getObjValAs? String "handler"
     required := ← json.getObjValAs? (List Nat) "required", visit := ← json.getObjValAs? (List Nat) "visit"
-    start := ← values "start", finish := ← values "end" }
+    start := ← parseValues json "start", finish := ← parseValues json "end" }
 
 -- The integer operations of rows.cactus. Anything else has no value, so the comparison fails.
 private def integers : Meaning (List Int) where
@@ -262,6 +310,104 @@ private def rejectVisit (h : Handler) (named : String → Nat) (v : Visit) (chan
   unless found == some reason do
     fail s!"{h.name}, {change}: expected a rejection, {reason}, found {found.getD "none"}"
   IO.println s!"  {change} → rejected, {reason}"
+
+private structure Activation where
+  step : String
+  passes : List (String × List Nat × Nat)
+  start : List ((Nat × String) × Int)
+  finish : List ((Nat × String) × Int)
+
+private def parseActivation (json : Lean.Json) : Except String Activation := do
+  return {
+    step := ← json.getObjValAs? String "step"
+    passes := ← json.getObjValAs? (List (String × List Nat × Nat)) "passes"
+    start := ← parseValues json "start", finish := ← parseValues json "end" }
+
+private def activations (rowsProbe mode : String) : IO (List Activation) := do
+  let result ← IO.Process.output { cmd := rowsProbe, args := #[mode] }
+  if result.exitCode != 0 then fail s!"Rows probe failed ({result.exitCode}) {result.stderr}"
+  IO.ofExcept do (← (← Lean.Json.parse result.stdout).getArr?).toList.mapM parseActivation
+
+private abbrev Table := Std.HashMap (Nat × String) (List Int)
+
+-- Full runs of the same rules, from the recorded world before them. A table after each row keeps lookups cheap.
+private def fullRuns (handlers : List Handler) (a : Activation) : Except String Table := do
+  let mut table : Table := Std.HashMap.ofList (a.start.map fun (k, x) => (k, [x]))
+  for (name, rows, _) in a.passes do
+    let some h := handlers.find? (·.name == name) | throw s!"{name} is not exported"
+    for row in rows do
+      let before := table
+      let cells := pass integers (fun _ => 0) h.body (fun _ => []) [row] (fun k => before.getD k [])
+      table := before.fold (init := ∅) fun next k _ => next.insert k (cells k)
+  return table
+
+private def activationFault (a : Activation) (model : Table) : Option String := Id.run do
+  unless a.finish.map (·.1) == a.start.map (·.1) do return s!"{a.step}: the cells differ"
+  let some (k, x) := a.finish.find? fun (k, x) => model.getD k [] != [x] | return none
+  return s!"{a.step}: {k.2} of row {k.1} is {x}, a full run gives {model.getD k []}"
+
+private def damageFollowed (h : Handler) : IO Unit := do
+  let some u := h.unit | fail s!"{h.name} does not run by changes"
+  for entry in needed h u do
+    let found := skipping { h with unit := some { u with follows := u.follows.filter (· != entry) } }
+    unless found == .missing entry do fail s!"{h.name}, {entry} not followed: found{found.text}"
+    IO.println s!"  {entry} not followed → rejected"
+  unless skipping { h with unit := some { u with follows := "rows.Unused" :: u.follows } } == .accepted do
+    fail s!"{h.name}: an extra entry is rejected"
+  let expect := fun (damaged : Handler) (reason : String) => do
+    unless skipping damaged == .notCovered reason do fail s!"{h.name}: expected {reason}, found{(skipping damaged).text}"
+    IO.println s!"  {reason} → not covered"
+  expect { h with constants := [] } "an input that varies"
+
+private def checkReasons (probe : String) : IO Unit := do
+  let handlers := (← load probe "checks/incremental.cactus").filter (·.name.startsWith "incremental.")
+  let expected : List (String × Skipping) :=
+    [("Mirror", .none), ("Total", .notCovered "a fused projection"),
+      ("Base", .notCovered "a group of rules that write one field"),
+      ("Mark", .notCovered "a group of rules that write one field"),
+      ("Light", .notCovered "a read of a field that it writes"),
+      ("Show", .notCovered "a read of a named entity"), ("Own", .notCovered "an input that varies"),
+      ("Weigh", .accepted)]
+  unless handlers.map (·.name) == expected.map ("incremental." ++ ·.1) do
+    fail "The exported handlers differ from incremental.cactus"
+  for (h, _, answer) in handlers.zip expected do
+    report h
+    unless skipping h == answer do fail s!"{h.name}: expected{answer.text}"
+    if answer == .accepted then
+      let some u := h.unit | fail s!"{h.name} does not run by changes"
+      let lost := skipping { h with unit := some { u with follows := u.follows.filter (· != "incremental.Weight") } }
+      unless lost == .missing "incremental.Weight" do fail s!"{h.name}: a lost trait of a let field, found{lost.text}"
+      let changing := skipping { h with unit := some { u with lets := [] } }
+      unless changing == .missing "incremental.Weight.grams" do fail s!"{h.name}: found{changing.text}"
+      IO.println "  Weight not followed → rejected"
+
+private def checkSteps (probe rowsProbe : String) : IO Unit := do
+  checkReasons probe
+  let handlers ← load probe "checks/rows.cactus"
+  for (name, expected) in [("ApplyRequest", Skipping.accepted), ("Reader", .accepted), ("Count", .none), ("CopyFromA", .none)] do
+    let some h := handlers.find? (·.name == s!"rows.{name}") | fail s!"{name} is not exported"
+    report h
+    unless skipping h == expected do fail s!"{h.name}: unexpected answer"
+    if name == "ApplyRequest" then
+      unless (needed h (← IO.ofExcept (h.unit.elim (.error "no unit") .ok))).length == 5 do
+        fail "ApplyRequest depends on two fields and three traits"
+      damageFollowed h
+  let steps ← activations rowsProbe "--steps"
+  for a in steps do
+    let model ← IO.ofExcept (fullRuns handlers a)
+    if let some fault := activationFault a model then fail fault
+    let runs := a.passes.map fun (name, rows, visited) => s!"{name} {visited} of {rows.length}"
+    IO.println s!"  {a.step}: {", ".intercalate runs} rows, equal to full runs"
+    for i in List.range a.finish.length do
+      let damaged := { a with finish := a.finish.modify i fun (k, x) => (k, x + 1) }
+      if (activationFault damaged model).isNone then fail s!"{a.step}: a changed value is accepted"
+  IO.println "  every changed end value → rejected"
+  for mode in ["--lost", "--lost-with-another"] do
+    let steps ← activations rowsProbe mode
+    let faults ← steps.filterMapM fun a => return activationFault a (← IO.ofExcept (fullRuns handlers a))
+    let [fault] := faults | fail s!"{mode}: expected one rejection, found {faults}"
+    unless fault.startsWith "lost change: rows.Motion.velocity of row" do fail s!"{mode}: found {fault}"
+    IO.println s!"  {mode} → rejected, {fault}"
 
 private def checkVisits (probe rowsProbe : String) : IO Unit := do
   let handlers ← load probe "checks/rows.cactus"
@@ -301,6 +447,7 @@ def main (args : List String) : IO Unit := do
   match args with
   | [probe] => checkFixture probe
   | [probe, "--rows", rowsProbe] => checkVisits probe rowsProbe
+  | [probe, "--steps", rowsProbe] => checkSteps probe rowsProbe
   | probe :: program :: search =>
     let handlers ← load probe program search
     handlers.forM report
@@ -308,6 +455,10 @@ def main (args : List String) : IO Unit := do
     IO.println s!"{count (· == .covered)} of {handlers.length} handlers covered"
     let orders := fun (order : RowOrder) => (handlers.filter (rowOrder · == order)).length
     IO.println s!"{orders .free} free row orders, {orders .creation} creation orders, {orders .missed} not needed"
+    let skips := (handlers.map skipping).filter (· != .none)
+    let accepted := skips.filter (· == .accepted)
+    IO.println s!"{accepted.length} of {skips.length} handlers that run by changes may skip rows"
+    if handlers.any (skipping · matches .missing _) then fail "A handler does not follow a change that it depends on"
     if handlers.any (rowOrder · matches .unjustified _) then fail "A free row order has no reason"
     if count (· matches .rejected _) > 0 then fail "A contract does not cover its handler"
   | [] => fail "Pass the path of the C++ footprint probe, then optionally a program and its module directories"

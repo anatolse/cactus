@@ -264,6 +264,62 @@ private theorem frame (b : Body N F) (k : E × F) (idle : ∀ p ∈ b.writes, ce
     · exact after
     · rw [ih fun p h => idle p (.inr h), after]
 
+-- Two runs that read the same values write the same cells with the same values.
+private theorem sameWrites (b : Body N F) (seen : ∀ p ∈ b.reads, P (cell row entity p)) (agree : Agree P s t)
+    (k : E × F) {x y : V} (h : s.cells k = t.cells k ∨ s.cells k = x ∧ t.cells k = y) :
+    let s' := (run I row entity b s).cells k
+    let t' := (run I row entity b t).cells k
+    s' = t' ∨ s' = x ∧ t' = y := by
+  induction b generalizing s t with
+  | done | stop => exact h
+  | set i v next ih =>
+    simp only [Body.reads, List.mem_append] at seen
+    simp only [run, sameValue I row entity v agree fun p h => seen p (.inl h)]
+    exact ih (fun p h => seen p (.inr h)) (agree.assign _ _) h
+  | write p v next ih =>
+    simp only [Body.reads, List.mem_append] at seen
+    simp only [run, sameValue I row entity v agree fun p h => seen p (.inl h)]
+    refine ih (fun p h => seen p (.inr h)) (agree.store _ _) ?_
+    simp only [store]
+    split
+    · exact .inl rfl
+    · exact h
+  | branch c yes no next hy hn ih =>
+    simp only [Body.reads, List.mem_append] at seen
+    have same := sameValue I row entity c agree fun p h => seen p (.inl (.inl (.inl h)))
+    have seenYes := fun p h => seen p (.inl (.inl (.inr h)))
+    have seenNo := fun p h => seen p (.inl (.inr h))
+    simp only [run, same]
+    split
+    · have after := lockstep I row entity yes seenYes agree
+      have cells := hy seenYes agree h
+      rw [after.stopped]
+      split
+      · exact cells
+      · exact ih (fun p h => seen p (.inr h)) after cells
+    · have after := lockstep I row entity no seenNo agree
+      have cells := hn seenNo agree h
+      rw [after.stopped]
+      split
+      · exact cells
+      · exact ih (fun p h => seen p (.inr h)) after cells
+
+-- A body that reads no cell it writes changes nothing when it runs again.
+theorem rerun (b : Body N F)
+    (apart : ∀ p ∈ b.reads, ∀ q ∈ b.writes, cell row entity q ≠ cell row entity p) (slots : Nat → V)
+    (cells : Store (E × F) V) :
+    let after := (run I row entity b ⟨slots, cells, false⟩).cells
+    (run I row entity b ⟨slots, after, false⟩).cells = after := by
+  intro after
+  funext k
+  have agree : Agree (fun k => ∃ p ∈ b.reads, cell row entity p = k) ⟨slots, cells, false⟩ ⟨slots, after, false⟩ := by
+    refine ⟨rfl, rfl, ?_⟩
+    rintro _ ⟨p, read, rfl⟩
+    exact (frame I row entity b _ (apart p read) _).symm
+  rcases sameWrites I row entity b (fun p h => ⟨p, h, rfl⟩) agree k (.inr ⟨rfl, rfl⟩) with same | ⟨_, same⟩
+  · exact same.symm
+  · exact same
+
 private theorem respects (b : Body N F) (a : Access (E × F))
     (reads : ∀ p ∈ b.reads, a.reads (cell row entity p))
     (writes : ∀ p ∈ b.writes, a.writes (cell row entity p))

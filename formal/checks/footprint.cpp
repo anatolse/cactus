@@ -2,8 +2,10 @@
 #define CACTUS_TEST_SOURCE_DIR ".."
 #include "frontend/execution_graph_scheduler.hpp"
 #include "frontend/keep_inputs.hpp"
+#include "frontend/projection_fusion.hpp"
 
 #include "../../tests/linked_program.hpp"
+#include "backends/cpp-entt/keep_slots.hpp"
 #include "program_facts.hpp"
 
 #include <iostream>
@@ -87,7 +89,17 @@ public:
         return std::visit([&](const auto& item) { return value(item, scope); }, expr.expr);
     }
 
+    // Inputs with one value in every activation and row, so no phase payload and not `self`.
+    [[nodiscard]] const std::set<std::string>& constants() const {
+        return constants_;
+    }
+
 private:
+    std::string constant(const std::string& name) {
+        constants_.insert(name);
+        return input(name);
+    }
+
     std::string reject(const std::string& reason) {
         reasons_->insert(reason);
         return input("?");
@@ -132,7 +144,7 @@ private:
     }
 
     std::string value(const LiteralExpr& literal, const Scope& /*scope*/) {
-        return input(literal.kind == LiteralExpr::Kind::String ? quoted(literal.value) : literal.value);
+        return constant(literal.kind == LiteralExpr::Kind::String ? quoted(literal.value) : literal.value);
     }
 
     std::string value(const SelfExpr& /*self*/, const Scope& /*scope*/) {
@@ -144,10 +156,10 @@ private:
             return found->second.has_value() ? node("slot", {std::to_string(*found->second)}) : input(ident.name);
         }
         if (ident.resolved_const_id.has_value()) {
-            return input(make_canonical_id(*ident.resolved_const_id));
+            return constant(make_canonical_id(*ident.resolved_const_id));
         }
         if (ident.resolved_entity_id.has_value()) {
-            return input(make_canonical_id(*ident.resolved_entity_id));
+            return constant(make_canonical_id(*ident.resolved_entity_id));
         }
         return aliases_.contains(ident.name) ? reject("a whole trait as a value") : bare_field(ident.name);
     }
@@ -173,12 +185,12 @@ private:
 
     std::string value(const MemberExpr& member, const Scope& scope) {
         if (member.resolved_enum_member.has_value()) {
-            return input(make_canonical_id(member.resolved_enum_member->enum_id) + "." +
-                         member.resolved_enum_member->member);
+            return constant(make_canonical_id(member.resolved_enum_member->enum_id) + "." +
+                            member.resolved_enum_member->member);
         }
-        for (const auto& constant : {member.resolved_const_id, member.resolved_entity_id, member.resolved_asset_id}) {
-            if (constant.has_value()) {
-                return input(make_canonical_id(*constant));
+        for (const auto& symbol : {member.resolved_const_id, member.resolved_entity_id, member.resolved_asset_id}) {
+            if (symbol.has_value()) {
+                return constant(make_canonical_id(*symbol));
             }
         }
         if (member.resolved_phase_dt.has_value()) {
@@ -217,7 +229,7 @@ private:
             return reject("a state match");
         }
         const auto subject = expression(*match.subject, scope);
-        auto result        = input("no match");
+        auto result        = constant("no match");
         for (auto arm = match.arms.rbegin(); arm != match.arms.rend(); ++arm) {
             const auto body = expression(*arm->body, scope);
             result = is_wildcard_pattern(*arm->pattern)
@@ -423,6 +435,7 @@ private:
     const DecoratedProgram* program_;
     const Functions* functions_;
     std::set<std::string>* reasons_;
+    std::set<std::string> constants_{"()"};
     std::vector<SymbolId> row_traits_;
     std::map<std::string, SymbolId> aliases_;
     std::set<std::string> checked_;
@@ -449,7 +462,8 @@ std::string handler_body(const DecoratedProgram& program,
                          const Functions& functions,
                          const RuleNode& rule,
                          const EventHandlerNode& handler,
-                         std::set<std::string>& reasons) {
+                         std::set<std::string>& reasons,
+                         std::set<std::string>& constants) {
     BodyExport body(program, functions, reasons);
     body.bind(rule.filter);
     BodyExport::Scope scope{{handler.event_name, std::nullopt}};
@@ -470,6 +484,7 @@ std::string handler_body(const DecoratedProgram& program,
     for (auto condition = conditions.rbegin(); condition != conditions.rend(); ++condition) {
         text = "[" + node("branch", {*condition, text, "[]"}) + "]";
     }
+    constants = body.constants();
     return text;
 }
 
@@ -548,10 +563,62 @@ std::string row_order(const HandlerContract* contract) {
     return contract->iteration_order == IterationOrder::Free ? "free" : "creation";
 }
 
+// What a handler that runs by changes follows, by name, and the selection its rule declares.
+std::string unit_of(const DecoratedProgram& program,
+                    const KeepSlotPlan& plan,
+                    const RuleNode& rule,
+                    const HandlerIdentity& identity) {
+    const auto* unit = plan.handler(identity);
+    if (unit == nullptr) {
+        return "null";
+    }
+    const auto followed = [&](std::uint32_t slot) { return std::ranges::contains(unit->slots, slot); };
+    std::set<std::string> follows;
+    std::set<std::string> lets;
+    for (const auto& [_, trait] : program.traits) {
+        if (!trait.symbol_id.has_value()) {
+            continue;
+        }
+        const auto name = make_canonical_id(*trait.symbol_id);
+        if (const auto slot = plan.trait_slot(*trait.symbol_id); slot.has_value() && followed(*slot)) {
+            follows.insert(name);
+        }
+        for (const auto& field : trait.fields) {
+            if (field.is_let) {
+                lets.insert(name + "." + field.name);
+            }
+            if (std::ranges::any_of(plan.write_slots(*trait.symbol_id, field.name), followed)) {
+                follows.insert(name + "." + field.name);
+            }
+        }
+    }
+    const auto selected = [](const FilterClause& clause) {
+        std::set<std::string> traits;
+        for (const auto& entry : clause.entries) {
+            traits.insert(entry.resolved_trait_id.has_value() ? make_canonical_id(*entry.resolved_trait_id)
+                                                              : entry.qualified_name);
+        }
+        return traits;
+    };
+    const auto name    = [](const std::string& text) { return quoted(text); };
+    const auto members = unit->fold.has_value() ? plan.folds().at(*unit->fold).members.size() : 0;
+    return std::string("{\"level\":") + (unit->evaluation.level == HandlerLevel::Delta ? "\"delta\"" : "\"full\"") +
+           ",\"requires\":" + json_list(selected(rule.filter), name) +
+           ",\"excludes\":" + json_list(selected(rule.exclude), name) + ",\"follows\":" + json_list(follows, name) +
+           ",\"lets\":" + json_list(lets, name) + ",\"fold\":" + std::to_string(members) +
+           ",\"fused\":" + std::to_string(fused_reads_of(program, identity).size()) + "}";
+}
+
 template <typename Rule>
-void print_handlers(const DecoratedProgram& program, const Functions& functions, const Rule& rule, bool& first) {
+void print_handlers(const DecoratedProgram& program,
+                    const Functions& functions,
+                    const KeepSlotPlan& plan,
+                    const Rule& rule,
+                    bool& first) {
     for (const auto& handler : rule.handlers) {
         std::set<std::string> reasons;
+        std::set<std::string> constants;
+        std::string unit = "null";
         std::string body = "[]";
         if constexpr (std::is_same_v<Rule, RuleNode>) {
             rule_reasons(rule, reasons);
@@ -559,8 +626,12 @@ void print_handlers(const DecoratedProgram& program, const Functions& functions,
                 reasons.insert("a lifecycle trigger");
             }
             if (reasons.empty()) {
-                body = handler_body(program, functions, rule, handler, reasons);
+                body = handler_body(program, functions, rule, handler, reasons, constants);
             }
+            unit = unit_of(program,
+                           plan,
+                           rule,
+                           {.rule = rule.resolved_rule_id.value(), .trigger = handler.resolved_trigger.value()});
         } else {
             reasons.insert("an external handler");
         }
@@ -580,7 +651,8 @@ void print_handlers(const DecoratedProgram& program, const Functions& functions,
                   << ",\n \"reads\":" << json_list(facts.reads, name)
                   << ",\n \"writes\":" << json_list(facts.writes, entry)
                   << ",\n \"namedReads\":" << json_list(facts.named_reads, entry)
-                  << ",\n \"namedWrites\":" << json_list(facts.named_writes, entry) << "}";
+                  << ",\n \"namedWrites\":" << json_list(facts.named_writes, entry)
+                  << ",\n \"constants\":" << json_list(constants, name) << ",\n \"unit\":" << unit << "}";
         first = false;
     }
 }
@@ -604,8 +676,9 @@ int main(int argc, char** argv) {
             functions.emplace(make_canonical_id(*function->resolved_func_id), function);
         }
     }
+    const KeepSlotPlan plan(*linked.program);
     bool first = true;
     std::cout << "[";
-    each_rule(*linked.ast, [&](const auto& rule) { print_handlers(*linked.program, functions, rule, first); });
+    each_rule(*linked.ast, [&](const auto& rule) { print_handlers(*linked.program, functions, plan, rule, first); });
     std::cout << "]\n";
 }

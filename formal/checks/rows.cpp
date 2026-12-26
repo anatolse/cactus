@@ -9,10 +9,13 @@
 #include "program_facts.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -60,19 +63,33 @@ std::vector<Value> values(const entt::registry& registry) {
         add("rows.Copy.push", &rows::Copy::push);
         add("rows.Echo.level", &rows::Echo::level);
         add("rows.Tally.visits", &rows::Tally::visits);
+        add("rows.Total.sum", &rows::Total::sum);
+    }
+    return found;
+}
+
+template <typename... Traits>
+Rows carriers(const entt::registry& registry, bool with_frozen) {
+    Rows found;
+    for (const auto& [row, entity] : entities(registry)) {
+        if (registry.all_of<Traits...>(entity) && (with_frozen || !registry.any_of<rows::Frozen>(entity))) {
+            found.push_back(row);
+        }
     }
     return found;
 }
 
 template <typename... Traits>
 Rows required(const entt::registry& registry) {
-    Rows found;
-    for (const auto& [row, entity] : entities(registry)) {
-        if (registry.all_of<Traits...>(entity) && !registry.any_of<rows::Frozen>(entity)) {
-            found.push_back(row);
-        }
-    }
-    return found;
+    return carriers<Traits...>(registry, false);
+}
+
+std::string number(std::uint64_t value) {
+    return std::to_string(value);
+}
+
+std::string entry(const Value& item) {
+    return "[" + std::to_string(item.row) + ",[" + quoted(item.field) + "," + std::to_string(item.value) + "]]";
 }
 
 // The rows that the emitted loop writes, in order and with repeats.
@@ -96,10 +113,6 @@ Rows visit(entt::registry& registry, Handler handler) {
 }
 
 std::string pass(entt::registry& registry, const char* name, const Rows& expected, Handler handler) {
-    const auto number = [](std::uint64_t row) { return std::to_string(row); };
-    const auto entry  = [](const Value& item) {
-        return "[" + std::to_string(item.row) + ",[" + quoted(item.field) + "," + std::to_string(item.value) + "]]";
-    };
     const auto start   = json_list(values(registry), entry);
     const auto visited = visit(registry, handler);
     return "{\"handler\":" + quoted(std::string(name)) + ",\n \"required\":" + json_list(expected, number) +
@@ -138,6 +151,116 @@ void record() {
               << pass(registry, "rows.Count", required<rows::Tally, rows::Copy>(registry), generated::count_on) << ",\n"
               << pass(registry, "rows.CopyFromA", required<rows::Copy, rows::Echo>(registry), generated::copy_from_a_on)
               << "]}\n";
+}
+
+// ── Incremental runs ─────────────────────────────────────────────────────
+
+struct Pass {
+    const char* name;
+    Handler run;
+    Rows (*selection)(const entt::registry&);
+};
+
+constexpr std::array kPasses{
+    Pass{"rows.ApplyRequest",
+         cactus_gen::detail::rows::apply_request_on,
+         [](const entt::registry& registry) { return carriers<rows::Request, rows::Motion>(registry, false); }},
+    Pass{"rows.Reader",
+         cactus_gen::detail::rows::reader_on,
+         [](const entt::registry& registry) {
+             return carriers<rows::Motion, rows::Echo, rows::Tally, rows::Total>(registry, true);
+         }},
+};
+
+// A world whose changes are followed by one activation of the incremental rules.
+class Recording {
+public:
+    Recording() {
+        cactus_headless_test::init_and_load(registry_);
+        for (int velocity = 10; velocity < 26; ++velocity) {
+            inject(registry_, rows::ArriveEvent{.velocity = velocity});
+        }
+        step("first run", [](auto&) {});
+    }
+
+    void step(const std::string& name, auto change) {
+        change(registry_);
+        std::vector<std::string> passes;
+        const auto start = json_list(values(registry_), entry);
+        for (const auto& pass : kPasses) {
+            const auto selection = pass.selection(registry_);
+            const auto before    = rt::perf_counters().domain_rows;
+            pass.run(registry_, {}, std::nullopt);
+            const auto visited = rt::perf_counters().domain_rows - before;
+            narrowed_          = narrowed_ || (visited > 0 && visited < selection.size());
+            passes.push_back("[" + quoted(std::string(pass.name)) + ",[" + json_list(selection, number) + "," +
+                             std::to_string(visited) + "]]");
+        }
+        steps_.push_back("{\"step\":" + quoted(name) + ",\"passes\":" + json_list(passes, std::identity{}) +
+                         ",\n \"start\":" + start + ",\n \"end\":" + json_list(values(registry_), entry) + "}");
+    }
+
+    [[nodiscard]] std::string finish() const {
+        if (!narrowed_) {
+            throw std::runtime_error("No step visited fewer rows than the selection holds");
+        }
+        return json_list(steps_, std::identity{});
+    }
+
+    [[nodiscard]] entt::entity requester(int velocity) const {
+        for (const auto [entity, request] : registry_.view<rows::Request>().each()) {
+            if (request.velocity == velocity) {
+                return entity;
+            }
+        }
+        throw std::runtime_error("No row requests " + std::to_string(velocity));
+    }
+
+private:
+    entt::registry registry_;
+    std::vector<std::string> steps_;
+    bool narrowed_ = false;
+};
+
+void record_steps() {
+    Recording world;
+    const auto request = [](entt::entity row, int velocity) {
+        return [=](entt::registry& registry) {
+            registry.patch<rows::Request>(row, [=](auto& value) { value.velocity = velocity; });
+        };
+    };
+    const auto kept   = world.requester(15);
+    const auto still  = world.requester(9);
+    const auto leaver = world.requester(16);
+    world.step("no change", [](auto&) {});
+    world.step("host edit of a read field", request(kept, 50));
+    world.step("host edit of a written field", [=](entt::registry& registry) {
+        registry.patch<rows::Motion>(kept, [](auto& motion) { motion.velocity = 70; });
+    });
+    world.step("spawn", [](entt::registry& registry) { inject(registry, rows::ArriveEvent{.velocity = 30}); });
+    world.step("removal", [](entt::registry& registry) { inject(registry, rows::LeaveEvent{.velocity = 17}); });
+    world.step("a row enters", [=](entt::registry& registry) { registry.remove<rows::Frozen>(still); });
+    world.step("a row leaves", [=](entt::registry& registry) { registry.emplace<rows::Frozen>(leaver); });
+    world.step("edit outside the selection", request(leaver, 60));
+    world.step("the row enters again", [=](entt::registry& registry) { registry.remove<rows::Frozen>(leaver); });
+    std::cout << world.finish() << "\n";
+}
+
+// Changes one request behind the runtime's back, alone or next to a reported change.
+void record_lost(bool alone) {
+    Recording world;
+    const auto lost     = world.requester(15);
+    const auto reported = world.requester(16);
+    world.step("reported change", [=](entt::registry& registry) {
+        registry.patch<rows::Request>(reported, [](auto& value) { value.velocity = 40; });
+    });
+    world.step("lost change", [=](entt::registry& registry) {
+        registry.get<rows::Request>(lost).velocity = 50;
+        if (!alone) {
+            registry.patch<rows::Request>(reported, [](auto& value) { value.velocity = 60; });
+        }
+    });
+    std::cout << world.finish() << "\n";
 }
 
 // ── Cost ─────────────────────────────────────────────────────────────────
@@ -210,8 +333,13 @@ void measure() {
 
 int main(int argc, char** argv) {
     try {
-        if (argc == 2 && std::string_view(argv[1]) == "--time") {
+        const std::string_view mode = argc == 2 ? argv[1] : "";
+        if (mode == "--time") {
             measure();
+        } else if (mode == "--steps") {
+            record_steps();
+        } else if (mode == "--lost" || mode == "--lost-with-another") {
+            record_lost(mode == "--lost");
         } else {
             record();
         }

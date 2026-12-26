@@ -2494,7 +2494,7 @@ if(LAKE_EXE)
     add_executable(plan_probe EXCLUDE_FROM_ALL "${CMAKE_SOURCE_DIR}/formal/checks/plan.cpp")
     target_link_libraries(plan_probe PRIVATE cactus_frontend)
     add_executable(footprint_probe EXCLUDE_FROM_ALL "${CMAKE_SOURCE_DIR}/formal/checks/footprint.cpp")
-    target_link_libraries(footprint_probe PRIVATE cactus_frontend)
+    target_link_libraries(footprint_probe PRIVATE cactus_backend_cpp_entt)
     # The harness mode leaves out the comparison with the interpreter, which needs Catch2's main.
     cactus_add_headless_behavior_test(rows_probe
         CACTUS_SOURCE formal/checks/rows.cactus
@@ -2524,8 +2524,12 @@ if(LAKE_EXE)
              COMMAND "${LAKE_EXE}" env lean --run checks/CheckFootprints.lean $<TARGET_FILE:footprint_probe>
                      --rows $<TARGET_FILE:rows_probe>
              WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/formal")
+    add_test(NAME SkippedRowCheck
+             COMMAND "${LAKE_EXE}" env lean --run checks/CheckFootprints.lean $<TARGET_FILE:footprint_probe>
+                     --steps $<TARGET_FILE:rows_probe>
+             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/formal")
     set(formal_checks LinkedPlanCheck LinkedPlanCheck.cactus-dungeon FootprintCheck FootprintCheck.cactus-dungeon
-        RowVisitCheck)
+        RowVisitCheck SkippedRowCheck)
     set_tests_properties(SemanticProofs PROPERTIES FIXTURES_SETUP semantic_proofs)
     set_tests_properties(${formal_checks} PROPERTIES FIXTURES_REQUIRED semantic_proofs)
     set_tests_properties(SemanticProofs ${formal_checks} PROPERTIES LABELS formal)

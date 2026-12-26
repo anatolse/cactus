@@ -544,3 +544,91 @@ The proof guide SHALL state the measured time of a pass in free order and in cre
 
 - **WHEN** a contributor asks what the freedom is worth
 - **THEN** the guide gives the measured times and the command that reproduces them
+
+### Requirement: Skipping unchanged rows has a proved condition
+
+The proofs SHALL establish that running a rule for the recorded rows gives the same world as running it for all its rows, for every meaning of the operations and every sequence of activations and outside changes. The premises SHALL be a contract that covers the body, a body that reads no field it writes, no named entity and no input that varies between activations, and a complete record. The program-specific decision SHALL use the same definitions as the theorem.
+
+#### Scenario: A row at its result
+
+- **WHEN** a rule assigns its own `Motion.velocity` from its own `Request.velocity`, and neither field of a row changed since the rule's last run
+- **THEN** the proof covers leaving that row out
+
+#### Scenario: A body that reads what it writes
+
+- **WHEN** a body assigns `x` from `y` and then assigns 1 to `y`
+- **THEN** the condition fails
+- **AND** an example shows that a second run gives a different `x`
+
+#### Scenario: An input that varies
+
+- **WHEN** a body assigns `tick.dt`
+- **THEN** the condition fails
+- **AND** an example shows that skipping the row gives a different world
+
+#### Scenario: An incomplete record
+
+- **WHEN** a row's `Request.velocity` changes and the row is not recorded
+- **THEN** an example shows that the run over the recorded rows differs from the full run
+
+### Requirement: A complete record is defined
+
+The proofs SHALL call a record complete when it holds each row that entered the selection since the rule's last run, and each row whose read or written field was changed since then by anything but the rule itself.
+
+#### Scenario: Another rule writes the result
+
+- **WHEN** another rule changes the `Motion.velocity` that this rule wrote
+- **THEN** a complete record holds that row
+
+#### Scenario: A row enters the selection
+
+- **WHEN** `Frozen` is removed from a row that the rule excluded
+- **THEN** a complete record holds that row
+
+### Requirement: What an incremental rule follows is checked
+
+For each supported rule over single entities that the compiler runs by changes, the documented check SHALL compare the changes the rule follows with the fields its checked contract reads or writes and with the traits its selection requires or excludes. The selection SHALL come from the resolved rule and not from the list under test. A missing entry SHALL be an error that names the field or trait. An entry that is not needed SHALL NOT be an error.
+
+#### Scenario: A complete list
+
+- **WHEN** the check runs on `ApplyRequest`, which excludes `Frozen`
+- **THEN** it finds `Request.velocity`, `Motion.velocity`, `Request`, `Motion` and `Frozen` in the list and accepts the rule
+
+#### Scenario: A lost entry
+
+- **WHEN** any one of these entries is removed from the list of `ApplyRequest`
+- **THEN** the check fails and names that entry
+
+#### Scenario: A field that never changes
+
+- **WHEN** a rule reads a `let` field and follows its trait
+- **THEN** the check does not require an entry for the field
+
+### Requirement: Incremental rules outside the proof are reported
+
+The compiler's decision to run a rule by changes SHALL NOT be used as evidence. A rule that it runs by changes and that does not meet the proved condition SHALL be reported as not covered, with the reason.
+
+#### Scenario: A rule outside the proof
+
+- **WHEN** a rule that runs by changes shares a written field with another such rule, reads a named entity, reads a fused projection, reads a field that it writes, or uses an input that varies
+- **THEN** the check reports it as not covered with that reason, and does not count it as accepted
+
+### Requirement: A recorded incremental run matches full runs
+
+The check SHALL run generated code through a series of steps that each change the world and then activate the rules. After each activation, the recorded world SHALL equal the world that the model gives when each rule runs for all its rows, starting from the recorded world before the activation. At least one step SHALL visit fewer rows than the selection holds.
+
+#### Scenario: Each kind of change
+
+- **WHEN** the steps include a host edit of a read field and of a written field, a spawn, a removal, a row that enters the selection and one that leaves it, a write by another rule, and a step without a change
+- **THEN** the check accepts the world after every activation
+
+#### Scenario: A lost change in a real run
+
+- **WHEN** the program changes a request without reporting the change
+- **THEN** the check rejects the run and names the step, the row and the field
+- **AND** this shows that the generated rule left the row out
+
+#### Scenario: The evidence is one run
+
+- **WHEN** a contributor reads the entry for the incremental run
+- **THEN** it says that the result covers the recorded steps, and that a complete record for every write in the runtime stays an assumption

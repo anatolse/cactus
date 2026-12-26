@@ -1,3 +1,4 @@
+import Cactus.IncrementalExamples
 import Cactus.RowExamples
 import Cactus.BodyExamples
 import Cactus.PlanExamples

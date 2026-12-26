@@ -1,0 +1,20 @@
+module plan_sums
+use std.core
+
+trait Place:
+    var x: float = 0.0
+
+entity A:
+    Place
+
+rule Drift:
+    each:
+        Place as place
+    on tick:
+        place.x += 1.0
+
+rule Wind:
+    each:
+        Place as place
+    on tick:
+        place.x += 2.0

@@ -8,7 +8,8 @@ lake build
 ```
 
 The [toolchain pin](lean-toolchain) applies here. This package uses Lean's bundled
-libraries. The C++ build and games run independently.
+libraries. The C++ build and games run independently. If CMake finds `lake`,
+`ctest -L formal` runs this build too.
 
 [The build target](Cactus.lean) imports the proof modules and their examples.
 Warnings fail the build. The target checks the transitive axiom dependencies
@@ -29,6 +30,7 @@ are in `Cactus.Schedule`.
 | Neighbor swaps connect all traversals. | [`connected`, `swapLegal`, `localToGlobal`](Cactus/Schedule.lean) | `Legal`: the list is a permutation of the members and holds no member twice. |
 | Every traversal gives the same world. | [`separateSchedules`](Cactus/Access.lean), or [`commutingFold`](Cactus/Schedule.lean) for a swap law proved another way | `Respects` for each member, `Separate` for each unordered pair. |
 | A supplied handler order respects its edges and leaves only free pairs unordered. | [`checkOrder`, `checkedOrder`](Cactus/Order.lean) | The complete member list and correct pair decisions. |
+| The plan of one linked program runs the handlers its source requires, in the required order. | [`Plans.accept`](Cactus/Plans.lean) with `coverage`, `sourceOrder`, `oneResult` and `direction`. [CheckPlans](checks/CheckPlans.lean) evaluates `accept` on exported facts. | The [assumptions of the plan check](#check-the-plan-of-a-linked-program). |
 | A modeled plan with downstream work has one result. | [`Determinism.Plan.verified`](Cactus/Determinism.lean) | Complete members, graph, layers and accesses. |
 | A contract covers each access of a modeled body. | [`Contracts.certified`, `Contracts.sound`](Cactus/Contracts.lean) | A `Program` that describes the real body, natives included, and an exhaustive list of values. |
 
@@ -41,11 +43,12 @@ The three failures in §11.4 break these hypotheses.
 * The read of A's velocity breaks `Separate`: A writes a cell that B reads.
 * The list A, A, B is not `Legal`.
 * `checkOrder` accepts a list that omits a handler, because it knows only the members it
-  receives. The same holds for `Plan.verified`.
+  receives. The same holds for `Plan.verified`. `Plans.accept` also takes the required
+  handlers and rejects the list.
 
-**Missing work.** No declaration covers lowering, the origin of the member list, whether a
-contract covers the real body, the EnTT traversal, skipped rows of an incremental run, or
-the generated C++. `Contracts` has one key per field for all entities, so it cannot state
+**Missing work.** The plan check takes the member list from the merged AST, but only for the
+field model. No declaration covers lowering, whether a contract covers the real body, the
+EnTT traversal, skipped rows of an incremental run, or the generated C++. `Contracts` has one key per field for all entities, so it cannot state
 that a row stays on its own entity. The camera call in
 [C5 and native writes to traits](#c5-and-native-writes-to-traits) shows a native write that
 a contract omits. A result for such a contract does not apply to the real handlers.
@@ -56,13 +59,14 @@ the same moment would still race. They say nothing about speed.
 
 ### Stages
 
-Only stage 1 is done, and it is documentation. It needs no CIR. The other stages are
+Stage 1 is done, and it is documentation. Stage 2 is done for the field model, see
+[the plan check](#check-the-plan-of-a-linked-program). Neither needs CIR. The other stages are
 proposed. The names are possible OpenSpec changes, and each needs its own proposal.
 
 | Stage | Scope | Acceptance example |
 |---|---|---|
 | 1. `define-verified-semantic-core` | The model, the trust boundary, the comparison of two forms and the worked cases in §11. | A reader can say which premise fails in each case of §11.4. |
-| 2. `verify-linked-execution-plans` | Check one real linked schedule against independently listed work and required order. Supplied contracts stay explicit assumptions. Use CIR if it exists and is sufficient. Otherwise try a test adapter over linked data before defining a public format. | For `ApplyRequest` before `Integrate`, accept the linked order. Reject the plan without `Integrate` and the plan with the edge reversed. |
+| 2. `verify-linked-execution-plans` | Check one real linked schedule against independently listed work and required order. Supplied contracts stay explicit assumptions. A test adapter exports the linked data, and its format is private. | For `ApplyRequest` before `Integrate`, accept the linked order. Reject the plan without `Integrate` and the plan with the edge reversed. |
 | 3. `verify-handler-footprints` | Derive coverage from resolved operations for a restricted unary fragment. Reassess the proposed CIR body representation then. | Accept `CopyFromA` with its read of `A[Motion].velocity`. Reject the same contract without that read. Report a call to an unknown native as unsupported. |
 | 4. `verify-free-row-iteration` | Connect a real rule to a checked freedom to omit sorting. Measure the cost. Parallel rows need separate evidence. | Accept `ApplyRequest` in storage order and compare it with creation order. Refuse that freedom to `CopyFromA`. Reject a traversal changed to repeat or drop a row. |
 | 5. One transformation at a time | Keep, fusion, index completeness, storage representation. Reuse existing laws and state each new obligation. | Fusion: when the source of a fused projection changes, its reader runs again. Reject a plan whose reader does not follow the source ([F11](../spec/activation_semantics.md#f11-an-incremental-reader-of-a-fused-projection-missed-changes-of-its-source)). Keep: reject a run that skips a recipient whose input changed. Index: reject an index that misses a matching row. Storage: reject a layout that loses a field value when a row moves. |
@@ -602,6 +606,71 @@ decisions and the replacement decisions with a first-row reader or a missing
 end trait. Any unexpected difference fails the check. Contract inference,
 general reachability, group rules, float accumulation and downstream effects
 remain outside this comparison.
+
+### Check the plan of a linked program
+
+[CheckPlans](checks/CheckPlans.lean) decides whether the linked order of a real program
+agrees with its source. A [C++ probe](checks/plan.cpp) links the program and prints facts.
+Lean makes the decision.
+
+If CMake finds `lake`, `ctest` runs it on the fixtures and on `cactus-dungeon` after `lake build`.
+Build `cactus_tests` first, then select these tests with `ctest -L formal`. Without Lean they
+are not registered, and Cactus builds as before. To run the check by hand, use these commands
+in PowerShell from `formal/` after `lake build`, with libraries built from the source revision
+you want to test.
+
+```powershell
+clang++ -std=c++23 -O2 -DNDEBUG -D_DLL -D_MT -Xclang --dependent-lib=msvcrt `
+  -Wall -Wextra -Wpedantic -Werror -Wno-missing-field-initializers `
+  -I../src checks/plan.cpp ../build-clang-o3-release/cactus_frontend.lib `
+  ../build-clang-o3-release/cactus_common.lib -o .lake/plan.exe
+if ($LASTEXITCODE -ne 0) { throw 'Probe build failed' }
+lake env lean --run checks/CheckPlans.lean .lake/plan.exe
+```
+
+To check another program, add its path and module directories to the last command. It
+prints a verdict for each group and fails if one is rejected.
+
+A group is all handlers with one trigger. The required handlers and the rule-level `after:`
+and `before:` orderings come from the merged AST, never from the plan or the linked handler
+list. The direction of each conflict comes from the contracts and those orderings. The names
+below are in `Cactus.Schedule.Plans`.
+
+| Declaration | What it proves for an accepted plan |
+|---|---|
+| `coverage` | The order holds each required handler once and respects the edges. |
+| `sourceOrder` | Every legal order keeps each source ordering, even between handlers that share no data. |
+| `oneResult` | All legal orders of the required handlers give the same modeled store. |
+| `direction` | If the source and contracts put `a` before `b`, the plan has that edge. |
+
+For [plan.cactus](checks/plan.cactus) the check accepts the linked order. It then damages
+copies of the plan and rejects each one: a missing, repeated or unknown handler, a reversed
+list, a list reversed together with its edge, a lost conflict edge and a lost `after:` or
+`before:`. [PlanExamples](Cactus/PlanExamples.lean) proves the same kinds of damage for a
+model with three handlers.
+`conflictCheckIsNotEnough` shows that `Fields.check` alone misses the lost handler and the
+lost `after:`.
+
+**Assumptions.** An accepted plan is conditional on
+
+* the parser, name resolution and resolved rule ids;
+* contracts that cover the real handler bodies ([F17](../spec/activation_semantics.md#f17-a-native-camera-action-also-writes-viewport-state) is a counterexample);
+* the exported facts, which the check compares with the source only for `plan.cactus`;
+* associative and commutative reductions.
+
+It says nothing about the generated C++ or the order of rows inside a handler. A handler that
+the backend skips during emission stays invisible here.
+
+**Unsupported groups.** The check names the reason and does not count the group as accepted.
+It still rejects a missing, repeated or unknown handler there. The reasons are
+
+* commands, emitted events, effects, projections or native spawns;
+* storage writes, relation access, a keep rule, a drawing rule or an external handler;
+* a rule group, `after:` or `before:` on a group, or an `after:` inside a handler;
+* a conflict between handlers whose domains the compiler proved disjoint, because the model
+  has one key per field for all entities ([plan_domains.cactus](checks/plan_domains.cactus));
+* two `+=` to one `float`, `vec2`, `vec3` or clamped field. The runtime defers these sums and
+  the model has no pending sum ([plan_sums.cactus](checks/plan_sums.cactus)).
 
 ## Conflict table
 

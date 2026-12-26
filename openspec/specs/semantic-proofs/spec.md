@@ -280,3 +280,89 @@ The semantic core account SHALL separate source meaning, derived facts, candidat
 
 - **WHEN** a proposed expression lowers to existing semantic operations
 - **THEN** the account identifies the obligation to preserve observable source behavior during lowering and the laws that can be reused
+
+### Requirement: A linked plan is checked against its source
+
+The repository SHALL provide a documented check that compares the linked plan of a real program with the handlers and rule orderings its source requires. The required handlers and orderings SHALL NOT be taken from the plan or from the linked handler list. The check SHALL decide each group of handlers with a common trigger separately. `ctest` SHALL run it when Lean is installed. Building Cactus SHALL NOT need Lean.
+
+#### Scenario: The linked plan is accepted
+
+- **WHEN** `ApplyRequest` assigns a field that `Integrate` reads on the same trigger, and `Integrate` is declared first
+- **THEN** the check accepts the linked plan, which runs `ApplyRequest` before `Integrate`
+
+#### Scenario: Lean is not installed
+
+- **WHEN** CMake does not find Lean
+- **THEN** Cactus and its other tests build and run without the check
+
+#### Scenario: A handler is missing
+
+- **WHEN** `Integrate` is removed from the order and edges of that plan
+- **THEN** the check rejects the plan and names the missing handler
+
+#### Scenario: A handler is repeated
+
+- **WHEN** the plan lists `ApplyRequest` twice
+- **THEN** the check rejects the plan
+
+#### Scenario: A handler is not in the source
+
+- **WHEN** the plan lists a handler that the source does not declare for that trigger
+- **THEN** the check rejects the plan
+
+### Requirement: Required order does not come from the plan
+
+The check SHALL derive the direction of each field conflict from the contracts and the source orderings, never from the plan's own edges. A one-way conflict requires the writer first unless the source orders the pair. A two-way conflict without a source ordering SHALL be rejected. An extra edge that causes no cycle is allowed.
+
+#### Scenario: Only the list is reversed
+
+- **WHEN** the plan lists `Integrate` before `ApplyRequest` and keeps the original edge
+- **THEN** the check rejects the plan
+
+#### Scenario: The list and the edge are reversed together
+
+- **WHEN** both the list and the edge run from `Integrate` to `ApplyRequest`, so the plan agrees with itself
+- **THEN** the check still rejects the plan
+
+#### Scenario: The conflict edge is lost
+
+- **WHEN** the list is unchanged but the edge between the two handlers is removed
+- **THEN** the check rejects the plan
+
+### Requirement: Source orderings hold without a conflict
+
+The check SHALL require every rule-level `after:` and `before:` between two handlers of the group to appear as an edge that the listed order respects, even when the handlers share no data.
+
+#### Scenario: Ordered rules share no data
+
+- **WHEN** a rule has `after: Integrate`, shares no field with it, and the plan drops the edge between them
+- **THEN** the check rejects the plan although the two handlers commute
+
+### Requirement: Unsupported groups are reported
+
+The check SHALL report a group as unsupported when deciding it needs anything outside the field model, and SHALL name the reason. An unsupported group SHALL NOT count as accepted. Missing, repeated and unknown handlers SHALL still be rejected in such a group.
+
+#### Scenario: A handler issues commands
+
+- **WHEN** a handler in the group destroys entities
+- **THEN** the group is reported as unsupported with that reason
+
+#### Scenario: Two deferred sums share a field
+
+- **WHEN** two handlers of a group add to the same `float` field
+- **THEN** the group is reported as unsupported, since the store model has no pending sum
+
+#### Scenario: An unsupported group loses a handler
+
+- **WHEN** the plan omits a required handler from an unsupported group
+- **THEN** the check rejects the plan
+
+### Requirement: An accepted plan has a proved consequence
+
+The proofs SHALL establish that an accepted order contains exactly the required handlers, each once, respects its edges and the source orderings, and that every legal order of those handlers gives the same modeled store. The program-specific decision SHALL use the same definition as the theorem.
+
+#### Scenario: The result is conditional
+
+- **WHEN** a contributor reads the entry for an accepted plan
+- **THEN** it lists as assumptions the parser and name resolution, contract coverage, the exported facts and associative, commutative reductions
+- **AND** it excludes the generated C++ and the row traversal from the claim

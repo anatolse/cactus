@@ -1,0 +1,31 @@
+module plan_domains
+use std.core
+
+trait Hero
+
+trait Enemy
+
+trait Place:
+    var x: float = 0.0
+
+entity A:
+    Hero
+    Place
+
+entity B:
+    Enemy
+    Place
+
+rule MoveHero:
+    each:
+        Hero
+        Place as place
+    on tick:
+        place.x = 1.0
+
+rule MoveEnemy:
+    each:
+        Enemy
+        Place as place
+    on tick:
+        place.x = 2.0

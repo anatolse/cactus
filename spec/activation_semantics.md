@@ -3212,8 +3212,9 @@ once.
 position after `ApplyRequest`. The program requires both. A plan that lists only
 `ApplyRequest` has no duplicate and breaks no edge between its members, so a check of the
 list alone accepts it. A's position stays 0 instead of 3. The failed premise is coverage:
-the members are not the required handlers. The required set must come from the linked
-program, not from the plan.
+the members are not the required handlers. The required set must come from the source,
+not from the plan. [The plan check](../formal/README.md#check-the-plan-of-a-linked-program)
+takes it from the merged AST and rejects this plan.
 
 ### 11.5 From source to backend
 
@@ -3232,6 +3233,7 @@ in the tree does it yet. A Code or Probe note says what else is known.
 | Own rows: each access goes through the row's own entity | `named_reads` and `named_writes` are empty | Assumed. Code: `finalize_own_row_traits` and `derive_iteration_order` in [the analyzer](../src/frontend/semantic_analyzer.cpp). |
 | Freedom: own-row access lets the rows run in any order | §11.4 | Proved for a model whose accesses and rows are supplied. |
 | Decision: this rule gets that freedom | `IterationOrder::Free` | Tested on samples by `test_codegen_entt` "a self-only pass keeps unordered view iteration" and "a unary pass that observes its order iterates in creation order". Nothing binds the proof to this rule. That check is Proposed. |
+| Handler order: the plan runs each required handler once, in the required order | `ApplyRequest` before `Integrate` | Proved for the field model by `Plans.accept`, given the exported facts and contracts. Checked for the linked plan of `formal/checks/plan.cactus` by [the plan check](../formal/README.md#check-the-plan-of-a-linked-program), which `ctest` runs when Lean is installed. Other features are reported as unsupported. That the backend runs this order is Assumed. |
 | Candidate traversal: the view holds each row of `D` once | method `view` in `--explain-rule` | Tested on one fixture by `test_creation_order_iteration_headless_behavior` "a self-only pass still visits every row once". In general Assumed of EnTT and the emitted filter. |
 | Incremental traversal: only changed rows run | level `delta` in `--explain-rule` | Tested by `test_incremental_phase_handlers_headless_behavior` in check mode. Outside §11.4, see below. |
 | Execution: the generated body computes `f_e` | the emitted lambda and the C++ compiler | Assumed. Probe: `3 0 0`. The fixtures in §9 are Tested against the interpreter. This rule is not one of them. |

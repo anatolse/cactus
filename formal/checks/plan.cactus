@@ -1,0 +1,57 @@
+module plan
+use std.core
+
+trait Request:
+    var velocity: float = 0.0
+
+trait Motion:
+    var velocity: float = 0.0
+
+trait Place:
+    var x: float = 0.0
+
+trait Log:
+    var seen: bool = false
+
+trait Ready:
+    var set: bool = false
+
+entity A:
+    Request:
+        velocity = 3.0
+    Motion
+    Place
+    Log
+    Ready
+
+rule Integrate:
+    each:
+        Motion as motion
+        Place as place
+    on tick:
+        place.x += motion.velocity
+
+rule Record:
+    each:
+        Log as log
+    after:
+        Integrate
+    on tick:
+        log.seen = true
+
+rule ApplyRequest:
+    each:
+        Request as request
+        Motion as motion
+    where:
+        request.velocity >= 0.0
+    on tick:
+        motion.velocity = request.velocity
+
+rule Prepare:
+    each:
+        Ready as ready
+    before:
+        ApplyRequest
+    on tick:
+        ready.set = true

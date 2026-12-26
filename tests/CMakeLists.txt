@@ -2487,12 +2487,14 @@ add_test(NAME RenderServiceLinkTests
     COMMAND "${CMAKE_COMMAND}" -DMAP_DIR=${CACTUS_LINK_MAP_DIR} -P "${CMAKE_CURRENT_SOURCE_DIR}/check_render_service_links.cmake"
 )
 
-# Lean decides whether linked plans match their sources (formal/README.md). Optional: without Lean
+# Lean decides whether linked plans and contracts match their sources (formal/README.md). Optional: without Lean
 # these tests are not registered.
 find_program(LAKE_EXE NAMES lake HINTS "$ENV{USERPROFILE}/.elan/bin" "$ENV{HOME}/.elan/bin")
 if(LAKE_EXE)
     add_executable(plan_probe EXCLUDE_FROM_ALL "${CMAKE_SOURCE_DIR}/formal/checks/plan.cpp")
     target_link_libraries(plan_probe PRIVATE cactus_frontend)
+    add_executable(footprint_probe EXCLUDE_FROM_ALL "${CMAKE_SOURCE_DIR}/formal/checks/footprint.cpp")
+    target_link_libraries(footprint_probe PRIVATE cactus_frontend)
     add_test(NAME SemanticProofs COMMAND "${LAKE_EXE}" build WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/formal")
     add_test(NAME LinkedPlanCheck
              COMMAND "${LAKE_EXE}" env lean --run checks/CheckPlans.lean $<TARGET_FILE:plan_probe>
@@ -2501,12 +2503,19 @@ if(LAKE_EXE)
              COMMAND "${LAKE_EXE}" env lean --run checks/CheckPlans.lean $<TARGET_FILE:plan_probe>
                      ../examples/cactus-dungeon/main.cactus ../examples/cactus-dungeon
              WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/formal")
+    add_test(NAME FootprintCheck
+             COMMAND "${LAKE_EXE}" env lean --run checks/CheckFootprints.lean $<TARGET_FILE:footprint_probe>
+             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/formal")
+    add_test(NAME FootprintCheck.cactus-dungeon
+             COMMAND "${LAKE_EXE}" env lean --run checks/CheckFootprints.lean $<TARGET_FILE:footprint_probe>
+                     ../examples/cactus-dungeon/main.cactus ../examples/cactus-dungeon
+             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/formal")
+    set(formal_checks LinkedPlanCheck LinkedPlanCheck.cactus-dungeon FootprintCheck FootprintCheck.cactus-dungeon)
     set_tests_properties(SemanticProofs PROPERTIES FIXTURES_SETUP semantic_proofs)
-    set_tests_properties(LinkedPlanCheck LinkedPlanCheck.cactus-dungeon PROPERTIES
-        FIXTURES_REQUIRED semantic_proofs)
-    set_tests_properties(SemanticProofs LinkedPlanCheck LinkedPlanCheck.cactus-dungeon PROPERTIES LABELS formal)
+    set_tests_properties(${formal_checks} PROPERTIES FIXTURES_REQUIRED semantic_proofs)
+    set_tests_properties(SemanticProofs ${formal_checks} PROPERTIES LABELS formal)
 else()
-    message(STATUS "Lean not found — the semantic proofs and the linked plan check are not in ctest")
+    message(STATUS "Lean not found — the semantic proofs and the checks that use them are not in ctest")
 endif()
 
 # Every executable defined in this directory is a test or a test subprocess, so

@@ -1,0 +1,129 @@
+module footprint
+use std.core
+use std.editor as editor
+use std.math as math
+
+trait Request:
+    var velocity: float = 0.0
+
+trait Motion:
+    var velocity: float = 0.0
+
+trait Copy:
+    let follow: float = 0.0
+    let push: float = 0.0
+
+trait Frozen
+
+trait Score:
+    var points: int = 0
+    var best: float = 0.0
+    var worst: float = 0.0
+    var seen: bool = false
+    var quiet: bool = true
+
+trait Log:
+    var level: float = 0.0
+
+entity A:
+    Request:
+        velocity = 3.0
+    Motion
+    Copy:
+        push = 1.0
+    Score
+    Log
+
+entity C:
+    Request:
+        velocity = 5.0
+    Motion
+    Frozen
+
+func accepted(requested: float, current: float) float:
+    return if requested >= 0.0: requested else: current
+
+func size(level: float) float:
+    return math.abs(level)
+
+rule ApplyRequest:
+    each:
+        Request as request
+        Motion as motion
+    without:
+        Frozen
+    where:
+        request.velocity >= 0.0
+    on tick:
+        motion.velocity = request.velocity
+
+rule AcceptRequest:
+    each:
+        Request as request
+        Motion as motion
+    after:
+        ApplyRequest
+    on tick:
+        motion.velocity = accepted(request.velocity, motion.velocity)
+
+rule CopyFromA:
+    each:
+        Copy as copy
+        Motion as motion
+    after:
+        AcceptRequest
+    on tick:
+        motion.velocity = A[Motion].velocity * copy.follow + copy.push
+
+rule Keep:
+    each:
+        Score as score
+        Motion as motion
+    after:
+        CopyFromA
+    on tick:
+        score.points += 1
+        score.best = math.max(score.best, motion.velocity)
+        score.worst = math.min(motion.velocity, score.worst)
+        score.seen = true
+        score.quiet = score.quiet and motion.velocity == 0.0
+
+rule Report:
+    each:
+        Log as log
+        Copy as copy
+    after:
+        Keep
+    on tick:
+        let limit = copy.push * 2.0
+        if limit > 1.0:
+            A[Log].level = limit
+        else:
+            log.level = copy.follow
+
+rule Resize:
+    each:
+        Log as log
+    after:
+        Report
+    on tick:
+        log.level = size(log.level)
+
+rule Enter:
+    on tick:
+        editor.camera_enter(false)
+
+rule Remove:
+    each:
+        Frozen
+    on tick:
+        destroy self
+
+rule Ambiguous:
+    each:
+        Copy as Log
+        Log as log
+    after:
+        Resize
+    on tick:
+        log.level = 1.0

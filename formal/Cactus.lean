@@ -1,3 +1,4 @@
+import Cactus.BodyExamples
 import Cactus.PlanExamples
 import Cactus.ConflictScheduleExamples
 import Cactus.ConflictLawExamples

@@ -1,0 +1,603 @@
+// Run from formal/.
+#define CACTUS_TEST_SOURCE_DIR ".."
+#include "frontend/execution_graph_scheduler.hpp"
+#include "frontend/keep_inputs.hpp"
+
+#include "../../tests/linked_program.hpp"
+#include "program_facts.hpp"
+
+#include <iostream>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+namespace {
+using namespace cactus;
+using namespace program_facts;
+
+using Statements = std::vector<std::unique_ptr<StmtNode>>;
+using Functions  = std::map<std::string, const FuncNode*>;
+
+std::string node(const std::string& kind, const std::vector<std::string>& parts) {
+    std::string text = "[" + quoted(kind);
+    for (const auto& part : parts) {
+        text += "," + part;
+    }
+    return text + "]";
+}
+
+std::string input(const std::string& name) {
+    return node("input", {quoted(name)});
+}
+
+std::string pair(const std::string& left, const std::string& right) {
+    return node("pair", {left, right});
+}
+
+std::string call(const std::string& name, const std::string& argument) {
+    return node("call", {quoted(name), argument});
+}
+
+std::string call(const std::string& name, const std::vector<std::string>& arguments) {
+    if (arguments.empty()) {
+        return call(name, input("()"));
+    }
+    auto packed = arguments.back();
+    for (auto next = std::next(arguments.rbegin()); next != arguments.rend(); ++next) {
+        packed = pair(*next, packed);
+    }
+    return call(name, packed);
+}
+
+// Copies a resolved body. It takes accesses from names and resolved ids, never from the marks
+// that contract inference leaves in the tree.
+class BodyExport {
+public:
+    // A name in scope: a numbered local, or an input when it has no number.
+    using Scope = std::map<std::string, std::optional<std::size_t>>;
+
+    BodyExport(const DecoratedProgram& program, const Functions& functions, std::set<std::string>& reasons)
+        : program_(&program)
+        , functions_(&functions)
+        , reasons_(&reasons) {}
+
+    void bind(const FilterClause& clause) {
+        for (const auto& entry : clause.entries) {
+            if (!entry.resolved_trait_id.has_value()) {
+                reject("an unresolved trait");
+                continue;
+            }
+            row_traits_.push_back(*entry.resolved_trait_id);
+            name_trait(entry.resolved_trait_id->local_name, *entry.resolved_trait_id);
+            if (entry.alias.has_value()) {
+                name_trait(*entry.alias, *entry.resolved_trait_id);
+            }
+        }
+    }
+
+    std::string statements(const Statements& body, Scope scope) {
+        return json_list(body, [&](const auto& statement) { return this->statement(*statement, scope); });
+    }
+
+    std::string expression(const ExprNode& expr, const Scope& scope) {
+        return std::visit([&](const auto& item) { return value(item, scope); }, expr.expr);
+    }
+
+private:
+    std::string reject(const std::string& reason) {
+        reasons_->insert(reason);
+        return input("?");
+    }
+
+    void name_trait(const std::string& name, const SymbolId& trait) {
+        if (aliases_.emplace(name, trait).first->second != trait) {
+            reject("one name for two traits");
+        }
+    }
+
+    std::string place(const std::optional<SymbolId>& entity, const SymbolId& trait, const std::string& field) {
+        const auto* record = find_program_trait(*program_, make_canonical_id(trait));
+        if (record == nullptr || record->is_dimensioned() || record->lost_link.has_value() ||
+            record->state.has_value()) {
+            return reject("a trait with cells, links or states");
+        }
+        if (find_field(record->fields, field) == nullptr) {
+            return reject("an unknown field");
+        }
+        const auto key = quoted(make_canonical_id(trait) + "." + field);
+        return entity.has_value() ? node("named", {quoted(*entity), key}) : node("own", {key});
+    }
+
+    // A bare name means a field only when exactly one trait of the row has it.
+    std::string bare_field(const std::string& name) {
+        std::map<std::string, SymbolId> owners;
+        for (const auto& trait : row_traits_) {
+            const auto* record = find_program_trait(*program_, make_canonical_id(trait));
+            if (record != nullptr && find_field(record->fields, name) != nullptr) {
+                owners.emplace(make_canonical_id(trait), trait);
+            }
+        }
+        return owners.size() == 1 ? place(std::nullopt, owners.begin()->second, name) : reject("an unresolved name");
+    }
+
+    std::string trait_access(const TraitAccessExpr& access, const std::string& field) {
+        const bool named = access.named_ref().has_value() && !access.link_target.has_value() && !access.cell &&
+                           !access.short_form && !access.carrier_self;
+        return named ? place(access.resolved_entity_id, *access.resolved_trait_id, field)
+                     : reject("an access through a link, a cell or a pair");
+    }
+
+    std::string value(const LiteralExpr& literal, const Scope& /*scope*/) {
+        return input(literal.kind == LiteralExpr::Kind::String ? quoted(literal.value) : literal.value);
+    }
+
+    std::string value(const SelfExpr& /*self*/, const Scope& /*scope*/) {
+        return input("self");
+    }
+
+    std::string value(const IdentExpr& ident, const Scope& scope) {
+        if (const auto found = scope.find(ident.name); found != scope.end()) {
+            return found->second.has_value() ? node("slot", {std::to_string(*found->second)}) : input(ident.name);
+        }
+        if (ident.resolved_const_id.has_value()) {
+            return input(make_canonical_id(*ident.resolved_const_id));
+        }
+        if (ident.resolved_entity_id.has_value()) {
+            return input(make_canonical_id(*ident.resolved_entity_id));
+        }
+        return aliases_.contains(ident.name) ? reject("a whole trait as a value") : bare_field(ident.name);
+    }
+
+    std::string value(const BinaryExpr& binary, const Scope& scope) {
+        return call(binary.op, pair(expression(*binary.left, scope), expression(*binary.right, scope)));
+    }
+
+    std::string value(const UnaryExpr& unary, const Scope& scope) {
+        return call("unary " + unary.op, expression(*unary.operand, scope));
+    }
+
+    std::string value(const IfExpr& choice, const Scope& scope) {
+        return node("choose",
+                    {expression(*choice.condition, scope),
+                     expression(*choice.then_expr, scope),
+                     expression(*choice.else_expr, scope)});
+    }
+
+    std::string value(const ListExpr& list, const Scope& scope) {
+        return call("list", expressions(list.elements, scope));
+    }
+
+    std::string value(const MemberExpr& member, const Scope& scope) {
+        if (member.resolved_enum_member.has_value()) {
+            return input(make_canonical_id(member.resolved_enum_member->enum_id) + "." +
+                         member.resolved_enum_member->member);
+        }
+        for (const auto& constant : {member.resolved_const_id, member.resolved_entity_id, member.resolved_asset_id}) {
+            if (constant.has_value()) {
+                return input(make_canonical_id(*constant));
+            }
+        }
+        if (member.resolved_phase_dt.has_value()) {
+            return input(make_canonical_id(*member.resolved_phase_dt) + ".dt");
+        }
+        if (const auto* access = std::get_if<TraitAccessExpr>(&member.object->expr)) {
+            return trait_access(*access, member.member);
+        }
+        if (const auto* owner = std::get_if<IdentExpr>(&member.object->expr);
+            owner != nullptr && !scope.contains(owner->name) && aliases_.contains(owner->name)) {
+            return place(std::nullopt, aliases_.at(owner->name), member.member);
+        }
+        return call("get " + member.member, expression(*member.object, scope));
+    }
+
+    std::string value(const CallExpr& call_expr, const Scope& scope) {
+        const auto arguments = expressions(call_expr.args, scope);
+        std::string names;
+        for (const auto& name : call_expr.arg_names) {
+            names += " " + name;
+        }
+        if (call_expr.resolved_struct_id.has_value()) {
+            return call(make_canonical_id(*call_expr.resolved_struct_id) + names, arguments);
+        }
+        if (call_expr.resolved_callee_id.has_value()) {
+            return call(operation(*call_expr.resolved_callee_id) + names, arguments);
+        }
+        if (is_builtin_value_constructor(call_expr)) {
+            return call(std::get<IdentExpr>(call_expr.callee->expr).name + names, arguments);
+        }
+        return reject("an unresolved call");
+    }
+
+    std::string value(const MatchExpr& match, const Scope& scope) {
+        if (match.on_state_slot) {
+            return reject("a state match");
+        }
+        const auto subject = expression(*match.subject, scope);
+        auto result        = input("no match");
+        for (auto arm = match.arms.rbegin(); arm != match.arms.rend(); ++arm) {
+            const auto body = expression(*arm->body, scope);
+            result = is_wildcard_pattern(*arm->pattern)
+                         ? body
+                         : node("choose", {call("==", pair(subject, expression(*arm->pattern, scope))), body, result});
+        }
+        return result;
+    }
+
+    std::string value(const SpawnExpr& /*spawn*/, const Scope& /*scope*/) {
+        return reject("commands");
+    }
+    std::string value(const QueryCallExpr& /*query*/, const Scope& /*scope*/) {
+        return reject("a world query");
+    }
+    std::string value(const TraitAccessExpr& /*access*/, const Scope& /*scope*/) {
+        return reject("a whole trait as a value");
+    }
+    std::string value(const RelationTestExpr& /*test*/, const Scope& /*scope*/) {
+        return reject("a relation test");
+    }
+
+    std::vector<std::string> expressions(const std::vector<std::unique_ptr<ExprNode>>& items, const Scope& scope) {
+        std::vector<std::string> values;
+        for (const auto& item : items) {
+            values.push_back(expression(*item, scope));
+        }
+        return values;
+    }
+
+    // The name of a call that only computes a value. Any other function adds a reason.
+    std::string operation(const SymbolId& callee) {
+        const auto name = make_canonical_id(callee);
+        if (callee.module.name == "std.math" && (callee.local_name == "max" || callee.local_name == "min")) {
+            return callee.local_name;
+        }
+        const auto* resolved = find_program_func(*program_, callee);
+        const auto found     = functions_->find(name);
+        if (resolved == nullptr || found == functions_->end()) {
+            reject("an unknown function");
+        } else if (resolved->is_extern) {
+            reject("native call " + name);
+        } else if (checked_.insert(name).second) {
+            check_function(*found->second, *resolved);
+        }
+        return name;
+    }
+
+    void check_function(const FuncNode& function, const ResolvedFunc& resolved) {
+        const auto of_trait = [](const auto& param) { return param.type.kind == TypeKind::TraitRef; };
+        if (std::ranges::any_of(resolved.params, of_trait)) {
+            reject("a trait parameter");
+            return;
+        }
+        BodyExport body(*program_, *functions_, *reasons_);
+        body.checked_     = checked_;
+        body.in_function_ = true;
+        Scope scope;
+        for (const auto& param : function.params) {
+            scope.emplace(param.name, std::nullopt);
+        }
+        (void)body.statements(function.body, scope);
+        checked_ = std::move(body.checked_);
+    }
+
+    std::string statement(const StmtNode& statement, Scope& scope) {
+        return std::visit([&](const auto& item) { return step(item, scope); }, statement.stmt);
+    }
+
+    std::string set(std::size_t slot, const std::string& value) {
+        return node("set", {std::to_string(slot), value});
+    }
+
+    std::string step(const LetStmt& let, Scope& scope) {
+        const auto value = expression(*let.value, scope);
+        const auto slot  = next_slot_++;
+        scope.insert_or_assign(let.name, slot);
+        return set(slot, value);
+    }
+
+    std::string step(const ExprStmt& statement, Scope& scope) {
+        return set(next_slot_++, expression(*statement.expr, scope));
+    }
+
+    std::string step(const ReturnStmt& statement, Scope& scope) {
+        if (statement.value.has_value()) {
+            (void)expression(**statement.value, scope);
+        }
+        return node("stop", {});
+    }
+
+    std::string step(const IfStmt& branch, Scope& scope) {
+        auto otherwise = statements(branch.else_body, scope);
+        for (auto next = branch.else_if_branches.rbegin(); next != branch.else_if_branches.rend(); ++next) {
+            const auto condition = expression(*next->condition, scope);
+            otherwise            = "[" + node("branch", {condition, statements(next->body, scope), otherwise}) + "]";
+        }
+        return node("branch", {expression(*branch.condition, scope), statements(branch.then_body, scope), otherwise});
+    }
+
+    // `old` is the assigned place and `path` the component below it.
+    std::string assigned(const VarAssign& assign,
+                         const std::string& old,
+                         const std::vector<std::string>& path,
+                         const Scope& scope) {
+        std::string component;
+        for (const auto& part : path) {
+            component += "." + part;
+        }
+        auto value = expression(*assign.value, scope);
+        if (assign.op == "+=" || assign.op == "-=") {
+            value = assign.op == "-=" ? call("negative", value) : value;
+            return call("+", pair(old, component.empty() ? value : call("only " + component, value)));
+        }
+        if (assign.op != "=") {
+            const auto current = component.empty() ? old : call("get " + component, old);
+            value              = call(assign.op.substr(0, assign.op.size() - 1), pair(current, value));
+        }
+        return component.empty() ? value : call("with " + component, pair(old, value));
+    }
+
+    std::string step(const VarAssign& assign, Scope& scope) {
+        if (assign.target != nullptr) {
+            std::vector<std::string> path;
+            const auto* base = assign.target.get();
+            while (const auto* member = std::get_if<MemberExpr>(&base->expr)) {
+                path.insert(path.begin(), member->member);
+                base = member->object.get();
+            }
+            const auto* access = std::get_if<TraitAccessExpr>(&base->expr);
+            return access == nullptr || path.empty()
+                       ? reject("an unknown write target")
+                       : write(assign, trait_access(*access, path.front()), {path.begin() + 1, path.end()}, scope);
+        }
+        if (const auto found = scope.find(assign.name); found != scope.end()) {
+            if (!found->second.has_value()) {
+                return reject("a write to an input");
+            }
+            const auto slot = *found->second;
+            return set(slot, assigned(assign, node("slot", {std::to_string(slot)}), assign.path, scope));
+        }
+        if (const auto alias = aliases_.find(assign.name); alias != aliases_.end()) {
+            return assign.path.empty() ? reject("a whole trait as a value")
+                                       : write(assign,
+                                               place(std::nullopt, alias->second, assign.path.front()),
+                                               {assign.path.begin() + 1, assign.path.end()},
+                                               scope);
+        }
+        return write(assign, bare_field(assign.name), assign.path, scope);
+    }
+
+    std::string write(const VarAssign& assign,
+                      const std::string& target,
+                      const std::vector<std::string>& path,
+                      const Scope& scope) {
+        return node("write", {target, assigned(assign, target, path, scope)});
+    }
+
+    // Inside a function only the reasons matter, so a loop just has its parts visited.
+    std::string step(const ForeachStmt& loop, Scope& scope) {
+        if (!in_function_) {
+            return reject("a loop");
+        }
+        const auto* range = std::get_if<CallExpr>(&loop.iterable->expr);
+        const auto* name  = range == nullptr ? nullptr : std::get_if<IdentExpr>(&range->callee->expr);
+        if (name != nullptr && name->name == "range" && !range->resolved_callee_id.has_value()) {
+            (void)expressions(range->args, scope);
+        } else {
+            (void)expression(*loop.iterable, scope);
+        }
+        auto inner = scope;
+        inner.insert_or_assign(loop.var_name, std::nullopt);
+        return statements(loop.body, inner);
+    }
+
+    std::string step(const MatchStmt& match, Scope& scope) {
+        if (!in_function_ || match.kind != MatchKind::Value) {
+            return reject("a match statement");
+        }
+        (void)expression(*match.subject, scope);
+        for (const auto& arm : match.arms) {
+            (void)statements(arm.body, scope);
+        }
+        return input("?");
+    }
+
+    std::string step(const EmitStmt& /*emit*/, Scope& /*scope*/) {
+        return reject("emitted events");
+    }
+    std::string step(const ProjectTraitStmt& /*project*/, Scope& /*scope*/) {
+        return reject("projections");
+    }
+
+    template <typename Command>
+        requires std::is_same_v<Command, SpawnStmt> || std::is_same_v<Command, DestroyStmt> ||
+                 std::is_same_v<Command, LoadStmt> || std::is_same_v<Command, AddTraitStmt> ||
+                 std::is_same_v<Command, RemoveTraitStmt> || std::is_same_v<Command, SetTraitStmt> ||
+                 std::is_same_v<Command, AddRelationStmt> || std::is_same_v<Command, RemoveRelationStmt>
+    std::string step(const Command& /*command*/, Scope& /*scope*/) {
+        return reject("commands");
+    }
+
+    const DecoratedProgram* program_;
+    const Functions* functions_;
+    std::set<std::string>* reasons_;
+    std::vector<SymbolId> row_traits_;
+    std::map<std::string, SymbolId> aliases_;
+    std::set<std::string> checked_;
+    std::size_t next_slot_ = 0;
+    bool in_function_      = false;
+};
+
+void rule_reasons(const RuleNode& rule, std::set<std::string>& reasons) {
+    const auto add_if = [&](bool used, const char* reason) {
+        if (used) {
+            reasons.insert(reason);
+        }
+    };
+    add_if(rule.pairs.has_value() || rule.rows.has_value() || rule.row_join.has_value(), "pairs or relation rows");
+    add_if(rule.cells.has_value(), "trait cells");
+    add_if(rule.keep.has_value(), "a keep rule");
+    add_if(rule.reduce.has_value(), "a reduce clause");
+    add_if(rule.limit.has_value() || !rule.order_by.empty(), "a limit or row order");
+    add_if(rule.repeat.has_value(), "a repeat clause");
+    add_if(is_drawing_rule(rule), "a drawing rule");
+}
+
+std::string handler_body(const DecoratedProgram& program,
+                         const Functions& functions,
+                         const RuleNode& rule,
+                         const EventHandlerNode& handler,
+                         std::set<std::string>& reasons) {
+    BodyExport body(program, functions, reasons);
+    body.bind(rule.filter);
+    BodyExport::Scope scope{{handler.event_name, std::nullopt}};
+    if (handler.alias.has_value()) {
+        scope.emplace(*handler.alias, std::nullopt);
+    }
+    std::vector<std::string> conditions;
+    const auto add_conditions = [&](const auto& clause) {
+        if (clause.has_value()) {
+            for (const auto& predicate : clause->predicates) {
+                conditions.push_back(body.expression(*predicate, scope));
+            }
+        }
+    };
+    add_conditions(rule.when_clause);
+    add_conditions(rule.where_clause);
+    auto text = body.statements(handler.body, scope);
+    for (auto condition = conditions.rbegin(); condition != conditions.rend(); ++condition) {
+        text = "[" + node("branch", {*condition, text, "[]"}) + "]";
+    }
+    return text;
+}
+
+struct Facts {
+    std::set<std::string> reads;
+    std::map<std::string, std::string> writes;
+    std::set<std::pair<std::string, std::string>> named_reads;
+    std::set<std::pair<std::string, std::string>> named_writes;
+};
+
+template <typename Visit>
+void each_field(const DecoratedProgram& program,
+                const SymbolId& trait,
+                const FieldAccess& access,
+                std::set<std::string>& reasons,
+                Visit visit) {
+    const auto name    = make_canonical_id(trait);
+    const auto* record = trait.kind == SymbolKind::Trait ? find_program_trait(program, name) : nullptr;
+    if (record == nullptr) {
+        reasons.insert("a contract on " + name);
+        return;
+    }
+    for (const auto& field : record->fields) {
+        if (access.covers(field.name)) {
+            visit(name + "." + field.name, field.name);
+        }
+    }
+}
+
+Facts facts_of(const DecoratedProgram& program, const HandlerContract& contract, std::set<std::string>& reasons) {
+    Facts facts;
+    for (const auto& trait : contract.reads) {
+        each_field(
+            program, trait, field_access(contract.read_fields, trait), reasons, [&](const auto& key, const auto&) {
+                facts.reads.insert(key);
+            });
+    }
+    for (const auto& trait : contract.writes) {
+        each_field(program,
+                   trait,
+                   field_access(contract.write_fields, trait),
+                   reasons,
+                   [&](const auto& key, const auto& field) {
+                       facts.writes[key] = write_kind_name(write_kind(contract, trait, field));
+                   });
+    }
+    const auto named = [&](const NamedFieldTable& table, auto& out) {
+        for (const auto& [entity, traits] : table) {
+            for (const auto& [trait, access] : traits) {
+                each_field(program, trait, access, reasons, [&](const auto& key, const auto&) {
+                    out.emplace(make_canonical_id(entity), key);
+                });
+            }
+        }
+    };
+    named(contract.named_reads, facts.named_reads);
+    named(contract.named_writes, facts.named_writes);
+    return facts;
+}
+
+const HandlerContract* contract_of(const DecoratedProgram& program,
+                                   const SymbolId& rule,
+                                   const ResolvedHandlerTrigger& trigger) {
+    const auto& handlers = program.execution_graph.handlers;
+    const auto found     = std::ranges::find_if(handlers, [&](const HandlerNode& handler) {
+        return handler.identity.rule == rule && handler.identity.trigger == trigger;
+    });
+    return found == handlers.end() ? nullptr : &found->contract;
+}
+
+template <typename Rule>
+void print_handlers(const DecoratedProgram& program, const Functions& functions, const Rule& rule, bool& first) {
+    for (const auto& handler : rule.handlers) {
+        std::set<std::string> reasons;
+        std::string body = "[]";
+        if constexpr (std::is_same_v<Rule, RuleNode>) {
+            rule_reasons(rule, reasons);
+            if (handler.has_lifecycle_trigger()) {
+                reasons.insert("a lifecycle trigger");
+            }
+            if (reasons.empty()) {
+                body = handler_body(program, functions, rule, handler, reasons);
+            }
+        } else {
+            reasons.insert("an external handler");
+        }
+        const auto& trigger  = handler.resolved_trigger.value();
+        const auto& id       = rule.resolved_rule_id.value();
+        const auto* contract = contract_of(program, id, trigger);
+        if (contract == nullptr) {
+            reasons.insert("a handler without a contract");
+        }
+        const auto facts = contract == nullptr ? Facts{} : facts_of(program, *contract, reasons);
+        const auto name  = [](const std::string& text) { return quoted(text); };
+        const auto entry = [](const auto& item) { return "[" + quoted(item.first) + "," + quoted(item.second) + "]"; };
+        std::cout << (first ? "\n" : ",\n") << "{\"handler\":" << quoted(id)
+                  << ",\"trigger\":" << quoted(trigger.debug_string())
+                  << ",\n \"unsupported\":" << json_list(reasons, name)
+                  << ",\n \"body\":" << (reasons.empty() ? body : "[]")
+                  << ",\n \"reads\":" << json_list(facts.reads, name)
+                  << ",\n \"writes\":" << json_list(facts.writes, entry)
+                  << ",\n \"namedReads\":" << json_list(facts.named_reads, entry)
+                  << ",\n \"namedWrites\":" << json_list(facts.named_writes, entry) << "}";
+        first = false;
+    }
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 3) {
+        std::cerr << "Pass a build directory, a program and its module directories\n";
+        return 1;
+    }
+    cactus_test::ProgramPipeline pipeline(argv[1]);
+    const auto linked = pipeline.link(argv[2], std::vector<std::filesystem::path>(argv + 3, argv + argc));
+    if (linked.has_errors() || !linked.program.has_value()) {
+        std::cerr << linked.describe();
+        return 1;
+    }
+    Functions functions;
+    for (const auto& declaration : linked.ast->declarations) {
+        if (const auto* function = std::get_if<FuncNode>(&declaration);
+            function != nullptr && function->resolved_func_id.has_value()) {
+            functions.emplace(make_canonical_id(*function->resolved_func_id), function);
+        }
+    }
+    bool first = true;
+    std::cout << "[";
+    each_rule(*linked.ast, [&](const auto& rule) { print_handlers(*linked.program, functions, rule, first); });
+    std::cout << "]\n";
+}

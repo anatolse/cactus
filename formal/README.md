@@ -33,6 +33,7 @@ are in `Cactus.Schedule`.
 | The plan of one linked program runs the handlers its source requires, in the required order. | [`Plans.accept`](Cactus/Plans.lean) with `coverage`, `sourceOrder`, `oneResult` and `direction`. [CheckPlans](checks/CheckPlans.lean) evaluates `accept` on exported facts. | The [assumptions of the plan check](#check-the-plan-of-a-linked-program). |
 | A modeled plan with downstream work has one result. | [`Determinism.Plan.verified`](Cactus/Determinism.lean) | Complete members, graph, layers and accesses. |
 | A contract covers each access of a modeled body. | [`Contracts.certified`, `Contracts.sound`](Cactus/Contracts.lean) | A `Program` that describes the real body, natives included, and an exhaustive list of values. |
+| A contract covers each access of a real body in a small fragment. | [`Bodies.covers`](Cactus/Bodies.lean) with `footprint`, `coverage` and `reduction`. [CheckFootprints](checks/CheckFootprints.lean) evaluates `covers` on exported bodies. | The [assumptions of the contract check](#check-contracts-against-handler-bodies). |
 
 For rows, use `separateSchedules` with the entities of the pass as members, `before` always
 false, and cells keyed by entity and field. Its conclusion is then the claim of §11.4. The
@@ -47,9 +48,10 @@ The three failures in §11.4 break these hypotheses.
   handlers and rejects the list.
 
 **Missing work.** The plan check takes the member list from the merged AST, but only for the
-field model. No declaration covers lowering, whether a contract covers the real body, the
-EnTT traversal, skipped rows of an incremental run, or the generated C++. `Contracts` has one key per field for all entities, so it cannot state
-that a row stays on its own entity. The camera call in
+field model. The contract check covers one row of one handler in a small fragment. No theorem
+joins the rows and handlers of a plan into one result that starts from the bodies. No
+declaration covers lowering, the EnTT traversal, skipped rows of an incremental run, or the
+generated C++. The camera call in
 [C5 and native writes to traits](#c5-and-native-writes-to-traits) shows a native write that
 a contract omits. A result for such a contract does not apply to the real handlers.
 
@@ -60,14 +62,16 @@ the same moment would still race. They say nothing about speed.
 ### Stages
 
 Stage 1 is done, and it is documentation. Stage 2 is done for the field model, see
-[the plan check](#check-the-plan-of-a-linked-program). Neither needs CIR. The other stages are
+[the plan check](#check-the-plan-of-a-linked-program). Stage 3 is done for a small fragment, see
+[the contract check](#check-contracts-against-handler-bodies). None of them needs CIR: a private
+export of the resolved body was enough. The other stages are
 proposed. The names are possible OpenSpec changes, and each needs its own proposal.
 
 | Stage | Scope | Acceptance example |
 |---|---|---|
 | 1. `define-verified-semantic-core` | The model, the trust boundary, the comparison of two forms and the worked cases in §11. | A reader can say which premise fails in each case of §11.4. |
 | 2. `verify-linked-execution-plans` | Check one real linked schedule against independently listed work and required order. Supplied contracts stay explicit assumptions. A test adapter exports the linked data, and its format is private. | For `ApplyRequest` before `Integrate`, accept the linked order. Reject the plan without `Integrate` and the plan with the edge reversed. |
-| 3. `verify-handler-footprints` | Derive coverage from resolved operations for a restricted unary fragment. Reassess the proposed CIR body representation then. | Accept `CopyFromA` with its read of `A[Motion].velocity`. Reject the same contract without that read. Report a call to an unknown native as unsupported. |
+| 3. `verify-handler-footprints` | Derive coverage from the resolved body for handlers without pairs, commands or events. | Accept `CopyFromA` with its read of `A[Motion].velocity`. Reject the same contract without that read. Report a call to an unknown native as unsupported. |
 | 4. `verify-free-row-iteration` | Connect a real rule to a checked freedom to omit sorting. Measure the cost. Parallel rows need separate evidence. | Accept `ApplyRequest` in storage order and compare it with creation order. Refuse that freedom to `CopyFromA`. Reject a traversal changed to repeat or drop a row. |
 | 5. One transformation at a time | Keep, fusion, index completeness, storage representation. Reuse existing laws and state each new obligation. | Fusion: when the source of a fused projection changes, its reader runs again. Reject a plan whose reader does not follow the source ([F11](../spec/activation_semantics.md#f11-an-incremental-reader-of-a-fused-projection-missed-changes-of-its-source)). Keep: reject a run that skips a recipient whose input changed. Index: reject an index that misses a matching row. Storage: reject a layout that loses a field value when a row moves. |
 
@@ -654,7 +658,7 @@ lost `after:`.
 **Assumptions.** An accepted plan is conditional on
 
 * the parser, name resolution and resolved rule ids;
-* contracts that cover the real handler bodies ([F17](../spec/activation_semantics.md#f17-a-native-camera-action-also-writes-viewport-state) is a counterexample);
+* contracts that cover the real handler bodies, which [the next check](#check-contracts-against-handler-bodies) decides for some handlers ([F17](../spec/activation_semantics.md#f17-a-native-camera-action-also-writes-viewport-state) is a counterexample);
 * the exported facts, which the check compares with the source only for `plan.cactus`;
 * associative and commutative reductions.
 
@@ -671,6 +675,71 @@ It still rejects a missing, repeated or unknown handler there. The reasons are
   has one key per field for all entities ([plan_domains.cactus](checks/plan_domains.cactus));
 * two `+=` to one `float`, `vec2`, `vec3` or clamped field. The runtime defers these sums and
   the model has no pending sum ([plan_sums.cactus](checks/plan_sums.cactus)).
+
+### Check contracts against handler bodies
+
+[CheckFootprints](checks/CheckFootprints.lean) decides whether the contract of a handler names
+every access of its body. A [C++ probe](checks/footprint.cpp) copies the resolved body as a tree
+of reads, writes, local values, conditions and operations. Lean finds the accesses in the tree
+and compares them with the contract. The probe does not read the marks that contract inference
+leaves in the program, such as `field_read`: a read that inference misses has no mark either.
+
+`ctest -L formal` runs it on [footprint.cactus](checks/footprint.cactus) and `cactus-dungeon`,
+under the same conditions as the plan check. To run it by hand, use these commands in
+PowerShell from `formal/` after `lake build`.
+
+```powershell
+clang++ -std=c++23 -O2 -DNDEBUG -D_DLL -D_MT -Xclang --dependent-lib=msvcrt `
+  -Wall -Wextra -Wpedantic -Werror -Wno-missing-field-initializers `
+  -I../src checks/footprint.cpp ../build-clang-o3-release/cactus_frontend.lib `
+  ../build-clang-o3-release/cactus_common.lib -o .lake/footprint.exe
+if ($LASTEXITCODE -ne 0) { throw 'Probe build failed' }
+lake env lean --run checks/CheckFootprints.lean .lake/footprint.exe
+```
+
+To check another program, add its path and module directories to the last command. It prints a
+verdict for each handler and fails if a contract misses an access.
+
+An access is a field of the handler's own row or a field of a named entity. The two are
+different: `CopyFromA` writes its own `Motion.velocity`, so the field alone would hide the loss
+of its read of A. The names below are in `Cactus.Schedule.Bodies`. The first three are theorems.
+
+| Declaration | What it says |
+|---|---|
+| `footprint` | A body changes only the places it writes in the tree, and the values depend only on the places in the tree. This holds for any meaning of the operations. |
+| `coverage` | The same bounds hold for the places that a covering contract allows. |
+| `reduction` | If the contract calls a write a sum, `max`, `min`, `or` or `and`, the final value is the old value followed by steps of that operation. The operands do not depend on the field. |
+| `covers` | The decision that the check evaluates and the last two theorems assume. |
+
+The check removes each access of the fixture from its contract and gives each write every wrong
+reduction. It rejects each copy and names the access.
+[BodyExamples](Cactus/BodyExamples.lean) proves the same kinds of damage for small bodies.
+`observedSumDepends` shows a body for which a false sum would hide a dependence on the order.
+
+**Assumptions.** A covered contract is conditional on
+
+* the parser and name resolution;
+* the exported body, which the check compares with the source only for `footprint.cactus`;
+* functions that only compute a value, and `std.math.max` and `std.math.min`, as operations;
+* for `reduction`, an operation that is commutative, with `x or true` equal to `true` and
+  `x and false` equal to `false`.
+
+It describes one row of one handler. It says nothing about the order of rows, when a deferred
+sum commits, the backend or the generated C++. In an accepted plan, a covered handler no longer
+needs the assumption that its contract covers its body. The other handlers still do.
+
+**Unsupported handlers.** The check names every reason it finds and does not count the handler
+as covered. The reasons are
+
+* a call to any native function except `max` and `min`, directly or through a function. This
+  includes the camera call of F17, which stays open;
+* commands, emitted events, projections, world queries, relation tests, loops and `match`
+  statements;
+* pairs, relation rows, trait cells, links and states;
+* keep, drawing and external rules, `reduce:`, `limit:`, `order_by:` and `repeat:`, and
+  `on added`, `on removed` and `on lost`;
+* a trait passed to a function or used as a whole, and a name that the probe cannot resolve;
+* a reduction on one component of a value.
 
 ## Conflict table
 

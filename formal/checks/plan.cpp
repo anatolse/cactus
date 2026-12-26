@@ -1,10 +1,11 @@
 // Run from formal/.
 #define CACTUS_TEST_SOURCE_DIR ".."
-#include "../../tests/linked_program.hpp"
 #include "frontend/execution_graph_scheduler.hpp"
 #include "frontend/keep_inputs.hpp"
 
-#include <iomanip>
+#include "../../tests/linked_program.hpp"
+#include "program_facts.hpp"
+
 #include <iostream>
 #include <map>
 #include <set>
@@ -16,6 +17,7 @@
 
 namespace {
 using namespace cactus;
+using namespace program_facts;
 
 struct Group {
     std::vector<SymbolId> required;
@@ -24,25 +26,6 @@ struct Group {
 };
 
 using Groups = std::map<std::string, Group>;
-
-std::string quoted(const std::string& text) {
-    std::ostringstream out;
-    out << std::quoted(text);
-    return std::move(out).str();
-}
-
-std::string quoted(const SymbolId& symbol) {
-    return quoted(make_canonical_id(symbol));
-}
-
-template <typename Items, typename Print>
-std::string json_list(const Items& items, Print print) {
-    std::string text;
-    for (const auto& item : items) {
-        text += (text.empty() ? "" : ",") + print(item);
-    }
-    return "[" + text + "]";
-}
 
 std::string pair_text(const std::pair<SymbolId, SymbolId>& pair) {
     return "[" + quoted(pair.first) + "," + quoted(pair.second) + "]";
@@ -106,20 +89,6 @@ void order(Groups& groups, const Rule& rule) {
                 group.orders.emplace_back(id, later);
             }
         }
-    }
-}
-
-template <typename Visit>
-void each_rule(const ProgramNode& ast, Visit visit) {
-    for (const auto& declaration : ast.declarations) {
-        std::visit(
-            [&](const auto& node) {
-                using Node = std::decay_t<decltype(node)>;
-                if constexpr (std::is_same_v<Node, RuleNode> || std::is_same_v<Node, ExternRuleNode>) {
-                    visit(node);
-                }
-            },
-            declaration);
     }
 }
 
@@ -232,10 +201,9 @@ std::string group_json(const DecoratedProgram& program, const std::string& trigg
                          return "[" + quoted(item.first) + "," + json_list(item.second.kinds, entry) + "]";
                      }) +
            ",\n \"deferred\":" + json_list(deferred, name) + ",\n \"unsupported\":" +
-           json_list(group.unsupported,
-                     [&](const auto& item) {
-                         return "[" + quoted(item.first) + "," + json_list(item.second, name) + "]";
-                     }) +
+           json_list(
+               group.unsupported,
+               [&](const auto& item) { return "[" + quoted(item.first) + "," + json_list(item.second, name) + "]"; }) +
            ",\n \"disjoint\":" + json_list(disjoint, pair_text) + ",\n \"order\":" + json_list(planned, name) +
            ",\n \"edges\":" + json_list(edges, pair_text) + "}";
 }

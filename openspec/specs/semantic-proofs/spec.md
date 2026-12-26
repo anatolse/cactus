@@ -366,3 +366,98 @@ The proofs SHALL establish that an accepted order contains exactly the required 
 - **WHEN** a contributor reads the entry for an accepted plan
 - **THEN** it lists as assumptions the parser and name resolution, contract coverage, the exported facts and associative, commutative reductions
 - **AND** it excludes the generated C++ and the row traversal from the claim
+
+### Requirement: A contract is checked against its handler body
+
+The repository SHALL provide a documented check that compares the contract of each supported handler of a linked program with the accesses of its body and of its `where:` and `when:` conditions. A contract that allows more than the body does SHALL be accepted. `ctest` SHALL run the check when Lean is installed. Building Cactus SHALL NOT need Lean.
+
+#### Scenario: The contract covers the body
+
+- **WHEN** a rule assigns its own `Motion.velocity` from its own `Request.velocity` under a `where:` condition
+- **THEN** the check accepts the contract of the linked program
+
+#### Scenario: A read is missing
+
+- **WHEN** the read of `Request.velocity` is removed from that contract
+- **THEN** the check rejects the contract and names the missing read
+
+#### Scenario: A write is missing
+
+- **WHEN** the write of `Motion.velocity` is removed from that contract
+- **THEN** the check rejects the contract and names the missing write
+
+#### Scenario: An access inside a branch
+
+- **WHEN** a field is read in only one branch of a condition, and the contract omits it
+- **THEN** the check rejects the contract
+
+#### Scenario: Lean is not installed
+
+- **WHEN** CMake does not find Lean
+- **THEN** Cactus and its other tests build and run without the check
+
+### Requirement: Body accesses are independent of the contract
+
+The check SHALL derive the accesses from the resolved body. It SHALL NOT use the contract, or marks that contract inference leaves in the program, as evidence of an access.
+
+#### Scenario: Inference misses a read
+
+- **WHEN** contract inference records a field read neither in the contract nor as a mark on the expression
+- **THEN** the check still finds the read in the body and rejects the contract
+
+### Requirement: Access to a named entity is distinct from access to the own row
+
+The check SHALL treat a field of the handler's own row and the same field of a named entity as different accesses.
+
+#### Scenario: The named read is lost
+
+- **WHEN** `CopyFromA` writes its own `Motion.velocity` from `A[Motion].velocity`, and its contract omits only the access to `A`
+- **THEN** the check rejects the contract, although the contract still names the field for the own row
+
+#### Scenario: The named read is present
+
+- **WHEN** the contract of `CopyFromA` is the one the linked program holds
+- **THEN** the check accepts it
+
+### Requirement: A reduction kind matches the body
+
+The check SHALL accept a contract that calls a write a reduction only if every write of that field in the body is a step of that reduction and the body does not otherwise read the field.
+
+#### Scenario: A sum that is also read
+
+- **WHEN** a body adds to a field and also reads it, and the contract calls the write a sum
+- **THEN** the check rejects the contract
+
+#### Scenario: A different reduction
+
+- **WHEN** a body takes the maximum of a field and a value, and the contract calls the write a sum
+- **THEN** the check rejects the contract
+
+### Requirement: Unsupported handlers are reported
+
+The check SHALL report a handler as unsupported when its rule or body needs anything outside the body model, and SHALL name each reason it found. A name or construct that the export cannot resolve SHALL also give *unsupported*. An unsupported handler SHALL NOT count as covered.
+
+#### Scenario: Unknown native call
+
+- **WHEN** a handler calls a native function that the model does not know, directly or through a function
+- **THEN** the handler is reported as unsupported with that reason
+
+#### Scenario: A handler issues commands
+
+- **WHEN** a handler destroys an entity
+- **THEN** the handler is reported as unsupported with that reason
+
+#### Scenario: A pure function
+
+- **WHEN** a handler calls a function that touches no entity and calls no unknown native function
+- **THEN** the call counts as one operation on its arguments and the handler stays supported
+
+### Requirement: A covered contract has a proved consequence
+
+The proofs SHALL establish, for every meaning of the operations, that a body covered by a contract changes only what the contract lets it write, and that the values it writes depend only on what the contract lets it read. They SHALL also establish that a write with a reduction kind applies steps of that reduction whose operands do not depend on the field. The program-specific decision SHALL use the same definitions as the theorems.
+
+#### Scenario: The result is conditional
+
+- **WHEN** a contributor reads the entry for a covered contract
+- **THEN** it lists as assumptions the parser, name resolution and the exported body
+- **AND** it excludes unsupported handlers, the pass over many rows and the generated C++ from the claim

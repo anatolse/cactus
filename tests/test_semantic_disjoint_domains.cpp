@@ -279,9 +279,11 @@ TEST_CASE("Two runs of one handler that destroys or spawns an attached child con
     INFO(describe(attached));
     CHECK(attached.unorientable("A", "B"));
     CHECK(describe(attached).contains("game.Choose"));
-    const auto free = runs("            spawn Sprout()\n");
-    INFO(describe(free));
-    CHECK(free.clean());
+    // Its runs still create entities in their order, but no parent link is involved.
+    const auto root = runs("            spawn Sprout()\n");
+    INFO(describe(root));
+    CHECK(root.unorientable("A", "B"));
+    CHECK_FALSE(describe(root).contains("game.Parent"));
 }
 
 TEST_CASE("Hierarchy commands conflict through deliveries", "[hierarchy-order]") {

@@ -2,7 +2,9 @@
 
 ## Purpose
 Define canonical handler execution-graph nodes and the deterministic dependency, event-flow, phase, conflict, and commit edges backends use to schedule handlers.
+
 ## Requirements
+
 ### Requirement: Canonical handler graph nodes
 The compiler SHALL produce one execution-graph node per handler with canonical identity composed from module, owning rule, and resolved trigger. A rule MUST NOT declare more than one handler for the same trigger.
 
@@ -228,9 +230,9 @@ Two handlers' writes to the same trait field SHALL commute when both have kind A
 ### Requirement: Channel conflicts
 Handlers eligible in the same activation SHALL also conflict through shared channels, using the same orientation rules as data conflicts and recording an edge that names the channel:
 
-- **Commands**: per canonical trait, `add` of a marker trait (a trait with no fields) commutes with another `add` of it, and `remove` commutes with `remove`. `destroy` and `spawn` add no command conflict except on the hierarchy parent as specified below. `add` of a trait with fields conflicts with another `add` of that trait. `add` and `remove` of one trait conflict. `set` of a trait conflicts with `add` or `remove` of that trait, and with another `set` of it when their patched fields overlap.
+- **Commands**: per canonical trait, `add` of a marker trait (a trait with no fields) commutes with another `add` of it, and `remove` commutes with `remove`. `destroy` and `spawn` add no command conflict except on the hierarchy parent as specified below, and as "A row add conflicts with an add of its end trait" and "A range check conflicts with loss of its container" require. `add` of a trait with fields conflicts with another `add` of that trait. `add` and `remove` of one trait conflict. `set` of a trait conflicts with `add` or `remove` of that trait, and with another `set` of it when their patched fields overlap.
 - **Hierarchy**: a command *reads the parent links* when it is a `destroy` (its cascade follows them) or an `add` of the trait that supplies the hierarchy's parent link (its cycle check follows them). A command *changes a parent link* when it is an `add` or `remove` of that trait, or a `spawn` that can attach a created entity to an entity outside its tree. Two commands SHALL conflict when one reads the parent links and the other changes one, with two exceptions. A `destroy` and an `add` or `remove` SHALL NOT conflict when both can only target the same single named entity. A `spawn` SHALL conflict only with `destroy`, because no other handler can name the entity it creates. Use the resolved hierarchy trait, including a local `Parent` when it supplies the link. All possible targets of both commands count. An unknown target, an implicit target with no identity information, a binding or `self` cannot establish the exception. This rule applies equally to inferred commands and declared command capabilities.
-- **Occurrences**: two handlers P1 and P2 conflict when there is a position (see "Occurrences are delivered in generations"), counted from the position at which P1 and P2 run, where a run reached from P1 and a run reached from P2 do not commute under the data, command and effect rules here. A run is *reached* from P through emitted events, through lifecycle triggers delivered by commands P issues, and transitively through the runs those reach. Two runs of one handler count as two runs. Runs reached through a delayed edge SHALL be treated as sharing one position with every other run reached through a delayed edge from P1 or P2, whatever activation they land in. Runs reached from one handler alone never conflict through this rule, because their order is that handler's production order.
+- **Occurrences**: two handlers P1 and P2 conflict when there is a position (see "Occurrences are delivered in generations"), counted from the position at which P1 and P2 run, where a run reached from P1 and a run reached from P2 do not commute under the data, command and effect rules here. A run is *reached* from P through emitted events, through lifecycle triggers delivered by commands P issues, and transitively through the runs those reach. Two runs of one handler count as two runs. Runs reached through a delayed edge SHALL be treated as sharing one position with every other run reached through a delayed edge from P1 or P2, whatever activation they land in. Positions that a merged delivery can take count too, as "Merged deliveries take part in occurrence conflicts" requires. Two runs of a handler that spawns do not commute, as "Repeated spawns need ordered senders" requires. Runs reached from one handler alone never conflict through this rule, because their order is that handler's production order.
 - **Effects**: two handlers that carry the same effect domain conflict when at least one of them acts on it. Two handlers that only observe a domain do not conflict through it.
 
 #### Scenario: Marker adds commute
@@ -368,7 +370,7 @@ An access is an *own-row access* when a handler of a unary rule reads or writes 
 
 The domains of two unary rules SHALL be *disjoint* when no reachable archetype (`archetype-reachability`) carries every trait of both rules' `each:` clauses and none of the traits of their `without:` clauses. Two domains that require different variants of the same state SHALL be disjoint without consulting reachability. A `without:` trait that one of the two handlers projects SHALL NOT count, because the projection can move an entity from one domain to the other between the two runs. `where:` SHALL NOT take part in this test.
 
-When the domains of two handlers' rules are disjoint, a trait field that both handlers touch only through own-row accesses SHALL NOT contribute a data conflict between them, and their own-row commands SHALL NOT contribute a command conflict between them except for the pairs on parent links that “Channel conflicts” orders. Disjoint selections SHALL NOT suppress those pairs. Every other overlap SHALL conflict as before, and occurrence conflicts SHALL be decided as before. When the domains are not proven disjoint, nothing SHALL change.
+When the domains of two handlers' rules are disjoint, a trait field that both handlers touch only through own-row accesses SHALL NOT contribute a data conflict between them, and their own-row commands SHALL NOT contribute a command conflict between them except for the pairs on parent links that “Channel conflicts” orders and the pairs that "A row add conflicts with an add of its end trait" and "A range check conflicts with loss of its container" order. Disjoint selections SHALL NOT suppress those pairs. Every other overlap SHALL conflict as before, and occurrence conflicts SHALL be decided as before. When the domains are not proven disjoint, nothing SHALL change.
 
 #### Scenario: Different archetypes write one field
 - **WHEN** `HealHero` over `each: Hero, Health` assigns `h.hp = 10`, `HurtEnemy` over `each: Enemy, Health` assigns `h.hp = 1`, both on `fixed_tick`, and no reachable archetype carries `Hero` and `Enemy`
@@ -673,3 +675,102 @@ One entity can be the target of both unless the compiler proves otherwise from t
 #### Scenario: Both linearizations agree
 - **WHEN** an accepted program has two unordered projectors of one trait
 - **THEN** it gives the same world with the two handlers in either order
+
+### Requirement: Row adds to one relation conflict
+Two handlers that can add rows to the same relation SHALL conflict, whether or not the relation has fields, because rows keep the order of their creation and readers can see it. Disjoint selections SHALL NOT suppress this conflict. The conflict SHALL NOT depend on which readers the program has.
+
+#### Scenario: A fieldless relation
+- **WHEN** two unordered handlers of one trigger run `add Link(A, A)` and `add Link(B, B)`, and `Link` has no fields
+- **THEN** compilation fails naming both handlers and `Link`, and suggests `after:` in either direction
+
+#### Scenario: The author chooses the first row
+- **WHEN** an explicit order places the add of `Link(A, A)` first and a rule reads one row with `limit: 1`
+- **THEN** the program compiles and the reader sees the row of A
+
+#### Scenario: Different relations
+- **WHEN** two unordered handlers add rows to two different relations and nothing else conflicts
+- **THEN** no edge connects them through commands
+
+### Requirement: A row add conflicts with an add of its end trait
+An `add` of a relation row checks that each end carries its end trait when the command applies. It SHALL therefore conflict with an `add` of that trait by another handler. Disjoint selections SHALL NOT suppress this conflict.
+
+#### Scenario: A row needs its end trait
+- **WHEN** both ends of `Link` require `Node`, and two unordered handlers run `add Node to A` and `add Link(A, B)`
+- **THEN** compilation fails naming both handlers, `Link` and `Node`
+
+#### Scenario: The author chooses whether the row exists
+- **WHEN** only B carries `Node` at first and an explicit order places `add Node to A` before `add Link(A, B)`
+- **THEN** the row exists after the commit
+- **AND** reversing the explicit order leaves no row
+
+#### Scenario: Loss of an end trait
+- **WHEN** one handler removes `Node` from an entity or destroys it, and another adds a `Link` row to that entity
+- **THEN** no edge connects them through these commands, because the row is absent after either order
+
+### Requirement: A range check conflicts with loss of its container
+An `add` or `spawn` of a trait with ranged fields checks the range containers when it applies. It SHALL therefore conflict with a command of another handler that can take a container trait away: a `remove` of that trait, or a `destroy` that can delete an entity carrying it, directly or through its parent. Disjoint selections SHALL NOT suppress this conflict.
+
+#### Scenario: A ranged add loses its container
+- **WHEN** `Spot.x` is ranged by `board[Board].size`, and two unordered handlers run `add Spot to Token` and `destroy Field`, where `Field` carries `Board`
+- **THEN** compilation fails naming both handlers, `Spot` and `Board`
+
+#### Scenario: A spawned cell loses its container
+- **WHEN** one handler spawns a template that carries `Spot` and another, with no order between them, destroys an entity that can carry `Board`
+- **THEN** compilation fails naming both handlers
+
+#### Scenario: The container dies with its parent
+- **WHEN** a handler destroys an entity that cannot carry `Board`, but a reachable entity with `Board` can have a parent, and another handler runs `add Spot`
+- **THEN** the two handlers conflict
+
+#### Scenario: The destroyed entity is no container
+- **WHEN** a handler destroys entities that can never carry `Board`, no entity with `Board` can have a parent, and another handler runs `add Spot`
+- **THEN** no edge connects them through these commands
+
+### Requirement: A row end that surely carries its trait adds no conflict
+An `add` of a row SHALL NOT conflict with an `add` of an end trait when every end that needs the trait surely carries it and no handler of the program can take it away. An end surely carries the trait when it is a binding whose selection requires the trait, or an end of a bound row whose relation requires it there. A handler can take a trait away by `remove`, by keeping it or by projecting it.
+
+#### Scenario: The selection proves the end
+- **WHEN** a pair rule binds `tile: Tile` and keeps `Seen(unit, tile)`, another rule runs `add Tile to node`, and nothing removes `Tile`
+- **THEN** no edge connects them through these commands
+
+#### Scenario: A bound row proves the end
+- **WHEN** a rule over `each: InSight as sight` adds `Explored(sight.from, sight.to)`, both relations require `Tile` on `to`, another rule runs `add Tile to node`, and nothing removes `Tile`
+- **THEN** no edge connects them through these commands
+
+#### Scenario: An unknown end
+- **WHEN** an end is an `entity_id` field or a named entity, and another handler runs `add` of its end trait
+- **THEN** the two handlers conflict
+
+#### Scenario: A third rule removes the trait
+- **WHEN** the selection proves the end, but some handler of the program runs `remove Tile`
+- **THEN** the `add` of the row and the `add` of `Tile` conflict, because the row's fate depends on where the add of `Tile` falls after the removal
+
+### Requirement: Merged deliveries take part in occurrence conflicts
+When several commands cause one lifecycle change, the change is delivered once, and one immediate cause makes the delivery immediate. The occurrence check SHALL therefore treat a delayed lifecycle delivery as possibly immediate, one commit round later, whenever another handler can cause the same change through an immediate edge. It SHALL consider both routes. The check SHALL end for every program without skipping a position the program can reach.
+
+#### Scenario: Another cause makes the delivery immediate
+- **WHEN** unordered Loop and Paint add `Mark` and `Blue`, Loop's own route to the `on added Mark` handler is delayed, Other also adds `Mark` through an immediate route, and the handlers of both changes assign `Log.last`
+- **THEN** compilation fails naming Loop, Paint, both triggers and `Log.last`
+
+#### Scenario: The author orders the causes
+- **WHEN** the same program orders Loop before Paint
+- **THEN** the program compiles and the `on added Blue` handler writes last
+
+#### Scenario: No other cause exists
+- **WHEN** every handler that can add `Mark` reaches the `on added Mark` handler through a delayed edge
+- **THEN** its delivery is compared only with other delayed deliveries, as before
+
+### Requirement: Repeated spawns need ordered senders
+Two runs of one handler that can create entities, through `spawn` or a native call, SHALL NOT commute in the occurrence check. Two unordered handlers that reach such a handler at one position SHALL therefore conflict. One sender alone SHALL need no order, because its emissions keep the order in which it made them.
+
+#### Scenario: Two senders and one spawner
+- **WHEN** unordered SendOne and SendTwo both emit `Make`, and the `Make` handler spawns `Coin(kind = m.kind)`
+- **THEN** compilation fails naming SendOne, SendTwo, `Make` and the spawning handler
+
+#### Scenario: The author orders the senders
+- **WHEN** SendTwo declares `after: SendOne`, they send kinds 1 and 2, and a rule reads the oldest coin with `limit: 1`
+- **THEN** the program compiles and the rule reads kind 1
+
+#### Scenario: One sender
+- **WHEN** one handler emits `Make` twice and no other handler reaches the spawning handler
+- **THEN** the program compiles

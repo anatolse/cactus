@@ -22,9 +22,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     const auto last = registry.get<Log>(target).last;
-    std::cout << (probe.ordered      ? "Explicit order"
-                  : probe.reversed() ? "Paint first"
-                                     : "Loop first")
+    std::cout << probe.label("Loop first", "Paint first")
               << ", last = " << last << '\n';
     return last == (probe.reversed() ? 1 : 2) ? 0 : 1;
 }

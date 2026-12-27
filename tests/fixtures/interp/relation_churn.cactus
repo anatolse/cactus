@@ -89,6 +89,7 @@ rule Regain:
     each:
         Spare as s
     after: Shed
+    before: facts
     on fixed_tick:
         remove Spare from self
         add Node to self:

@@ -182,6 +182,7 @@ add_library(cactus_frontend STATIC
     src/frontend/blend_weights.cpp
     src/frontend/encoding_diagnostics.cpp
     src/frontend/hierarchy_forest.cpp
+    src/frontend/commit_checks.cpp
     src/frontend/keep_inputs.cpp
     src/frontend/limit_own_writes.cpp
     src/frontend/field_folds.cpp

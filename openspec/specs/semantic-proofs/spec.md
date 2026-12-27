@@ -718,3 +718,35 @@ The recorded incremental run SHALL include a rule that reads a named entity in i
 
 - **WHEN** the program changes the named field without reporting the change
 - **THEN** the check rejects the run and names the step, the field and a row
+
+### Requirement: The exemption for sure row ends is proved
+The proofs SHALL show that an `add` of a row and an `add` of its end trait commute at every commit position when the end carries the trait at first and no command of the commit takes it away. A checked counterexample SHALL show that the second condition is needed.
+
+#### Scenario: The trait is never taken away
+- **WHEN** the end carries the trait at the start of the commit and no command removes it
+- **THEN** both orders give the same rows, values and row order
+
+#### Scenario: A third command takes it away
+- **WHEN** the end carries the trait, one command removes it, one adds it again and one adds the row
+- **THEN** a checked example shows that the row exists in one order only, although the add of the trait and the add of the row would commute at the start of the commit
+
+### Requirement: Loss of an end trait commutes with a row add
+The proofs SHALL show that an `add` of a row and the loss of the trait or life of one of its ends leave the same rows, values and row order in either order.
+
+#### Scenario: The row was present before
+- **WHEN** the pair already has a row with an older value
+- **THEN** both orders leave no row for the pair and keep the order of the other rows
+
+### Requirement: The merged route search is complete
+The proofs SHALL show that every position a merged delivery can take is a position that immediate edges alone reach from a root of the activation. A search bounded by those positions SHALL be shown to miss no pair of runs.
+
+#### Scenario: A merged edge lies on a cycle
+- **WHEN** a merged delivery makes an edge of a delivery cycle immediate
+- **THEN** the search ends and still contains every position that a run of the program can take
+
+### Requirement: Repeated spawns are decided
+The proofs SHALL show that two runs of one spawning handler with different inputs do not commute for a reader of creation order, and that ordering their senders fixes the order of the created entities.
+
+#### Scenario: Two inputs
+- **WHEN** two runs of one handler create entities labeled 1 and 2, and a reader takes the oldest
+- **THEN** a checked example gives a different label in each order

@@ -19,7 +19,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     const auto* spot = registry.try_get<Spot>(token);
-    std::cout << (probe.ordered ? "Explicit order" : probe.reversed() ? "Destroy first" : "Add first")
+    std::cout << probe.label("Add first", "Destroy first")
               << ", has spot = " << std::boolalpha << (spot != nullptr) << '\n';
     if (probe.reversed()) {
         return spot == nullptr ? 0 : 1;

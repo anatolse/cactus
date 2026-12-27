@@ -1215,7 +1215,7 @@ TEST_CASE("Relations: unordered relation commands race like trait commands", "[s
                                       "            cost = 2.0\n");
         CHECK(analysis.has("on commands game.Walk: add / add;"));
     }
-    SECTION("marker adds are idempotent") {
+    SECTION("two fieldless adds, because rows keep their order") {
         const auto analysis = analyze("rule A:\n" + kClaimPairs +
                                       "    on fixed_tick:\n"
                                       "        add Seen(robot, task)\n"
@@ -1223,8 +1223,7 @@ TEST_CASE("Relations: unordered relation commands race like trait commands", "[s
                                       kClaimPairs +
                                       "    on fixed_tick:\n"
                                       "        add Seen(robot, task)\n");
-        INFO(describe(analysis));
-        CHECK(analysis.clean());
+        CHECK(analysis.has("on commands game.Seen: add / add;"));
     }
 }
 

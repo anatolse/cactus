@@ -347,6 +347,14 @@ struct TransitionSource {
     friend bool operator==(const TransitionSource&, const TransitionSource&) = default;
 };
 
+// The ends of an added row that carry the relation's end trait whenever the handler runs.
+struct SureEnds {
+    bool from = false;
+    bool to   = false;
+
+    friend bool operator==(const SureEnds&, const SureEnds&) = default;
+};
+
 struct InferredHandlerCommand {
     HandlerCommandKind kind = HandlerCommandKind::Destroy;
     std::optional<SymbolId> target;
@@ -355,6 +363,7 @@ struct InferredHandlerCommand {
     std::vector<TransitionSource> sources;  // Add of a state variant: possible sources, in declaration order
     std::vector<SourceLocation> sites;      // Spawn: every `spawn` of the template, in source order
     bool attaches = false;                  // Spawn: some `spawn` block names the hierarchy parent trait
+    SureEnds sure_ends;                     // Add of relation rows
 
     friend bool operator==(const InferredHandlerCommand&, const InferredHandlerCommand&) = default;
 };
@@ -677,6 +686,15 @@ struct WorldScan {
     friend bool operator==(const WorldScan&, const WorldScan&) = default;
 };
 
+// A call of a native function whose result depends on the order its matches were created in.
+struct OrderedQuery {
+    SymbolId callee;
+    std::vector<SymbolId> required;  // empty with `excluded` when the native takes no filter
+    std::vector<SymbolId> excluded;
+
+    friend bool operator==(const OrderedQuery&, const OrderedQuery&) = default;
+};
+
 // A unary `where:` conjunct that tests `key` against a value the row does not decide.
 struct KeyLookup {
     std::string key;
@@ -780,6 +798,7 @@ struct HandlerContract {
     std::unordered_set<std::string> effect_acts;  // the domains in `effects` it acts on, not only observes
     IterationOrder iteration_order = IterationOrder::Free;
     std::vector<WorldScan> world_scans;  // source order
+    std::vector<OrderedQuery> ordered_queries;  // source order, no duplicates
     std::vector<KeyLookup> key_lookups;
 
     // A handler that writes a named entity runs as one sequential pass.
@@ -2596,6 +2615,19 @@ private:
                                                         std::optional<SymbolId> target,
                                                         std::optional<EntityTarget> entity,
                                                         const FieldAccess& patched = all_fields());
+    static void add_row_command(HandlerContract& contract,
+                                const SymbolId& relation,
+                                const FieldAccess& fields,
+                                const SureEnds& sure);
+    // Whether the pair binding `name`, or that end of the row it binds, has `trait` in every run.
+    [[nodiscard]] bool binding_carries(const HandlerContract& contract,
+                                       const std::string& name,
+                                       std::optional<bool> from_endpoint,
+                                       const SymbolId& trait) const;
+    [[nodiscard]] bool surely_carries(const HandlerContract& contract,
+                                      const ExprNode& entity,
+                                      const LocalNames& locals,
+                                      const SymbolId& trait) const;
     // `Spawn` is a `spawn` statement or expression.
     template <typename Spawn>
     void add_spawn_command(HandlerContract& contract, const Spawn& spawn) const;

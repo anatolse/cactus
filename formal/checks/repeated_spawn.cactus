@@ -1,0 +1,42 @@
+module repeated_spawn
+
+use std.core
+
+trait Coin:
+    let kind: int = 0
+
+trait Log:
+    var first: int = 0
+
+template Gold(kind: int):
+    KeepOnLoad
+    Coin:
+        kind = kind
+
+entity Book:
+    Log
+
+pub extern event Inspect
+
+event Make:
+    kind: int
+
+rule First:
+    on Inspect:
+        emit Make:
+            kind = 1
+
+rule Second:
+    on Inspect:
+        emit Make:
+            kind = 2
+
+rule Create:
+    on Make as make:
+        spawn Gold(kind = make.kind)
+
+rule Observe:
+    each: Coin as coin
+    limit: 1
+    on tick:
+        Book[Log].first = coin.kind

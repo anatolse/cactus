@@ -1,0 +1,105 @@
+module linearization_commit_order_runtime
+
+use std.core
+
+# Row adds and range checks that need no order: every order gives the same world.
+
+trait Node:
+    let label: int = 0
+
+trait Tile:
+    let label: int = 0
+
+trait Board:
+    let size: int = 4
+
+trait Spot:
+    let board: entity_id
+    let x: int in range(0, board[Board].size)
+
+trait Piece:
+    var n: int = 0
+
+relation Link:
+    from: Node
+    to: Node
+    let w: int = 0
+
+relation Road:
+    from: Tile
+    to: Tile
+
+entity Hub:
+    Node:
+        label = 1
+    Tile:
+        label = 1
+    Board
+
+entity Worn:
+    Node:
+        label = 2
+
+entity Doomed:
+    Node:
+        label = 3
+
+entity Plain:
+    Piece
+
+entity Token:
+    Piece
+
+entity Other:
+    Piece
+
+# Both rows exist before their ends are lost.
+rule Seed:
+    on load:
+        add Link(Worn, Hub):
+            w = 1
+        add Link(Hub, Doomed):
+            w = 2
+
+# The end loses its trait or its life: the row is absent after either order.
+rule DropNode:
+    on input:
+        remove Node from Worn
+
+rule JoinWorn:
+    on input:
+        add Link(Worn, Hub):
+            w = 5
+
+rule Destroy:
+    on fixed_tick:
+        destroy Doomed
+
+rule JoinDoomed:
+    on fixed_tick:
+        add Link(Hub, Doomed):
+            w = 6
+
+# The selection proves both ends, and no rule takes `Tile` away.
+rule GiveTile:
+    on tick:
+        add Tile to Plain:
+            label = 2
+
+rule Pave:
+    pairs:
+        a: Tile
+        b: Tile
+    on tick:
+        add Road(b, a)
+
+# The destroyed entity is no container.
+rule Place:
+    on late_tick:
+        add Spot to Token:
+            board = Hub
+            x = 3
+
+rule Cull:
+    on late_tick:
+        destroy Other

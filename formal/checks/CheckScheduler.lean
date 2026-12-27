@@ -123,17 +123,45 @@ private def projectCases : List (String × Bool × Bool) :=
   [("%Ax", false, false), ("%Ay", false, true), ("%Bx", true, false), ("%By", true, true)]
 
 private inductive RowCommand where
-  | insert | erase | valued | giveNode
+  | insert | sure | unsure | erase | valued | giveNode | takeNode | place | takeBoard | cell | destroy
   deriving DecidableEq
 
 private def rowCases : List (String × RowCommand) :=
-  [("~+", .insert), ("~-", .erase), ("~v", .valued), ("~n", .giveNode)]
+  [("~+", .insert), ("~s", .sure), ("~l", .unsure), ("~-", .erase), ("~v", .valued),
+   ("~n", .giveNode), ("~m", .takeNode), ("~p", .place), ("~b", .takeBoard), ("~t", .cell),
+   ("~d", .destroy)]
 
--- Only the valued relation has a field. Node is an end trait of the empty relation.
+private inductive RowFact where
+  | node | board | link | cost | spot
+  deriving DecidableEq
+
+-- What each command checks and changes. A sure end needs no check (`SureEnds.giveLink`), and
+-- a command that takes an end away also erases the row (`loseTrait`, `loseLife`).
+private def rowChange (c : RowCommand) : Footprint.Change RowFact Unit :=
+  let (inputs, outputs) : List RowFact × List RowFact := match c with
+    | .insert | .unsure => ([.node], [.link])
+    | .sure => ([], [.link])
+    | .erase => ([], [.link])
+    | .valued => ([.node], [.cost])
+    | .giveNode => ([], [.node])
+    | .takeNode => ([], [.node])
+    | .place => ([.board], [.spot])
+    | .takeBoard | .destroy => ([], [.board])
+    | .cell => ([.board], [])
+  ⟨inputs, outputs, fun _ _ => none⟩
+
+private def takes : RowCommand → Bool
+  | .erase | .takeNode | .takeBoard | .destroy => true
+  | _ => false
+
+private def addsRow : RowCommand → Bool
+  | .insert | .sure | .unsure | .valued => true
+  | _ => false
+
 private def rowConflict (a b : RowCommand) : Bool :=
-  match a, b with
-  | .insert, .erase | .erase, .insert | .valued, .valued => true
-  | _, _ => false
+  let commute := (takes a && takes b) || (a == .giveNode && b == .giveNode) ||
+    (addsRow a && b == .takeNode) || (a == .takeNode && addsRow b)
+  !commute && Footprint.conflict (rowChange a) (rowChange b)
 
 private def recipients : List (String × List (Option Nat)) :=
   [("A", [some 0]), ("B", [some 1]), ("S", [none]), ("H", [none]), ("E", [none]), ("?", [none]),
@@ -178,6 +206,6 @@ def main (args : List String) : IO Unit := do
   let endTrait := Footprint.conflict (ConflictExamples.give .node) ConflictExamples.insert
   for (name, other, danger) in [("F19 first row", RowCommand.insert, firstRow),
       ("F20 missing end", .giveNode, endTrait)] do
-    unless rows .insert other none == .free && decideConflict danger none == .reject do
+    unless rows .insert other none == .reject && decideConflict danger none == .reject do
       throw (IO.userError s!"Unexpected decision for {name}")
-    IO.println s!"{name}: current scheduler leaves the pair free. The witness needs an order."
+    IO.println s!"{name}: the scheduler asks for an order, as the witness needs."

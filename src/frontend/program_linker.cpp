@@ -321,7 +321,7 @@ bool ProgramLinker::rebuild_execution_graph(DecoratedProgram& program,
         compute_handler_schedule(graph,
                                  template_trait_lookup(program.persistence),
                                  single_trait_facts(program),
-                                 final_run != nullptr ? find_parent_links(program) : std::nullopt,
+                                 final_run != nullptr ? find_commit_checks(program) : CommitChecks{},
                                  final_run != nullptr ? &(*final_run)->facts() : nullptr,
                                  errors_);
     check_phase_lineage_cycles(graph.phases, errors_);

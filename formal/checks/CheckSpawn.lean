@@ -42,7 +42,5 @@ def main : IO Unit := do
       let actual ← compile code
       let predicted := certify (plan order) domains issue
       IO.println s!"{name}, coin first = {order}, Lean = {predicted}, Cactus = {actual}"
-      if (name == "first" || name == "all") && order.isNone then
-        unless actual && !predicted do throw (IO.userError s!"Recheck the query.{name} witness")
-      else unless actual == predicted do
+      unless actual == predicted do
         throw (IO.userError s!"Unexpected spawn-order decision for {name}")

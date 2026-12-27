@@ -4,6 +4,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <utility>
 
 namespace cactus {
 
@@ -13,7 +14,7 @@ const NativeOrder* native_result_order(std::string_view canonical) {
         {"std.query.first", {.kind = Creation}},
         {"std.query.all", {.kind = Creation}},
         {"std.query.children", {.kind = Creation}},
-        {"std.query.parent", {.kind = Creation}},
+        {"std.query.parent", {.kind = Single}},
         {"std.query.hierarchy_preorder", {.kind = Hierarchy}},
         {"std.query.hierarchy_postorder", {.kind = Hierarchy}},
         {"std.physics.flat.query.nearest", {.kind = Keyed, .name = "distance"}},
@@ -27,13 +28,13 @@ const NativeOrder* native_result_order(std::string_view canonical) {
         {"std.physics.flat.query_cast_nearest", {.kind = Keyed, .name = "cast distance"}},
         {"std.physics.flat.query_overlap_deepest", {.kind = Keyed, .name = "overlap depth, deepest first"}},
         {"std.physics.flat.query_overlap_all", {.kind = Creation}},
-        {"std.physics.volume.sweep", {.kind = Creation}},
+        {"std.physics.volume.sweep", {.kind = Single}},
         {"std.pointer.top_target",
          {.kind = Keyed, .name = "window draw order, then flat priority or volume ray distance"}},
         {"std.editor.hit_test_2d", {.kind = Creation}},
         {"std.editor.raycast_3d", {.kind = Keyed, .name = "ray distance"}},
-        {"std.editor.spawn_template", {.kind = Creation}},
-        {"std.editor.camera_enter", {.kind = Creation}},
+        {"std.editor.spawn_template", {.kind = Single}},
+        {"std.editor.camera_enter", {.kind = Single}},
         {"std.editor.palette_label_slot", {.kind = Creation}},
         {"std.editor.template_names", {.kind = Sequence, .name = "pub template declaration order"}},
         {"std.ui.RoutePointer", {.kind = Sequence, .name = "leave, enter, press, release, click"}},
@@ -43,6 +44,23 @@ const NativeOrder* native_result_order(std::string_view canonical) {
     };
     const auto found = table.find(canonical);
     return found == table.end() ? nullptr : &found->second;
+}
+
+bool native_sees_creation_order(std::string_view canonical) {
+    const auto* order = native_result_order(canonical);
+    if (order == nullptr) {
+        return false;
+    }
+    switch (order->kind) {
+        case NativeOrderKind::Creation:
+        case NativeOrderKind::Hierarchy:
+        case NativeOrderKind::Keyed:
+            return true;
+        case NativeOrderKind::Sequence:
+        case NativeOrderKind::Single:
+            return false;
+    }
+    std::unreachable();
 }
 
 std::span<const NativeConsumer> native_consumers() {

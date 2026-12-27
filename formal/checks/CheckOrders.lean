@@ -45,6 +45,23 @@ private def checkHierarchy (compiler input source : String) : IO Unit := do
       throw (IO.userError s!"Expected a data orientation, got {order.stderr}{order.stdout}")
   IO.println "Hierarchy conflict and unrelated namesake checked"
 
+-- The compiler must reject the pair without an order and say why.
+private def expectReject (compiler input : String) (parts : List String) : IO Unit := do
+  let result ← IO.Process.output { cmd := compiler, args := #[input] }
+  unless result.exitCode != 0 && parts.all (fun s => result.stderr.contains s) do
+    throw (IO.userError s!"Expected a rejection that names {parts}, got {result.stderr}")
+  IO.println "The pair without an order is rejected"
+
+-- What the rejection of each closed witness must name, besides the two rules.
+private def reasons : String → List String
+  | "occurrences" => ["unorientable conflict", "occurrences.Mark (merged)", "occurrences.Log.last"]
+  | "spawn_query" => ["the order of spawns by", "spawn_query.PickFirst"]
+  | "row_order" => ["commands row_order.Link: add / add"]
+  | "end_trait" => ["commands end_trait.Node: add / add end_trait.Link"]
+  | "range_loss" => ["commands range_loss.Board: add range_loss.Spot / destroy"]
+  | "repeated_spawn" => ["repeated_spawn.Create", "create entities in their order"]
+  | _ => []
+
 private def orderSource (source first second : String) : IO String := do
   let rule := s!"rule {second}:"
   let [head, body] := source.splitOn rule | throw (IO.userError "Missing rule to order")
@@ -61,7 +78,7 @@ def main (args : List String) : IO Unit := do
     | ["effects"] | ["effects-audit"] => pure ("effects", "Enter", "Sample")
     | ["spawn_query"] => pure ("spawn_query", "SpawnCoins", "SpawnGems")
     | [fixture] =>
-      unless ["row_order", "end_trait", "range_loss"].contains fixture do
+      unless ["row_order", "end_trait", "range_loss", "repeated_spawn"].contains fixture do
         throw (IO.userError s!"Unknown order probe: {fixture}")
       pure (fixture, "First", "Second")
     | _ => throw (IO.userError "Pass one order probe name")
@@ -74,8 +91,8 @@ def main (args : List String) : IO Unit := do
         ("remove Parent from C", "remove Parent from self"), ("destroy R", "destroy self")] do
       let [pre, post] := source.splitOn old | throw (IO.userError s!"Expected one occurrence of {old}")
       source := pre ++ replacement ++ post
-  let variants := if name == "hierarchy" then ["unordered", "ordered", "delete-first"]
-    else ["unordered", "ordered"]
+  let variants := if name == "effects" then ["unordered", "ordered"]
+    else ["unordered", "ordered", "reverse"]
   for variant in variants do
     let dir := s!".lake/{name}-{variant}" ++ (if audit then "-audit" else if own then "-own" else "")
     IO.FS.createDirAll dir
@@ -83,11 +100,15 @@ def main (args : List String) : IO Unit := do
     let exe := dir ++ "/probe.exe"
     let program ← match variant with
       | "ordered" => orderSource source first second
-      | "delete-first" => orderSource source second first
+      | "reverse" => orderSource source second first
       | _ => pure source
     IO.FS.writeFile input program
     if name == "hierarchy" && variant == "unordered" then
       checkHierarchy (build ++ "/cactus.exe") input source
+      continue
+    if variant == "unordered" && name != "effects" then
+      expectReject (build ++ "/cactus.exe") input
+        (reasons name ++ [s!"{name}.{first}", s!"{name}.{second}"])
       continue
     let flags := if audit then #["--contract-audit"] else #[]
     run (build ++ "/cactus.exe") (#[input, "--output", s!"{dir}/{name}.generated.cpp"] ++ flags)

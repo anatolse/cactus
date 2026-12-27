@@ -21,6 +21,30 @@ bool is_slot_of(const SymbolId& slot, const SymbolId& state) {
     return slot.module == state.module && slot.local_name == state.local_name;
 }
 
+// Whether `add added` puts `trait` on an entity: the trait itself, or the state of an entered variant.
+bool add_gives(const SymbolId& added, const SymbolId& trait) {
+    const auto state = state_of_variant_trait(added);
+    return added == trait ||
+           (state.has_value() && !state_of_variant_trait(trait).has_value() && is_slot_of(trait, *state));
+}
+
+}  // namespace
+
+bool command_takes(const InferredHandlerCommand& command, const SymbolId& trait) {
+    if (!command.target.has_value()) {
+        return false;
+    }
+    const auto& target = *command.target;
+    if (command.kind == HandlerCommandKind::Remove) {
+        const auto state = state_of_variant_trait(trait);
+        return target == trait || (state.has_value() && is_slot_of(target, *state));
+    }
+    // Entering one variant leaves every other variant of its state.
+    return command.kind == HandlerCommandKind::Add && target != trait && same_state(target, trait);
+}
+
+namespace {
+
 class LifecycleProducers {
 public:
     explicit LifecycleProducers(const TemplateTraitLookup& templates) : templates_(&templates) {}
@@ -36,7 +60,7 @@ public:
     [[nodiscard]] bool adds(const InferredHandlerCommand& command, const SymbolId& trait) const {
         switch (command.kind) {
             case HandlerCommandKind::Add:
-                return command.target.has_value() && (*command.target == trait || slot_entered(*command.target, trait));
+                return command.target.has_value() && add_gives(*command.target, trait);
             case HandlerCommandKind::Spawn:
                 return spawn_adds(command.target, trait, state_of_variant_trait(trait));
             case HandlerCommandKind::Destroy:
@@ -49,20 +73,7 @@ public:
 
     [[nodiscard]] static bool removes(const HandlerContract& contract, const SymbolId& trait) {
         return std::ranges::any_of(contract.commands,
-                                   [&](const InferredHandlerCommand& command) { return removes(command, trait); });
-    }
-
-    [[nodiscard]] static bool removes(const InferredHandlerCommand& command, const SymbolId& trait) {
-        if (!command.target.has_value()) {
-            return false;
-        }
-        const auto& target = *command.target;
-        if (command.kind == HandlerCommandKind::Remove) {
-            const auto state = state_of_variant_trait(trait);
-            return target == trait || (state.has_value() && is_slot_of(target, *state));
-        }
-        // Entering one variant leaves every other variant of its state.
-        return command.kind == HandlerCommandKind::Add && target != trait && same_state(target, trait);
+                                   [&](const InferredHandlerCommand& command) { return command_takes(command, trait); });
     }
 
     // Whether one feed site, a command or a native spawn, can deliver this lifecycle edge.
@@ -71,16 +82,10 @@ public:
             return edge.added && site.symbol.has_value() && native_adds(*site.symbol, edge.trait);
         }
         const InferredHandlerCommand command{.kind = site.command, .target = site.symbol};
-        return edge.added ? adds(command, edge.trait) : removes(command, edge.trait);
+        return edge.added ? adds(command, edge.trait) : command_takes(command, edge.trait);
     }
 
 private:
-    // Adding variant S.V also adds the slot trait S.
-    static bool slot_entered(const SymbolId& added, const SymbolId& trait) {
-        const auto state = state_of_variant_trait(added);
-        return state.has_value() && !state_of_variant_trait(trait).has_value() && is_slot_of(trait, *state);
-    }
-
     [[nodiscard]] bool spawn_adds(const std::optional<SymbolId>& archetype,
                                   const SymbolId& trait,
                                   const std::optional<SymbolId>& state) const {
@@ -90,7 +95,7 @@ private:
         }
         // A spawn may place its entity in any variant of a state the template carries.
         return std::ranges::any_of(found->second, [&](const SymbolId& carried) {
-            return carried == trait || slot_entered(carried, trait) || (state.has_value() && same_state(carried, trait));
+            return add_gives(carried, trait) || (state.has_value() && same_state(carried, trait));
         });
     }
 

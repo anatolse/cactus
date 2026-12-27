@@ -131,14 +131,43 @@ void projection(HandlerContract& contract, char entity, char field) {
                                     .fields = {.fields = {std::string(1, field)}}});
 }
 
+SymbolId sample(SymbolKind kind, const std::string& name) {
+    return make_symbol_id(kind, "sample", name);
+}
+
+// s and l: both ends are sure. Only with l some handler of the program takes `Node` away.
 InferredHandlerCommand row_command(char code) {
-    const auto target = code == 'n' ? make_symbol_id(SymbolKind::Trait, "sample", "Node")
-                                    : make_symbol_id(SymbolKind::Relation, "sample", code == 'v' ? "Cost" : "Link");
-    if (code == '-') {
-        return {.kind = HandlerCommandKind::Remove, .target = target};
+    using enum HandlerCommandKind;
+    const auto link = sample(SymbolKind::Relation, "Link");
+    switch (code) {
+        case '+':
+            return {.kind = Add, .target = link, .patched = FieldAccess{}};
+        case 's':
+        case 'l':
+            return {.kind = Add, .target = link, .patched = FieldAccess{}, .sure_ends = {.from = true, .to = true}};
+        case '-':
+            return {.kind = Remove, .target = link};
+        case 'v':
+            return {.kind    = Add,
+                    .target  = sample(SymbolKind::Relation, "Cost"),
+                    .patched = FieldAccess{.fields = {"value"}}};
+        case 'n':
+            return {.kind = Add, .target = sample(SymbolKind::Trait, "Node"), .patched = FieldAccess{}};
+        case 'm':
+            return {.kind = Remove, .target = sample(SymbolKind::Trait, "Node")};
+        case 'p':
+            return {.kind    = Add,
+                    .target  = sample(SymbolKind::Trait, "Spot"),
+                    .patched = FieldAccess{.fields = {"x"}}};
+        case 'b':
+            return {.kind = Remove, .target = sample(SymbolKind::Trait, "Board")};
+        case 't':
+            return {.kind = Spawn, .target = sample(SymbolKind::Template, "Cell")};
+        case 'd':
+            return {.kind = Destroy};
+        default:
+            throw std::invalid_argument("Unknown row command");
     }
-    return {.kind = HandlerCommandKind::Add, .target = target,
-            .patched = code == 'v' ? FieldAccess{.fields = {"value"}} : FieldAccess{}};
 }
 
 const SymbolId& parent_trait() {
@@ -279,6 +308,22 @@ void add_chain(ExecutionGraph& graph, std::size_t producer, std::string_view cod
     finalize_write_kinds(graph.handlers[producer].contract);
 }
 
+CommitChecks commit_checks(bool loses_node) {
+    const auto node  = sample(SymbolKind::Trait, "Node");
+    const auto board = sample(SymbolKind::Trait, "Board");
+    const auto free  = sample(SymbolKind::Template, "Free");
+    const auto cell  = sample(SymbolKind::Template, "Cell");
+    CommitChecks checks{.links          = ParentLinks{.trait = parent_trait(), .free_templates = {free, cell}},
+                        .row_ends       = {{sample(SymbolKind::Relation, "Link"), {.from = node, .to = node}},
+                                           {sample(SymbolKind::Relation, "Cost"), {.from = node, .to = node}}},
+                        .containers     = {{sample(SymbolKind::Trait, "Spot"), {board}}, {cell, {board}}, {free, {}}},
+                        .all_containers = {board}};
+    if (loses_node) {
+        checks.lost_ends.insert(node);
+    }
+    return checks;
+}
+
 std::string schedule(const std::string& first_case, const std::string& second_case, bool explicit_order) {
     const auto left  = node("First", first_case);
     const auto right = node("Second", second_case);
@@ -295,9 +340,8 @@ std::string schedule(const std::string& first_case, const std::string& second_ca
             {.before = left.identity, .after = right.identity, .kind = ScheduleEdgeKind::ExplicitHandler});
     }
     ErrorReporter errors;
-    const ParentLinks links{.trait          = parent_trait(),
-                            .free_templates = {make_symbol_id(SymbolKind::Template, "sample", "Free")}};
-    if (!compute_handler_schedule(graph, {}, {}, links, nullptr, errors)) {
+    const auto checks = commit_checks(first_case == "~l" || second_case == "~l");
+    if (!compute_handler_schedule(graph, {}, {}, checks, nullptr, errors)) {
         if (errors.error_count() == 1 && errors.diagnostics().front().message.contains("unorientable conflict")) {
             return "!!";
         }

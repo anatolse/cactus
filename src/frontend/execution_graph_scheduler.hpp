@@ -1,8 +1,8 @@
 #pragma once
 
 #include "common/error_reporter.hpp"
+#include "frontend/commit_checks.hpp"
 #include "frontend/delivery_cycles.hpp"
-#include "frontend/hierarchy_forest.hpp"
 #include "frontend/semantic_analyzer.hpp"
 
 namespace cactus {
@@ -36,7 +36,7 @@ struct SingleTraitFacts {
 bool compute_handler_schedule(ExecutionGraph& graph,
                               const TemplateTraitLookup& templates,
                               const SingleTraitFacts& singles,
-                              const std::optional<ParentLinks>& links,
+                              const CommitChecks& checks,
                               const ReachabilityFacts* reachability,
                               ErrorReporter& errors);
 

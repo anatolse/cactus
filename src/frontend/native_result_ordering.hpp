@@ -8,10 +8,11 @@ namespace cactus {
 
 // How a native function, emitter or consumer orders what it hands back.
 enum class NativeOrderKind : std::uint8_t {
-    Creation,   // stable creation order; also a result with no choice to make
+    Creation,   // stable creation order
     Hierarchy,  // std.query hierarchy snapshot order
     Keyed,      // `name` first, exact ties by stable creation order
     Sequence,   // the fixed sequence `name` describes
+    Single,     // no choice to make: the arguments or the call decide the one entity
 };
 
 struct NativeOrder {
@@ -22,6 +23,9 @@ struct NativeOrder {
 // The declared order of a stdlib extern function, native emitter (by extern
 // rule) or native consumer (by event), by canonical id; null when undeclared.
 [[nodiscard]] const NativeOrder* native_result_order(std::string_view canonical);
+
+// Whether the function's result can change when its matches were created in another order.
+[[nodiscard]] bool native_sees_creation_order(std::string_view canonical);
 
 // A stdlib event the runtime consumes itself, in arrival order, acting on `effect`.
 struct NativeConsumer {

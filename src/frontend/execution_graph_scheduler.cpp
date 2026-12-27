@@ -148,14 +148,7 @@ bool links_conflict(const ParentLinks& links, const InferredHandlerCommand& left
     return !same_named_recipient(left, right);
 }
 
-bool commands_conflict(const InferredHandlerCommand& left,
-                       const InferredHandlerCommand& right,
-                       const std::optional<ParentLinks>& links,
-                       bool disjoint) {
-    // Links lead outside a handler's own selection, so disjoint domains don't separate these commands.
-    if (links.has_value() && links_conflict(*links, left, right)) {
-        return true;
-    }
+bool own_commands_conflict(const InferredHandlerCommand& left, const InferredHandlerCommand& right, bool disjoint) {
     if (left.kind == HandlerCommandKind::Destroy || right.kind == HandlerCommandKind::Destroy ||
         left.kind == HandlerCommandKind::Spawn || right.kind == HandlerCommandKind::Spawn || !left.target.has_value() ||
         left.target != right.target || (disjoint && own_row_command(left) && own_row_command(right))) {
@@ -340,25 +333,137 @@ bool writes_any(const ReachabilityFacts* facts,
     });
 }
 
-std::vector<std::string> command_conflicts(const HandlerContract& left,
-                                           const HandlerContract& right,
-                                           const std::optional<ParentLinks>& links,
-                                           bool disjoint) {
-    // A `destroy` names no trait and a `spawn` names a template: only parent links make them conflict.
-    const auto names_trait = [](const InferredHandlerCommand& command) {
-        return command.kind != HandlerCommandKind::Spawn && command.target.has_value();
+// The sets of the linked program and what its commands check.
+struct CommitContext {
+    const CommitChecks* checks;
+    const ReachabilityFacts* facts;
+};
+
+// A command with the handler that issues it, which decides what its target can be.
+struct IssuedCommand {
+    const HandlerContract* handler;
+    const InferredHandlerCommand* command;
+};
+
+// The end trait an `add` of rows by `row` checks and `other` can give. An end that carries the trait
+// at the start of a commit keeps it, unless some handler of the program can take it away.
+std::optional<SymbolId> given_end(const CommitChecks& checks,
+                                  const InferredHandlerCommand& row,
+                                  const InferredHandlerCommand& other) {
+    const auto adds = [](const InferredHandlerCommand& command) {
+        return command.kind == HandlerCommandKind::Add && command.target.has_value();
     };
+    const auto ends = adds(row) && adds(other) ? checks.row_ends.find(*row.target) : checks.row_ends.end();
+    if (ends == checks.row_ends.end()) {
+        return std::nullopt;
+    }
+    const auto contested = [&](const SymbolId& trait, bool sure) {
+        return *other.target == trait && (!sure || checks.lost_ends.contains(trait));
+    };
+    if (contested(ends->second.from, row.sure_ends.from)) {
+        return ends->second.from;
+    }
+    return contested(ends->second.to, row.sure_ends.to) ? std::optional(ends->second.to) : std::nullopt;
+}
+
+// Whether a `destroy` can delete an entity that carries `container`, itself or below its target.
+bool destroy_reaches(const CommitContext& context, const IssuedCommand& destroy, const SymbolId& container) {
+    if (context.facts == nullptr || !context.facts->derived) {
+        return true;
+    }
+    const auto carried = [&](const std::vector<ReachableTraitSet>& sets) {
+        return std::ranges::any_of(sets, [&](const ReachableTraitSet& set) { return set.may_carry(container); });
+    };
+    const auto& links = context.checks->links;
+    if (links.has_value() && std::ranges::any_of(context.facts->trait_sets, [&](const ReachableTraitSet& set) {
+            return set.may_carry(container) && set.may_carry(links->trait);
+        })) {
+        return true;
+    }
+    const auto target_carries = [&](const EntityTarget& target) {
+        if (target.symbol.has_value()) {
+            return std::ranges::any_of(context.facts->origins, [&](const OriginReachability& origin) {
+                return origin.node.archetype == *target.symbol && carried(origin.trait_sets);
+            });
+        }
+        const auto domain = target_domain(*destroy.handler, target);
+        if (!domain.has_value()) {
+            return carried(context.facts->trait_sets);
+        }
+        return std::ranges::any_of(context.facts->trait_sets, [&](const ReachableTraitSet& set) {
+            return set.may_carry(container) && set.may_match(domain->required, domain->excluded);
+        });
+    };
+    const auto& targets = destroy.command->entities;
+    return targets.empty() ? carried(context.facts->trait_sets) : std::ranges::any_of(targets, target_carries);
+}
+
+// The container trait that the range check of `ranged` reads and `other` can take away.
+std::optional<SymbolId> lost_container(const CommitContext& context,
+                                       const IssuedCommand& ranged,
+                                       const IssuedCommand& other) {
+    for (const auto& container : context.checks->containers_of(*ranged.command)) {
+        const bool lost = other.command->kind == HandlerCommandKind::Destroy
+                              ? destroy_reaches(context, other, container)
+                              : command_takes(*other.command, container);
+        if (lost) {
+            return container;
+        }
+    }
+    return std::nullopt;
+}
+
+// The trait or relation two commands do not commute on. The checks of a command lie outside its handler's
+// own selection, so disjoint domains separate only the commands' own targets.
+std::optional<SymbolId> contested_trait(const CommitContext& context,
+                                        const IssuedCommand& left,
+                                        const IssuedCommand& right,
+                                        bool disjoint) {
+    const auto& first  = *left.command;
+    const auto& second = *right.command;
+    const auto& checks = *context.checks;
+    if (checks.links.has_value() && links_conflict(*checks.links, first, second)) {
+        return checks.links->trait;
+    }
+    const bool adds_rows = first.kind == HandlerCommandKind::Add && second.kind == HandlerCommandKind::Add &&
+                           first.target.has_value() && first.target->kind == SymbolKind::Relation;
+    if ((adds_rows && first.target == second.target) || own_commands_conflict(first, second, disjoint)) {
+        return first.target;
+    }
+    if (auto end = given_end(checks, first, second)) {
+        return end;
+    }
+    if (auto end = given_end(checks, second, first)) {
+        return end;
+    }
+    if (auto container = lost_container(context, left, right)) {
+        return container;
+    }
+    return lost_container(context, right, left);
+}
+
+std::vector<std::string> command_conflicts(const CommitContext& context,
+                                           const HandlerContract& left,
+                                           const HandlerContract& right,
+                                           bool disjoint) {
     std::vector<std::string> conflicts;
     for (const auto& first : left.commands) {
         for (const auto& second : right.commands) {
-            if (!commands_conflict(first, second, links, disjoint)) {
+            const auto contested = contested_trait(context,
+                                                   IssuedCommand{.handler = &left, .command = &first},
+                                                   IssuedCommand{.handler = &right, .command = &second},
+                                                   disjoint);
+            if (!contested.has_value()) {
                 continue;
             }
-            const auto& trait = names_trait(first)    ? *first.target
-                                : names_trait(second) ? *second.target
-                                                      : links->trait;
-            auto text = "commands " + make_canonical_id(trait) + ": " + handler_command_kind_name(first.kind) + " / " +
-                        handler_command_kind_name(second.kind);
+            const auto named = [&](const InferredHandlerCommand& command) {
+                const auto kind = std::string(handler_command_kind_name(command.kind));
+                return command.target.has_value() && command.kind != HandlerCommandKind::Spawn &&
+                               *command.target != *contested
+                           ? kind + " " + make_canonical_id(*command.target)
+                           : kind;
+            };
+            auto text = "commands " + make_canonical_id(*contested) + ": " + named(first) + " / " + named(second);
             if (!std::ranges::contains(conflicts, text)) {
                 conflicts.push_back(std::move(text));
             }
@@ -420,9 +525,17 @@ SingleGives single_gives_by_handler(const std::vector<HandlerNode>& handlers,
     return gives;
 }
 
+bool creates_entities(const HandlerContract& contract) {
+    return !contract.native_spawns.empty() ||
+           std::ranges::contains(contract.commands, HandlerCommandKind::Spawn, &InferredHandlerCommand::kind);
+}
+
 // Whether two executions of one handler can give different results in
 // different orders.
-bool executions_conflict(const HandlerContract& contract, const std::optional<ParentLinks>& links) {
+bool executions_conflict(const CommitContext& context, const HandlerContract& contract) {
+    if (creates_entities(contract)) {
+        return true;
+    }
     const auto names_field = [&](const SymbolId& trait) {
         const auto& fields = contract.projected_fields(trait);
         return fields.all || !fields.fields.empty();
@@ -442,7 +555,11 @@ bool executions_conflict(const HandlerContract& contract, const std::optional<Pa
     }
     return std::ranges::any_of(contract.commands, [&](const InferredHandlerCommand& command) {
         return std::ranges::any_of(contract.commands, [&](const InferredHandlerCommand& other) {
-            return commands_conflict(command, other, links, false);
+            return contested_trait(context,
+                                   IssuedCommand{.handler = &contract, .command = &command},
+                                   IssuedCommand{.handler = &contract, .command = &other},
+                                   false)
+                .has_value();
         });
     });
 }
@@ -574,8 +691,7 @@ struct PairConflict {
 };
 
 // With `disjoint` domains, a trait both handlers touch only through their own rows doesn't conflict.
-PairConflict pair_conflict(const ReachabilityFacts* facts,
-                           const std::optional<ParentLinks>& links,
+PairConflict pair_conflict(const CommitContext& context,
                            const HandlerNode& left,
                            const HandlerNode& right,
                            const std::unordered_set<SymbolId>& left_produced,
@@ -593,7 +709,7 @@ PairConflict pair_conflict(const ReachabilityFacts* facts,
                 consumer.contract.own_row_traits.contains(trait)) {
                 continue;
             }
-            const auto overlap = conflicting_overlap(facts, producer, consumer, trait);
+            const auto overlap = conflicting_overlap(context.facts, producer, consumer, trait);
             if (!overlap.has_value()) {
                 continue;
             }
@@ -617,7 +733,7 @@ PairConflict pair_conflict(const ReachabilityFacts* facts,
         }
     }
     std::ranges::sort(conflict.effects);
-    conflict.commands = command_conflicts(left.contract, right.contract, links, disjoint);
+    conflict.commands = command_conflicts(context, left.contract, right.contract, disjoint);
     for (const auto& trait : left_gives) {
         if (std::ranges::contains(right_gives, trait)) {
             conflict.commands.push_back("single trait " + make_canonical_id(trait) + ": both give it");
@@ -739,10 +855,9 @@ private:
 // Why two runs do not commute, filled lazily per handler pair; empty when they commute.
 class RunConflicts {
 public:
-    RunConflicts(const ConflictNodes& nodes, const ReachabilityFacts* facts, const std::optional<ParentLinks>& links)
+    RunConflicts(const ConflictNodes& nodes, const CommitContext& context)
         : nodes_(&nodes)
-        , facts_(facts)
-        , links_(links) {}
+        , context_(context) {}
 
     const std::string& reason(std::size_t left, std::size_t right) {
         const auto key   = std::pair(std::min(left, right), std::max(left, right));
@@ -757,11 +872,10 @@ private:
     [[nodiscard]] std::string compute(std::size_t left, std::size_t right) const {
         const auto& first  = nodes_->node(left);
         const auto& second = nodes_->node(right);
-        if (left == right && !executions_conflict(first.contract, links_) && nodes_->gives(left).empty()) {
+        if (left == right && !executions_conflict(context_, first.contract) && nodes_->gives(left).empty()) {
             return {};
         }
-        const auto conflict = pair_conflict(facts_,
-                                            links_,
+        const auto conflict = pair_conflict(context_,
                                             first,
                                             second,
                                             nodes_->produced(left),
@@ -770,14 +884,14 @@ private:
                                             nodes_->gives(right));
         auto reasons        = conflict_reasons(first, second, conflict.fields, conflict.commands, conflict.effects);
         if (reasons.empty() && left == right) {
-            reasons.emplace_back("its runs do not commute");
+            reasons.emplace_back(creates_entities(first.contract) ? "its runs create entities in their order"
+                                                                  : "its runs do not commute");
         }
         return joined(reasons, ", ");
     }
 
     const ConflictNodes* nodes_;
-    const ReachabilityFacts* facts_;
-    std::optional<ParentLinks> links_;
+    CommitContext context_;
     std::map<std::pair<std::size_t, std::size_t>, std::string> cache_;
 };
 
@@ -833,7 +947,19 @@ public:
                 return std::pair(edge.label, nodes.node(edge.to).identity.canonical_id());
             });
         }
+        std::vector<bool> immediate_cause(nodes.size());
+        for (const auto& targets : edges_) {
+            for (const auto& edge : targets) {
+                immediate_cause[edge.to] = immediate_cause[edge.to] || (edge.lifecycle && !edge.delayed);
+            }
+        }
+        for (auto& targets : edges_) {
+            for (auto& edge : targets) {
+                edge.merges = edge.lifecycle && edge.delayed && immediate_cause[edge.to];
+            }
+        }
         reach_.resize(nodes.size());
+        rank_.resize(nodes.size());
     }
 
     // The shortest race between runs reached from `left` and from `right`, if any.
@@ -873,6 +999,7 @@ private:
         bool lifecycle = false;
         bool delayed   = false;
         std::string label;
+        bool merges = false;  // delayed, but another handler can deliver the same change at once
 
         friend bool operator==(const Edge&, const Edge&) = default;
     };
@@ -882,8 +1009,24 @@ private:
                nodes_->node(run.handler).identity.canonical_id();
     }
 
-    // Breadth-first, so each run keeps its shortest path. Immediate edges form
-    // a DAG and delayed runs carry no position, so the search ends.
+    // The longest path of immediate edges that ends at the handler; they form a DAG.
+    std::uint32_t rank(std::size_t handler) {  // NOLINT(misc-no-recursion) -- bounded by the longest path
+        if (rank_[handler].has_value()) {
+            return *rank_[handler];
+        }
+        std::uint32_t longest = 0;
+        for (std::size_t source = 0; source < edges_.size(); ++source) {
+            if (std::ranges::any_of(edges_[source],
+                                    [&](const Edge& edge) { return edge.to == handler && !edge.delayed; })) {
+                longest = std::max(longest, rank(source) + 1);
+            }
+        }
+        rank_[handler] = longest;
+        return longest;
+    }
+
+    // Breadth-first, so each run keeps its shortest path. An immediate run lies at the end of a chain of
+    // immediate edges, so no reachable position is past its handler's rank, and the search ends.
     const std::vector<ReachedRun>& reach(std::size_t producer) {
         auto& cached = reach_[producer];
         if (cached.has_value()) {
@@ -895,19 +1038,27 @@ private:
         while (!pending.empty()) {
             const auto current = std::move(pending.front());
             pending.pop_front();
-            for (const auto& edge : edges_[current.handler]) {
-                ReachedRun next{.handler = edge.to, .delayed = current.delayed || edge.delayed, .path = current.path};
+            const auto follow = [&](const Edge& edge, bool merged) {
+                const bool delayed = edge.delayed && !merged;
+                ReachedRun next{.handler = edge.to, .delayed = current.delayed || delayed, .path = current.path};
                 if (!next.delayed) {
                     next.position = edge.lifecycle ? Position{.round = current.position.round + 1, .depth = 0}
                                                    : Position{.round = current.position.round,
                                                               .depth = current.position.depth + 1};
                 }
-                next.path.push_back(edge.delayed ? edge.label + " (delayed)" : edge.label);
-                if (!seen.emplace(next.handler, next.delayed, next.position).second) {
-                    continue;
+                next.path.push_back(edge.label + (merged ? " (merged)" : delayed ? " (delayed)" : ""));
+                const bool possible = next.delayed || next.position.round + next.position.depth <= rank(edge.to);
+                if (!possible || !seen.emplace(next.handler, next.delayed, next.position).second) {
+                    return;
                 }
                 runs.push_back(next);
                 pending.push_back(std::move(next));
+            };
+            for (const auto& edge : edges_[current.handler]) {
+                follow(edge, false);
+                if (edge.merges && !current.delayed) {
+                    follow(edge, true);
+                }
             }
         }
         cached = std::move(runs);
@@ -918,6 +1069,7 @@ private:
     RunConflicts* conflicts_;
     std::vector<std::vector<Edge>> edges_;
     std::vector<std::optional<std::vector<ReachedRun>>> reach_;
+    std::vector<std::optional<std::uint32_t>> rank_;
 };
 
 // A conflict no meaningful rule orients; `first` has the smaller canonical id.
@@ -1086,7 +1238,7 @@ void record_keep_rounds(ExecutionGraph& graph) {
 bool compute_handler_schedule(ExecutionGraph& graph,
                               const TemplateTraitLookup& templates,
                               const SingleTraitFacts& singles,
-                              const std::optional<ParentLinks>& links,
+                              const CommitChecks& checks,
                               const ReachabilityFacts* reachability,
                               ErrorReporter& errors) {
     std::unordered_map<HandlerIdentity, const HandlerNode*, HandlerIdentityHash> nodes;
@@ -1182,7 +1334,8 @@ bool compute_handler_schedule(ExecutionGraph& graph,
 
     const PublicGroupOrder public_group_order(graph, produced_by_handler, reachability);
     const ConflictNodes conflict_nodes(graph, produced_by_handler, gives_by_handler);
-    RunConflicts run_conflicts(conflict_nodes, reachability, links);
+    const CommitContext commit{.checks = &checks, .facts = reachability};
+    RunConflicts run_conflicts(conflict_nodes, commit);
     OccurrenceReach occurrence_reach(graph, conflict_nodes, run_conflicts);
     std::vector<UnorientableConflict> unorientable;
 
@@ -1242,8 +1395,7 @@ bool compute_handler_schedule(ExecutionGraph& graph,
             }
 
             const auto pair = [&](bool disjoint) {
-                return pair_conflict(reachability,
-                                     links,
+                return pair_conflict(commit,
                                      left,
                                      right,
                                      produced_by_handler[left_index],

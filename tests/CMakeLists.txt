@@ -512,6 +512,14 @@ add_executable(test_semantic_disjoint_domains test_semantic_disjoint_domains.cpp
 target_link_libraries(test_semantic_disjoint_domains PRIVATE cactus_frontend Catch2::Catch2WithMain)
 add_test(NAME SemanticDisjointDomainsTests COMMAND test_semantic_disjoint_domains)
 
+add_executable(test_semantic_commit_order test_semantic_commit_order.cpp)
+target_link_libraries(test_semantic_commit_order PRIVATE cactus_frontend Catch2::Catch2WithMain)
+target_compile_definitions(test_semantic_commit_order PRIVATE
+    CACTUS_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    CACTUS_TEST_BINARY_DIR="${CMAKE_BINARY_DIR}"
+)
+add_test(NAME SemanticCommitOrderTests COMMAND test_semantic_commit_order)
+
 add_executable(test_semantic_self_command_order test_semantic_self_command_order.cpp)
 target_link_libraries(test_semantic_self_command_order PRIVATE cactus_frontend Catch2::Catch2WithMain)
 add_test(NAME SemanticSelfCommandOrderTests COMMAND test_semantic_self_command_order)
@@ -1625,6 +1633,24 @@ cactus_add_headless_behavior_test(test_hierarchy_order_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_hierarchy_order_headless_behavior.cpp
 )
 
+cactus_add_headless_behavior_test(test_commit_order_headless_behavior
+    CACTUS_SOURCE examples/stdlib-fixtures/commit_order.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_commit_order_headless_behavior.cpp
+)
+
+cactus_add_headless_behavior_test(test_merged_delivery_headless_behavior
+    CACTUS_SOURCE examples/stdlib-fixtures/merged_delivery.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_merged_delivery_headless_behavior.cpp
+)
+
+cactus_add_headless_behavior_test(test_spawn_query_order_headless_behavior
+    CACTUS_SOURCE examples/stdlib-fixtures/spawn_query_order.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_spawn_query_order_headless_behavior.cpp
+)
+
 cactus_add_headless_behavior_test(test_hierarchy_links_headless_behavior
     CACTUS_SOURCE examples/stdlib-fixtures/hierarchy_links.cactus
     BACKEND cpp-entt
@@ -1705,6 +1731,13 @@ cactus_add_headless_behavior_test(test_linearization_hierarchy_headless_behavior
     CACTUS_SOURCE tests/fixtures/linearization_hierarchy_runtime.cactus
     BACKEND cpp-entt
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_linearization_hierarchy_headless_behavior.cpp
+    LINEARIZATION_HARNESS
+)
+
+cactus_add_headless_behavior_test(test_linearization_commit_order_headless_behavior
+    CACTUS_SOURCE tests/fixtures/linearization_commit_order_runtime.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_linearization_commit_order_headless_behavior.cpp
     LINEARIZATION_HARNESS
 )
 

@@ -634,6 +634,33 @@ TEST_CASE("Explicit hierarchy order determines child survival", "[interp][hierar
     }
 }
 
+TEST_CASE("Explicit order decides what commands that check each other do", "[interp][commit-order]") {
+    const auto after = [](std::string_view sample, std::string_view event) {
+        CAPTURE(event);
+        auto run = load_file(std::filesystem::path(CACTUS_TEST_SOURCE_DIR) / "examples/stdlib-fixtures" / sample);
+        INFO(run.diagnostics);
+        REQUIRE(run.interpreter != nullptr);
+        run->start();
+        send(run, event);
+        return run;
+    };
+    const auto logged = [&](std::string_view event, std::string_view field) {
+        auto run = after("commit_order.cactus", event);
+        run->activate("tick");
+        return as_int(run->field("Book", "Log", field));
+    };
+    CHECK(logged("RowsForward", "first_row") == 1);
+    CHECK(logged("RowsBackward", "first_row") == 2);
+    CHECK(logged("OneFirst", "oldest") == 1);
+    CHECK(logged("TwoFirst", "oldest") == 2);
+    CHECK(link_rows(*after("commit_order.cactus", "NodeFirst").interpreter, "commit_order.Near").size() == 1);
+    CHECK(link_rows(*after("commit_order.cactus", "RowFirst").interpreter, "commit_order.Near").empty());
+    CHECK(after("commit_order.cactus", "PlaceFirst")->carriers("Spot").size() == 1);
+    CHECK(after("commit_order.cactus", "LossFirst")->carriers("Spot").empty());
+    CHECK(as_int(after("merged_delivery.cactus", "MarkFirst")->field("Target", "Log", "last")) == 2);
+    CHECK(as_int(after("merged_delivery.cactus", "BlueFirst")->field("Target", "Log", "last")) == 1);
+}
+
 TEST_CASE("Explicit order decides what commands on parent links do", "[interp][hierarchy-order]") {
     const auto after = [](std::string_view event) {
         CAPTURE(event);

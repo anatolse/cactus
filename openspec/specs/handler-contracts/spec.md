@@ -559,3 +559,29 @@ The audited test set SHALL together call every stdlib extern function that has a
 #### Scenario: A new native without an audited call
 - **WHEN** a stdlib native gains a field-read summary and no audited fixture calls it
 - **THEN** the native coverage test fails and names the function
+
+### Requirement: Contracts record queries that see creation order
+A handler's contract SHALL record every call of a native function whose declared result order is creation order or a key with ties broken by creation order, together with the traits its filter requires and excludes. The record SHALL survive a module artifact round trip. The declared order in `native-result-ordering` is the only source of this fact, so a new native query is covered as soon as its order is declared.
+
+#### Scenario: A query without rows
+- **WHEN** a handler without `each:` calls `query.first[Pickup, not Hidden]()`
+- **THEN** its contract records an ordered query that requires `Pickup` and excludes `Hidden`
+
+#### Scenario: A child query
+- **WHEN** a handler iterates `query.children[Bar](of = self)`
+- **THEN** its contract records an ordered query that requires `Bar`
+
+#### Scenario: A count
+- **WHEN** a handler calls only `query.count[Pickup]()`
+- **THEN** its contract records no ordered query
+
+### Requirement: Contracts record what a row's ends surely carry
+For each relation whose rows a handler can add or keep, its contract SHALL record for each end whether every such command names an entity that surely carries the end trait at that point. When commands of one handler differ, the end SHALL count as unsure.
+
+#### Scenario: A selected binding
+- **WHEN** a pair rule binds `tile: Tile` and keeps `Seen(unit, tile)`, and the relation requires `Tile` on `to`
+- **THEN** the contract records that the `to` end is sure
+
+#### Scenario: One command is unsure
+- **WHEN** one handler adds `Link(self, other)` with a selected `self` and also `Link(target, other)` with an `entity_id` field `target`
+- **THEN** the contract records that the `from` end is unsure

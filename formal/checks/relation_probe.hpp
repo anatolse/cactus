@@ -20,7 +20,7 @@ int check_relation(const OrderProbe& probe, const cactus::runtime::entt_backend:
     }
     cactus_headless_test::drive_frame(registry);
     const auto result = registry.get<Log>(entity).first;
-    std::cout << (probe.ordered ? "Explicit order" : probe.reversed() ? "Second, First" : "First, Second")
+    std::cout << probe.label("First, Second", "Second, First")
               << ", rows = " << expected_rows << ", observed = " << result << '\n';
     return result == expected_result ? 0 : 1;
 }

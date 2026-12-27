@@ -6,6 +6,7 @@ import Cactus.ConflictScheduleExamples
 import Cactus.ConflictLawExamples
 import Cactus.SpawnKeepExamples
 import Cactus.SpawnExamples
+import Cactus.SureEnds
 import Cactus.DeterminismExamples
 import Cactus.ContractExamples
 import Cactus.EffectExamples

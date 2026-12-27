@@ -214,6 +214,7 @@ struct HandlerModel {
     Domain unary;
     Domain authored;  // `unary` without the trait a lifecycle trigger implies
     std::vector<Domain> bindings;
+    std::vector<Domain> queries;  // of the native calls that see creation order
     std::vector<NamedNeed> named;
     std::vector<StructuralChange> changes;
     std::vector<std::uint32_t> spawned_origins;
@@ -309,7 +310,7 @@ public:
             emit(second,
                  "the order of spawns by '" + first.canonical_id + "' and '" + second.canonical_id +
                      "' is observable by '" + reader.canonical_id +
-                     "', whose result depends on row order; add 'after: " +
+                     "', whose result depends on their order; add 'after: " +
                      make_canonical_id(first.node->identity.rule) + "' to " + second.canonical_id +
                      ", or 'after: " + make_canonical_id(second.node->identity.rule) + "' to " + first.canonical_id);
         }
@@ -562,14 +563,17 @@ public:
         });
     }
 
-    // A reader whose rows can come from both spawners and whose result depends on their order.
+    // A reader whose rows or query matches can come from both spawners and whose result depends on their order.
     [[nodiscard]] std::optional<std::size_t> order_observer(std::size_t first, std::size_t second) const {
         for (std::size_t index = 0; index < handlers_.size(); ++index) {
             const auto& reader = handlers_[index];
-            if (!reachable_[index] || reader.node->contract.iteration_order == IterationOrder::Free) {
+            if (!reachable_[index]) {
                 continue;
             }
-            const auto domains = row_domains(reader);
+            auto domains = reader.node->contract.iteration_order == IterationOrder::Free ? std::vector<const Domain*>{}
+                                                                                         : row_domains(reader);
+            std::ranges::transform(
+                reader.queries, std::back_inserter(domains), [](const Domain& domain) { return &domain; });
             if (std::ranges::any_of(domains, [&](const Domain* domain) {
                     return domain_meets(*domain, handlers_[first].spawned_origins) &&
                            domain_meets(*domain, handlers_[second].spawned_origins);
@@ -688,6 +692,10 @@ private:
         for (const auto& binding : contract.pair_bindings) {
             collect(binding.required_traits);
             collect(binding.excluded_traits);
+        }
+        for (const auto& query : contract.ordered_queries) {
+            collect(query.required);
+            collect(query.excluded);
         }
         for (const auto& requirement : contract.named_requirements) {
             traits_.collect(requirement.trait);
@@ -845,6 +853,10 @@ private:
             for (const auto& binding : contract.pair_bindings) {
                 model.bindings.push_back(Domain{.required = indices_of(binding.required_traits),
                                                 .excluded = indices_of(binding.excluded_traits)});
+            }
+            for (const auto& query : contract.ordered_queries) {
+                model.queries.push_back(
+                    Domain{.required = indices_of(query.required), .excluded = indices_of(query.excluded)});
             }
             for (const auto& requirement : contract.named_requirements) {
                 if (const auto trait = traits_.find(requirement.trait); trait.has_value()) {

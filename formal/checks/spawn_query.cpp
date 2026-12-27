@@ -21,9 +21,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     const auto& winner = registry.get<Winner>(winners.front());
-    std::cout << (probe.ordered      ? "Explicit order"
-                  : probe.reversed() ? "Gem first"
-                                     : "Coin first")
+    std::cout << probe.label("Coin first", "Gem first")
               << ", first = " << winner.kind << ", last = " << winner.last_kind << '\n';
     const bool correct = winner.kind == (probe.reversed() ? 2 : 1) && winner.last_kind == (probe.reversed() ? 1 : 2);
     return correct ? 0 : 1;

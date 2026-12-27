@@ -8,7 +8,6 @@
 int main(int argc, char** argv) {
     namespace rt = cactus::runtime::entt_backend;
     using namespace cactus_gen::hierarchy;
-    const bool delete_first = argc == 2 && std::string_view(argv[1]) == "delete-first";
     const OrderProbe probe(argc, argv);
     entt::registry registry;
     cactus_headless_test::init_and_load(registry);
@@ -26,8 +25,8 @@ int main(int argc, char** argv) {
         return 1;
     }
     const bool alive    = registry.valid(child);
-    const bool expected = !delete_first;
-    std::cout << (delete_first ? "Destroy first" : "Detach first") << ", child alive = " << std::boolalpha << alive
+    const bool expected = !probe.reversed();
+    std::cout << probe.label("Detach first", "Destroy first") << ", child alive = " << std::boolalpha << alive
               << '\n';
     return alive == expected && (!alive || !registry.all_of<Parent>(child)) ? 0 : 1;
 }

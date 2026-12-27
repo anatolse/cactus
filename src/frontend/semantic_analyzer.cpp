@@ -12,6 +12,7 @@
 #include "frontend/execution_graph_scheduler.hpp"
 #include "frontend/hierarchy_forest.hpp"
 #include "frontend/native_field_reads.hpp"
+#include "frontend/native_result_ordering.hpp"
 #include "frontend/required_links.hpp"
 #include "frontend/single_traits.hpp"
 #include "frontend/stage_translation.hpp"
@@ -9243,8 +9244,17 @@ void SemanticAnalyzer::add_keep_effects(const RuleNode& rule, InferredHandlerCon
     // One kept row is added or removed, never both.
     begin_feed(contract, FeedKind::Alt);
     if (kept.kind == SymbolKind::Relation) {
-        const auto fields = declared_fields(find_resolved_relation(kept));
-        add_contract_command(contract, HandlerCommandKind::Add, kept, std::nullopt, fields);
+        const auto* relation = find_resolved_relation(kept);
+        const auto fields    = declared_fields(relation);
+        const auto sure      = [&](std::size_t argument, const ResolvedRelationEnd& end) {
+            const auto& key = rule.keep->arguments[argument];
+            return binding_carries(contract, key.spelling, key.from_endpoint, end.trait);
+        };
+        const bool named = relation != nullptr && rule.keep->arguments.size() == 2;
+        add_row_command(contract,
+                        kept,
+                        fields,
+                        named ? SureEnds{.from = sure(0, relation->from), .to = sure(1, relation->to)} : SureEnds{});
         add_contract_command(contract, HandlerCommandKind::Remove, kept, std::nullopt, fields);
     } else {
         const auto entity = rule.keep->binding.has_value() ? pair_binding_target(contract, *rule.keep->binding)
@@ -10061,6 +10071,68 @@ static void record_world_scan(HandlerContract& contract,
     contract.world_scans.push_back(std::move(scan));
 }
 
+static void record_ordered_query(HandlerContract& contract,
+                                 const std::optional<SymbolId>& callee,
+                                 const std::vector<QueryFilterPredicate>& filters) {
+    if (!callee.has_value() || !native_sees_creation_order(make_canonical_id(*callee))) {
+        return;
+    }
+    OrderedQuery query{.callee = *callee};
+    for (const auto& filter : filters) {
+        if (filter.resolved_trait_id.has_value()) {
+            (filter.negated ? query.excluded : query.required).push_back(*filter.resolved_trait_id);
+        }
+    }
+    if (!std::ranges::contains(contract.ordered_queries, query)) {
+        contract.ordered_queries.push_back(std::move(query));
+    }
+}
+
+bool SemanticAnalyzer::binding_carries(const HandlerContract& contract,
+                                       const std::string& name,
+                                       std::optional<bool> from_endpoint,
+                                       const SymbolId& trait) const {
+    const auto binding = std::ranges::find(contract.pair_bindings, name, &RelationBinding::name);
+    if (binding == contract.pair_bindings.end()) {
+        return false;
+    }
+    if (!from_endpoint.has_value()) {
+        return std::ranges::contains(binding->required_traits, trait);
+    }
+    const auto* relation = binding->relation.has_value() ? find_resolved_relation(*binding->relation) : nullptr;
+    return relation != nullptr && (*from_endpoint ? relation->from : relation->to).trait == trait;
+}
+
+bool SemanticAnalyzer::surely_carries(const HandlerContract& contract,
+                                      const ExprNode& entity,
+                                      const LocalNames& locals,
+                                      const SymbolId& trait) const {
+    if (std::holds_alternative<SelfExpr>(entity.expr)) {
+        return contract.domain_kind == HandlerDomainKind::Unary && std::ranges::contains(contract.selection, trait);
+    }
+    const auto* member = std::get_if<MemberExpr>(&entity.expr);
+    const auto* ident  = std::get_if<IdentExpr>(member == nullptr ? &entity.expr : &member->object->expr);
+    // The binding names themselves are in `locals`.
+    if (ident == nullptr || locals.contains(local_shadow_key(ident->name))) {
+        return false;
+    }
+    const auto endpoint = row_endpoint(entity, ident->name);
+    return (member == nullptr || endpoint.has_value()) && binding_carries(contract, ident->name, endpoint, trait);
+}
+
+// An end is sure only when every row command of the handler names a sure entity there.
+void SemanticAnalyzer::add_row_command(HandlerContract& contract,
+                                       const SymbolId& relation,
+                                       const FieldAccess& fields,
+                                       const SureEnds& sure) {
+    const bool first = std::ranges::none_of(contract.commands, [&](const InferredHandlerCommand& command) {
+        return command.kind == HandlerCommandKind::Add && command.target == relation;
+    });
+    auto& command     = add_contract_command(contract, HandlerCommandKind::Add, relation, std::nullopt, fields);
+    command.sure_ends = SureEnds{.from = sure.from && (first || command.sure_ends.from),
+                                 .to   = sure.to && (first || command.sure_ends.to)};
+}
+
 void SemanticAnalyzer::add_contract_call_effects(HandlerContract& contract,
                                                  const std::optional<SymbolId>& callee) const {
     if (!callee.has_value()) {
@@ -10145,6 +10217,7 @@ void SemanticAnalyzer::walk_expression_reads(  // NOLINT(readability-function-co
             } else if constexpr (std::is_same_v<E, CallExpr>) {
                 add_contract_call_effects(contract, node.resolved_callee_id);
                 record_world_scan(contract, node.resolved_callee_id, {}, node.location);
+                record_ordered_query(contract, node.resolved_callee_id, {});
                 const auto* function =
                     node.resolved_callee_id.has_value() ? find_resolved_func(*node.resolved_callee_id) : nullptr;
                 const auto params = function == nullptr ? std::span<const ResolvedParam>{} : function->params;
@@ -10186,6 +10259,7 @@ void SemanticAnalyzer::walk_expression_reads(  // NOLINT(readability-function-co
             } else if constexpr (std::is_same_v<E, QueryCallExpr>) {
                 add_contract_call_effects(contract, node.resolved_callee_id);
                 record_world_scan(contract, node.resolved_callee_id, node.filters, node.location);
+                record_ordered_query(contract, node.resolved_callee_id, node.filters);
                 for (const auto& filter : node.filters) {
                     if (filter.resolved_trait_id.has_value()) {
                         contract.observed_membership.insert(*filter.resolved_trait_id);
@@ -10348,6 +10422,7 @@ struct SemanticAnalyzer::HandlerBodyVisitor {
             scan_locals->emplace(node.name, *scan);
         }
         locals->insert(node.name);
+        locals->insert(local_shadow_key(node.name));
         const auto* spawn = std::get_if<SpawnExpr>(&node.value->expr);
         bind_local(node.name, spawn != nullptr && !node.is_mutable ? spawn->resolved_template_id : std::nullopt);
     }
@@ -10580,6 +10655,7 @@ struct SemanticAnalyzer::HandlerBodyVisitor {
         visit_expr(*node.iterable, *locals);
         auto loop_locals = *locals;
         loop_locals.insert(node.var_name);
+        loop_locals.insert(local_shadow_key(node.var_name));
         bind_local(node.var_name, std::nullopt);
         scan_locals->erase(node.var_name);
         const auto loop       = scan_result(*node.iterable, first_scan);
@@ -10596,11 +10672,17 @@ struct SemanticAnalyzer::HandlerBodyVisitor {
     void operator()(const AddRelationStmt& node) const {
         const auto* relation =
             node.resolved_relation_id.has_value() ? analyzer->find_resolved_relation(*node.resolved_relation_id) : nullptr;
-        add_contract_command(*contract,
-                             HandlerCommandKind::Add,
-                             node.resolved_relation_id,
-                             std::nullopt,
-                             declared_fields(relation));
+        if (relation != nullptr) {
+            const auto sure = [&](const ExprNode& entity, const ResolvedRelationEnd& end) {
+                return analyzer->surely_carries(*contract, entity, *locals, end.trait);
+            };
+            analyzer->add_row_command(*contract,
+                                      *node.resolved_relation_id,
+                                      declared_fields(relation),
+                                      SureEnds{.from = sure(*node.from, relation->from), .to = sure(*node.to, relation->to)});
+        } else {
+            add_contract_command(*contract, HandlerCommandKind::Add, node.resolved_relation_id, std::nullopt);
+        }
         visit_row(node.from, node.to);
         for (const auto& field : node.args) {
             visit_expr(*field.value, *locals);
@@ -10703,6 +10785,7 @@ struct SemanticAnalyzer::HandlerBodyVisitor {
         auto arm_locals = *locals;
         if (arm.alias.has_value()) {
             arm_locals.insert(*arm.alias);
+            arm_locals.insert(local_shadow_key(*arm.alias));
             bind_local(*arm.alias, std::nullopt);
         }
         visit_stmts(arm.body, std::move(arm_locals));
@@ -10801,7 +10884,9 @@ bool SemanticAnalyzer::walk_aliased_arm(const MatchStmt& match,
         }
         handle_var_assign(assign, names);
     };
-    walk_handler_body(arm.body, locals, contract, arm_read, arm_assign, on_project_trait);
+    auto arm_locals = locals;
+    arm_locals.insert(local_shadow_key(alias));
+    walk_handler_body(arm.body, std::move(arm_locals), contract, arm_read, arm_assign, on_project_trait);
     return true;
 }
 
@@ -17019,7 +17104,7 @@ void SemanticAnalyzer::validate_after_clauses(ProgramNode& program) {
     (void)compute_handler_schedule(result_.execution_graph,
                                    template_trait_lookup(result_.persistence),
                                    single_trait_facts(result_),
-                                   reachability.has_value() ? find_parent_links(result_) : std::nullopt,
+                                   reachability.has_value() ? find_commit_checks(result_) : CommitChecks{},
                                    reachability.has_value() ? &*reachability : nullptr,
                                    errors_);
     validate_lifecycle_trigger_traits(result_.execution_graph, errors_);

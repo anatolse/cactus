@@ -441,11 +441,7 @@ Every class of definition that the compiler accepts today although it may break 
 | Class | Property |
 |---|---|
 | Declared entities are created in source order: module order, then position in the file. Ties in `best`, `first_hit`, `order by`, spatial queries and draw order go to the oldest entity. So moving an entity declaration within a file or to another module, or renaming a module, can change the result. | Determinacy |
-| F16. Two unordered handlers cause different lifecycle changes. An additional immediate cause brings a delayed consumer into the same round as a conflicting consumer. The scheduler checks the routes separately and misses that first touch can order the two deliveries either way. | Determinacy |
 | F17. A native call writes a trait field outside its contract. For example, `std.editor.camera_enter` changes `Viewport.active` and an unordered reader can observe either value. | Determinacy |
-| F18. Two unordered handlers spawn entities seen by `query.first` or by an order-sensitive fold over `query.all`. The spawn-order check misses readers without row bindings. | Determinacy |
-| F19. Two unordered handlers add distinct new pairs to a fieldless relation. A reader that takes the first row can see either pair. | Determinacy |
-| F20. An unordered command changes a fact that another command checks at commit. Adding an end trait can enable a row insertion. Destroying a range container can prevent a ranged add to a surviving entity. | Determinacy |
 
 The order of every result that crosses the native boundary is declared and enforced as `native-result-ordering` requires, so a native function or emitter cannot leak storage order without a failing test.
 
@@ -467,19 +463,19 @@ The order of every result that crosses the native boundary is declared and enfor
 
 #### Scenario: Merging causes exposes a conflict between consumers
 - **WHEN** Loop adds Mark, Paint adds Blue and Other also adds Mark, with only Loop's route to OnMark delayed and both consumers writing the same log field
-- **THEN** OnMark and OnBlue both run immediately in either order of Loop and Paint. Swapping the two producers reverses first touch and changes the log. This is the determinacy gap F16.
+- **THEN** OnMark and OnBlue both run immediately in either order of Loop and Paint. This requirement lists no gap for that class, because `handler-execution-graph` makes the unordered producers a compile error. F16 is closed.
 
 #### Scenario: A reader distinguishes two new rows
 - **WHEN** two unordered rules add Link(A, A) and Link(B, B) to an empty fieldless relation and a reader takes one row with `limit: 1`
-- **THEN** the reader sees A's label 1 or B's label 2 according to which add runs first. This is the determinacy gap F19.
+- **THEN** this requirement lists no gap for that class, because `handler-execution-graph` makes the unordered pair a compile error. F19 is closed.
 
 #### Scenario: A row insertion depends on an end trait
 - **WHEN** only B has Node, both ends of Link require Node, and two unordered rules give Node to A and add Link(A, B)
-- **THEN** the row exists only if A receives Node first. This is the determinacy gap F20.
+- **THEN** this requirement lists no gap for that class, because `handler-execution-graph` makes the unordered pair a compile error. F20 is closed.
 
 #### Scenario: A ranged add depends on a container
 - **WHEN** two unordered rules give a valid Spot to a token with no Spot and destroy its only range container
-- **THEN** the token survives both orders and carries Spot only if the add runs first. This is also F20.
+- **THEN** this requirement lists no gap for that class, for the same reason as the row insertion.
 
 #### Scenario: Attaching a child races with destroying its parent
 - **WHEN** two unordered rules on one trigger destroy R and either run `add Parent to C` with `parent = R` or spawn a child whose parent is R
@@ -508,6 +504,14 @@ The order of every result that crosses the native boundary is declared and enfor
 #### Scenario: Parent destruction and detachment require a defined order
 - **WHEN** a program can destroy a parent and detach its child on the same trigger, including through disjoint selections
 - **THEN** the scheduler requires a defined order or rejects the program. F15 is closed for this command pair. The separate gaps in merged delivery and other commit inputs remain listed.
+
+#### Scenario: A query sees the order of two spawns
+- **WHEN** two unordered rules spawn entities that `query.first` or `query.all` can match
+- **THEN** this requirement lists no gap for that class, because `archetype-reachability` counts the query as an observer of spawn order. F18 is closed.
+
+#### Scenario: Two senders reach one spawner
+- **WHEN** two unordered rules emit one event and its handler spawns an entity from the payload
+- **THEN** this requirement lists no gap for that class, because `handler-execution-graph` makes the unordered senders a compile error. F22 is closed.
 
 ### Requirement: Delayed occurrences belong to the producing clock
 Every activation SHALL have a clock. A phase activation's clock is its phase: a non-periodic phase has one activation per batch, and a periodic phase has one activation per repetition. Every other activation — the load and unload boundaries, the startup arrival activation, and an activation of an event that no phase claims as its root — SHALL belong to the host clock.

@@ -1069,10 +1069,11 @@ check that it preserves the required equivalence through the remaining steps.
   the commit, including guard inputs, indirect changes and observable order.
   Disjoint own rows suffice only when the actual writes stay on those rows
   and neither side changes a fact the other reads. F15, F20 and F21 show why
-  comparing command targets is insufficient. Preserve what readers observe
-  of row order (F19). For §3.6 itself, preserve the full sequence `Rows`
+  comparing command targets is insufficient. The compiler orders every two adds of
+  rows to one relation (F19), so no reader can see an open row order. For §3.6 itself, preserve the full sequence `Rows`
   up to `π`. Matching fresh handles by `π` alone does not preserve
-  ordinals or every world query (F18). A proof for selected readers is
+  ordinals or every world query (F18), so the compiler counts such queries as readers.
+  Two runs of one spawning handler never commute (F22). A proof for selected readers is
   weaker than `≈_ord`.
 - **C3, occurrences.** At every position (round, generation), each run reached from
   `h` and each run reached from `k` at that position commute, and so do all runs
@@ -1101,8 +1102,10 @@ This argument needs a decomposition into covered blocks at every position.
 When several commands cause one net change, R8 makes one delivery. The
 set of causes fixes its route (§10 F1, resolved). Its position in the
 queue depends on first touch. An additional cause can make the delivery
-immediate even when the first cause alone would delay it. The isolated
-search can therefore miss a pair at the same position (§10 F16).
+immediate even when the first cause alone would delay it. The search
+therefore follows both routes when another handler has an immediate one (§10 F16). Its
+positions are bounded by the longest path of immediate edges to each handler, and
+`Occurrences.missesNothing` shows that the bound loses no run.
 
 **Global step (Model).** If every two handlers of `D` that `≺_D` does not order
 commute, then all linearizations of `(D, ≺_D)` from one configuration end in
@@ -1127,8 +1130,8 @@ equivalence.
 
 **Open obligation O1.** The compiler must place a schedule edge between every two
 co-eligible handlers that do not commute (`handler-execution-graph`: "An activation
-denotes a trace"). F1, F2, F15 and F21 are resolved. F16–F20 in §10 demonstrate open
-failures of this obligation. A proof for a modeled plan requires a legal
+denotes a trace"). F1, F2, F15, F16 and F18–F22 are resolved. F17 in §10 demonstrates an open
+failure of this obligation. A proof for a modeled plan requires a legal
 schedule, safe swaps in context and complete coverage of downstream work.
 It does not establish that the compiler supplies that coverage.
 
@@ -2215,9 +2218,9 @@ fixture is `tests/fixtures/interp/states_and_ranges.cactus`.
 | §7.3 C1 | handler-execution-graph: "Contract conflict edges are oriented only by meaningful rules", "Commuting writes add no edge", "Own-row accesses on disjoint domains do not conflict" | `pair_conflict`, `conflict_reasons`, `domains_disjoint`, `own_row_traits` | not in slice 0: the interpreter runs one linearization | Tested: `test_semantic` "Commuting writes: …"; `test_semantic_disjoint_domains`; `test_linearization_disjoint_headless_behavior` |
 | S2 native reads | handler-contracts: "Native stdlib reads are part of the caller's contract" | `native_field_reads` (`native_field_reads.cpp`), `add_contract_call_effects` (`semantic_analyzer.cpp`) | not in slice 0: no interpreter native reads `w` | Tested: `test_semantic` "Native field reads: …", `test_native_result_ordering` "Native field reads: …", `test_native_field_reads_headless_behavior`, `test_native_field_reads_swapped_headless_behavior`, codegen "a native read of a buffered field flushes it on entry" (F2) |
 | S2 contract audit | handler-contracts: "Contracts are audited against real accesses", "Every summarized native runs under audit" | `contract_audit_emitter.cpp`, `contract_audit.hpp` | not in slice 0 | Tested: `test_contract_audit_headless_behavior`, `ContractAuditNativeCoverageTests`, `ContractAuditUntakenFailureTests`, and every headless test built with `CONTRACT_AUDIT` |
-| §7.3 C2–C4 | handler-execution-graph, channel conflicts and disjoint domains | `command_conflicts`, `own_row_command`, `OccurrenceReach`, `RunConflicts`, `ConflictNodes` | Static check | `test_semantic` and `test_program_linker` cover ordered conflicts. F15 and F21 are covered by the hierarchy order tests, `test_semantic_disjoint_domains` and `test_linearization_hierarchy_headless_behavior`. Open command cases F19, F20 and merged deliveries F16. |
+| §7.3 C2–C4 | handler-execution-graph, channel conflicts and disjoint domains | `command_conflicts`, `contested_trait`, `find_commit_checks`, `own_row_command`, `OccurrenceReach`, `RunConflicts`, `ConflictNodes` | Static check | `test_semantic` and `test_program_linker` cover ordered conflicts. F15 and F21 are covered by the hierarchy order tests, `test_semantic_disjoint_domains` and `test_linearization_hierarchy_headless_behavior`. F16, F19, F20 and F22 are covered by `test_semantic_commit_order`, `test_commit_order_headless_behavior`, `test_merged_delivery_headless_behavior` and `test_linearization_commit_order_headless_behavior`. |
 | §7.3 C5 | handler-contracts, coverage of native accesses | `add_contract_call_effects`, `contract_audit_emitter.cpp` | Static check and runtime audit | F17. The effects probe exposes an undeclared write despite the declared editor effect. |
-| §7.3 spawn order | archetype-reachability, observable spawn order | `spawn_order_conflicts`, `order_observer` | Static check | `test_archetype_reachability` covers row observers. Open query case F18. |
+| §7.3 spawn order | archetype-reachability, observable spawn order | `spawn_order_conflicts`, `order_observer` | Static check | `test_archetype_reachability` covers row observers. `test_semantic_commit_order` and `test_spawn_query_order_headless_behavior` cover queries (F18). |
 | §7.4 structural liveness | archetype-reachability; handler-execution-graph: "A trigger with no producer is a compile error" | `archetype_reachability.cpp` | not in slice 0 (static) | Tested: `test_archetype_reachability` |
 | Trace 8.1 | as R2, R3, R8 | — | `test_reference_interpreter` "§8.1: …" | Tested by the reference interpreter only; no native test checks a live value read next to an unchanged membership in one activation |
 | Trace 8.2 | as §7.3 C1 | — | `test_reference_interpreter` "§8.2: …" (the run; the rejection is static) | Tested (see trace) |
@@ -2934,13 +2937,16 @@ both explicit orders in [hierarchy_order](../examples/stdlib-fixtures/hierarchy_
 
 ### F16. A merged route exposes two conflicting consumers
 
-**Open, determinacy (C3).** In [occurrences](../formal/checks/occurrences.cactus),
+**Resolved, determinacy (C3).** In [occurrences](../formal/checks/occurrences.cactus),
 Loop adds Mark, Paint adds Blue and Other also adds Mark. Other makes OnMark
 immediate even though Loop's own route is delayed. Both notifications are
 immediate in both orders, as required by the F1 fix. Their first touches
 order the writes to Log.last. Loop first gives 2 and Paint first gives 1.
-The isolated search misses the shared position. Include all possible merged
-routes in the search and require an order for conflicting consumers.
+The isolated search missed the shared position. The search now also takes the
+immediate route of a delayed lifecycle edge when another handler has one, and
+keeps the isolated route, because the other cause may not fire. See
+`Occurrences.immediateChain` and `Occurrences.missesNothing`. Tests cover both
+explicit orders in [merged_delivery](../examples/stdlib-fixtures/merged_delivery.cactus).
 
 ### F17. A native camera action also writes viewport state
 
@@ -2954,34 +2960,45 @@ viewport conflict only. F2 covered a different native read.
 
 ### F18. A world query observes spawn order
 
-**Open, determinacy (C2).** In [spawn_query](../formal/checks/spawn_query.cactus),
+**Resolved, determinacy (C2).** In [spawn_query](../formal/checks/spawn_query.cactus),
 SpawnCoins and SpawnGems each create one Pickup. Coin first gives (1, 2)
 for the first and last kind, gem first gives (2, 1). The integer results
-survive any handle renaming. The spawn check looks at row domains, while
-these queries have no row bindings. Include the domain of each first match
-and order-sensitive fold. Counting alone cannot distinguish the orders.
+survive any handle renaming. The spawn check looked at row domains, while
+these queries have no row bindings. A contract now records each call of a
+native function whose declared result order is creation, hierarchy or a key with
+ties broken by creation, and the check treats its filter as a domain.
+Counting alone cannot distinguish the orders and stays free. Tests cover both explicit
+orders in [spawn_query_order](../examples/stdlib-fixtures/spawn_query_order.cactus).
 
 ### F19. A reader observes the order of new relation rows
 
-**Open, determinacy (C2).** In [row_order](../formal/checks/row_order.cactus),
+**Resolved, determinacy (C2).** In [row_order](../formal/checks/row_order.cactus),
 Link has no fields and starts empty. First adds (A, A) and Second adds
 (B, B). Both orders create both rows. A tick rule with `limit: 1` reads
-the first end's label, 1 or 2 respectively. The scheduler treats these
-adds like marker insertions. An alternative with a field on Link is
-rejected for add/add. Protect creation order when both rows can be new
-and a reader can distinguish their order. Updating in place preserves it.
+the first end's label, 1 or 2 respectively. The scheduler treated these
+adds like marker insertions. Two adds of rows to one relation now conflict with
+or without fields, whichever readers the program has. Updating in place would
+preserve the order, but the compiler cannot tell which rows are new. Tests cover
+both explicit orders in [commit_order](../examples/stdlib-fixtures/commit_order.cactus).
 
 ### F20. Commands read other facts at commit
 
-**Open, determinacy (C2).** In [end_trait](../formal/checks/end_trait.cactus)
+**Resolved, determinacy (C2).** In [end_trait](../formal/checks/end_trait.cactus)
 only B initially carries Node. Giving A Node before adding Link(A, B)
 produces one row. Adding the link first produces zero. The targets differ
 but the row guard reads membership. In [range_loss](../formal/checks/range_loss.cactus)
 adding Spot with x = 3 before destroying its board leaves Spot present.
 Destroying first leaves Spot absent because the range check fails.
-The token survives both orders. Include end membership and container
-availability in command reads, and include indirect writes such as row
-removal. Check the dependencies at every possible commit position.
+The token survives both orders.
+
+An `add` of a row now conflicts with an `add` of its end trait, and a ranged
+`add` or `spawn` conflicts with a command that can take the container away. An end
+whose selection proves the trait is exempt while no handler of the program takes
+the trait away. `SureEnds.anyPosition` proves this for every commit position, and
+`SureEnds.Examples.thirdCommand` shows that the second condition is needed. Loss of
+an end commutes with a row add (`loseTrait`, `loseLife`) and stays free. Tests cover both explicit
+orders in [commit_order](../examples/stdlib-fixtures/commit_order.cactus), and
+`test_linearization_commit_order_headless_behavior` swaps the free pairs.
 
 ### F21. Attachment races with destruction of the parent
 
@@ -3000,17 +3017,28 @@ every `spawn` pair except an attached one with `destroy`
 (`Hierarchy.spawnCommutes`). See `Hierarchy.Examples.attachRace`, `spawnRace` and
 `attachmentsRace`. The interpreter and generated C++ tests cover both explicit
 orders in [hierarchy_links](../examples/stdlib-fixtures/hierarchy_links.cactus).
-F20 keeps the guards on relation ends and range containers.
+F20 covers the guards on relation ends and range containers.
 
-**Evidence for F15–F20.** Each of these cases above has a model witness and a compiled
+### F22. Two senders reach one spawning handler
+
+**Resolved, determinacy (C3).** In [repeated_spawn](../formal/checks/repeated_spawn.cactus),
+First and Second each emit Make with kinds 1 and 2, and Create spawns a coin
+of the given kind. A tick rule with `limit: 1` reads the oldest coin: 1 if First
+runs first, else 2. The spawn check compared only two different spawners, and the
+occurrence check let two runs of Create commute. Two runs of a handler that can create
+entities now never commute, so First and Second need an order. One sender needs none.
+See `Spawn.Examples.Repeated.counterexample` and `orderedSenders`. Tests cover both explicit
+orders in [commit_order](../examples/stdlib-fixtures/commit_order.cactus).
+
+**Evidence for F15–F20 and F22.** Each of these cases above has a model witness and a compiled
 headless reproduction. [CheckOrders](../formal/checks/CheckOrders.lean)
-checks rejection and both explicit orders for F15. For F16–F20 it
+checks rejection and both explicit orders for each of them except F17. For F17 it
 builds the accepted program, requests the opposite linearization, then
-adds an explicit edge and requests the swap again. In every ordered control
+adds an explicit edge and requests the swap again. In the ordered control
 the result is the first result listed above. The F17 storage audit is an
 additional check. See the [proof table](../formal/README.md#conflict-table)
-for the Lean declarations, limits and reproduction commands. These findings
-limit O1. A fix needs a separate change.
+for the Lean declarations, limits and reproduction commands. F17 limits O1.
+A fix needs a separate change.
 
 ### Note on the known gaps list
 
@@ -3019,7 +3047,7 @@ that may break a correctness property, once found, is listed until a change clos
 F1, F2 and F6 were such classes (determinacy). All are resolved, and that requirement
 lists no row for any of them. F10 (determinacy) and
 F13 (totality) were such classes too, as was F14, and their rows are gone.
-F15 and F21 are resolved. F16–F20 remain open. Each has an accepted witness that breaks determinacy.
+F15, F16 and F18–F22 are resolved. F17 remains open. It has an accepted witness that breaks determinacy.
 
 ## 11. One rule from source to execution
 

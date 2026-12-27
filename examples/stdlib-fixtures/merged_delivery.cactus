@@ -1,0 +1,87 @@
+module merged_delivery
+
+use std.core
+
+# OnMark feeds its own cause back, so that route to it is delayed. Other adds the same
+# mark at once, which makes the one delivery immediate.
+
+trait Mark
+trait Blue
+trait Late
+trait Green
+trait Log:
+    var last: int = 0
+
+entity Target:
+    Log
+
+pub extern event MarkFirst
+pub extern event BlueFirst
+event Pulse
+event Extra
+event Echo
+event Aside
+
+rule Send:
+    on MarkFirst:
+        emit Pulse to Target
+        emit Extra to Target
+
+rule Loop:
+    each: Log
+    on Pulse:
+        add Mark
+
+rule Paint:
+    each: Log
+    after: Loop
+    on Pulse:
+        add Blue
+
+rule Other:
+    each: Log
+    on Extra:
+        add Mark
+
+rule OnMark:
+    each: Log as log
+    on added Mark:
+        log.last = 1
+        emit Pulse to Target
+
+rule OnBlue:
+    each: Log as log
+    on added Blue:
+        log.last = 2
+
+rule SendBack:
+    on BlueFirst:
+        emit Echo to Target
+        emit Aside to Target
+
+rule PaintGreen:
+    each: Log
+    on Echo:
+        add Green
+
+rule LoopLate:
+    each: Log
+    after: PaintGreen
+    on Echo:
+        add Late
+
+rule OtherLate:
+    each: Log
+    on Aside:
+        add Late
+
+rule OnLate:
+    each: Log as log
+    on added Late:
+        log.last = 1
+        emit Echo to Target
+
+rule OnGreen:
+    each: Log as log
+    on added Green:
+        log.last = 2

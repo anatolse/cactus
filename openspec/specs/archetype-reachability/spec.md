@@ -2,7 +2,9 @@
 
 ## Purpose
 Derive, from the whole linked program, which trait sets entities can actually have, and use that fact to reject declarations that can never take effect and spawn orders that a program could observe without defining them.
+
 ## Requirements
+
 ### Requirement: Reachable archetypes are a least fixpoint over trait sets
 The compiler SHALL compute, for every linked program, the set of reachable archetypes: the trait sets that some entity can carry at some point while the program runs. It SHALL be the least set that:
 
@@ -91,7 +93,7 @@ The compiler SHALL report an error, in non-stdlib modules, when a named field ac
 - **THEN** compilation fails with an error naming `Game` and `Match`
 
 ### Requirement: Observable spawn order must be defined
-When two handlers can run in the same activation, have no schedule or event-flow path between them, neither runs in a later commit round than the other (a lifecycle handler runs after every phase or host-event handler of its activation), and both spawn entities, the compiler SHALL check whether their creation order is observable. It is observable when some reachable archetype descended from each spawner's templates matches the domain of one rule, and that rule's result changes when its rows are permuted, as the correctness definition states. When the order is observable, compilation SHALL fail. The diagnostic SHALL name both spawners, the rule that observes their order, and suggest an `after:` in either direction. When the order is not observable, the program SHALL compile and the backend MAY create the entities in any order.
+When two handlers can run in the same activation, have no schedule or event-flow path between them, neither runs in a later commit round than the other (a lifecycle handler runs after every phase or host-event handler of its activation), and both spawn entities, the compiler SHALL check whether their creation order is observable. It is observable when some reachable archetype descended from each spawner's templates matches the domain of one rule, and that rule's result changes when its rows are permuted, as the correctness definition states. It is also observable when such an archetype can match a native query, called by any reachable handler, whose result is ordered by creation or breaks ties by creation. A query that only counts matches or tests that one exists does not observe the order. When the order is observable, compilation SHALL fail. The diagnostic SHALL name both spawners, the rule that observes their order, and suggest an `after:` in either direction. When the order is not observable, the program SHALL compile and the backend MAY create the entities in any order.
 
 #### Scenario: Two spawners feed a limit
 - **WHEN** two unordered handlers of one activation spawn `Coin` and `Gem`, both carrying `Pickup`, and a rule `each: Pickup` uses `limit: 1`
@@ -104,6 +106,22 @@ When two handlers can run in the same activation, have no schedule or event-flow
 #### Scenario: Order not observable
 - **WHEN** two unordered handlers spawn `Coin` and `Gem`, and every rule that matches both only uses commuting writes on each row
 - **THEN** the program compiles
+
+#### Scenario: A first-match query observes the order
+- **WHEN** two unordered handlers spawn `Coin` and `Gem`, both carrying `Pickup`, and a handler without rows calls `query.first[Pickup]()`
+- **THEN** compilation fails naming both spawners and the handler that calls the query
+
+#### Scenario: A list query observes the order
+- **WHEN** the only reader iterates `query.all[Pickup]()` or `query.children[Pickup](of = self)`
+- **THEN** compilation fails naming both spawners and the reader
+
+#### Scenario: Counting does not observe the order
+- **WHEN** the only readers of both spawns call `query.count[Pickup]()` and `query.exists[Pickup]()`
+- **THEN** the program compiles
+
+#### Scenario: The query cannot match both
+- **WHEN** the query's filter matches no archetype of one of the two spawners
+- **THEN** the query does not make their order observable
 
 ### Requirement: The reachable set is part of the compiled program
 The linked program SHALL record the reachable archetypes and the set of unreachable stdlib rules, so a backend can read them without recomputing. A backend MAY use them for storage layout, view specialization and dropping unreachable rules; doing so SHALL NOT change any observable behavior.

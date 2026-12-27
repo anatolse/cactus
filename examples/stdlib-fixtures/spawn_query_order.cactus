@@ -1,0 +1,55 @@
+module spawn_query_order
+
+use std.core
+use std.query as query
+
+# `query.first` and `query.all` see the order of spawns, so the spawners declare it.
+
+trait Pickup:
+    let kind: int = 0
+
+trait Log:
+    var first: int = 0
+    var last: int = 0
+
+template Coin:
+    Pickup:
+        kind = 1
+
+template Gem:
+    Pickup:
+        kind = 2
+
+entity Book:
+    Log
+
+pub extern event CoinFirst
+pub extern event GemFirst
+
+rule SpawnCoin:
+    on CoinFirst:
+        spawn Coin()
+
+rule SpawnGem:
+    after: SpawnCoin
+    on CoinFirst:
+        spawn Gem()
+
+rule SpawnGemEarly:
+    on GemFirst:
+        spawn Gem()
+
+rule SpawnCoinLate:
+    after: SpawnGemEarly
+    on GemFirst:
+        spawn Coin()
+
+rule Read:
+    on tick:
+        match query.first[Pickup]():
+            Pickup as p =>
+                Book[Log].first = p.kind
+        for item in query.all[Pickup]():
+            match item:
+                Pickup as p =>
+                    Book[Log].last = p.kind

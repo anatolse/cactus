@@ -70,6 +70,37 @@ theorem familyRows (values : Site → Nat) :
     ⟨.refl _, by simp [Ordered, Plan.group, plan]⟩
     ⟨.swap _ _ _, by simp [Ordered, Plan.group, plan]⟩).2.2.2
 
+namespace Repeated
+
+-- One handler creates a coin labeled by the event it received. False sends 1, true sends 2.
+def spawner (kind : Nat) : List Nat := [kind]
+def sent (sender : Bool) : List Nat := if sender then [2] else [1]
+def coins (senders : List Bool) : List Nat := (senders.flatMap sent).flatMap spawner
+
+def senders (ordered : Bool) : Dispatch Bool := ⟨[false, true], fun a b => ordered ∧ !a ∧ b⟩
+
+theorem runsConflict : conflict [fun _ => true] (spawner 1) (spawner 2) = true := by decide
+
+theorem oldest : (coins [false, true]).head? = some 1 ∧ (coins [true, false]).head? = some 2 := by
+  decide
+
+theorem counterexample : ¬ Independent (senders false) Eq fun xs => (coins xs).head? := by
+  intro same
+  have eq := same [false, true] [true, false]
+    ⟨.refl _, by simp [Ordered, senders]⟩ ⟨.swap _ _ _, by simp [Ordered, senders]⟩
+  exact (by decide : (some 1 : Option Nat) ≠ some 2) eq
+
+theorem orderedSenders (xs : List Bool) (legal : Legal (senders true) xs) :
+    (coins xs).head? = some 1 := by
+  have agree : Independent (senders true) Eq fun xs => (coins xs).head? := by
+    apply localToGlobal _ (same := Eq) ⟨Eq.refl, Eq.symm, Eq.trans⟩
+    intro pre a b tail ok free
+    have unique := ok.1.nodup_iff.mpr (by decide : [false, true].Nodup)
+    cases a <;> cases b <;> simp_all [Unordered, senders]
+  exact agree xs [false, true] legal ⟨.refl _, by simp [Ordered, senders]⟩
+
+end Repeated
+
 section Combined
 
 open Determinism.Examples Job

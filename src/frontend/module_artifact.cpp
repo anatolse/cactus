@@ -748,6 +748,8 @@ void ModuleArtifact::write_contract(std::ostream& out, const HandlerContract& co
             write_location(out, site);
         }
         write_bool(out, command.attaches);
+        write_bool(out, command.sure_ends.from);
+        write_bool(out, command.sure_ends.to);
     }
     write_symbol_vector(out, contract.native_spawns);
     write_feed(out, contract.feed);
@@ -769,6 +771,12 @@ void ModuleArtifact::write_contract(std::ostream& out, const HandlerContract& co
         if (scan.enclosing.has_value()) {
             write_u64(out, static_cast<uint64_t>(*scan.enclosing));
         }
+    }
+    write_u32(out, static_cast<uint32_t>(contract.ordered_queries.size()));
+    for (const auto& query : contract.ordered_queries) {
+        write_symbol_id(out, query.callee);
+        write_symbol_vector(out, query.required);
+        write_symbol_vector(out, query.excluded);
     }
     write_u32(out, static_cast<uint32_t>(contract.key_lookups.size()));
     for (const auto& lookup : contract.key_lookups) {
@@ -1674,7 +1682,9 @@ HandlerContract ModuleArtifact::read_contract(std::istream& in) {
         for (uint32_t j = 0; j < sites && in.good(); ++j) {
             command.sites.push_back(read_location(in));
         }
-        command.attaches = read_bool(in);
+        command.attaches       = read_bool(in);
+        command.sure_ends.from = read_bool(in);
+        command.sure_ends.to   = read_bool(in);
         contract.commands.push_back(std::move(command));
     }
     contract.native_spawns      = read_symbol_vector(in);
@@ -1699,6 +1709,13 @@ HandlerContract ModuleArtifact::read_contract(std::istream& in) {
             scan.enclosing = static_cast<std::size_t>(read_u64(in));
         }
         contract.world_scans.push_back(std::move(scan));
+    }
+    const auto query_count = read_u32(in);
+    for (uint32_t i = 0; i < query_count && in.good(); ++i) {
+        OrderedQuery query{.callee = read_symbol_id(in)};
+        query.required = read_symbol_vector(in);
+        query.excluded = read_symbol_vector(in);
+        contract.ordered_queries.push_back(std::move(query));
     }
     const auto lookup_count = read_u32(in);
     for (uint32_t i = 0; i < lookup_count && in.good(); ++i) {

@@ -1,4 +1,5 @@
 import Cactus.Occurrences
+import Cactus.MergedRoutes
 
 namespace Cactus.Schedule.Occurrences.Examples
 
@@ -45,6 +46,19 @@ def lifecycleLoop : Graph Job
 theorem widenedLoopUnresolved :
     detect (next .merged lifecycleLoop) writes left right 3 = none := by decide
 
+def loopRank : Job → Nat
+  | left | right => 0
+  | relay => 1
+  | assign => 2
+
+-- The same loop, with positions bounded by the immediate edges.
+theorem widenedLoopEnds :
+    detect (nextBounded lifecycleLoop loopRank) writes left right 5 = some true := by decide
+
+theorem loopRanked : Ranked lifecycleLoop loopRank := by
+  intro h e mem now
+  cases h <;> simp [lifecycleLoop, chain] at mem <;> subst mem <;> simp_all [loopRank]
+
 namespace Merged
 
 inductive Handler where
@@ -68,6 +82,19 @@ theorem missed :
 
 theorem caught :
     detect (next .merged graph) conflict loop paint 4 = some true := by decide
+
+def rank : Handler → Nat
+  | loop | other => 0
+  | onMark => 1
+  | paint => 2
+  | onBlue => 3
+
+theorem ranked : Ranked graph rank := by
+  intro h e mem now
+  cases h <;> simp [graph] at mem <;> grind [rank]
+
+theorem caughtBounded :
+    detect (nextBounded graph rank) conflict loop paint 4 = some true := by decide
 
 theorem noIsolatedRace : ¬ Race (next .isolated graph) conflict loop paint := by
   intro race

@@ -25,9 +25,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     const bool seen = registry.get<Log>(scene).was_active;
-    std::cout << (probe.ordered      ? "Explicit order"
-                  : probe.reversed() ? "Sample first"
-                                     : "Enter first")
+    std::cout << probe.label("Enter first", "Sample first")
               << ", was_active = " << std::boolalpha << seen << '\n';
     return seen == probe.reversed() ? 0 : 1;
 }

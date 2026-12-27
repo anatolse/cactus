@@ -12,6 +12,9 @@ namespace cactus {
 // Archetype -> every trait its flattened tree carries, children included.
 using TemplateTraitLookup = std::unordered_map<SymbolId, std::vector<SymbolId>, SymbolIdHash>;
 
+// Whether the command can take `trait` off a live entity: a `remove`, or an entry into another variant.
+[[nodiscard]] bool command_takes(const InferredHandlerCommand& command, const SymbolId& trait);
+
 [[nodiscard]] TemplateTraitLookup template_trait_lookup(const ModulePersistenceMetadata& persistence);
 
 // Fills graph.lifecycle_flows, marks every event and lifecycle edge inside a

@@ -1,0 +1,170 @@
+module commit_order
+
+use std.core
+
+# Commands that check each other's results, and spawns whose order a rule can see.
+# Each pair of rules runs on two events, once in each explicit order.
+
+trait Node:
+    let label: int = 0
+
+trait Tag
+
+trait Log:
+    var first_row: int = 0
+    var oldest: int = 0
+    var last: int = 0
+
+relation Link:
+    from: Node
+    to: Node
+
+relation Near:
+    from: Node
+    to: Node
+
+entity Book:
+    Log
+
+entity A:
+    Node:
+        label = 1
+
+entity B:
+    Node:
+        label = 2
+
+entity C:
+    Tag
+
+# Rows of one relation keep the order of their adds.
+pub extern event RowsForward
+pub extern event RowsBackward
+
+rule AddA:
+    on RowsForward:
+        add Link(A, A)
+
+rule AddB:
+    after: AddA
+    on RowsForward:
+        add Link(B, B)
+
+rule AddBFirst:
+    on RowsBackward:
+        add Link(B, B)
+
+rule AddALast:
+    after: AddBFirst
+    on RowsBackward:
+        add Link(A, A)
+
+rule FirstRow:
+    each: Link as row
+    limit: 1
+    on tick:
+        Book[Log].first_row = row.from[Node].label
+
+# A row needs its end trait when it applies.
+pub extern event NodeFirst
+pub extern event RowFirst
+
+rule GiveNode:
+    on NodeFirst:
+        add Node to C
+
+rule Join:
+    after: GiveNode
+    on NodeFirst:
+        add Near(C, B)
+
+rule JoinEarly:
+    on RowFirst:
+        add Near(C, B)
+
+rule GiveNodeLate:
+    after: JoinEarly
+    on RowFirst:
+        add Node to C
+
+# A ranged value needs its container when it applies.
+trait Board:
+    let size: int = 4
+
+trait Spot:
+    let board: entity_id
+    let x: int in range(0, board[Board].size)
+
+entity Field:
+    Board
+
+pub extern event PlaceFirst
+pub extern event LossFirst
+
+rule Place:
+    on PlaceFirst:
+        add Spot to C:
+            board = Field
+            x = 3
+
+rule Lose:
+    after: Place
+    on PlaceFirst:
+        destroy Field
+
+rule LoseEarly:
+    on LossFirst:
+        destroy Field
+
+rule PlaceLate:
+    after: LoseEarly
+    on LossFirst:
+        add Spot to C:
+            board = Field
+            x = 3
+
+# Two senders reach one spawning handler.
+trait Coin:
+    let kind: int = 0
+
+template Gold(kind: int):
+    Coin:
+        kind = kind
+
+event Make:
+    kind: int
+
+pub extern event OneFirst
+pub extern event TwoFirst
+
+rule SendOne:
+    on OneFirst:
+        emit Make:
+            kind = 1
+
+rule SendTwo:
+    after: SendOne
+    on OneFirst:
+        emit Make:
+            kind = 2
+
+rule SendTwoEarly:
+    on TwoFirst:
+        emit Make:
+            kind = 2
+
+rule SendOneLate:
+    after: SendTwoEarly
+    on TwoFirst:
+        emit Make:
+            kind = 1
+
+rule Create:
+    on Make as make:
+        spawn Gold(kind = make.kind)
+
+rule Oldest:
+    each: Coin as coin
+    limit: 1
+    on tick:
+        Book[Log].oldest = coin.kind

@@ -65,6 +65,10 @@ std::vector<Value> values(const entt::registry& registry) {
         add("rows.Tally.visits", &rows::Tally::visits);
         add("rows.Total.sum", &rows::Total::sum);
         add("rows.Sign.value", &rows::Sign::value);
+        add("rows.Limit.most", &rows::Limit::most);
+        add("rows.Gate.level", &rows::Gate::level);
+        add("rows.Shown.most", &rows::Shown::most);
+        add("rows.Held.velocity", &rows::Held::velocity);
     }
     return found;
 }
@@ -93,8 +97,12 @@ std::string entry(const Value& item) {
     return "[" + std::to_string(item.row) + ",[" + quoted(item.field) + "," + std::to_string(item.value) + "]]";
 }
 
+entt::entity entity_a() {
+    return cactus_gen::detail::generated_named_slots().rows.A;
+}
+
 std::string named_rows(const entt::registry& registry) {
-    const auto row = rt::creation_ordinal(registry, cactus_gen::detail::generated_named_slots().rows.A);
+    const auto row = rt::creation_ordinal(registry, entity_a());
     return "[[\"rows.A\"," + number(row) + "]]";
 }
 
@@ -174,6 +182,12 @@ constexpr std::array kPasses{
     Pass{"rows.Tell",
          cactus_gen::detail::rows::tell_on,
          [](const entt::registry& registry) { return carriers<rows::Sign>(registry, false); }},
+    Pass{"rows.Show",
+         cactus_gen::detail::rows::show_on,
+         [](const entt::registry& registry) { return carriers<rows::Shown>(registry, false); }},
+    Pass{"rows.Hold",
+         cactus_gen::detail::rows::hold_on,
+         [](const entt::registry& registry) { return carriers<rows::Request, rows::Held>(registry, false); }},
     Pass{"rows.Reader",
          cactus_gen::detail::rows::reader_on,
          [](const entt::registry& registry) {
@@ -252,6 +266,17 @@ void record_steps() {
     world.step("a row leaves", [=](entt::registry& registry) { registry.emplace<rows::Frozen>(leaver); });
     world.step("edit outside the selection", request(leaver, 60));
     world.step("the row enters again", [=](entt::registry& registry) { registry.remove<rows::Frozen>(leaver); });
+    world.step("the named field changes", [](entt::registry& registry) {
+        registry.patch<rows::Limit>(entity_a(), [](auto& limit) { limit.most = 6; });
+    });
+    const auto set_gate = [](entt::registry& registry, int level) {
+        registry.patch<rows::Gate>(entity_a(), [=](auto& gate) { gate.level = level; });
+    };
+    world.step("a row changes behind a closed gate", [=](entt::registry& registry) {
+        set_gate(registry, 0);
+        request(kept, 80)(registry);
+    });
+    world.step("the gate opens", [=](entt::registry& registry) { set_gate(registry, 1); });
     std::cout << world.finish() << "\n";
 }
 
@@ -268,6 +293,17 @@ void record_lost(bool alone) {
         if (!alone) {
             registry.patch<rows::Request>(reported, [](auto& value) { value.velocity = 60; });
         }
+    });
+    std::cout << world.finish() << "\n";
+}
+
+// Changes the field of A that every row reads, behind the runtime's back.
+void record_lost_named() {
+    Recording world;
+    const auto reported = world.requester(16);
+    world.step("lost change", [=](entt::registry& registry) {
+        registry.get<rows::Limit>(entity_a()).most = 9;
+        registry.patch<rows::Request>(reported, [](auto& value) { value.velocity = 60; });
     });
     std::cout << world.finish() << "\n";
 }
@@ -349,6 +385,8 @@ int main(int argc, char** argv) {
             record_steps();
         } else if (mode == "--lost" || mode == "--lost-with-another") {
             record_lost(mode == "--lost");
+        } else if (mode == "--lost-named") {
+            record_lost_named();
         } else {
             record();
         }

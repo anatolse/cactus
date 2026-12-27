@@ -458,34 +458,39 @@ void rule_reasons(const RuleNode& rule, std::set<std::string>& reasons) {
     add_if(is_drawing_rule(rule), "a drawing rule");
 }
 
-std::string handler_body(const DecoratedProgram& program,
-                         const Functions& functions,
-                         const RuleNode& rule,
-                         const EventHandlerNode& handler,
-                         std::set<std::string>& reasons,
-                         std::set<std::string>& constants) {
+struct Exported {
+    std::string body = "[]";
+    std::string gate = "[]";
+    std::set<std::string> constants;
+};
+
+Exported handler_body(const DecoratedProgram& program,
+                      const Functions& functions,
+                      const RuleNode& rule,
+                      const EventHandlerNode& handler,
+                      std::set<std::string>& reasons) {
     BodyExport body(program, functions, reasons);
     body.bind(rule.filter);
     BodyExport::Scope scope{{handler.event_name, std::nullopt}};
     if (handler.alias.has_value()) {
         scope.emplace(*handler.alias, std::nullopt);
     }
-    std::vector<std::string> conditions;
-    const auto add_conditions = [&](const auto& clause) {
+    const auto conditions_of = [&](const auto& clause) {
+        std::vector<std::string> conditions;
         if (clause.has_value()) {
             for (const auto& predicate : clause->predicates) {
                 conditions.push_back(body.expression(*predicate, scope));
             }
         }
+        return conditions;
     };
-    add_conditions(rule.when_clause);
-    add_conditions(rule.where_clause);
-    auto text = body.statements(handler.body, scope);
+    const auto gate       = conditions_of(rule.when_clause);
+    const auto conditions = conditions_of(rule.where_clause);
+    auto text             = body.statements(handler.body, scope);
     for (auto condition = conditions.rbegin(); condition != conditions.rend(); ++condition) {
         text = "[" + node("branch", {*condition, text, "[]"}) + "]";
     }
-    constants = body.constants();
-    return text;
+    return {.body = text, .gate = json_list(gate, std::identity{}), .constants = body.constants()};
 }
 
 struct Facts {
@@ -617,16 +622,15 @@ void print_handlers(const DecoratedProgram& program,
                     bool& first) {
     for (const auto& handler : rule.handlers) {
         std::set<std::string> reasons;
-        std::set<std::string> constants;
         std::string unit = "null";
-        std::string body = "[]";
+        Exported exported;
         if constexpr (std::is_same_v<Rule, RuleNode>) {
             rule_reasons(rule, reasons);
             if (handler.has_lifecycle_trigger()) {
                 reasons.insert("a lifecycle trigger");
             }
             if (reasons.empty()) {
-                body = handler_body(program, functions, rule, handler, reasons, constants);
+                exported = handler_body(program, functions, rule, handler, reasons);
             }
             unit = unit_of(program,
                            plan,
@@ -647,12 +651,13 @@ void print_handlers(const DecoratedProgram& program,
         std::cout << (first ? "\n" : ",\n") << "{\"handler\":" << quoted(id)
                   << ",\"trigger\":" << quoted(trigger.debug_string()) << ",\"order\":" << quoted(row_order(contract))
                   << ",\n \"unsupported\":" << json_list(reasons, name)
-                  << ",\n \"body\":" << (reasons.empty() ? body : "[]")
+                  << ",\n \"body\":" << (reasons.empty() ? exported.body : "[]")
+                  << ",\n \"gate\":" << (reasons.empty() ? exported.gate : "[]")
                   << ",\n \"reads\":" << json_list(facts.reads, name)
                   << ",\n \"writes\":" << json_list(facts.writes, entry)
                   << ",\n \"namedReads\":" << json_list(facts.named_reads, entry)
                   << ",\n \"namedWrites\":" << json_list(facts.named_writes, entry)
-                  << ",\n \"constants\":" << json_list(constants, name) << ",\n \"unit\":" << unit << "}";
+                  << ",\n \"constants\":" << json_list(exported.constants, name) << ",\n \"unit\":" << unit << "}";
         first = false;
     }
 }

@@ -829,12 +829,13 @@ The names below are in `Cactus.Schedule.Bodies`. The first five are theorems.
 | Declaration | What it says |
 |---|---|
 | `settled` | A row that ran once does not change when it runs again. |
-| `staysSettled` | This stays true while the fields that the contract names keep their values in that row. |
+| `staysSettled` | This stays true while the fields that the contract names keep their values, in that row and in the named entities that the body reads. |
 | `narrowedPass` | If every row outside the record is settled, the run over the record equals the full run. |
 | `allSettled` | After a full run every row is settled. |
-| `everyRun` | With complete records, every sequence of activations and outside changes gives the world of the full runs. |
-| `settles` | The decision that the check evaluates and the theorems assume. The rule reads no field that it writes, names no entity and uses no input that varies between runs, such as `tick.dt`. |
-| `Step.complete` | The record holds each row that entered the selection, and each row whose read or written field was changed by anything but the rule. |
+| `everyRun` | With complete records, every sequence of activations and outside changes gives the world of the full runs. An activation may have a closed gate. |
+| `settles` | The decision that the check evaluates and the theorems assume. The body reads no field that it writes, neither of its own row nor of a named entity, and uses no input that varies between runs, such as `tick.dt`. |
+| `Step.complete` | The record holds each row that entered the selection, and each row whose read or written field was changed by anything but the rule. A change of a named field that the body reads puts every row in the record. |
+| `Contract.within` | The contract of the body alone, without the named reads that only the gate makes. |
 
 The theorems hold for any meaning of the operations, so also for `float`. Another rule is an
 outside change like a host edit. [IncrementalExamples](Cactus/IncrementalExamples.lean) shows a
@@ -845,13 +846,25 @@ the fields of the checked contract and the traits under `each:` and `without:`. 
 follow each of them. A `let` field needs only its trait. A missing entry is an error. The check
 removes each entry of `ApplyRequest` in turn and expects a rejection that names it.
 
-**A real run.** The rows probe takes a world through ten steps: the first run, no change, host
+**Named entities.** A read of a named entity can stand in two places, and the compiler treats
+them in different ways.
+
+* In the body or in `where:`, as in `shown.most = A[Limit].most`. One change concerns every row.
+  The rule must follow the field and its trait, and its exported level must be `full`: it runs all
+  rows after a change and none otherwise. The level `delta` is an error.
+* In `when:`, as in `A[Gate].level >= 1`. The generated code tests the gate once, before it takes
+  the record. A closed gate runs nothing and keeps the changed rows. An open one runs only them,
+  so the level may be `delta`. The probe exports the gate apart from the body.
+
+**A real run.** The rows probe takes a world through 13 steps: the first run, no change, host
 edits of a read and of a written field, a spawn, a removal, and a row that leaves the selection,
-changes outside it and enters it. `Tell` compares `self` with A. `Reader` runs after
-`ApplyRequest` and reads what it writes. After each step Lean compares the world with full runs of
-the three rules. It rejects a model in which every row has the `self` of A. In two more runs the
-probe changes a request without reporting it. The rule leaves that row out, and Lean must reject
-the run and name the row.
+changes outside it and enters it. Then a field of A changes that `Show` reads, a row changes
+while the gate of `Hold` is closed, and the gate opens. `Tell` compares `self` with A. `Reader`
+runs after `ApplyRequest` and reads what it writes. After each step Lean compares the world with
+full runs of the five rules. It also checks the number of visited rows: the change at A runs all
+rows of `Show`, and the opening gate only the changed rows of `Hold`. It rejects a model in which
+every row has the `self` of A. In three more runs the probe changes a request or the field of A without
+reporting it. Lean must reject the run and name the row.
 
 `ctest -L formal` runs both checks. To run them by hand, build the probes and then use these
 commands in PowerShell from `formal/` after `lake build`.
@@ -864,22 +877,23 @@ lake env lean --run checks/CheckFootprints.lean $tests/footprint_probe.exe --ste
 **Not covered.** The check reports these rules with a reason and does not count them:
 
 * rules that write one field together and share one record;
-* rules that read a named entity, also in `when:`. One change there concerns every row;
 * readers of a fused projection;
 * rules that read a field they write, also by `or`, `max` or a write to one component. A second
   run can be harmless there, but that needs laws about the operations;
 * rules outside the [contract check](#check-contracts-against-handler-bodies).
 
-On 2026-12-26 the check ran on 348 example and test programs. Of the 205 distinct handlers that
-run by changes, 62 may skip rows by this proof. 101 are outside the contract check, 18 read a
-named entity, 17 share a written field, 4 read a fused projection and 3 read a field that they
-write. No handler missed an entry.
+On 2026-12-27 the check ran on 349 programs: the examples, the test fixtures and the fixtures of
+`formal/checks`. Of the 217 distinct handlers that run by changes, 87 may skip rows by this
+proof, 16 of them in `formal/checks`. 101 are outside the contract check, 19 share a written
+field, 5 read a fused projection and 5 read a field that they write. No handler missed an entry.
 
 **Limits.** The result needs the assumptions of the contract check. In addition
 
 * the record is complete. The check covers what a rule follows. That every write in the runtime,
   in a native or in host code reaches the record is an assumption, tested only by the recorded
   steps and by the runtime's own check mode;
+* the gate is tested once, before the rows, and a name stands for the same entity in all runs. The
+  recorded steps show this for one gate. The test that a named entity is alive counts as a gate;
 * the probe marks which inputs are constant. Functions that only compute a value give the same
   result for the same arguments;
 * the recorded steps cover one small world, not every world.

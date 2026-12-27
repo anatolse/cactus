@@ -23,6 +23,18 @@ trait Total:
 trait Sign:
     var value: int = 0
 
+trait Limit:
+    var most: int = 5
+
+trait Gate:
+    var level: int = 1
+
+trait Shown:
+    var most: int = 0
+
+trait Held:
+    var velocity: int = 0
+
 trait Frozen
 
 entity A:
@@ -34,6 +46,10 @@ entity A:
     Tally
     Total
     Sign
+    Shown
+    Held
+    Limit
+    Gate
 
 entity Still:
     Request:
@@ -44,6 +60,8 @@ entity Still:
     Tally
     Total
     Sign
+    Shown
+    Held
     Frozen
 
 template Mover(velocity: int):
@@ -57,6 +75,8 @@ template Mover(velocity: int):
     Tally
     Total
     Sign
+    Shown
+    Held
 
 pub extern event Arrive:
     velocity: int
@@ -114,6 +134,27 @@ rule Tell:
             sign.value = 1
         else:
             sign.value = 2
+
+# One change of the limit concerns every row.
+rule Show:
+    each:
+        Shown as shown
+    without:
+        Frozen
+    on tick:
+        shown.most = A[Limit].most
+
+# A closed gate keeps the changed rows for the next open run.
+rule Hold:
+    each:
+        Request as request
+        Held as held
+    without:
+        Frozen
+    when:
+        A[Gate].level >= 1
+    on tick:
+        held.velocity = request.velocity
 
 # The change feed records only fields that some rule reads incrementally.
 rule Reader:

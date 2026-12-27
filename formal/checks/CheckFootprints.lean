@@ -26,6 +26,8 @@ private structure Handler where
   order : String
   unsupported : List String
   body : Code
+  -- The body without the `when:` gate, which is tested once before the rows.
+  pass : Code
   contract : Facts
   constants : List String
   unit : Option Followed
@@ -69,10 +71,12 @@ private def parse (json : Lean.Json) : Except String Handler := do
     match kinds.lookup kind with
     | some m => return (f, m)
     | none => throw s!"Unknown write kind {kind}"
+  let pass ← parseBody (← json.getObjVal? "body")
+  let gate ← (← get (List Lean.Json) "gate").mapM parseValue
   return {
     name := ← get String "handler", trigger := ← get String "trigger", order := ← get String "order"
     unsupported := ← get (List String) "unsupported"
-    body := ← parseBody (← json.getObjVal? "body")
+    body := gate.foldr (fun c inner => .branch c inner .done .done) pass, pass
     contract := ⟨← get (List String) "reads", writes, ← get (List (String × String)) "namedReads",
       ← get (List (String × String)) "namedWrites"⟩
     constants := ← get (List String) "constants", unit := ← get (Option Followed) "unit" }
@@ -138,6 +142,7 @@ private inductive Skipping where
   | none | accepted
   | notCovered (reason : String)
   | missing (entry : String)
+  | narrowed (read : String)
   deriving BEq
 
 private def Skipping.text : Skipping → String
@@ -145,12 +150,14 @@ private def Skipping.text : Skipping → String
   | .accepted => ", skips unchanged rows"
   | .notCovered reason => s!", skipping not covered, {reason}"
   | .missing entry => s!", skipping without following {entry}"
+  | .narrowed read => s!", running only changed rows with a read of {read}"
 
 -- A `let` field changes only when its trait does.
 private def needed (h : Handler) (u : Followed) : List String :=
   let trait := fun (f : String) => ".".intercalate (f.splitOn "." |>.dropLast)
   let fields := (h.contract.reads ++ h.contract.writes.map (·.1)).map fun f => if u.lets.contains f then trait f else f
-  (u.requires ++ u.excludes ++ fields).eraseDups
+  let named := (h.contract.within h.pass).namedReads.map (trait ·.2)
+  (u.requires ++ u.excludes ++ named ++ fields).eraseDups
 
 private def skipping (h : Handler) : Skipping := Id.run do
   let some u := h.unit | return .none
@@ -158,10 +165,13 @@ private def skipping (h : Handler) : Skipping := Id.run do
   if h.order == "none" then return .notCovered "no selection of single entities"
   if u.fold > 1 then return .notCovered "a group of rules that write one field"
   if u.fused > 0 then return .notCovered "a fused projection"
-  unless settles h.constants h.contract h.body do
-    unless h.contract.namedReads.isEmpty do return .notCovered "a read of a named entity"
-    unless (reread h.contract h.body).isEmpty do return .notCovered "a read of a field that it writes"
+  let contract := h.contract.within h.pass
+  unless covers contract h.pass do return .notCovered "a contract that does not cover the pass"
+  unless settles h.constants contract h.pass do
+    unless (reread contract h.pass).isEmpty do return .notCovered "a read of a field that it writes"
     return .notCovered "an input that varies"
+  if let (n, f) :: _ := contract.namedReads then
+    if u.level != "full" then return .narrowed (placeText (.named n f))
   match (needed h u).find? (!u.follows.contains ·) with
   | some entry => return .missing entry
   | none => return .accepted
@@ -371,6 +381,17 @@ private def damageFollowed (h : Handler) : IO Unit := do
     IO.println s!"  {reason} → not covered"
   expect { h with constants := [] } "an input that varies"
 
+-- `Limit.most` is what the body reads from Board, so one change there concerns every row.
+private def damageNamed (h : Handler) : IO Unit := do
+  let some u := h.unit | fail s!"{h.name} does not run by changes"
+  let expect := fun (damaged : Followed) (answer : Skipping) => do
+    let found := skipping { h with unit := some damaged }
+    unless found == answer do fail s!"{h.name}: expected{answer.text}, found{found.text}"
+    IO.println s!"  {answer.text.drop 2} → rejected"
+  expect { u with level := "delta" } (.narrowed "incremental.Limit.most of incremental.Board")
+  for entry in ["incremental.Limit", "incremental.Limit.most"] do
+    expect { u with follows := u.follows.filter (· != entry) } (.missing entry)
+
 private def checkReasons (probe : String) : IO Unit := do
   let handlers := (← load probe "checks/incremental.cactus").filter (·.name.startsWith "incremental.")
   let expected : List (String × Skipping) :=
@@ -378,12 +399,15 @@ private def checkReasons (probe : String) : IO Unit := do
       ("Base", .notCovered "a group of rules that write one field"),
       ("Mark", .notCovered "a group of rules that write one field"),
       ("Light", .notCovered "a read of a field that it writes"),
-      ("Show", .notCovered "a read of a named entity"), ("Own", .accepted), ("Weigh", .accepted)]
+      ("Show", .accepted), ("Own", .accepted), ("Weigh", .accepted), ("Follow", .accepted), ("Measure", .accepted)]
   unless handlers.map (·.name) == expected.map ("incremental." ++ ·.1) do
     fail "The exported handlers differ from incremental.cactus"
   for (h, _, answer) in handlers.zip expected do
     report h
     unless skipping h == answer do fail s!"{h.name}: expected{answer.text}"
+    if ["incremental.Show", "incremental.Measure"].contains h.name then damageNamed h
+    if h.name == "incremental.Follow" then
+      unless h.unit.any (·.level == "delta") do fail s!"{h.name}: the gate runs all rows"
     if h.name == "incremental.Weigh" then
       let some u := h.unit | fail s!"{h.name} does not run by changes"
       let lost := skipping { h with unit := some { u with follows := u.follows.filter (· != "incremental.Weight") } }
@@ -392,11 +416,26 @@ private def checkReasons (probe : String) : IO Unit := do
       unless changing == .missing "incremental.Weight.grams" do fail s!"{h.name}: found{changing.text}"
       IO.println "  Weight not followed → rejected"
 
+-- Equal end values do not show which rows ran, so compare the visits too.
+private def checkNamedSteps (steps : List Activation) : IO Unit := do
+  let visits := fun (step rule : String) => do
+    let a ← steps.find? (·.step == step)
+    let (_, rows, visited) ← a.passes.find? (·.1 == rule)
+    return (visited, rows.length)
+  let expect := fun (step rule : String) (test : Nat → Nat → Bool) => do
+    let some (visited, rows) := visits step rule | fail s!"{step}: {rule} is not recorded"
+    unless test visited rows do fail s!"{step}: {rule} visited {visited} of {rows} rows"
+  expect "no change" "rows.Show" fun visited _ => visited == 0
+  expect "the named field changes" "rows.Show" fun visited rows => visited == rows
+  expect "a row changes behind a closed gate" "rows.Hold" fun visited _ => visited == 0
+  expect "the gate opens" "rows.Hold" fun visited rows => 0 < visited && visited < rows
+  IO.println "  a named change runs every row, an opening gate only the changed ones"
+
 private def checkSteps (probe rowsProbe : String) : IO Unit := do
   checkReasons probe
   let handlers ← load probe "checks/rows.cactus"
   for (name, expected) in [("ApplyRequest", Skipping.accepted), ("Reader", .accepted),
-      ("Tell", .accepted), ("Count", .none), ("CopyFromA", .none)] do
+      ("Tell", .accepted), ("Show", .accepted), ("Hold", .accepted), ("Count", .none), ("CopyFromA", .none)] do
     let some h := handlers.find? (·.name == s!"rows.{name}") | fail s!"{name} is not exported"
     report h
     unless skipping h == expected do fail s!"{h.name}: unexpected answer"
@@ -419,11 +458,13 @@ private def checkSteps (probe rowsProbe : String) : IO Unit := do
   let fault := activationFault first (← IO.ofExcept (fullRuns handlers oneSelf first))
   unless (fault.getD "").startsWith "first run: rows.Sign.value of row" do fail s!"one self: found {fault.getD "none"}"
   IO.println s!"  the self of A in every row → rejected, {fault.getD ""}"
-  for mode in ["--lost", "--lost-with-another"] do
+  checkNamedSteps steps
+  for (mode, field) in [("--lost", "rows.Motion.velocity"), ("--lost-with-another", "rows.Motion.velocity"),
+      ("--lost-named", "rows.Shown.most")] do
     let (entities, steps) ← activations rowsProbe mode
     let faults ← steps.filterMapM fun a => return activationFault a (← IO.ofExcept (fullRuns handlers entities a))
     let [fault] := faults | fail s!"{mode}: expected one rejection, found {faults}"
-    unless fault.startsWith "lost change: rows.Motion.velocity of row" do fail s!"{mode}: found {fault}"
+    unless fault.startsWith s!"lost change: {field} of row" do fail s!"{mode}: found {fault}"
     IO.println s!"  {mode} → rejected, {fault}"
 
 private def checkVisits (probe rowsProbe : String) : IO Unit := do
@@ -487,6 +528,7 @@ def main (args : List String) : IO Unit := do
     let accepted := skips.filter (· == .accepted)
     IO.println s!"{accepted.length} of {skips.length} handlers that run by changes may skip rows"
     if handlers.any (skipping · matches .missing _) then fail "A handler does not follow a change that it depends on"
+    if handlers.any (skipping · matches .narrowed _) then fail "A handler leaves out rows that read a changed named field"
     if handlers.any (rowOrder · matches .unjustified _) then fail "A free row order has no reason"
     if count (· matches .rejected _) > 0 then fail "A contract does not cover its handler"
   | [] => fail "Pass the path of the C++ footprint probe, then optionally a program and its module directories"

@@ -1,7 +1,7 @@
 module incremental
 use std.core
 
-# Rules that run by changes. All but `Own` and `Weigh` are outside the proof, each for its own reason.
+# Rules that run by changes. The rules up to `Light` are outside the proof, each for its own reason.
 
 trait Source:
     var value: int = 0
@@ -24,6 +24,15 @@ trait Shown:
 trait Limit:
     var most: int = 0
 
+trait Gate:
+    var open: bool = false
+
+trait Lamp:
+    var level: int = 0
+
+trait Dial:
+    var level: int = 0
+
 trait Owned:
     var by_board: bool = false
 
@@ -35,6 +44,7 @@ trait Scale:
 
 entity Board:
     Limit
+    Gate
 
 entity Tile:
     Source
@@ -45,6 +55,8 @@ entity Tile:
     Weight
     Scale
     Owned
+    Lamp
+    Dial
 
 rule Mirror:
     each:
@@ -103,3 +115,20 @@ rule Weigh:
         Scale as scale
     on tick:
         scale.reading = weight.grams
+
+rule Follow:
+    each:
+        Source as s
+        Lamp as lamp
+    when:
+        Board[Gate].open
+    on tick:
+        lamp.level = s.value
+
+rule Measure:
+    each:
+        Dial as dial
+    when:
+        Board[Gate].open
+    on tick:
+        dial.level = Board[Limit].most

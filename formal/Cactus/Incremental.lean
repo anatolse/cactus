@@ -28,7 +28,11 @@ def reread (c : Contract N F) (b : Body N F) : List (Place N F) :=
 def varying (fixed : List String) (b : Body N F) : List String := b.inputs.filter (!fixed.contains ·)
 
 def settles (fixed : List String) (c : Contract N F) (b : Body N F) : Bool :=
-  c.namedReads.isEmpty && (reread c b).isEmpty && (varying fixed b).isEmpty
+  c.free && (reread c b).isEmpty && (varying fixed b).isEmpty
+
+-- The contract without the named reads that only the gate makes.
+def Contract.within [DecidableEq N] (c : Contract N F) (b : Body N F) : Contract N F :=
+  { c with namedReads := c.namedReads.filter fun (n, f) => b.reads.contains (.named n f) }
 
 end Check
 
@@ -37,15 +41,18 @@ structure World (E F V : Type) where
   cells : Store (E × F) V
 
 -- Anything that is not this rule changes the world from outside, and reports rows.
+-- The gate is `when:`, tested once. A closed one runs nothing and keeps the record.
 inductive Step (E F V : Type) where
-  | activate (input : E → String → V)
+  | activate (gate : World E F V → Bool) (input : E → String → V)
   | outside (change : World E F V → World E F V) (record : World E F V → E → Bool)
 
 -- The record holds each row that entered the selection or whose watched cell changed.
-def Step.complete (I : E → Meaning V) (fixed : List String) (c : Contract N F) : Step E F V → Prop
-  | .activate input => ∀ row, ∀ name ∈ fixed, input row name = (I row).input name
+-- A change of a named cell that the body reads records every row.
+def Step.complete (I : E → Meaning V) (entity : N → E) (fixed : List String) (c : Contract N F) : Step E F V → Prop
+  | .activate _ input => ∀ row, ∀ name ∈ fixed, input row name = (I row).input name
   | .outside change record => ∀ w r, r ∈ (change w).rows → record w r = false →
-      r ∈ w.rows ∧ ∀ f ∈ c.reads, (change w).cells (r, f) = w.cells (r, f)
+      r ∈ w.rows ∧ (∀ f ∈ c.reads, (change w).cells (r, f) = w.cells (r, f)) ∧
+        ∀ p ∈ c.namedReads, (change w).cells (entity p.1, p.2) = w.cells (entity p.1, p.2)
 
 structure Tracked (E F V : Type) where
   world : World E F V
@@ -57,16 +64,19 @@ def withInputs (input : E → String → V) : E → Meaning V := fun row => { I 
 
 def incremental (b : Body N F) (slots : Nat → V) : List (Step E F V) → Tracked E F V → Tracked E F V
   | [], t => t
-  | .activate input :: rest, t =>
-    let cells := pass (withInputs I input) entity b slots (t.world.rows.filter t.recorded) t.world.cells
-    incremental b slots rest ⟨{ t.world with cells }, fun _ => false⟩
+  | .activate gate input :: rest, t =>
+    if gate t.world then
+      let cells := pass (withInputs I input) entity b slots (t.world.rows.filter t.recorded) t.world.cells
+      incremental b slots rest ⟨{ t.world with cells }, fun _ => false⟩
+    else incremental b slots rest t
   | .outside change record :: rest, t =>
     incremental b slots rest ⟨change t.world, fun r => t.recorded r || record t.world r⟩
 
 def full (b : Body N F) (slots : Nat → V) : List (Step E F V) → World E F V → World E F V
   | [], w => w
-  | .activate input :: rest, w =>
-    full b slots rest { w with cells := pass (withInputs I input) entity b slots w.rows w.cells }
+  | .activate gate input :: rest, w =>
+    full b slots rest
+      (if gate w then { w with cells := pass (withInputs I input) entity b slots w.rows w.cells } else w)
   | .outside change _ :: rest, w => full b slots rest (change w)
 
 def Settled (b : Body N F) (slots : Nat → V) (r : E) (s : Store (E × F) V) : Prop :=
@@ -105,12 +115,8 @@ private theorem sameRun (I : Meaning V) (input : String → V) (row : E) (b : Bo
 variable [DecidableEq N] {c : Contract N F} {b : Body N F} {fixed : List String}
 
 omit [DecidableEq E] [DecidableEq N] in
-private theorem split (ok : settles fixed c b) : c.namedReads = [] ∧ reread c b = [] ∧ varying fixed b = [] := by
+private theorem split (ok : settles fixed c b) : c.free ∧ reread c b = [] ∧ varying fixed b = [] := by
   simpa [settles, and_assoc] using ok
-
-omit [DecidableEq E] [DecidableEq N] in
-private theorem unnamed (ok : settles fixed c b) : c.free := by
-  simp [Contract.free, Contract.exposed, (split ok).1]
 
 -- I1. One run settles a row.
 theorem settled (ok : covers c b) (still : settles fixed c b) (slots : Nat → V) (r : E) (s : Store (E × F) V) :
@@ -126,16 +132,17 @@ theorem settled (ok : covers c b) (still : settles fixed c b) (slots : Nat → V
   rw [← field]
   cases q <;> simp_all [Contract.allowsWrite, Place.field]
 
--- I2. A settled row stays settled while its own cells keep their values.
-theorem staysSettled (ok : covers c b) (still : settles fixed c b) (slots : Nat → V) {r : E}
+-- I2. A settled row stays settled while its own cells and the named ones keep their values.
+theorem staysSettled (ok : covers c b) (slots : Nat → V) {r : E}
     {s t : Store (E × F) V} (before : Settled I entity b slots r s)
-    (same : ∀ f ∈ c.reads, t (r, f) = s (r, f)) : Settled I entity b slots r t := by
+    (same : ∀ f ∈ c.reads, t (r, f) = s (r, f))
+    (named : ∀ p ∈ c.namedReads, t (entity p.1, p.2) = s (entity p.1, p.2)) : Settled I entity b slots r t := by
   have bound := coverage (I r) r entity ok slots
   have agree : ∀ k, (c.access r entity).reads k → t k = s k := by
     rintro _ ⟨p, read, rfl⟩
     cases p with
     | own f => exact same f (by simpa [Contract.allowsRead] using read)
-    | named n f => simp [Contract.allowsRead, (split still).1] at read
+    | named n f => exact named (n, f) (by simp_all [Contract.allowsRead])
   funext k
   by_cases written : (c.access r entity).writes k
   · have reads := agree k (writtenRead ok r entity k written)
@@ -178,18 +185,18 @@ theorem narrowedPass (ok : covers c b) (still : settles fixed c b) (slots : Nat 
     idle I entity slots _ fun r mem => by
       obtain ⟨mem, quiet⟩ := List.mem_filter.mp mem
       exact rest r mem (by simpa using quiet)
-  rw [← anyOrder I entity ok (unnamed still) slots parts, passAppend, left]
+  rw [← anyOrder I entity ok (split still).1 slots parts, passAppend, left]
 
 theorem allSettled (ok : covers c b) (still : settles fixed c b) (slots : Nat → V) (rows : List E)
     (s : Store (E × F) V) (r : E) (mem : r ∈ rows) :
     Settled I entity b slots r (pass I entity b slots rows s) := by
   have last : rows.Perm (rows.erase r ++ [r]) :=
     (List.perm_cons_erase mem).trans (List.perm_append_singleton r _).symm
-  rw [anyOrder I entity ok (unnamed still) slots last, passAppend]
+  rw [anyOrder I entity ok (split still).1 slots last, passAppend]
   exact settled I entity ok still slots r _
 
 private theorem tracked (ok : covers c b) (still : settles fixed c b) (slots : Nat → V)
-    (steps : List (Step E F V)) (complete : ∀ s ∈ steps, s.complete I fixed c) (t : Tracked E F V)
+    (steps : List (Step E F V)) (complete : ∀ s ∈ steps, s.complete I entity fixed c) (t : Tracked E F V)
     (rest : ∀ r ∈ t.world.rows, t.recorded r = false → Settled I entity b slots r t.world.cells) :
     (incremental I entity b slots steps t).world = full I entity b slots steps t.world := by
   induction steps generalizing t with
@@ -197,19 +204,22 @@ private theorem tracked (ok : covers c b) (still : settles fixed c b) (slots : N
   | cons step steps ih =>
     have later := fun s mem => complete s (List.mem_cons_of_mem _ mem)
     cases step with
-    | activate input =>
-      have same := samePass I entity still slots input (complete (.activate input) (by simp))
-      simp only [incremental, full, same, narrowedPass I entity ok still slots _ _ _ rest]
-      exact ih later _ fun r mem _ => allSettled I entity ok still slots _ _ r mem
+    | activate gate input =>
+      have same := samePass I entity still slots input (complete (.activate gate input) (by simp))
+      cases opened : gate t.world with
+      | false => simpa [incremental, full, opened] using ih later t rest
+      | true =>
+        simp only [incremental, full, opened, ite_true, same, narrowedPass I entity ok still slots _ _ _ rest]
+        exact ih later _ fun r mem _ => allSettled I entity ok still slots _ _ r mem
     | outside change record =>
       refine ih later _ fun r mem quiet => ?_
       simp only [Bool.or_eq_false_iff] at quiet
-      obtain ⟨old, same⟩ := complete (.outside change record) (by simp) t.world r mem quiet.2
-      exact staysSettled I entity ok still slots (rest r old quiet.1) same
+      obtain ⟨old, same, named⟩ := complete (.outside change record) (by simp) t.world r mem quiet.2
+      exact staysSettled I entity ok slots (rest r old quiet.1) same named
 
 -- I4. With complete records, every sequence gives the world of the full runs.
 theorem everyRun (ok : covers c b) (still : settles fixed c b) (slots : Nat → V) (steps : List (Step E F V))
-    (complete : ∀ s ∈ steps, s.complete I fixed c) (w : World E F V) :
+    (complete : ∀ s ∈ steps, s.complete I entity fixed c) (w : World E F V) :
     (incremental I entity b slots steps ⟨w, fun _ => true⟩).world = full I entity b slots steps w :=
   tracked I entity ok still slots steps complete ⟨w, fun _ => true⟩ fun _ _ quiet => nomatch quiet
 

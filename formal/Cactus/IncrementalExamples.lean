@@ -7,7 +7,7 @@ open Entity Field
 
 theorem applySettles : settles ["0.0"] applyFacts applyRequest = true := by decide
 
--- A named read: one change at A concerns every row.
+-- The named read is of a field that the body writes.
 theorem copyNotSettled : settles [] copyFacts copyFromA = false := by decide
 
 -- x = y; y = 1
@@ -32,10 +32,10 @@ theorem shiftChangesAgain :
     pass (fun _ => whole) place shift locals [true, true] start (true, velocity) = 1 := by decide
 
 private def lost (change : World Bool Field Int → World Bool Field Int) : List (Step Bool Field Int) :=
-  [.activate (fun _ => whole.input), .outside change (fun _ _ => false), .activate (fun _ => whole.input)]
+  [.activate (fun _ => true) (fun _ => whole.input), .outside change (fun _ _ => false), .activate (fun _ => true) (fun _ => whole.input)]
 
 private def reported (change : World Bool Field Int → World Bool Field Int) (row : Bool) : List (Step Bool Field Int) :=
-  [.activate (fun _ => whole.input), .outside change (fun _ r => r == row), .activate (fun _ => whole.input)]
+  [.activate (fun _ => true) (fun _ => whole.input), .outside change (fun _ r => r == row), .activate (fun _ => true) (fun _ => whole.input)]
 
 private def result (steps : List (Step Bool Field Int)) (w : World Bool Field Int) : Int :=
   (incremental (fun _ => whole) place applyRequest locals steps ⟨w, fun _ => true⟩).world.cells (true, velocity)
@@ -75,13 +75,53 @@ theorem payloadNotSettled :
 theorem ownSettles : settles ["self", "A"] ownFacts own = true := by decide
 
 theorem payloadChanges :
-    let steps : List (Step Bool Field Int) := [.activate (fun _ _ => 1), .activate (fun _ _ => 2)]
+    let steps : List (Step Bool Field Int) := [.activate (fun _ => true) (fun _ _ => 1), .activate (fun _ => true) (fun _ _ => 2)]
     let start := at_ zero [true]
     (incremental (fun _ => whole) place payload locals steps ⟨start, fun _ => true⟩).world.cells (true, velocity) = 1 ∧
     (full (fun _ => whole) place payload locals steps start).cells (true, velocity) = 2 := by decide
 
+-- velocity = A.request
+def show_ : Code := .write (.own velocity) (.read (.named a request)) .done
+def showFacts : Facts := ⟨[velocity, request], [(velocity, .assign)], [(a, request)], []⟩
+
+theorem showSettles : covers showFacts show_ = true ∧ settles [] showFacts show_ = true := by decide
+
+private def shown (record : Bool → Bool) : Int × Int :=
+  let change := fun w : World Bool Field Int => { w with cells := with_ w.cells false request 4 }
+  let steps := [.activate (fun _ => true) (fun _ => whole.input), .outside change (fun _ => record),
+    .activate (fun _ => true) (fun _ => whole.input)]
+  let start := at_ zero [false, true]
+  ((incremental (fun _ => whole) place show_ locals steps ⟨start, fun _ => true⟩).world.cells (true, velocity),
+    (full (fun _ => whole) place show_ locals steps start).cells (true, velocity))
+
+-- A change at A concerns every row, not only A.
+theorem namedChange : shown (fun _ => true) = (4, 4) ∧ shown (· == false) = (0, 4) := by decide
+
+-- The gate is A.score.
+private def gated : List (Step Bool Field Int) :=
+  let gate := fun w : World Bool Field Int => w.cells (false, score) != 0
+  let open_ := fun w : World Bool Field Int => { w with cells := with_ w.cells false score 1 }
+  [.activate (fun _ => true) (fun _ => whole.input), .outside setRequest (fun _ r => r == true),
+    .activate gate (fun _ => whole.input), .outside open_ (fun _ _ => false), .activate gate (fun _ => whole.input)]
+
+-- The open gate itself is not recorded: the closed one kept the changed row.
+theorem closedGate :
+    result (gated.take 3) (at_ zero [false, true]) = 0 ∧ result gated (at_ zero [false, true]) = 4 ∧
+    expected gated (at_ zero [false, true]) = 4 := by decide
+
+theorem clearedAtGate :
+    let closed := incremental (fun _ => whole) place applyRequest locals (gated.take 3)
+      ⟨at_ zero [false, true], fun _ => true⟩
+    let next := fun t => (incremental (fun _ => whole) place applyRequest locals (gated.drop 3) t).world.cells
+    next closed (true, velocity) = 4 ∧ next { closed with recorded := fun _ => false } (true, velocity) = 0 := by decide
+
+-- The contract also lists what the gate reads.
+theorem gateNotInPass :
+    let facts := { applyFacts with namedReads := [(a, score)] }
+    (facts.within applyRequest).namedReads = [] ∧ (showFacts.within show_).namedReads = [(a, request)] := by decide
+
 theorem applyEveryRun {E V : Type} [DecidableEq E] (I : E → Meaning V) (entity : Entity → E) (slots : Nat → V)
-    (steps : List (Step E Field V)) (complete : ∀ s ∈ steps, s.complete I ["0.0"] applyFacts) (w : World E Field V) :
+    (steps : List (Step E Field V)) (complete : ∀ s ∈ steps, s.complete I entity ["0.0"] applyFacts) (w : World E Field V) :
     (incremental I entity applyRequest slots steps ⟨w, fun _ => true⟩).world =
       full I entity applyRequest slots steps w :=
   everyRun I entity applyCovered applySettles slots steps complete w

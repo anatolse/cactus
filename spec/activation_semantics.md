@@ -3244,7 +3244,9 @@ because it leaves rows out. A skipped row is safe when `F_e` would change nothin
 did not change since is already at its result. This needs a complete record of changes,
 including rows that enter `D` and writes by the host. Finding F11 was a gap in that
 record. `Bodies.everyRun` proves this for any sequence of runs and outside changes, if the
-rule reads no field that it writes, no named entity and no input that varies.
+body reads no field that it writes and no input that varies. If the body reads a field of a
+named entity, a change of that field must record every row. A closed `when:` gate runs
+nothing and must keep the record, and then an opening gate needs only the recorded rows.
 
 **Composition (Model, conditional).** Suppose lowering preserves the observations, a
 check shows that the proposed and the reference traversal are equivalent for this lowered

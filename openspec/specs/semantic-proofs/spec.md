@@ -547,7 +547,7 @@ The proof guide SHALL state the measured time of a pass in free order and in cre
 
 ### Requirement: Skipping unchanged rows has a proved condition
 
-The proofs SHALL establish that running a rule for the recorded rows gives the same world as running it for all its rows, for every meaning of the operations and every sequence of activations and outside changes. The premises SHALL be a contract that covers the body, a body that reads no field it writes, no named entity and no input that varies between activations, and a complete record. The program-specific decision SHALL use the same definitions as the theorem.
+The proofs SHALL establish that running a rule for the recorded rows gives the same world as running it for all its rows, for every meaning of the operations and every sequence of activations and outside changes. The premises SHALL be a contract that covers the body, a body that reads no field it writes, neither of its own row nor of a named entity, and no input that varies between activations, and a complete record. The program-specific decision SHALL use the same definitions as the theorem.
 
 #### Scenario: A row at its result
 
@@ -571,9 +571,15 @@ The proofs SHALL establish that running a rule for the recorded rows gives the s
 - **WHEN** a row's `Request.velocity` changes and the row is not recorded
 - **THEN** an example shows that the run over the recorded rows differs from the full run
 
+#### Scenario: A body that reads a named entity
+
+- **WHEN** a body assigns `Board[Limit].most` to its own field, and `most` changes
+- **THEN** the proof covers a run in which that change records every row
+- **AND** an example shows that a run over the changed entity alone gives a different world
+
 ### Requirement: A complete record is defined
 
-The proofs SHALL call a record complete when it holds each row that entered the selection since the rule's last run, and each row whose read or written field was changed since then by anything but the rule itself.
+The proofs SHALL call a record complete when it holds each row that entered the selection since the rule's last run, and each row whose read or written field was changed since then by anything but the rule itself. When a field of a named entity that the body reads was changed since then, a complete record SHALL hold every row.
 
 #### Scenario: Another rule writes the result
 
@@ -584,6 +590,11 @@ The proofs SHALL call a record complete when it holds each row that entered the 
 
 - **WHEN** `Frozen` is removed from a row that the rule excluded
 - **THEN** a complete record holds that row
+
+#### Scenario: A named field changes
+
+- **WHEN** `Board[Limit].most` changes and the body reads it
+- **THEN** a complete record holds every row of the rule
 
 ### Requirement: What an incremental rule follows is checked
 
@@ -610,7 +621,7 @@ The compiler's decision to run a rule by changes SHALL NOT be used as evidence. 
 
 #### Scenario: A rule outside the proof
 
-- **WHEN** a rule that runs by changes shares a written field with another such rule, reads a named entity, reads a fused projection, reads a field that it writes, or uses an input that varies
+- **WHEN** a rule that runs by changes shares a written field with another such rule, reads a fused projection, reads a field that it writes, or uses an input that varies
 - **THEN** the check reports it as not covered with that reason, and does not count it as accepted
 
 ### Requirement: A recorded incremental run matches full runs
@@ -653,3 +664,57 @@ The proofs about the order of rows and about skipped rows SHALL hold when each r
 
 - **WHEN** a body reads `tick.dt`
 - **THEN** the skipped row check still reports the rule as not covered
+
+### Requirement: A rule that reads a named entity runs all rows after a change
+
+For a rule that runs by changes and reads a named entity in its body or `where:`, the check SHALL require that the rule follows the field and its trait, and that it runs all its rows after a change. Any other plan SHALL be an error that names the field and the entity.
+
+#### Scenario: A plan that runs all rows
+
+- **WHEN** the body reads `Board[Limit].most`, and the rule follows `Limit` and `Limit.most` and runs all rows after a change
+- **THEN** the check accepts the rule
+
+#### Scenario: A plan that runs only the changed rows
+
+- **WHEN** the exported plan of the same rule says that it runs only the changed rows
+- **THEN** the check fails and names the field and the entity
+
+### Requirement: A closed gate keeps the record
+
+The proofs SHALL cover a rule with a `when:` gate that is tested once per activation. A closed gate SHALL run no row and SHALL keep the recorded changes for the next open activation. The check SHALL read the gate apart from the body, so a named read in the gate alone SHALL NOT require a run of all rows.
+
+#### Scenario: A gate opens
+
+- **WHEN** a row changes while the gate is closed, and the gate then opens
+- **THEN** the proof covers a run over the changed rows alone
+
+#### Scenario: A record lost at a closed gate
+
+- **WHEN** a closed activation clears the record
+- **THEN** an example shows that the next run gives a different world than full runs
+
+#### Scenario: A named read in the gate only
+
+- **WHEN** a rule tests `A[Gate].open` in `when:`, reads only its own row in the body, and runs only the changed rows
+- **THEN** the check accepts the rule
+
+### Requirement: The recorded run covers named reads and gates
+
+The recorded incremental run SHALL include a rule that reads a named entity in its body and a rule with a gate on a named entity. Its steps SHALL change the named field, change a row while the gate is closed, and open the gate.
+
+#### Scenario: The named field changes
+
+- **WHEN** the host changes the named field
+- **THEN** the rule that reads it in its body visits every row of its selection
+- **AND** the world equals that of the full runs
+
+#### Scenario: The gate opens in a real run
+
+- **WHEN** the gate opens after one row changed
+- **THEN** the gated rule visits fewer rows than its selection holds
+- **AND** the world equals that of the full runs
+
+#### Scenario: A lost change of the named field
+
+- **WHEN** the program changes the named field without reporting the change
+- **THEN** the check rejects the run and names the step, the field and a row

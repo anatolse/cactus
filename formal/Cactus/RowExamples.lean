@@ -34,7 +34,7 @@ def whole : Meaning Int where
 
 -- `false` is the entity that the source names.
 private def rows (b : Code) (order : List Bool) (s : Store (Bool × Field) Int) :=
-  pass whole (fun _ : Entity => false) b (fun _ => 0) order s
+  pass (fun _ => whole) (fun _ : Entity => false) b (fun _ => 0) order s
 
 private def start : Store (Bool × Field) Int
   | (row, request) => if row then 4 else 3
@@ -69,11 +69,34 @@ theorem repeatedAssignHidden (k : Fin 2) :
     rows applyRequest [false, false, true] start (row, velocity) =
       rows applyRequest [false, true] start (row, velocity) := by revert k; decide
 
+-- score = self == A
+def own : Code := .write (.own score) (.call "==" (.pair (.input "self") (.input "A"))) .done
+def ownFacts : Facts := ⟨[score], [(score, .assign)], [], []⟩
+
+theorem ownFree : covers ownFacts own = true ∧ ownFacts.free = true := by decide
+
+-- An entity is its number, and `self` is the number of the row.
+def numbered (row : Bool) : Meaning Int where
+  input name := if name == "self" then (if row then 1 else 0) else 0
+  call _ x := x
+  pair x y := if x == y then 1 else 0
+  truth x := x != 0
+
+theorem ownDiffers (k : Fin 2) :
+    let order := if k = 0 then [false, true] else [true, false]
+    let world := pass numbered (fun _ : Entity => false) own (fun _ => 0) order start
+    world (false, score) = 1 ∧ world (true, score) = 0 := by revert k; decide
+
+-- One meaning for all rows describes another program.
+theorem oneSelfHidesTheRow :
+    pass (fun _ => numbered false) (fun _ : Entity => false) own (fun _ => 0) [false, true] start (true, score) = 1 := by
+  decide
+
 theorem visits :
     accepts [1, 2, 3] [3, 1, 2] = true ∧ accepts [1, 2, 3] [3, 1, 1, 2] = false ∧
     accepts [1, 2, 3] [3, 1] = false ∧ accepts [1, 2] [2, 3] = false := by decide
 
-theorem applyAnyOrder {E V : Type} [DecidableEq E] (I : Meaning V) (at_ : Entity → E) (locals : Nat → V)
+theorem applyAnyOrder {E V : Type} [DecidableEq E] (I : E → Meaning V) (at_ : Entity → E) (locals : Nat → V)
     {xs ys : List E} (perm : xs.Perm ys) (s : Store (E × Field) V) :
     pass I at_ applyRequest locals xs s = pass I at_ applyRequest locals ys s :=
   anyOrder I at_ applyCovered applyFree locals perm s

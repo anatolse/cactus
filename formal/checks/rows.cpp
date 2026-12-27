@@ -64,6 +64,7 @@ std::vector<Value> values(const entt::registry& registry) {
         add("rows.Echo.level", &rows::Echo::level);
         add("rows.Tally.visits", &rows::Tally::visits);
         add("rows.Total.sum", &rows::Total::sum);
+        add("rows.Sign.value", &rows::Sign::value);
     }
     return found;
 }
@@ -90,6 +91,11 @@ std::string number(std::uint64_t value) {
 
 std::string entry(const Value& item) {
     return "[" + std::to_string(item.row) + ",[" + quoted(item.field) + "," + std::to_string(item.value) + "]]";
+}
+
+std::string named_rows(const entt::registry& registry) {
+    const auto row = rt::creation_ordinal(registry, cactus_gen::detail::generated_named_slots().rows.A);
+    return "[[\"rows.A\"," + number(row) + "]]";
 }
 
 // The rows that the emitted loop writes, in order and with repeats.
@@ -141,8 +147,7 @@ void record() {
     }
 
     namespace generated = cactus_gen::detail::rows;
-    const auto named    = rt::creation_ordinal(registry, cactus_gen::detail::generated_named_slots().rows.A);
-    std::cout << "{\"named\":[[\"rows.A\"," << named << "]],\n\"passes\":["
+    std::cout << "{\"named\":" << named_rows(registry) << ",\n\"passes\":["
               << pass(registry,
                       "rows.ApplyRequest",
                       required<rows::Request, rows::Motion>(registry),
@@ -150,7 +155,8 @@ void record() {
               << ",\n"
               << pass(registry, "rows.Count", required<rows::Tally, rows::Copy>(registry), generated::count_on) << ",\n"
               << pass(registry, "rows.CopyFromA", required<rows::Copy, rows::Echo>(registry), generated::copy_from_a_on)
-              << "]}\n";
+              << ",\n"
+              << pass(registry, "rows.Tell", required<rows::Sign>(registry), generated::tell_on) << "]}\n";
 }
 
 // ── Incremental runs ─────────────────────────────────────────────────────
@@ -165,6 +171,9 @@ constexpr std::array kPasses{
     Pass{"rows.ApplyRequest",
          cactus_gen::detail::rows::apply_request_on,
          [](const entt::registry& registry) { return carriers<rows::Request, rows::Motion>(registry, false); }},
+    Pass{"rows.Tell",
+         cactus_gen::detail::rows::tell_on,
+         [](const entt::registry& registry) { return carriers<rows::Sign>(registry, false); }},
     Pass{"rows.Reader",
          cactus_gen::detail::rows::reader_on,
          [](const entt::registry& registry) {
@@ -204,7 +213,7 @@ public:
         if (!narrowed_) {
             throw std::runtime_error("No step visited fewer rows than the selection holds");
         }
-        return json_list(steps_, std::identity{});
+        return "{\"named\":" + named_rows(registry_) + ",\n \"steps\":" + json_list(steps_, std::identity{}) + "}";
     }
 
     [[nodiscard]] entt::entity requester(int velocity) const {

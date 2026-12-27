@@ -28,20 +28,20 @@ private def with_ (cells : Cells) (row : Bool) (field : Field) (value : Int) : C
 
 theorem shiftChangesAgain :
     let start := with_ zero true request 4
-    pass whole place shift locals [true] start (true, velocity) = 4 ∧
-    pass whole place shift locals [true, true] start (true, velocity) = 1 := by decide
+    pass (fun _ => whole) place shift locals [true] start (true, velocity) = 4 ∧
+    pass (fun _ => whole) place shift locals [true, true] start (true, velocity) = 1 := by decide
 
 private def lost (change : World Bool Field Int → World Bool Field Int) : List (Step Bool Field Int) :=
-  [.activate whole.input, .outside change (fun _ _ => false), .activate whole.input]
+  [.activate (fun _ => whole.input), .outside change (fun _ _ => false), .activate (fun _ => whole.input)]
 
 private def reported (change : World Bool Field Int → World Bool Field Int) (row : Bool) : List (Step Bool Field Int) :=
-  [.activate whole.input, .outside change (fun _ r => r == row), .activate whole.input]
+  [.activate (fun _ => whole.input), .outside change (fun _ r => r == row), .activate (fun _ => whole.input)]
 
 private def result (steps : List (Step Bool Field Int)) (w : World Bool Field Int) : Int :=
-  (incremental whole place applyRequest locals steps ⟨w, fun _ => true⟩).world.cells (true, velocity)
+  (incremental (fun _ => whole) place applyRequest locals steps ⟨w, fun _ => true⟩).world.cells (true, velocity)
 
 private def expected (steps : List (Step Bool Field Int)) (w : World Bool Field Int) : Int :=
-  (full whole place applyRequest locals steps w).cells (true, velocity)
+  (full (fun _ => whole) place applyRequest locals steps w).cells (true, velocity)
 
 private def setRequest (w : World Bool Field Int) := { w with cells := with_ w.cells true request 4 }
 private def setVelocity (w : World Bool Field Int) := { w with cells := with_ w.cells true velocity 9 }
@@ -72,13 +72,15 @@ theorem payloadNotSettled :
     covers payloadFacts payload = true ∧ settles ["1"] payloadFacts payload = false ∧
     varying ["1"] payload = ["tick.dt"] := by decide
 
-theorem payloadChanges :
-    let steps : List (Step Bool Field Int) := [.activate (fun _ => 1), .activate (fun _ => 2)]
-    let start := at_ zero [true]
-    (incremental whole place payload locals steps ⟨start, fun _ => true⟩).world.cells (true, velocity) = 1 ∧
-    (full whole place payload locals steps start).cells (true, velocity) = 2 := by decide
+theorem ownSettles : settles ["self", "A"] ownFacts own = true := by decide
 
-theorem applyEveryRun {E V : Type} [DecidableEq E] (I : Meaning V) (entity : Entity → E) (slots : Nat → V)
+theorem payloadChanges :
+    let steps : List (Step Bool Field Int) := [.activate (fun _ _ => 1), .activate (fun _ _ => 2)]
+    let start := at_ zero [true]
+    (incremental (fun _ => whole) place payload locals steps ⟨start, fun _ => true⟩).world.cells (true, velocity) = 1 ∧
+    (full (fun _ => whole) place payload locals steps start).cells (true, velocity) = 2 := by decide
+
+theorem applyEveryRun {E V : Type} [DecidableEq E] (I : E → Meaning V) (entity : Entity → E) (slots : Nat → V)
     (steps : List (Step E Field V)) (complete : ∀ s ∈ steps, s.complete I ["0.0"] applyFacts) (w : World E Field V) :
     (incremental I entity applyRequest slots steps ⟨w, fun _ => true⟩).world =
       full I entity applyRequest slots steps w :=

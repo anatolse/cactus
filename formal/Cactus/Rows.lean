@@ -18,10 +18,11 @@ def accepts [DecidableEq E] (required visit : List E) : Bool := visit.isPerm req
 
 end Check
 
-variable (I : Meaning V) (entity : N → E) [DecidableEq E] [DecidableEq F]
+-- Each row has its own inputs, as `self` differs between rows.
+variable (I : E → Meaning V) (entity : N → E) [DecidableEq E] [DecidableEq F]
 
 def pass (b : Body N F) (slots : Nat → V) (rows : List E) (s : Store (E × F) V) : Store (E × F) V :=
-  rows.foldl (fun s row => (run I row entity b ⟨slots, s, false⟩).cells) s
+  rows.foldl (fun s row => (run (I row) row entity b ⟨slots, s, false⟩).cells) s
 
 variable [DecidableEq N] {c : Contract N F} {b : Body N F}
 
@@ -56,7 +57,7 @@ private theorem apart (ok : covers c b) (free : c.free) {r q : E} (ne : r ≠ q)
 -- R1. Two rows of a free pass commute.
 theorem rowsCommute (ok : covers c b) (free : c.free) (slots : Nat → V) {r q : E} (ne : r ≠ q)
     (s : Store (E × F) V) : pass I entity b slots [r, q] s = pass I entity b slots [q, r] s :=
-  separateCommute (coverage I r entity ok slots) (coverage I q entity ok slots)
+  separateCommute (coverage (I r) r entity ok slots) (coverage (I q) q entity ok slots)
     ⟨fun k w v => apart entity ok free ne k w (writtenRead ok q entity k v),
       fun k read w => apart entity ok free ne.symm k w read,
       fun k read w => apart entity ok free ne k w read⟩ s

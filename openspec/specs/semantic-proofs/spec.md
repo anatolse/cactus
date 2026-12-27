@@ -632,3 +632,24 @@ The check SHALL run generated code through a series of steps that each change th
 
 - **WHEN** a contributor reads the entry for the incremental run
 - **THEN** it says that the result covers the recorded steps, and that a complete record for every write in the runtime stays an assumption
+
+### Requirement: Proofs about a pass cover inputs that differ between rows
+
+The proofs about the order of rows and about skipped rows SHALL hold when each row has its own inputs. The checks SHALL treat `self` as such an input: it differs between rows and is the same in every run of one row. A recorded run SHALL include a rule whose result depends on `self`, and its result SHALL equal that of the model.
+
+#### Scenario: A rule compares itself with a named entity
+
+- **WHEN** a rule writes its own field from the test `self == A`
+- **THEN** the row order check reports a free order, and the skipped row check accepts the rule
+
+#### Scenario: The model sees the difference
+
+- **WHEN** the generated program runs this rule for A and for other rows
+- **THEN** the recorded values differ between A and the other rows
+- **AND** they equal the values of the model for each row
+- **AND** a model that gives every row the `self` of A is rejected
+
+#### Scenario: An input that varies between runs
+
+- **WHEN** a body reads `tick.dt`
+- **THEN** the skipped row check still reports the rule as not covered

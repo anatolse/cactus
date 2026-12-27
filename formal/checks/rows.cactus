@@ -20,6 +20,9 @@ trait Tally:
 trait Total:
     var sum: int = 0
 
+trait Sign:
+    var value: int = 0
+
 trait Frozen
 
 entity A:
@@ -30,6 +33,7 @@ entity A:
     Echo
     Tally
     Total
+    Sign
 
 entity Still:
     Request:
@@ -39,6 +43,7 @@ entity Still:
     Echo
     Tally
     Total
+    Sign
     Frozen
 
 template Mover(velocity: int):
@@ -51,6 +56,7 @@ template Mover(velocity: int):
     Echo
     Tally
     Total
+    Sign
 
 pub extern event Arrive:
     velocity: int
@@ -97,6 +103,17 @@ rule CopyFromA:
         Frozen
     on tick:
         echo.level = A[Echo].level * copy.follow + copy.push
+
+rule Tell:
+    each:
+        Sign as sign
+    without:
+        Frozen
+    on tick:
+        if self == A:
+            sign.value = 1
+        else:
+            sign.value = 2
 
 # The change feed records only fields that some rule reads incrementally.
 rule Reader:

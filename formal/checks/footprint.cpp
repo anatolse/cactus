@@ -89,7 +89,7 @@ public:
         return std::visit([&](const auto& item) { return value(item, scope); }, expr.expr);
     }
 
-    // Inputs with one value in every activation and row, so no phase payload and not `self`.
+    // Inputs with one value in every activation of a row, `self` included. A phase payload is not listed.
     [[nodiscard]] const std::set<std::string>& constants() const {
         return constants_;
     }
@@ -148,7 +148,7 @@ private:
     }
 
     std::string value(const SelfExpr& /*self*/, const Scope& /*scope*/) {
-        return input("self");
+        return constant("self");
     }
 
     std::string value(const IdentExpr& ident, const Scope& scope) {

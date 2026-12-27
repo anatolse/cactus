@@ -51,7 +51,7 @@ The three failures in §11.4 break these hypotheses.
 
 **Missing work.** The plan check takes the member list from the merged AST, but only for the
 field model. The contract and row order checks cover one pass in a small fragment. No theorem
-joins the handlers of a plan into one result that starts from the bodies. The visits of three
+joins the handlers of a plan into one result that starts from the bodies. The visits of four
 generated passes are checked in one world. No declaration covers lowering, EnTT views in
 general, the change feed of an incremental run, or the generated C++. The camera call in
 [C5 and native writes to traits](#c5-and-native-writes-to-traits) shows a native write that
@@ -762,7 +762,7 @@ The names below are in `Cactus.Schedule.Bodies`. The first four are theorems.
 | Declaration | What it says |
 |---|---|
 | `rowsCommute` | Two rows of a free pass with a covering contract commute. |
-| `anyOrder` | All orders of the same rows give the same world. This holds for any meaning of the operations, so also for `float`. |
+| `anyOrder` | All orders of the same rows give the same world. This holds for any meaning of the operations, so also for `float`. Each row has its own inputs, since `self` differs between rows. |
 | `acceptedVisit` | A visit that `accepts` allows gives the result of creation order. |
 | `noNamedWrite` | A free pass with a covering contract writes no named entity. |
 | `Contract.free` | The decision that the check evaluates and the theorems assume. |
@@ -789,8 +789,6 @@ lake env lean --run checks/CheckFootprints.lean $tests/footprint_probe.exe --row
 
 **Limits.** The result needs the assumptions of the contract check. In addition
 
-* every input has the same value in all rows. A body that uses `self` as a value does not fit
-  this model, although the check accepts it. Six handlers of the example and test programs do so;
 * the rows of the pass do not change while it runs. This holds for bodies that only write fields;
 * the visit check covers the recorded runs, not every world. EnTT views stay an assumption;
 * the feed lists writes, so every visited row of the fixture changes a value;
@@ -835,7 +833,7 @@ The names below are in `Cactus.Schedule.Bodies`. The first five are theorems.
 | `narrowedPass` | If every row outside the record is settled, the run over the record equals the full run. |
 | `allSettled` | After a full run every row is settled. |
 | `everyRun` | With complete records, every sequence of activations and outside changes gives the world of the full runs. |
-| `settles` | The decision that the check evaluates and the theorems assume. The rule reads no field that it writes, names no entity and uses no input that varies, such as `tick.dt` or `self`. |
+| `settles` | The decision that the check evaluates and the theorems assume. The rule reads no field that it writes, names no entity and uses no input that varies between runs, such as `tick.dt`. |
 | `Step.complete` | The record holds each row that entered the selection, and each row whose read or written field was changed by anything but the rule. |
 
 The theorems hold for any meaning of the operations, so also for `float`. Another rule is an
@@ -849,10 +847,11 @@ removes each entry of `ApplyRequest` in turn and expects a rejection that names 
 
 **A real run.** The rows probe takes a world through ten steps: the first run, no change, host
 edits of a read and of a written field, a spawn, a removal, and a row that leaves the selection,
-changes outside it and enters it. `Reader` runs after `ApplyRequest` and reads what it writes.
-After each step Lean compares the world with full runs of both rules. In two more runs the probe
-changes a request without reporting it. The rule leaves that row out, and Lean must reject the run
-and name the row.
+changes outside it and enters it. `Tell` compares `self` with A. `Reader` runs after
+`ApplyRequest` and reads what it writes. After each step Lean compares the world with full runs of
+the three rules. It rejects a model in which every row has the `self` of A. In two more runs the
+probe changes a request without reporting it. The rule leaves that row out, and Lean must reject
+the run and name the row.
 
 `ctest -L formal` runs both checks. To run them by hand, build the probes and then use these
 commands in PowerShell from `formal/` after `lake build`.

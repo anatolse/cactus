@@ -1,7 +1,7 @@
 module incremental
 use std.core
 
-# Rules that run by changes. All but `Weigh` are outside the proof, each for its own reason.
+# Rules that run by changes. All but `Own` and `Weigh` are outside the proof, each for its own reason.
 
 trait Source:
     var value: int = 0

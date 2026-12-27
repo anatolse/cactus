@@ -281,18 +281,27 @@ private def parseVisit (json : Lean.Json) : Except String Visit := do
     required := ← json.getObjValAs? (List Nat) "required", visit := ← json.getObjValAs? (List Nat) "visit"
     start := ← parseValues json "start", finish := ← parseValues json "end" }
 
+-- An entity is its creation number. `self` gives the number that a row has for itself.
+private structure Entities where
+  named : List (String × Nat)
+  self : Nat → Nat := id
+
+private def Entities.number (e : Entities) (name : String) : Nat := (e.named.lookup name).getD 0
+
 -- The integer operations of rows.cactus. Anything else has no value, so the comparison fails.
-private def integers : Meaning (List Int) where
-  input name := name.toInt?.toList
+private def integers (e : Entities) (row : Nat) : Meaning (List Int) where
+  input name := if name == "self" then [Int.ofNat (e.self row)]
+    else (name.toInt? <|> (e.named.lookup name).map Int.ofNat).toList
   pair x y := x ++ y
   truth x := x != [0]
   call
     | "+", [x, y] => [x + y]
     | "*", [x, y] => [x * y]
     | ">=", [x, y] => [if x >= y then 1 else 0]
+    | "==", [x, y] => [if x == y then 1 else 0]
     | _, _ => []
 
-private def visitFault (h : Handler) (named : String → Nat) (v : Visit) : Option String := Id.run do
+private def visitFault (h : Handler) (entities : Entities) (v : Visit) : Option String := Id.run do
   if let some row := v.visit.find? (v.visit.count · > 1) then return s!"row {row} is repeated"
   if let some row := v.required.find? (!v.visit.contains ·) then return s!"row {row} is not visited"
   if let some row := v.visit.find? (!v.required.contains ·) then return s!"row {row} is outside the domain"
@@ -300,13 +309,13 @@ private def visitFault (h : Handler) (named : String → Nat) (v : Visit) : Opti
   if rowOrder h != .free && v.visit != v.required then return "the rows are not in creation order"
   let start : Store (Nat × String) (List Int) := fun k => (v.start.lookup k).toList
   for (name, rows) in [("visited", v.visit), ("creation", v.required)] do
-    let finish := pass integers named h.body (fun _ => []) rows start
+    let finish := pass (integers entities) entities.number h.body (fun _ => []) rows start
     if let some (k, _) := v.finish.find? fun (k, x) => finish k != [x] then
       return s!"{k.2} of row {k.1} differs from the model in {name} order"
   return none
 
-private def rejectVisit (h : Handler) (named : String → Nat) (v : Visit) (change reason : String) : IO Unit := do
-  let found := visitFault h named v
+private def rejectVisit (h : Handler) (entities : Entities) (v : Visit) (change reason : String) : IO Unit := do
+  let found := visitFault h entities v
   unless found == some reason do
     fail s!"{h.name}, {change}: expected a rejection, {reason}, found {found.getD "none"}"
   IO.println s!"  {change} → rejected, {reason}"
@@ -323,21 +332,24 @@ private def parseActivation (json : Lean.Json) : Except String Activation := do
     passes := ← json.getObjValAs? (List (String × List Nat × Nat)) "passes"
     start := ← parseValues json "start", finish := ← parseValues json "end" }
 
-private def activations (rowsProbe mode : String) : IO (List Activation) := do
+private def activations (rowsProbe mode : String) : IO (Entities × List Activation) := do
   let result ← IO.Process.output { cmd := rowsProbe, args := #[mode] }
   if result.exitCode != 0 then fail s!"Rows probe failed ({result.exitCode}) {result.stderr}"
-  IO.ofExcept do (← (← Lean.Json.parse result.stdout).getArr?).toList.mapM parseActivation
+  IO.ofExcept do
+    let json ← Lean.Json.parse result.stdout
+    let steps ← (← json.getObjValAs? (List Lean.Json) "steps").mapM parseActivation
+    return ({ named := ← json.getObjValAs? _ "named" }, steps)
 
 private abbrev Table := Std.HashMap (Nat × String) (List Int)
 
 -- Full runs of the same rules, from the recorded world before them. A table after each row keeps lookups cheap.
-private def fullRuns (handlers : List Handler) (a : Activation) : Except String Table := do
+private def fullRuns (handlers : List Handler) (entities : Entities) (a : Activation) : Except String Table := do
   let mut table : Table := Std.HashMap.ofList (a.start.map fun (k, x) => (k, [x]))
   for (name, rows, _) in a.passes do
     let some h := handlers.find? (·.name == name) | throw s!"{name} is not exported"
     for row in rows do
       let before := table
-      let cells := pass integers (fun _ => 0) h.body (fun _ => []) [row] (fun k => before.getD k [])
+      let cells := pass (integers entities) entities.number h.body (fun _ => []) [row] (fun k => before.getD k [])
       table := before.fold (init := ∅) fun next k _ => next.insert k (cells k)
   return table
 
@@ -366,14 +378,13 @@ private def checkReasons (probe : String) : IO Unit := do
       ("Base", .notCovered "a group of rules that write one field"),
       ("Mark", .notCovered "a group of rules that write one field"),
       ("Light", .notCovered "a read of a field that it writes"),
-      ("Show", .notCovered "a read of a named entity"), ("Own", .notCovered "an input that varies"),
-      ("Weigh", .accepted)]
+      ("Show", .notCovered "a read of a named entity"), ("Own", .accepted), ("Weigh", .accepted)]
   unless handlers.map (·.name) == expected.map ("incremental." ++ ·.1) do
     fail "The exported handlers differ from incremental.cactus"
   for (h, _, answer) in handlers.zip expected do
     report h
     unless skipping h == answer do fail s!"{h.name}: expected{answer.text}"
-    if answer == .accepted then
+    if h.name == "incremental.Weigh" then
       let some u := h.unit | fail s!"{h.name} does not run by changes"
       let lost := skipping { h with unit := some { u with follows := u.follows.filter (· != "incremental.Weight") } }
       unless lost == .missing "incremental.Weight" do fail s!"{h.name}: a lost trait of a let field, found{lost.text}"
@@ -384,7 +395,8 @@ private def checkReasons (probe : String) : IO Unit := do
 private def checkSteps (probe rowsProbe : String) : IO Unit := do
   checkReasons probe
   let handlers ← load probe "checks/rows.cactus"
-  for (name, expected) in [("ApplyRequest", Skipping.accepted), ("Reader", .accepted), ("Count", .none), ("CopyFromA", .none)] do
+  for (name, expected) in [("ApplyRequest", Skipping.accepted), ("Reader", .accepted),
+      ("Tell", .accepted), ("Count", .none), ("CopyFromA", .none)] do
     let some h := handlers.find? (·.name == s!"rows.{name}") | fail s!"{name} is not exported"
     report h
     unless skipping h == expected do fail s!"{h.name}: unexpected answer"
@@ -392,9 +404,9 @@ private def checkSteps (probe rowsProbe : String) : IO Unit := do
       unless (needed h (← IO.ofExcept (h.unit.elim (.error "no unit") .ok))).length == 5 do
         fail "ApplyRequest depends on two fields and three traits"
       damageFollowed h
-  let steps ← activations rowsProbe "--steps"
+  let (entities, steps) ← activations rowsProbe "--steps"
   for a in steps do
-    let model ← IO.ofExcept (fullRuns handlers a)
+    let model ← IO.ofExcept (fullRuns handlers entities a)
     if let some fault := activationFault a model then fail fault
     let runs := a.passes.map fun (name, rows, visited) => s!"{name} {visited} of {rows.length}"
     IO.println s!"  {a.step}: {", ".intercalate runs} rows, equal to full runs"
@@ -402,9 +414,14 @@ private def checkSteps (probe rowsProbe : String) : IO Unit := do
       let damaged := { a with finish := a.finish.modify i fun (k, x) => (k, x + 1) }
       if (activationFault damaged model).isNone then fail s!"{a.step}: a changed value is accepted"
   IO.println "  every changed end value → rejected"
+  let oneSelf := { entities with self := fun _ => entities.number "rows.A" }
+  let first :: _ := steps | fail "No step is recorded"
+  let fault := activationFault first (← IO.ofExcept (fullRuns handlers oneSelf first))
+  unless (fault.getD "").startsWith "first run: rows.Sign.value of row" do fail s!"one self: found {fault.getD "none"}"
+  IO.println s!"  the self of A in every row → rejected, {fault.getD ""}"
   for mode in ["--lost", "--lost-with-another"] do
-    let steps ← activations rowsProbe mode
-    let faults ← steps.filterMapM fun a => return activationFault a (← IO.ofExcept (fullRuns handlers a))
+    let (entities, steps) ← activations rowsProbe mode
+    let faults ← steps.filterMapM fun a => return activationFault a (← IO.ofExcept (fullRuns handlers entities a))
     let [fault] := faults | fail s!"{mode}: expected one rejection, found {faults}"
     unless fault.startsWith "lost change: rows.Motion.velocity of row" do fail s!"{mode}: found {fault}"
     IO.println s!"  {mode} → rejected, {fault}"
@@ -414,33 +431,44 @@ private def checkVisits (probe rowsProbe : String) : IO Unit := do
   let result ← IO.Process.output { cmd := rowsProbe }
   if result.exitCode != 0 then fail s!"Rows probe failed ({result.exitCode}) {result.stderr}"
   let json ← IO.ofExcept (Lean.Json.parse result.stdout)
-  let names ← IO.ofExcept (json.getObjValAs? (List (String × Nat)) "named")
-  let named := fun n => (names.lookup n).getD 0
+  let entities : Entities := { named := ← IO.ofExcept (json.getObjValAs? _ "named") }
   let visits ← IO.ofExcept do (← json.getObjValAs? (List Lean.Json) "passes").mapM parseVisit
-  let expected := [("rows.ApplyRequest", RowOrder.free), ("rows.Count", .free), ("rows.CopyFromA", .creation)]
+  let expected := [("rows.ApplyRequest", RowOrder.free), ("rows.Count", .free), ("rows.CopyFromA", .creation),
+    ("rows.Tell", .free)]
   unless visits.map (·.handler) == expected.map (·.1) do fail "The recorded passes differ from the expected ones"
   for v in visits do
     let some h := handlers.find? (·.name == v.handler) | fail s!"{v.handler} is not exported"
     report h
     unless expected.lookup h.name == some (rowOrder h) do fail s!"{h.name}: unexpected row order"
-    if let some fault := visitFault h named v then fail s!"{h.name}: {fault}"
+    if let some fault := visitFault h entities v then fail s!"{h.name}: {fault}"
     IO.println s!"  visited {v.visit}, creation order {v.required}: accepted"
     if rowOrder h == .free && v.visit == v.required then fail s!"{h.name}: the visit shows no other order"
     for row in v.required do
-      rejectVisit h named { v with visit := row :: v.visit } s!"repeated row {row}" s!"row {row} is repeated"
-      rejectVisit h named { v with visit := v.visit.erase row } s!"dropped row {row}" s!"row {row} is not visited"
+      rejectVisit h entities { v with visit := row :: v.visit } s!"repeated row {row}" s!"row {row} is repeated"
+      rejectVisit h entities { v with visit := v.visit.erase row } s!"dropped row {row}" s!"row {row} is not visited"
+    if h.name == "rows.Tell" then
+      let a := entities.number "rows.A"
+      let told := fun row => v.finish.lookup (row, "rows.Sign.value")
+      unless v.required.all fun row => told row == some (if row == a then 1 else 2) do
+        fail s!"{h.name}: A and the other rows do not differ"
+      let some row := (v.finish.find? fun (k, _) => k.2 == "rows.Sign.value" && v.required.contains k.1 && k.1 != a)
+        | fail s!"{h.name}: only A is visited"
+      let oneSelf := visitFault h { entities with self := fun _ => a } v
+      let reason := s!"rows.Sign.value of row {row.1.1} differs from the model in visited order"
+      unless oneSelf == some reason do fail s!"{h.name}, one self: found {oneSelf.getD "none"}"
+      IO.println s!"  the self of A in every row → rejected, {reason}"
     let outside := (v.start.map (·.1.1)).filter (!v.required.contains ·)
     let row :: _ := outside | fail "The world has no row outside the domain"
-    rejectVisit h named { v with visit := row :: v.visit } s!"added row {row}" s!"row {row} is outside the domain"
+    rejectVisit h entities { v with visit := row :: v.visit } s!"added row {row}" s!"row {row} is outside the domain"
     let reversed := { v with visit := v.visit.reverse }
     if rowOrder h == .free then
-      if let some fault := visitFault h named reversed then fail s!"{h.name}, reversed: {fault}"
+      if let some fault := visitFault h entities reversed then fail s!"{h.name}, reversed: {fault}"
       IO.println "  reversed → accepted"
     else
-      rejectVisit h named reversed "reversed" "the rows are not in creation order"
+      rejectVisit h entities reversed "reversed" "the rows are not in creation order"
       -- The order matters here: the model itself gives another world.
       let start : Store (Nat × String) (List Int) := fun k => (v.start.lookup k).toList
-      let finish := pass integers named h.body (fun _ => []) reversed.visit start
+      let finish := pass (integers entities) entities.number h.body (fun _ => []) reversed.visit start
       if v.finish.all fun (k, x) => finish k == [x] then fail s!"{h.name}: the order does not show"
 
 def main (args : List String) : IO Unit := do

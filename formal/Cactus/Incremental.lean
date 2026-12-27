@@ -24,7 +24,7 @@ variable [DecidableEq F]
 def reread (c : Contract N F) (b : Body N F) : List (Place N F) :=
   b.reads.filter fun p => (c.writes.map (·.1)).contains p.field
 
--- Inputs outside `fixed` may differ between activations, as a phase payload does.
+-- Inputs outside `fixed` may differ between activations, as a phase payload does. `self` differs only between rows.
 def varying (fixed : List String) (b : Body N F) : List String := b.inputs.filter (!fixed.contains ·)
 
 def settles (fixed : List String) (c : Contract N F) (b : Body N F) : Bool :=
@@ -38,12 +38,12 @@ structure World (E F V : Type) where
 
 -- Anything that is not this rule changes the world from outside, and reports rows.
 inductive Step (E F V : Type) where
-  | activate (input : String → V)
+  | activate (input : E → String → V)
   | outside (change : World E F V → World E F V) (record : World E F V → E → Bool)
 
 -- The record holds each row that entered the selection or whose watched cell changed.
-def Step.complete (I : Meaning V) (fixed : List String) (c : Contract N F) : Step E F V → Prop
-  | .activate input => ∀ name ∈ fixed, input name = I.input name
+def Step.complete (I : E → Meaning V) (fixed : List String) (c : Contract N F) : Step E F V → Prop
+  | .activate input => ∀ row, ∀ name ∈ fixed, input row name = (I row).input name
   | .outside change record => ∀ w r, r ∈ (change w).rows → record w r = false →
       r ∈ w.rows ∧ ∀ f ∈ c.reads, (change w).cells (r, f) = w.cells (r, f)
 
@@ -51,12 +51,14 @@ structure Tracked (E F V : Type) where
   world : World E F V
   recorded : E → Bool
 
-variable (I : Meaning V) (entity : N → E) [DecidableEq E] [DecidableEq F]
+variable (I : E → Meaning V) (entity : N → E) [DecidableEq E] [DecidableEq F]
+
+def withInputs (input : E → String → V) : E → Meaning V := fun row => { I row with input := input row }
 
 def incremental (b : Body N F) (slots : Nat → V) : List (Step E F V) → Tracked E F V → Tracked E F V
   | [], t => t
   | .activate input :: rest, t =>
-    let cells := pass { I with input } entity b slots (t.world.rows.filter t.recorded) t.world.cells
+    let cells := pass (withInputs I input) entity b slots (t.world.rows.filter t.recorded) t.world.cells
     incremental b slots rest ⟨{ t.world with cells }, fun _ => false⟩
   | .outside change record :: rest, t =>
     incremental b slots rest ⟨change t.world, fun r => t.recorded r || record t.world r⟩
@@ -64,14 +66,14 @@ def incremental (b : Body N F) (slots : Nat → V) : List (Step E F V) → Track
 def full (b : Body N F) (slots : Nat → V) : List (Step E F V) → World E F V → World E F V
   | [], w => w
   | .activate input :: rest, w =>
-    full b slots rest { w with cells := pass { I with input } entity b slots w.rows w.cells }
+    full b slots rest { w with cells := pass (withInputs I input) entity b slots w.rows w.cells }
   | .outside change _ :: rest, w => full b slots rest (change w)
 
 def Settled (b : Body N F) (slots : Nat → V) (r : E) (s : Store (E × F) V) : Prop :=
   pass I entity b slots [r] s = s
 
 omit [DecidableEq E] [DecidableEq F] in
-private theorem sameEval (input : String → V) (row : E) (x : Expr N F) (s : State E F V)
+private theorem sameEval (I : Meaning V) (input : String → V) (row : E) (x : Expr N F) (s : State E F V)
     (same : ∀ name ∈ x.inputs, input name = I.input name) :
     eval { I with input } row entity x s = eval I row entity x s := by
   induction x with
@@ -86,17 +88,17 @@ private theorem sameEval (input : String → V) (row : E) (x : Expr N F) (s : St
     simp only [eval, hc fun n h => same n (.inl (.inl h)), hx fun n h => same n (.inl (.inr h)),
       hy fun n h => same n (.inr h)]
 
-private theorem sameRun (input : String → V) (row : E) (b : Body N F) (s : State E F V)
+private theorem sameRun (I : Meaning V) (input : String → V) (row : E) (b : Body N F) (s : State E F V)
     (same : ∀ name ∈ b.inputs, input name = I.input name) :
     run { I with input } row entity b s = run I row entity b s := by
   induction b generalizing s with
   | done | stop => rfl
   | set i x next ih | write p x next ih =>
     simp only [Body.inputs, List.mem_append] at same
-    simp only [run, sameEval I entity input row x s fun n h => same n (.inl h), ih _ fun n h => same n (.inr h)]
+    simp only [run, sameEval entity I input row x s fun n h => same n (.inl h), ih _ fun n h => same n (.inr h)]
   | branch c yes no next hy hn ih =>
     simp only [Body.inputs, List.mem_append] at same
-    simp only [run, sameEval I entity input row c s fun n h => same n (.inl (.inl (.inl h))),
+    simp only [run, sameEval entity I input row c s fun n h => same n (.inl (.inl (.inl h))),
       hy _ fun n h => same n (.inl (.inl (.inr h))), hn _ fun n h => same n (.inl (.inr h)),
       ih _ fun n h => same n (.inr h)]
 
@@ -113,7 +115,7 @@ private theorem unnamed (ok : settles fixed c b) : c.free := by
 -- I1. One run settles a row.
 theorem settled (ok : covers c b) (still : settles fixed c b) (slots : Nat → V) (r : E) (s : Store (E × F) V) :
     Settled I entity b slots r (pass I entity b slots [r] s) := by
-  refine rerun I r entity b (fun p read q written same => ?_) slots s
+  refine rerun (I r) r entity b (fun p read q written same => ?_) slots s
   have allowed : c.allowsWrite q := by
     simp only [covers, Bool.and_eq_true, List.isEmpty_iff] at ok
     simpa using List.filter_eq_nil_iff.mp ok.1.1.2 q written
@@ -128,7 +130,7 @@ theorem settled (ok : covers c b) (still : settles fixed c b) (slots : Nat → V
 theorem staysSettled (ok : covers c b) (still : settles fixed c b) (slots : Nat → V) {r : E}
     {s t : Store (E × F) V} (before : Settled I entity b slots r s)
     (same : ∀ f ∈ c.reads, t (r, f) = s (r, f)) : Settled I entity b slots r t := by
-  have bound := coverage I r entity ok slots
+  have bound := coverage (I r) r entity ok slots
   have agree : ∀ k, (c.access r entity).reads k → t k = s k := by
     rintro _ ⟨p, read, rfl⟩
     cases p with
@@ -141,15 +143,15 @@ theorem staysSettled (ok : covers c b) (still : settles fixed c b) (slots : Nat 
   · exact bound.unchanged t k written
 
 omit [DecidableEq N] in
-private theorem samePass (still : settles fixed c b) (slots : Nat → V) (input : String → V)
-    (same : ∀ name ∈ fixed, input name = I.input name) :
-    pass { I with input } entity b slots = pass I entity b slots := by
+private theorem samePass (still : settles fixed c b) (slots : Nat → V) (input : E → String → V)
+    (same : ∀ row, ∀ name ∈ fixed, input row name = (I row).input name) :
+    pass (withInputs I input) entity b slots = pass I entity b slots := by
   funext rows s
   have each := fun (cells : Store (E × F) V) (row : E) =>
-    sameRun I entity input row b ⟨slots, cells, false⟩ fun name mem => by
+    sameRun entity (I row) (input row) row b ⟨slots, cells, false⟩ fun name mem => by
       have := List.filter_eq_nil_iff.mp (split still).2.2 name mem
-      exact same name (by simpa using this)
-  simp only [pass, each]
+      exact same row name (by simpa using this)
+  simp only [pass, withInputs, each]
 
 omit [DecidableEq N] in
 private theorem passAppend (slots : Nat → V) (xs ys : List E) (s : Store (E × F) V) :

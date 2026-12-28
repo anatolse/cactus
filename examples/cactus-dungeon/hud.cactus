@@ -324,7 +324,6 @@ rule ToolbarActions:
                 emit LoadRequested
 
 rule PauseKeyPress:
-    after: ui.RoutePointer
 
     on input:
         if input.pressed(PauseKey):

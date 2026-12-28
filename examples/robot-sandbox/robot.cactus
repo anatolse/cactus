@@ -171,8 +171,6 @@ rule Look:
     each:
         Robot as robot
         tv.WorldTransform as transform
-    after:
-        ui.RoutePointer
     when:
         game.Game[game.Session].mode == game.Mode.Playing
         game.Game[game.Session].camera == game.View.FirstPerson
@@ -215,8 +213,6 @@ rule JumpUp:
     each:
         Robot
         physics.CharacterBody as body
-    after:
-        ui.RoutePointer
     when:
         game.Game[game.Session].mode == game.Mode.Playing
         game.Game[game.Session].camera == game.View.FirstPerson
@@ -244,8 +240,6 @@ rule AimProbe:
             direction = quat.forward(look_rotation(robot.yaw, robot.pitch))
 
 rule ViewKeys:
-    after:
-        ui.RoutePointer
     when:
         game.Game[game.Session].mode == game.Mode.Playing
 
@@ -293,8 +287,6 @@ rule ShowStrategy:
 rule PanStrategy:
     each:
         StrategyView as overview
-    after:
-        ui.RoutePointer
     when:
         game.Game[game.Session].mode == game.Mode.Playing
         game.Game[game.Session].camera == game.View.Strategy
@@ -319,8 +311,6 @@ rule CenterOnRobot:
         body:
             Robot
             tv.WorldTransform
-    after:
-        ui.RoutePointer
     limit: 1 per cam
     when:
         game.Game[game.Session].mode == game.Mode.Playing

@@ -30,9 +30,6 @@ using Native = Value (*)(std::span<const Value> args, const NativeContext& conte
 // Each calls the same runtime function the native backend calls.
 [[nodiscard]] Native find_native(const SymbolId& func);
 
-// The `std.input` native a built-in `input.pressed(b)`, `input.down(b)` or `input.released(b)` call stands for.
-[[nodiscard]] Native find_built_in_input(const CallExpr& call);
-
 // `std.text.format`: each replacement field formatted like the native backend's `std::format` over the
 // same C++ value. Empty when an argument is not an `int`, `float`, `bool` or `string`.
 [[nodiscard]] std::optional<std::string> format_text(std::string_view pattern, std::span<const Value> args);

@@ -430,6 +430,7 @@ add_test(NAME ArchetypeReachabilityTests COMMAND test_archetype_reachability)
 
 add_executable(test_keep_inputs test_keep_inputs.cpp)
 target_link_libraries(test_keep_inputs PRIVATE cactus_frontend Catch2::Catch2WithMain)
+target_compile_definitions(test_keep_inputs PRIVATE CACTUS_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 add_test(NAME KeepInputsTests COMMAND test_keep_inputs)
 
 add_executable(test_field_folds test_field_folds.cpp)
@@ -450,6 +451,7 @@ add_test(NAME DeliveryCyclesTests COMMAND test_delivery_cycles)
 
 add_executable(test_parallel_batches test_parallel_batches.cpp)
 target_link_libraries(test_parallel_batches PRIVATE cactus_frontend Catch2::Catch2WithMain)
+target_compile_definitions(test_parallel_batches PRIVATE CACTUS_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 add_test(NAME ParallelBatchesTests COMMAND test_parallel_batches)
 
 add_executable(test_semantic_states test_semantic_states.cpp)
@@ -519,6 +521,14 @@ target_compile_definitions(test_semantic_commit_order PRIVATE
     CACTUS_TEST_BINARY_DIR="${CMAKE_BINARY_DIR}"
 )
 add_test(NAME SemanticCommitOrderTests COMMAND test_semantic_commit_order)
+
+add_executable(test_semantic_input_calls test_semantic_input_calls.cpp)
+target_link_libraries(test_semantic_input_calls PRIVATE cactus_frontend Catch2::Catch2WithMain)
+target_compile_definitions(test_semantic_input_calls PRIVATE
+    CACTUS_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    CACTUS_TEST_BINARY_DIR="${CMAKE_BINARY_DIR}"
+)
+add_test(NAME SemanticInputCallsTests COMMAND test_semantic_input_calls)
 
 add_executable(test_semantic_self_command_order test_semantic_self_command_order.cpp)
 target_link_libraries(test_semantic_self_command_order PRIVATE cactus_frontend Catch2::Catch2WithMain)
@@ -620,6 +630,10 @@ add_test(NAME PersistenceValidationTests COMMAND test_persistence_validation)
 # Creation/structural provenance codegen tests (add-world-save-restore change)
 add_executable(test_persistence_provenance_codegen test_persistence_provenance_codegen.cpp)
 target_link_libraries(test_persistence_provenance_codegen PRIVATE cactus_backend_cpp_entt Catch2::Catch2WithMain)
+target_compile_definitions(test_persistence_provenance_codegen PRIVATE
+    CACTUS_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    CACTUS_TEST_BINARY_DIR="${CMAKE_BINARY_DIR}"
+)
 add_test(NAME PersistenceProvenanceCodegenTests COMMAND test_persistence_provenance_codegen)
 
 add_executable(test_construction_retention test_construction_retention.cpp)
@@ -744,10 +758,6 @@ add_test(NAME LinearizationHarnessTests COMMAND test_linearization_harness)
 add_executable(test_runtime_entity_allocator test_runtime_entity_allocator.cpp)
 target_link_libraries(test_runtime_entity_allocator PRIVATE cactus_runtime_common cactus_runtime_cpp_entt Catch2::Catch2WithMain)
 add_test(NAME RuntimeEntityAllocatorTests COMMAND test_runtime_entity_allocator)
-
-add_executable(test_runtime_publication_reset test_runtime_publication_reset.cpp)
-target_link_libraries(test_runtime_publication_reset PRIVATE cactus_runtime_common cactus_runtime_cpp_entt Catch2::Catch2WithMain)
-add_test(NAME RuntimePublicationResetTests COMMAND test_runtime_publication_reset)
 
 add_executable(test_runtime_hierarchy test_runtime_hierarchy.cpp)
 target_link_libraries(test_runtime_hierarchy PRIVATE cactus_runtime_common cactus_runtime_cpp_entt Catch2::Catch2WithMain)
@@ -898,10 +908,34 @@ cactus_add_headless_behavior_test(test_animation_event_order_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_animation_event_order_headless_behavior.cpp
 )
 
-cactus_add_headless_behavior_test(test_editor_pick_2d_headless_behavior
-    CACTUS_SOURCE examples/editor-test/editor-test.cactus
+cactus_add_headless_behavior_test(test_editor_flat_headless_behavior
+    CACTUS_SOURCE tests/fixtures/editor/flat_session.cactus
     BACKEND cpp-entt
-    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_editor_pick_2d_headless_behavior.cpp
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_editor_flat_headless_behavior.cpp
+)
+
+cactus_add_headless_behavior_test(test_editor_flat_closed_headless_behavior
+    CACTUS_SOURCE tests/fixtures/editor/flat_closed.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_editor_flat_closed_headless_behavior.cpp
+)
+
+cactus_add_headless_behavior_test(test_editor_volume_headless_behavior
+    CACTUS_SOURCE tests/fixtures/editor/volume_session.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_editor_volume_headless_behavior.cpp
+)
+
+cactus_add_headless_behavior_test(test_editor_volume_closed_headless_behavior
+    CACTUS_SOURCE tests/fixtures/editor/volume_closed.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_editor_volume_closed_headless_behavior.cpp
+)
+
+cactus_add_headless_behavior_test(test_spawn_by_name_headless_behavior
+    CACTUS_SOURCE tests/fixtures/editor/spawn_by_name.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_spawn_by_name_headless_behavior.cpp
 )
 
 cactus_add_headless_behavior_test(test_cursor_capture_headless_behavior
@@ -1633,6 +1667,12 @@ cactus_add_headless_behavior_test(test_hierarchy_order_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_hierarchy_order_headless_behavior.cpp
 )
 
+cactus_add_headless_behavior_test(test_input_actions_headless_behavior
+    CACTUS_SOURCE tests/fixtures/input_actions/main.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_input_actions_headless_behavior.cpp
+)
+
 cactus_add_headless_behavior_test(test_commit_order_headless_behavior
     CACTUS_SOURCE examples/stdlib-fixtures/commit_order.cactus
     BACKEND cpp-entt
@@ -1738,13 +1778,6 @@ cactus_add_headless_behavior_test(test_linearization_commit_order_headless_behav
     CACTUS_SOURCE tests/fixtures/linearization_commit_order_runtime.cactus
     BACKEND cpp-entt
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_linearization_commit_order_headless_behavior.cpp
-    LINEARIZATION_HARNESS
-)
-
-cactus_add_headless_behavior_test(test_linearization_editor_spawn_headless_behavior
-    CACTUS_SOURCE tests/fixtures/linearization_editor_spawn_runtime.cactus
-    BACKEND cpp-entt
-    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_linearization_editor_spawn_headless_behavior.cpp
     LINEARIZATION_HARNESS
 )
 
@@ -2115,6 +2148,19 @@ cactus_add_visual_test(test_particle_burst_visual
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_particle_burst_visual.cpp
 )
 
+# Real-GL visual tests: scripted editor sessions in both dimensions.
+cactus_add_visual_test(test_editor_flat_visual
+    CACTUS_SOURCE examples/editor-test/editor-test.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_editor_flat_visual.cpp
+)
+
+cactus_add_visual_test(test_editor_volume_visual
+    CACTUS_SOURCE examples/editor-3d/main.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_editor_volume_visual.cpp
+)
+
 # Real-GL visual test: a drawing rule draws exactly its domain, in order.
 cactus_add_visual_test(test_drawing_rule_domain_visual
     CACTUS_SOURCE examples/drawing-rule-domain/drawing_rule_domain.cactus
@@ -2441,7 +2487,7 @@ foreach(shape IN ITEMS static_keep union_fold equality_reduce grid_region row_jo
         unused_transform_kind effect_folds effect_channels sprite_rows viewport_selection viewport_plain
         shape_rectangles shape_lines projected_read earlier_reader ui_frame semi_join route_repair still_transforms state_transitions field_folds origin_widening
         incremental_tick spawn_waves every_frame relation_keep_delta maintained_rows relation_keeps full_keeps
-        ranged_keep)
+        ranged_keep editor)
     set(perf_target test_perf_${shape}_benchmark)
     set(perf_codegen_flags)
     if(shape STREQUAL "wide_level")

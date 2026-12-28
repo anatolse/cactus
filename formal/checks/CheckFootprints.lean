@@ -245,7 +245,7 @@ private def bodies : List (String × Code) :=
         (.write (own "Log.level") (.read (own "Copy.follow")) .done) .done)]
 
 private def reasons : List (String × String) :=
-  [("Resize", "native call std.math.abs"), ("Enter", "native call std.editor.camera_enter"),
+  [("Resize", "native call std.math.abs"), ("Enter", "native call std.input.set_cursor_captured"),
     ("Remove", "commands"), ("Ambiguous", "one name for two traits")]
 
 private def ordered : List String := ["CopyFromA", "Report"]

@@ -5431,10 +5431,23 @@ TEST_CASE("Effect access: extern rule effects act", "[semantic][handler-contract
 TEST_CASE("Effect access: acting stdlib functions are listed by identity", "[semantic][handler-contracts][effects]") {
     CHECK(stdlib_function_acts(make_symbol_id(SymbolKind::Func, "std.input", "consume")));
     CHECK(stdlib_function_acts(make_symbol_id(SymbolKind::Func, "std.input", "set_cursor_captured")));
-    CHECK(stdlib_function_acts(make_symbol_id(SymbolKind::Func, "std.editor", "apply_camera_3d")));
     CHECK_FALSE(stdlib_function_acts(make_symbol_id(SymbolKind::Func, "std.input", "pressed")));
     CHECK_FALSE(stdlib_function_acts(make_symbol_id(SymbolKind::Func, "std.query", "all")));
     CHECK_FALSE(stdlib_function_acts(make_symbol_id(SymbolKind::Func, "game", "consume")));
+}
+
+// A native function changes state behind the language's back, so each one here says what it changes.
+// Prefer a rule: it writes traits, and the compiler sees the writes.
+TEST_CASE("Effect access: every acting stdlib function is reviewed", "[semantic][handler-contracts][effects]") {
+    const std::map<std::string, std::string> reviewed{
+        {"std.input.consume", "hides a control for the rest of the frame"},
+        {"std.input.set_cursor_captured", "captures or frees the mouse cursor"},
+        {"std.app.request_quit", "ends the main loop after this frame"},
+        {"std.editor.spawn_template", "queues the creation of an entity"},
+    };
+    std::set<std::string> names;
+    std::ranges::copy(reviewed | std::views::keys, std::inserter(names, names.end()));
+    CHECK(std::set<std::string>(acting_stdlib_functions().begin(), acting_stdlib_functions().end()) == names);
 }
 
 // ── Write kinds (handler-contracts) ─────────────────────────────────────────

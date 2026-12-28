@@ -87,7 +87,7 @@ On release, the router SHALL clear pressed state and emit PointerRelease to the 
 - **THEN** the capture is cleared safely and no release or click event is delivered to that stale entity
 
 ### Requirement: accepted pointer actions consume their logical input
-When the standard pointer router accepts a primary press, owns an active primary capture, or handles the corresponding release, it SHALL consume the configured logical mouse action so later gameplay input queries in that frame do not independently act on the same physical action. Pointer handlers and lower gameplay input handlers SHALL be graph-ordered so this consumption is observable deterministically.
+When the standard pointer router accepts a primary press, owns an active primary capture, or handles the corresponding release, it SHALL consume the configured logical mouse action. The router SHALL run in `early_input`, in the public group `std.ui.routing`, so every handler of `input` and of later phases sees the consumption without an `after:`.
 
 #### Scenario: UI press does not also select the world
 - **WHEN** a blocking UI target accepts the primary press above a selectable world entity
@@ -96,6 +96,10 @@ When the standard pointer router accepts a primary press, owns an active primary
 #### Scenario: Miss leaves gameplay input available
 - **WHEN** no pointer target accepts or blocks the primary action
 - **THEN** the pointer router does not consume that logical input action
+
+#### Scenario: A game rule needs no order
+- **WHEN** a game rule on `input` reads `input.pressed` of the primary mouse button, names no `after:`, and the pointer is over a button
+- **THEN** the program compiles, and the rule sees no press
 
 ### Requirement: Button presentation derives from generic pointer state
 Standard Button appearance SHALL use effective enabled state and generic PointerState rather than a separate UI-only routing state. Disabled, pressed, hovered, and normal colors SHALL be selected in that precedence order.

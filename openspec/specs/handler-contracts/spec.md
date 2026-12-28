@@ -340,7 +340,7 @@ A `set Trait` command inferred from a regular handler SHALL record which fields 
 - **THEN** its contract lists `set Health` covering all fields
 
 ### Requirement: Effect calls observe or act
-Every effect domain use recorded in a handler contract SHALL be either an observation or an action, derived from the callee. Authors SHALL NOT declare it. A call to a standard-library extern function SHALL observe the domains of its effect summary, except that a call to a function that changes the domain's state SHALL act on them; these are `std.input.consume`, `std.input.set_cursor_captured`, and the `std.editor` functions `spawn_template`, `camera_enter`, `camera_exit`, `apply_camera_2d` and `apply_camera_3d`. A call to an extern function with no known effect summary SHALL act on `external`. Every `effects:` entry of an `extern rule` SHALL act. A domain the handler both observes and acts on SHALL count as acted on.
+Every effect domain use in a handler contract SHALL be an observation or an action, derived from the callee. Authors SHALL NOT declare it. A standard-library extern function SHALL observe the domains of its effect summary, except that `std.input.consume`, `std.input.set_cursor_captured`, `std.app.request_quit` and `std.editor.spawn_template` SHALL act on them. An extern function with no effect summary SHALL act on `external`. Every `effects:` entry of an `extern rule` SHALL act. A domain with both uses SHALL count as acted on.
 
 #### Scenario: Input reads observe
 - **WHEN** a handler calls `input.pressed(Jump)` and no other `std.input` function
@@ -585,3 +585,10 @@ For each relation whose rows a handler can add or keep, its contract SHALL recor
 #### Scenario: One command is unsure
 - **WHEN** one handler adds `Link(self, other)` with a selected `self` and also `Link(target, other)` with an `entity_id` field `target`
 - **THEN** the contract records that the `from` end is unsure
+
+### Requirement: Stdlib functions write no trait field
+No standard-library extern function SHALL write a trait field, add or remove a trait, or destroy an entity. `std.editor.spawn_template` MAY queue the creation of an entity, which the contract records as a native creation. The repository SHALL contain an automated test that fails when a stdlib extern function acts on an effect domain and is not in a reviewed list that states what it changes.
+
+#### Scenario: A new acting function
+- **WHEN** a stdlib extern function that acts is added without an entry in the list
+- **THEN** the test fails and names it

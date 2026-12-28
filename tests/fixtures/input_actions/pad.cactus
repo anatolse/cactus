@@ -1,0 +1,22 @@
+module pad
+
+use std.input as inp
+
+pub input Fire: button
+    key = inp.Key.F
+
+pub input Steer: axis
+    negative = inp.Key.Left
+    positive = inp.Key.Right
+
+pub trait Hits:
+    var count: int = 0
+
+pub entity Counter:
+    Hits
+
+rule Count:
+    each: Hits as hits
+    on input:
+        if input.pressed(Fire):
+            hits.count += 1

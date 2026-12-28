@@ -555,8 +555,6 @@ std::optional<HandlerEvaluation> varying_read(const ExprNode& expression,
             if (member->resolved_phase_dt.has_value() || (object != nullptr && object->name == payload)) {
                 found = every_activation("the phase payload read `" + expression_spelling(node, payload) + "`",
                                          member->location);
-            } else if (object != nullptr && object->name == "input") {
-                found = every_activation("the input read `" + expression_spelling(node, payload) + "`", member->location);
             }
         } else if (const auto* ident = std::get_if<IdentExpr>(&node.expr); ident != nullptr && ident->name == payload) {
             found = every_activation("the phase payload read `" + payload + "`", ident->location);
@@ -665,8 +663,7 @@ const ResolvedTrait* find_program_trait(const DecoratedProgram& program, const s
             continue;
         }
         if (match != nullptr && match->canonical_id != t.canonical_id) {
-            // Picking either variant would depend on map iteration order; the
-            // silent wrong pick is exactly what disabled the editor glue.
+            // Picking either variant would depend on map iteration order.
             throw std::runtime_error(
                 "internal error: trait lookup '" + name + "' is ambiguous in the merged program (candidates include '" +
                 (match->canonical_id.empty() ? match->name : match->canonical_id) + "' and '" +

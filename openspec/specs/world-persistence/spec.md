@@ -194,7 +194,7 @@ Restore SHALL reproduce included parent relationships, including runtime reparen
 - **THEN** creation-order-based selection among restored entities retains its previous relative order
 
 ### Requirement: Documents are fully validated before the world changes
-Restore SHALL validate a decoded document before mutating the active world: canonical schema descriptor compatibility, known archetypes, traits, and fields, value kinds and ranges, construction completeness, unique document identities, legal trait combinations (every record's trait set is a reachable trait set of its own archetype node in the running program; states, `Parent` and traits that any entity may carry or lack are not compared), absence of hierarchy cycles, resolvable references, and configured size and depth limits. When the running program has no reachable reparent source (`hierarchy-forest`), restore SHALL also require every included parent record to come before each of its children in recorded creation order. Diagnostics SHALL accumulate and identify field paths rather than stopping at the first problem. Changed archetype defaults, renames, and field type changes SHALL fail compatibility unless an adapter explicitly migrated the document to the current descriptor.
+Restore SHALL validate a decoded document before it changes the active world: compatibility of the schema descriptor, known archetypes, traits and fields, value kinds and ranges, complete construction values, unique identities, legal trait sets, no hierarchy cycle, resolvable references, and the size and depth limits. Diagnostics SHALL accumulate and name field paths rather than stop at the first problem.
 
 #### Scenario: Incompatible baseline is rejected
 - **WHEN** a document was captured against a different archetype default descriptor
@@ -333,3 +333,10 @@ A saved `color` field SHALL record its four channel values as `float` values, ex
 #### Scenario: Document with byte lanes
 - **WHEN** a document saved by a build whose color lanes were bytes is restored
 - **THEN** restore fails as a schema mismatch and the world is unchanged
+
+### Requirement: What restore accepts as a legal record
+The trait set of a record SHALL be a reachable trait set of its own archetype node in the running program. States, projected traits, `Parent` and traits that any entity may carry or lack SHALL NOT be compared. When the running program has no reachable reparent source (`hierarchy-forest`), each included parent record SHALL come before its children. Changed archetype defaults, renames and field type changes SHALL fail compatibility unless an adapter migrated the document.
+
+#### Scenario: A projected trait does not block a restore
+- **WHEN** a rule projects a trait to every entity of an archetype while a condition holds, and a document captured then is restored
+- **THEN** restore accepts the document, although the record does not name the projected trait

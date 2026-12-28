@@ -47,6 +47,7 @@ inline std::filesystem::path stdlib_root() {
 }
 
 // Writes `<dir>/all_stdlib.cactus`, a module that uses every standard library module, and returns its path.
+// It leaves out std.editor.volume: a program takes the editor of one dimension.
 inline std::filesystem::path write_all_stdlib_program(const std::filesystem::path& dir) {
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
@@ -57,7 +58,9 @@ inline std::filesystem::path write_all_stdlib_program(const std::filesystem::pat
         if (entry.path().extension() == ".cactus" && !entry.path().string().contains("build")) {
             auto name = std::filesystem::relative(entry.path(), stdlib_root()).replace_extension().generic_string();
             std::ranges::replace(name, '/', '.');
-            out << "use " << name << "\n";
+            if (name != "std.editor.volume") {
+                out << "use " << name << "\n";
+            }
         }
     }
     return root;
@@ -234,6 +237,24 @@ private:
     std::vector<std::string> order_;
     LinkedProgram linked_;
 };
+
+// The public names of a stdlib module that imports nothing, under `alias`.
+inline cactus::ModuleImports leaf_module_imports(const std::string& alias, const std::string& module) {
+    auto relative = module;
+    std::ranges::replace(relative, '.', '/');
+    std::ifstream file(stdlib_root() / (relative + ".cactus"));
+    std::stringstream source;
+    source << file.rdbuf();
+    cactus::ErrorReporter errors;
+    cactus::Lexer lexer(source.str(), module, errors);
+    cactus::Parser parser(lexer.tokenize(), errors);
+    auto ast = parser.parse_program();
+    cactus::SemanticAnalyzer analyzer(errors);
+    const auto program = analyzer.analyze(ast, {});
+    cactus::ModuleImports imports;
+    imports.add(alias, cactus::ModuleArtifact::extract_pub_symbols(module, program));
+    return imports;
+}
 
 // Writes each `name -> source` pair to `<dir>/<name>.cactus` and links `root` among them.
 inline LinkedProgram link_sources(const std::filesystem::path& dir,

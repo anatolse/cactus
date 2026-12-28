@@ -1,0 +1,76 @@
+module volume_session
+
+use std.core as core
+use std.editor as editor
+use std.editor.volume
+use std.input as inp
+use std.math.quat as quat
+use std.transform.volume as tv
+use std.camera.volume as cam
+use std.camera.viewport as vp
+
+pub template Post:
+    tv.LocalTransform
+    tv.WorldTransform
+
+trait Name:
+    let id: int
+
+# The camera looks down at the ground; these lie on the line of sight through the window's middle.
+entity Near:
+    Name:
+        id = 1
+    tv.WorldTransform:
+        position = vec3(0.0, 2.8185, 3.18)
+
+entity Far:
+    Name:
+        id = 2
+    tv.WorldTransform:
+        position = vec3(0.0, 0.0, -1.42)
+
+# The camera is inside this one, so no click picks it.
+entity Room:
+    Name:
+        id = 3
+    tv.WorldTransform:
+        position = vec3(0.0, 7.0, 10.0)
+
+# Four meters to the right of Near.
+entity Side:
+    Name:
+        id = 4
+    tv.LocalTransform:
+        position = vec3(4.0, 2.8185, 3.18)
+    tv.WorldTransform:
+        position = vec3(4.0, 2.8185, 3.18)
+
+entity Locked:
+    Name:
+        id = 5
+    tv.WorldTransform:
+        position = vec3(-4.0, 2.8185, 3.18)
+    editor.EditorLocked
+
+pub entity GameCamera:
+    tv.WorldTransform:
+        position = vec3(0.0, 7.0, 10.0)
+        rotation = quat.from_axis_angle(vec3(1.0, 0.0, 0.0), -0.55)
+    cam.Camera:
+        fov_y = 90.0
+    vp.Viewport
+
+input Fire: button
+    mouse = inp.MouseButton.Left
+
+trait Session:
+    var shots: int = 0
+
+pub entity Game:
+    Session
+
+rule Shoot:
+    each: Session as game
+    on input:
+        if input.pressed(Fire):
+            game.shots += 1

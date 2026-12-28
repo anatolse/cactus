@@ -7,7 +7,7 @@ Define the editor-3d example: scene composition, template palette entries, the 3
 ## Requirements
 
 ### Requirement: Editor 3D example composes an editable animated 3D scene
-The repository SHALL provide `examples/editor-3d/main.cactus` (module `editor_3d`) importing `std.editor`, `std.input`, `std.transform.volume`, `std.render.models`, `std.render.meshes`, `std.camera.volume`, and `std.camera.viewport`. The scene SHALL declare a fixed angled 3D camera with a viewport and at least one point light, and SHALL set `EditorState.use_3d = true` at startup (e.g. via a load handler, since `std.editor` auto-creates the `Editor` entity). The `EditorTemplatePalette` and `GizmoRenderer3D` extern rules are provided by the `std.editor` import. Model assets SHALL be reused from `examples/model-renderer/art/` (robot and knight GLBs); the example SHALL add no new binary assets.
+The repository SHALL provide `examples/editor-3d/main.cactus` (module `editor_3d`) importing `std.editor.volume`, `std.input`, `std.transform.volume`, `std.render.models`, `std.render.meshes`, `std.camera.volume`, and `std.camera.viewport`. The scene SHALL declare a fixed angled 3D camera with a viewport and at least one point light. It SHALL contain no rule that sets up the editor. Model assets SHALL be reused from `examples/model-renderer/art/` (robot and knight GLBs); the example SHALL add no new binary assets.
 
 #### Scenario: Example compiles through the cpp-entt backend
 - **WHEN** the `example_editor_3d_generated` target builds
@@ -15,10 +15,10 @@ The repository SHALL provide `examples/editor-3d/main.cactus` (module `editor_3d
 
 #### Scenario: Editor starts in 3D edit mode
 - **WHEN** the example starts
-- **THEN** an `EditorState` entity exists with `active = true` and `use_3d = true`
+- **THEN** the `Editor` entity has `active = true`, and the editor's 3D camera has the pose of the main camera
 
 ### Requirement: Character templates are palette-spawnable
-The example SHALL declare at least two `pub template` character templates (robot and knight), each carrying vec3 `WorldTransform`, `ModelRenderer` bound to its GLB asset, `ModelAnimator` with `playing = true`, and a scale-normalization marker trait. These templates SHALL therefore appear as buttons in the `EditorTemplatePalette` and be spawnable by name via `editor_spawn_template`.
+The example SHALL declare at least two `pub template` character templates (robot and knight), each carrying vec3 `WorldTransform`, `ModelRenderer` bound to its GLB asset, `ModelAnimator` with `playing = true`, and a scale-normalization marker trait. These templates SHALL therefore appear as buttons in the palette and be placed from it.
 
 #### Scenario: Palette lists the character templates
 - **WHEN** edit mode is active
@@ -41,7 +41,7 @@ The example SHALL normalize each character's scale at spawn time: a rule SHALL d
 - **THEN** the normalization rule leaves its scale unchanged and does not divide by zero
 
 ### Requirement: Ground grid is visible while editing
-Because the example declares `GizmoRenderer3D` and its `EditorState` starts active, the y=0 ground grid SHALL be visible on startup, and toggling edit mode with F1 SHALL hide and show the grid together with the palette and edit-mode overlay.
+The y=0 ground grid SHALL be visible on startup, and toggling edit mode with F1 SHALL hide and show the grid together with the palette and edit-mode overlay.
 
 #### Scenario: Grid visible on startup
 - **WHEN** the example starts with `EditorState.active = true`

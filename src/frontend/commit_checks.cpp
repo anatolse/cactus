@@ -1,8 +1,10 @@
 #include "frontend/commit_checks.hpp"
 
+#include "frontend/archetype_reachability.hpp"
 #include "frontend/delivery_cycles.hpp"
 
 #include <algorithm>
+#include <iterator>
 
 namespace cactus {
 
@@ -49,8 +51,36 @@ const std::vector<SymbolId>& CommitChecks::containers_of(const InferredHandlerCo
     return spawns ? all_containers : none;
 }
 
+bool spawns_by_name(const HandlerContract& contract) {
+    return std::ranges::any_of(contract.native_spawns, [](const SymbolId& function) {
+        const auto* creation = native_creation(make_canonical_id(function));
+        return creation != nullptr && creation->pub_templates;
+    });
+}
+
+std::vector<InferredHandlerCommand> find_named_spawns(const DecoratedProgram& program) {
+    std::vector<InferredHandlerCommand> spawns;
+    for (const auto& descriptor : program.persistence.archetypes) {
+        const auto& archetype = descriptor.node.archetype;
+        if (descriptor.node.role_path.empty() && archetype.kind == SymbolKind::Template &&
+            !archetype.module.name.starts_with("std.") && program.pub_templates.contains(archetype.local_name)) {
+            spawns.push_back(InferredHandlerCommand{.kind = HandlerCommandKind::Spawn, .target = archetype});
+        }
+    }
+    return spawns;
+}
+
+std::vector<const InferredHandlerCommand*> CommitChecks::issued(const HandlerContract& contract) const {
+    std::vector<const InferredHandlerCommand*> commands;
+    std::ranges::transform(contract.commands, std::back_inserter(commands), [](const auto& command) { return &command; });
+    if (spawns_by_name(contract)) {
+        std::ranges::transform(named_spawns, std::back_inserter(commands), [](const auto& command) { return &command; });
+    }
+    return commands;
+}
+
 CommitChecks find_commit_checks(const DecoratedProgram& program) {
-    CommitChecks checks{.links = find_parent_links(program)};
+    CommitChecks checks{.links = find_parent_links(program), .named_spawns = find_named_spawns(program)};
     for (const auto& [_, trait] : program.traits) {
         auto containers = range_containers(trait.fields);
         if (trait.symbol_id.has_value() && !containers.empty()) {

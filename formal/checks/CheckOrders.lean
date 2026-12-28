@@ -5,16 +5,11 @@ private def run (cmd : String) (args : Array String) : IO Unit := do
 
 private def expectAudit (exe mode : String) : IO Unit := do
   let result ← IO.Process.output { cmd := exe, args := #[mode] }
-  let traits := ["std.camera.viewport.Viewport", "std.editor.EditorCamera2D", "std.camera.flat.Camera"]
-  let expected := traits.map fun trait =>
-    "contract audit: handler effects.Enter/on effects.Inspect accesses " ++ trait ++
-      " outside its contract at storage"
-  let actual := (result.stderr.replace "\r\n" "\n").trimAscii.toString.splitOn "\n"
-  let seen := if mode == "swap" then "true" else "false"
-  unless result.exitCode == 1 && actual.mergeSort == expected.mergeSort &&
+  let seen := if mode == "reverse" then "true" else "false"
+  unless result.exitCode == 0 && result.stderr.trimAscii.toString.isEmpty &&
       result.stdout.trimAscii.toString.endsWith ("was_active = " ++ seen) do
     throw (IO.userError s!"Unexpected audit result ({mode})\n{result.stdout}{result.stderr}")
-  IO.println s!"{mode} reproduced all three undeclared trait accesses, was_active = {seen}"
+  IO.println s!"{mode} has no access outside a contract, was_active = {seen}"
 
 private def checkHierarchy (compiler input source : String) : IO Unit := do
   let dir := if source.contains "destroy self" then ".lake/identity-own" else ".lake/identity"
@@ -91,9 +86,7 @@ def main (args : List String) : IO Unit := do
         ("remove Parent from C", "remove Parent from self"), ("destroy R", "destroy self")] do
       let [pre, post] := source.splitOn old | throw (IO.userError s!"Expected one occurrence of {old}")
       source := pre ++ replacement ++ post
-  let variants := if name == "effects" then ["unordered", "ordered"]
-    else ["unordered", "ordered", "reverse"]
-  for variant in variants do
+  for variant in ["unordered", "ordered", "reverse"] do
     let dir := s!".lake/{name}-{variant}" ++ (if audit then "-audit" else if own then "-own" else "")
     IO.FS.createDirAll dir
     let input := s!"{dir}/{name}.cactus"
@@ -122,6 +115,6 @@ def main (args : List String) : IO Unit := do
       build ++ "/_deps/raylib-build/raylib/raylib.lib", build ++ "/cactus_core_math.lib",
       build ++ "/cactus_common.lib", "-lopengl32", "-lglu32", "-lwinmm", "-luser32", "-lgdi32",
       "-lshell32", "-lole32", "-loleaut32", "-luuid", "-lcomdlg32", "-ladvapi32", "-o", exe]
-    let modes := if variant == "unordered" then ["stable", "swap"] else [variant]
-    for mode in modes do
-      if audit then expectAudit exe mode else run exe #[mode]
+    -- Without an `after:` the data gives the order, so the writer still runs first.
+    let mode := if variant == "unordered" then "ordered" else variant
+    if audit then expectAudit exe mode else run exe #[mode]

@@ -51,14 +51,6 @@ namespace {
 const std::map<std::string, NativeCreation, std::less<>>& native_creations() {
     static const std::map<std::string, NativeCreation, std::less<>> table{
         {"std.editor.spawn_template", NativeCreation{.pub_templates = true}},
-        {"std.editor.camera_enter",
-         NativeCreation{
-             .trait_sets = {{"std.editor.EditorCamera2D", "std.camera.flat.Camera", "std.camera.viewport.Viewport"},
-                            {"std.editor.EditorCamera3D",
-                             "std.camera.volume.Camera",
-                             "std.camera.viewport.Viewport",
-                             "std.transform.volume.WorldTransform"}}}},
-        {"std.editor.palette_label_slot", NativeCreation{.trait_sets = {{"std.render.text.ScreenLabel"}}}},
     };
     return table;
 }
@@ -68,16 +60,6 @@ const std::map<std::string, NativeCreation, std::less<>>& native_creations() {
 const NativeCreation* native_creation(std::string_view function) {
     const auto found = native_creations().find(function);
     return found == native_creations().end() ? nullptr : &found->second;
-}
-
-std::set<std::string> native_created_traits() {
-    std::set<std::string> traits;
-    for (const auto& [function, creation] : native_creations()) {
-        for (const auto& set : creation.trait_sets) {
-            traits.insert(set.begin(), set.end());
-        }
-    }
-    return traits;
 }
 
 namespace {
@@ -723,9 +705,6 @@ private:
         }
         for (const auto& handler : program_->execution_graph.handlers) {
             collect_targets_of(handler.contract);
-            for (const auto& function : handler.contract.native_spawns) {
-                native_functions_.emplace(make_canonical_id(function), function);
-            }
         }
         const auto parent = find_hierarchy_trait(*program_);
         if (parent.has_value()) {
@@ -759,31 +738,10 @@ private:
             }
             origins_.push_back(std::move(origin));
         }
-        for (const auto& [canonical, function] : native_functions_) {
-            add_native_origins(canonical, function);
-        }
-    }
-
-    // One origin per entity kind a native function creates; a kind using a trait
-    // the program lacks is never created.
-    void add_native_origins(const std::string& canonical, const SymbolId& function) {
-        const auto* creation = native_creation(canonical);
-        for (std::size_t kind = 0; creation != nullptr && kind < creation->trait_sets.size(); ++kind) {
-            Origin origin{.node      = ArchetypeNodeId{.archetype = function, .role_path = {std::to_string(kind)}},
-                          .archetype = canonical};
-            for (const auto& trait : creation->trait_sets[kind]) {
-                if (const auto index = traits_.find(trait); index.has_value()) {
-                    origin.seed.push_back(*index);
-                }
-            }
-            if (origin.seed.size() == creation->trait_sets[kind].size()) {
-                origins_.push_back(std::move(origin));
-            }
-        }
     }
 
     [[nodiscard]] std::vector<std::uint32_t> native_origins(const SymbolId& function) const {
-        auto created         = origins_of(function, false);
+        std::vector<std::uint32_t> created;
         const auto* creation = native_creation(make_canonical_id(function));
         if (creation == nullptr || !creation->pub_templates) {
             return created;
@@ -1466,7 +1424,6 @@ private:
     TraitIndex traits_;
     std::optional<TraitIndexValue> parent_;
     std::vector<TraitIndexValue> lost_markers_;  // a link's lost marker comes and goes at run time
-    std::map<std::string, SymbolId> native_functions_;  // called functions that create entities
     std::vector<Origin> origins_;
     std::vector<HandlerModel> handlers_;
 

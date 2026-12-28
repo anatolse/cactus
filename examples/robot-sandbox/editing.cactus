@@ -131,9 +131,9 @@ rule SingleEdits:
         voxel.RayHit as hit
     after:
         voxel.probes
-        ui.RoutePointer
         robot.Look
         robot.ViewKeys
+        Select
     when:
         game.Game[game.Session].mode == game.Mode.Playing
         game.Game[game.Session].camera == game.View.FirstPerson
@@ -182,9 +182,10 @@ rule Select:
             robot.StrategyView
             camera.CameraView as cv
     after:
-        ui.RoutePointer
         robot.Look
         robot.ViewKeys
+        robot.CenterOnRobot
+        robot.JumpUp
     limit: 1 per owner
     when:
         game.Game[game.Session].mode == game.Mode.Playing

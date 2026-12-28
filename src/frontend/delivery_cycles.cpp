@@ -53,8 +53,8 @@ public:
         return std::ranges::any_of(contract.commands,
                                    [&](const InferredHandlerCommand& command) { return adds(command, trait); }) ||
                std::ranges::contains(contract.lost_markers, trait) ||
-               std::ranges::any_of(contract.native_spawns,
-                                   [&](const SymbolId& function) { return native_adds(function, trait); });
+               // A native spawn may create any template.
+               !contract.native_spawns.empty();
     }
 
     [[nodiscard]] bool adds(const InferredHandlerCommand& command, const SymbolId& trait) const {
@@ -79,7 +79,7 @@ public:
     // Whether one feed site, a command or a native spawn, can deliver this lifecycle edge.
     [[nodiscard]] bool delivers(const FeedNode& site, const LifecycleFlowEdge& edge) const {
         if (site.kind == FeedKind::NativeSpawn) {
-            return edge.added && site.symbol.has_value() && native_adds(*site.symbol, edge.trait);
+            return edge.added && site.symbol.has_value();
         }
         const InferredHandlerCommand command{.kind = site.command, .target = site.symbol};
         return edge.added ? adds(command, edge.trait) : command_takes(command, edge.trait);
@@ -97,16 +97,6 @@ private:
         return std::ranges::any_of(found->second, [&](const SymbolId& carried) {
             return add_gives(carried, trait) || (state.has_value() && same_state(carried, trait));
         });
-    }
-
-    static bool native_adds(const SymbolId& function, const SymbolId& trait) {
-        const auto* creation = native_creation(make_canonical_id(function));
-        if (creation == nullptr || creation->pub_templates) {
-            return true;
-        }
-        const auto canonical = make_canonical_id(trait);
-        return std::ranges::any_of(creation->trait_sets,
-                                   [&](const std::vector<std::string>& set) { return std::ranges::contains(set, canonical); });
     }
 
     const TemplateTraitLookup* templates_;

@@ -21,9 +21,14 @@ pub extern event frame:
     dt: float
     delta: duration
 
-pub phase input:
+# Runs before the input phase, so a tool can read a control first and hide it from the game.
+pub phase early_input:
     from:
         frame
+
+pub phase input:
+    after:
+        early_input
 
 # Game time runs at Clock[Pace].scale times real time: 0 pauses fixed_tick,
 # 0.5 is slow motion, 4 is fast-forward. Steps stay 1/60 s long; fixed_tick

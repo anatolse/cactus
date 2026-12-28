@@ -465,9 +465,6 @@ TEST_CASE("Reachability: the editor's spawn_template can spawn every pub templat
 
 TEST_CASE("Reachability: native creations name stdlib functions", "[archetype-reachability]") {
     CHECK(native_creation("std.editor.spawn_template")->pub_templates);
-    CHECK(native_creation("std.editor.camera_enter")->trait_sets.size() == 2);
-    CHECK(native_creation("std.editor.palette_label_slot")->trait_sets ==
-          std::vector<std::vector<std::string>>{{"std.render.text.ScreenLabel"}});
     CHECK(native_creation("game.spawn_template") == nullptr);
 }
 

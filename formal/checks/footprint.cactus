@@ -1,6 +1,6 @@
 module footprint
 use std.core
-use std.editor as editor
+use std.input as inp
 use std.math as math
 
 trait Request:
@@ -111,7 +111,7 @@ rule Resize:
 
 rule Enter:
     on tick:
-        editor.camera_enter(false)
+        inp.set_cursor_captured(false)
 
 rule Remove:
     each:

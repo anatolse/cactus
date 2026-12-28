@@ -74,7 +74,6 @@ def main : IO Unit := do
   let _ ← check hierarchy "hierarchy_order.DeleteRoot/on hierarchy_order.SaveChild" [.command "destroy"]
   let camera ← generate "checks/effects.cactus"
   let log ← check camera "effects.Sample/on effects.Inspect" (requirements [false, true] sample).eraseDups
-  let control ← check camera "effects.Enter/on effects.Inspect" (requirements [false, true] enter).eraseDups
-    [.read active, .write active "Assign"]
-  unless decide (control.Perm declared ∧ log.Perm reader) do
+  let control ← check camera "effects.Enter/on effects.Inspect" (requirements [false, true] direct).eraseDups
+  unless decide (control.Perm writer ∧ log.Perm reader) do
     throw (IO.userError "Camera contracts differ from the proofs")

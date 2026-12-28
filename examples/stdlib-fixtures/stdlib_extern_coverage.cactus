@@ -32,7 +32,7 @@ rule Demo:
         ContactSnapshot
 
     on tick:
-        x = v2.length(vec2(axis(MoveX), axis(MoveX)))
+        x = v2.length(vec2(input.axis(MoveX), input.axis(MoveX)))
         hits = phys.query_overlap_all(self, CONTACT_MASK, self)
         add DamageFlash
 

@@ -447,11 +447,13 @@ std::vector<std::string> command_conflicts(const CommitContext& context,
                                            const HandlerContract& right,
                                            bool disjoint) {
     std::vector<std::string> conflicts;
-    for (const auto& first : left.commands) {
-        for (const auto& second : right.commands) {
+    const auto left_commands  = context.checks->issued(left);
+    const auto right_commands = context.checks->issued(right);
+    for (const auto* first : left_commands) {
+        for (const auto* second : right_commands) {
             const auto contested = contested_trait(context,
-                                                   IssuedCommand{.handler = &left, .command = &first},
-                                                   IssuedCommand{.handler = &right, .command = &second},
+                                                   IssuedCommand{.handler = &left, .command = first},
+                                                   IssuedCommand{.handler = &right, .command = second},
                                                    disjoint);
             if (!contested.has_value()) {
                 continue;
@@ -463,7 +465,7 @@ std::vector<std::string> command_conflicts(const CommitContext& context,
                            ? kind + " " + make_canonical_id(*command.target)
                            : kind;
             };
-            auto text = "commands " + make_canonical_id(*contested) + ": " + named(first) + " / " + named(second);
+            auto text = "commands " + make_canonical_id(*contested) + ": " + named(*first) + " / " + named(*second);
             if (!std::ranges::contains(conflicts, text)) {
                 conflicts.push_back(std::move(text));
             }
@@ -479,17 +481,7 @@ using SingleGives = std::vector<std::vector<SymbolId>>;
 // The single traits one native function call can give; every one when the function is not known.
 std::vector<SymbolId> native_single_gives(const SymbolId& function, const SingleTraitFacts& singles) {
     const auto* creation = native_creation(make_canonical_id(function));
-    if (creation == nullptr) {
-        return singles.traits;
-    }
-    auto given = creation->pub_templates ? singles.pub_template_traits : std::vector<SymbolId>{};
-    for (const auto& trait : singles.traits) {
-        const auto canonical = make_canonical_id(trait);
-        if (std::ranges::any_of(creation->trait_sets, [&](const auto& set) { return std::ranges::contains(set, canonical); })) {
-            given.push_back(trait);
-        }
-    }
-    return given;
+    return creation != nullptr && creation->pub_templates ? singles.pub_template_traits : singles.traits;
 }
 
 SingleGives single_gives_by_handler(const std::vector<HandlerNode>& handlers,
@@ -1686,6 +1678,14 @@ void validate_lifecycle_trigger_traits(const ExecutionGraph& graph, ErrorReporte
                              "' is projected");
         }
     }
+}
+
+bool phase_activates(const ExecutionGraph& graph, const PhasePlan& phase) {
+    return phase.every_seconds.has_value() || phase.phase.local_name == "render" ||
+           std::ranges::any_of(graph.handlers, [&](const HandlerNode& handler) {
+               const auto& trigger = handler.identity.trigger;
+               return trigger.kind == HandlerTriggerKind::Phase && trigger.symbol == phase.phase;
+           });
 }
 
 std::vector<const PhasePlan*> phase_activation_order(const ExecutionGraph& graph) {

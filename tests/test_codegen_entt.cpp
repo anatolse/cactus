@@ -18,6 +18,8 @@
 #include "linked_program.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_exception.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <cstdlib>
 #include <regex>
@@ -160,60 +162,8 @@ static void clear_module_identity(Map& map) {
     }
 }
 
-// Minimal std.input pub-symbol surface for tests whose sources declare input
-// bindings. Registered under alias "inp"; the canonical path "std.input" also
-// resolves through the unified resolver's canonical-qualifier support.
 static ModuleImports std_input_imports() {
-    ImportedSymbols syms;
-    syms.module_name    = "std.input";
-    const auto add_enum = [&syms](const std::string& name, std::vector<std::string> variants) {
-        ResolvedEnum enm;
-        enm.name         = name;
-        enm.module_name  = "std.input";
-        enm.symbol_id    = make_symbol_id(SymbolKind::Enum, "std.input", name);
-        enm.canonical_id = make_canonical_id(*enm.symbol_id);
-        enm.variants     = std::move(variants);
-        syms.enums[name] = std::move(enm);
-    };
-    add_enum("Key",
-             {"A",     "B",     "C",    "D",    "E",      "F",        "G",     "H",     "I",      "J",     "K",
-              "L",     "M",     "N",    "O",    "P",      "Q",        "R",     "S",     "T",      "U",     "V",
-              "W",     "X",     "Y",    "Z",    "Zero",   "One",      "Two",   "Three", "Four",   "Five",  "Six",
-              "Seven", "Eight", "Nine", "Left", "Right",  "Up",       "Down",  "Space", "Escape", "Enter", "Backspace",
-              "Tab",   "Shift", "Ctrl", "Alt",  "PageUp", "PageDown", "Insert", "Delete", "Home", "End", "Minus", "Equal", "F1", "F2", "F3",
-              "F4",    "F5",    "F6",   "F7",   "F8",     "F9",       "F10",   "F11",   "F12"});
-    add_enum("MouseButton", {"Left", "Right", "Middle", "Side", "Extra"});
-    add_enum("GamepadButton",
-             {"South",
-              "North",
-              "East",
-              "West",
-              "L1",
-              "L2",
-              "R1",
-              "R2",
-              "Start",
-              "Select",
-              "L3",
-              "R3",
-              "DPadUp",
-              "DPadDown",
-              "DPadLeft",
-              "DPadRight"});
-    add_enum("GamepadAxis", {"LeftX", "LeftY", "RightX", "RightY", "L2Axis", "R2Axis"});
-    ResolvedFunc set_cursor_captured;
-    set_cursor_captured.name         = "set_cursor_captured";
-    set_cursor_captured.module_name  = "std.input";
-    set_cursor_captured.symbol_id    = make_symbol_id(SymbolKind::Func, "std.input", "set_cursor_captured");
-    set_cursor_captured.canonical_id = make_canonical_id(*set_cursor_captured.symbol_id);
-    set_cursor_captured.is_pub       = true;
-    set_cursor_captured.is_extern    = true;
-    set_cursor_captured.params.push_back(
-        ResolvedParam{.name = "captured", .type = {.kind = TypeKind::Bool, .name = "bool"}});
-    syms.funcs.emplace(set_cursor_captured.name, std::move(set_cursor_captured));
-    ModuleImports imports;
-    imports.add("inp", std::move(syms));
-    return imports;
+    return cactus_test::leaf_module_imports("inp", "std.input");
 }
 
 static DecoratedProgram full_pipeline_from_file(const std::string& source,
@@ -938,7 +888,7 @@ TEST_CASE("Codegen EnTT: std.input mouse button actions and mouse_position lower
 
     CHECK(code.contains("int cactus_input_button_mouse(std::uint8_t button) noexcept"));
     CHECK(code.contains("return MOUSE_BUTTON_LEFT;"));
-    CHECK(code.contains("cactus::runtime::entt_backend::pressed(action)"));
+    CHECK(code.contains("cactus::runtime::entt_backend::pressed(::cactus_gen::detail::test::K_SELECT)"));
     CHECK(code.contains("cactus::runtime::entt_backend::mouse_position()"));
 }
 
@@ -1125,12 +1075,12 @@ TEST_CASE("Codegen EnTT: std.input extern calls lower to backend runtime namespa
         "    each:\n"
         "        Controller\n"
         "    on tick:\n"
-        "        active = down(Jump)\n",
+        "        active = input.down(Jump)\n",
         program,
         std_input_imports());
 
     auto code = CppEnttCodegen::generate(decorated);
-    CHECK(code.contains("cactus::runtime::entt_backend::down(::cactus_gen::detail::K_JUMP)"));
+    CHECK(code.contains("cactus::runtime::entt_backend::down(::cactus_gen::detail::test::K_JUMP)"));
 }
 
 TEST_CASE("Codegen EnTT: cursor capture aliases and canonical calls lower identically",
@@ -1437,29 +1387,6 @@ TEST_CASE("Codegen EnTT: std.debug 3D event renderers issue one unconditional ra
 
     const auto cube_tick = generated_function(code, "void draw_debug_cube3_d_renderer_tick");
     CHECK(cube_tick.contains("DrawCubeV(occurrence.center, occurrence.size, occurrence.color)"));
-}
-
-TEST_CASE("Codegen EnTT: DebugGrid3D draws the grid only when an EditorCamera3D rig exists",
-          "[codegen-entt][stdlib][editor][debug-draw]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(
-        "module std.editor\n"
-        "pub trait EditorCamera3D:\n"
-        "    var focus: vec3\n"
-        "event render\n"
-        "pub extern rule DebugGrid3D:\n"
-        "    each:\n"
-        "        EditorCamera3D\n"
-        "    on render:\n"
-        "        effects:\n"
-        "            graphics\n",
-        program);
-
-    const auto code = CppEnttCodegen::generate(decorated);
-    const auto tick = generated_function(code, "void debug_grid3_d_tick");
-    CHECK(tick.contains("registry.view<::cactus_gen::EditorCamera3D>()"));
-    CHECK(tick.contains("if (!cactus_gen_has_3d_rig) { return; }"));
-    CHECK(tick.contains("DrawGrid(20, 1.0F)"));
 }
 
 // editor-screen-ui: same one-event-one-unconditional-handler shape as std.debug (see the
@@ -3597,819 +3524,6 @@ TEST_CASE("Codegen EnTT: mixed entity creation order preserved", "[codegen-entt]
     CHECK(pos_a < pos_b);
     CHECK(pos_b < pos_c);
 }
-// ── std.editor codegen tests (add-std-editor) ──────────────────────────────
-
-TEST_CASE("Codegen EnTT: editor.cactus module generates EditorState component, Editor entity, extern rule stubs",
-          "[codegen-entt][stdlib][editor]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(
-        "module std.editor\n"
-        "pub event tick:\n"
-        "    dt: float\n"
-        "pub enum GizmoMode:\n"
-        "    Select\n"
-        "    Translate\n"
-        "    Rotate\n"
-        "    Scale\n"
-        "    Place\n"
-        "pub trait EditorState:\n"
-        "    var active: bool = true\n"
-        "    var mode: GizmoMode = GizmoMode.Select\n"
-        "    var selected: entity_id\n"
-        "    var active_template: string = \"\"\n"
-        "    var focused_trait: string = \"\"\n"
-        "    var focused_field: string = \"\"\n"
-        "pub entity Editor:\n"
-        "    EditorState\n"
-        "pub trait EditorSelected\n"
-        "pub trait EditorSnap:\n"
-        "    var position_snap: float = 0.0\n"
-        "    var rotation_snap: float = 0.0\n"
-        "    var scale_snap: float = 0.0\n"
-        "pub event EditorSelectionChanged:\n"
-        "    previous: entity_id\n"
-        "    current: entity_id\n"
-        "pub extern func hit_test_2d(screen_pos: vec2, mask: int) entity_id\n"
-        // EditorPropertyPanel, not EditorTemplatePalette: GizmoRenderer2D/3D and
-        // EditorTemplatePalette stopped being compiler-owned extern rules
-        // (editor-declarative-rendering) — EditorPropertyPanel is the sole
-        // remaining one, still exercising the same generic
-        // extern-rule-stub-emission mechanism this test checks.
-        "pub extern rule EditorPropertyPanel:\n"
-        "    each:\n"
-        "        EditorState\n"
-        "    on tick:\n"
-        "        reads:\n"
-        "            EditorState\n"
-        "        effects:\n"
-        "            editor\n",
-        program);
-
-    auto code = CppEnttCodegen::generate(decorated);
-
-    // EditorState should have a component struct
-    CHECK(code.contains("struct EditorState"));
-    // Editor entity should be created
-    CHECK(code.contains("create_editor"));
-    // EditorSelected marker trait should be registered
-    CHECK(code.contains("struct EditorSelected"));
-    // EditorSnap should have fields
-    CHECK(code.contains("struct EditorSnap"));
-    // EditorSelectionChanged event should have a struct
-    CHECK(code.contains("struct EditorSelectionChanged"));
-    // EditorPropertyPanel extern rule stub (snake_case name)
-    CHECK(code.contains("editor_property_panel_tick"));
-    // HexColor for #00FF00FF is not in this test, but HexColor conversion path should exist
-}
-
-// EditorActiveModeImpl (runtime.hpp) is a fixed std::function<int(entt::registry&)> —
-// program-independent, so it can't name a per-program generated enum type (same reasoning as
-// the active_mode()/mode_label() call-site bridging below). The registered impl lambda's body
-// must cast EditorState.mode (GizmoMode-typed) back to int to match that fixed signature.
-TEST_CASE("Codegen EnTT: editor active_mode() reads the singleton EditorState.mode via a registered impl",
-          "[codegen-entt][stdlib][editor][enum]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(
-        "module std.editor\n"
-        "use std.editor\n"
-        "pub event tick\n"
-        "pub enum GizmoMode:\n"
-        "    Select\n"
-        "    Translate\n"
-        "pub trait EditorState:\n"
-        "    var active: bool = true\n"
-        "    var mode: GizmoMode = GizmoMode.Select\n"
-        "pub entity Editor:\n"
-        "    EditorState\n"
-        "pub extern func active_mode() GizmoMode\n",
-        program);
-
-    const auto code = CppEnttCodegen::generate(decorated);
-    // Impl registered from generated_init_project, reading EditorState.mode off the
-    // singleton Editor entity — mirrors the hit_test/spawn/raycast impl-registration idiom.
-    const auto init = generated_function(code, "void generated_init_project");
-    CHECK(init.contains("register_editor_active_mode_impl("));
-    CHECK(init.contains("reg.view<::cactus_gen::EditorState>()"));
-    CHECK(init.contains("-> int {"));
-    CHECK(init.contains("static_cast<int>(view.get<::cactus_gen::EditorState>(entity).mode)"));
-}
-
-TEST_CASE("Codegen EnTT: editor template_names()/template_index() expose a declaration-ordered companion list",
-          "[codegen-entt][stdlib][editor][editor-template-registry]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(
-        "module std.editor\n"
-        "use std.editor\n"
-        "pub event tick\n"
-        "pub trait EditorState:\n"
-        "    var active: bool = true\n"
-        "pub entity Editor:\n"
-        "    EditorState\n"
-        "trait Position:\n"
-        "    var value: vec2 = vec2(0.0, 0.0)\n"
-        "pub template Box:\n"
-        "    Position\n"
-        "pub template PlayerSpawn:\n"
-        "    Position\n"
-        "pub extern func template_names() list[string]\n"
-        "pub extern func template_index(name: string) int\n",
-        program);
-
-    const auto code = CppEnttCodegen::generate(decorated);
-    const auto order_start = code.find("cactus_template_registry = {{");
-    REQUIRE(order_start != std::string::npos);
-    const auto box_pos   = code.find("\"Box\"", order_start);
-    const auto spawn_pos = code.find("\"PlayerSpawn\"", order_start);
-    REQUIRE(box_pos != std::string::npos);
-    REQUIRE(spawn_pos != std::string::npos);
-    CHECK(box_pos < spawn_pos);
-    CHECK(code.contains("inline constexpr std::array<TemplateEntry, 2> cactus_template_registry = {{"));
-    CHECK(code.contains("std::vector<std::string> editor_template_names() {"));
-    CHECK(code.contains("int editor_template_index(const std::string& name) noexcept {"));
-    CHECK(code.contains("return -1;"));
-}
-
-// The palette stores every factory as entt::entity(*)(entt::registry&), which a
-// parameterized template's create_<name> cannot convert to; failing here beats
-// emitting a translation unit that does not compile.
-TEST_CASE("Codegen EnTT: editor palette rejects a pub template that takes parameters",
-          "[codegen-entt][stdlib][editor][template-parameters]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(
-        "module std.editor\n"
-        "use std.editor\n"
-        "pub event tick\n"
-        "pub trait EditorState:\n"
-        "    var active: bool = true\n"
-        "pub entity Editor:\n"
-        "    EditorState\n"
-        "trait Position:\n"
-        "    var value: vec2 = vec2(0.0, 0.0)\n"
-        "pub template Box(origin: vec2):\n"
-        "    Position:\n"
-        "        value = origin\n"
-        "pub extern func template_names() list[string]\n",
-        program);
-
-    CHECK_THROWS_AS(CppEnttCodegen::generate(decorated), std::runtime_error);
-}
-
-// A parameterless pub template stays registrable, so the check above must not
-// fire on a template whose slots all carry bound values.
-TEST_CASE("Codegen EnTT: editor palette still accepts parameterless pub templates",
-          "[codegen-entt][stdlib][editor][template-parameters]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(
-        "module std.editor\n"
-        "use std.editor\n"
-        "pub event tick\n"
-        "pub trait EditorState:\n"
-        "    var active: bool = true\n"
-        "pub entity Editor:\n"
-        "    EditorState\n"
-        "trait Position:\n"
-        "    var value: vec2 = vec2(0.0, 0.0)\n"
-        "pub template Box:\n"
-        "    Position\n"
-        "pub extern func template_names() list[string]\n",
-        program);
-
-    CHECK_NOTHROW(CppEnttCodegen::generate(decorated));
-}
-
-TEST_CASE(
-    "Codegen EnTT: clean-named editor extern funcs active_mode/template_names/screen_size lower without "
-    "registry injection except active_mode",
-    "[codegen-entt][editor][stdlib]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(
-        "pub event tick\n"
-        "pub enum GizmoMode:\n"
-        "    Select\n"
-        "    Translate\n"
-        "pub extern func active_mode() GizmoMode\n"
-        "pub extern func template_names() list[string]\n"
-        "pub extern func template_index(name: string) int\n"
-        "pub extern func screen_size() vec2\n"
-        "trait Probe:\n"
-        "    var mode: GizmoMode = GizmoMode.Select\n"
-        "    var idx: int = 0\n"
-        "    var sz: vec2 = vec2(0.0, 0.0)\n"
-        "rule ProbeTest:\n"
-        "    each:\n"
-        "        Probe\n"
-        "    on tick:\n"
-        "        mode = active_mode()\n"
-        "        idx = template_index(\"Box\")\n"
-        "        sz = screen_size()\n",
-        program);
-
-    for (const auto* name : {"active_mode", "template_names", "template_index", "screen_size"}) {
-        decorated.funcs[name].is_stdlib   = true;
-        decorated.funcs[name].module_name = "std.editor";
-    }
-
-    const auto code = CppEnttCodegen::generate(decorated);
-    const auto rule = generated_function(code, "void probe_test_on");
-    CHECK(rule.contains("cactus::runtime::entt_backend::editor_active_mode(registry)"));
-    CHECK(rule.contains("cactus::runtime::entt_backend::editor_template_index(\"Box\")"));
-    CHECK(rule.contains("cactus::runtime::entt_backend::editor_screen_size()"));
-    // Only active_mode reads ECS state (the EditorState singleton); the others read
-    // codegen-emitted globals or raw window state and take no registry argument.
-    CHECK(!rule.contains("editor_template_index(registry,"));
-    CHECK(!rule.contains("editor_screen_size(registry)"));
-}
-
-// runtime.hpp's editor_active_mode/editor_mode_label stay int-based (program-independent,
-// precompiled — see editor-gizmo-mode-enum's design.md decision 1), so a GizmoMode-typed
-// active_mode()/mode_label() call must bridge with a static_cast at the codegen call site
-// rather than changing the runtime functions themselves.
-TEST_CASE("Codegen EnTT: active_mode() lowers to a static_cast from the runtime's int accessor to GizmoMode",
-          "[codegen-entt][editor][stdlib][enum]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(
-        "pub event tick\n"
-        "pub enum GizmoMode:\n"
-        "    Select\n"
-        "    Translate\n"
-        "pub extern func active_mode() GizmoMode\n"
-        "trait Probe:\n"
-        "    var mode: GizmoMode = GizmoMode.Select\n"
-        "rule ProbeTest:\n"
-        "    each:\n"
-        "        Probe\n"
-        "    on tick:\n"
-        "        mode = active_mode()\n",
-        program);
-
-    for (const auto* name : {"active_mode"}) {
-        decorated.funcs[name].is_stdlib   = true;
-        decorated.funcs[name].module_name = "std.editor";
-    }
-
-    const auto code = CppEnttCodegen::generate(decorated);
-    const auto rule = generated_function(code, "void probe_test_on");
-    CHECK(rule.contains(
-        "static_cast<::cactus_gen::GizmoMode>(cactus::runtime::entt_backend::editor_active_mode(registry))"));
-}
-
-TEST_CASE("Codegen EnTT: mode_label(mode) lowers to a static_cast from GizmoMode to the runtime's int parameter",
-          "[codegen-entt][editor][stdlib][enum]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(
-        "pub event tick\n"
-        "pub enum GizmoMode:\n"
-        "    Select\n"
-        "    Translate\n"
-        "pub extern func mode_label(mode: GizmoMode) string\n"
-        "trait Probe:\n"
-        "    var mode: GizmoMode = GizmoMode.Select\n"
-        "    var label: string = \"\"\n"
-        "rule ProbeTest:\n"
-        "    each:\n"
-        "        Probe\n"
-        "    on tick:\n"
-        "        label = mode_label(mode)\n",
-        program);
-
-    for (const auto* name : {"mode_label"}) {
-        decorated.funcs[name].is_stdlib   = true;
-        decorated.funcs[name].module_name = "std.editor";
-    }
-
-    const auto code = CppEnttCodegen::generate(decorated);
-    const auto rule = generated_function(code, "void probe_test_on");
-    CHECK(rule.contains("cactus::runtime::entt_backend::editor_mode_label(static_cast<int>("));
-}
-
-TEST_CASE("Codegen EnTT: EditorGizmoRenderer2D gates on is_editor_active and emits mode-specific debug-draw events",
-          "[codegen-entt][stdlib][editor][debug-draw]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(
-        "module std.editor\n"
-        "use std.editor\n"
-        "use std.debug as debug\n"
-        "pub event render\n"
-        "pub enum GizmoMode:\n"
-        "    Select\n"
-        "    Translate\n"
-        "    Rotate\n"
-        "pub trait EditorState:\n"
-        "    var active: bool = true\n"
-        "    var mode: GizmoMode = GizmoMode.Select\n"
-        "pub entity Editor:\n"
-        "    EditorState\n"
-        "pub trait EditorSelected\n"
-        "pub trait EditorGizmo2D:\n"
-        "    var mode: GizmoMode = GizmoMode.Translate\n"
-        "    var color: color = #00FF00FF\n"
-        "    var size: float = 1.0\n"
-        "trait WorldTransform:\n"
-        "    var position: vec2\n"
-        "    var rotation: float\n"
-        "    var scale: vec2\n"
-        "pub event DrawDebugLine2D:\n"
-        "    start: vec2\n"
-        "    end: vec2\n"
-        "    color: color\n"
-        "    thickness: float\n"
-        "pub event DrawDebugTriangle2D:\n"
-        "    a: vec2\n"
-        "    b: vec2\n"
-        "    c: vec2\n"
-        "    color: color\n"
-        "pub event DrawDebugRingOutline2D:\n"
-        "    center: vec2\n"
-        "    inner_radius: float\n"
-        "    outer_radius: float\n"
-        "    color: color\n"
-        "pub event DrawDebugRectOutline2D:\n"
-        "    position: vec2\n"
-        "    size: vec2\n"
-        "    thickness: float\n"
-        "    color: color\n"
-        "pub extern func active_mode() GizmoMode\n"
-        "pub extern func is_editor_active() bool\n"
-        "rule EditorGizmoRenderer2D:\n"
-        "    each:\n"
-        "        WorldTransform as xform\n"
-        "        EditorSelected\n"
-        "    on render:\n"
-        "        if not is_editor_active():\n"
-        "            return\n"
-        "        let mode = active_mode()\n"
-        "        project EditorGizmo2D:\n"
-        "            mode = mode\n"
-        "            color = #00FF00FF\n"
-        "            size = 1.0\n"
-        "        let center = xform.position\n"
-        "        emit DrawDebugRectOutline2D:\n"
-        "            position = vec2(center.x - 0.5, center.y - 0.5)\n"
-        "            size = vec2(1.0, 1.0)\n"
-        "            thickness = 0.05\n"
-        "            color = #00FF00FF\n"
-        "        if mode == GizmoMode.Translate:\n"
-        "            emit DrawDebugLine2D:\n"
-        "                start = center\n"
-        "                end = vec2(center.x + 1.0, center.y)\n"
-        "                color = #E62937FF\n"
-        "                thickness = 0.05\n"
-        "            emit DrawDebugTriangle2D:\n"
-        "                a = center\n"
-        "                b = center\n"
-        "                c = center\n"
-        "                color = #E62937FF\n"
-        "        if mode == GizmoMode.Rotate:\n"
-        "            emit DrawDebugRingOutline2D:\n"
-        "                center = center\n"
-        "                inner_radius = 0.8\n"
-        "                outer_radius = 1.0\n"
-        "                color = #66BFFFFF\n",
-        program);
-
-    const auto code = CppEnttCodegen::generate(decorated);
-    const auto tick = generated_function(code, "void editor_gizmo_renderer2_d_on");
-    // Early return when inactive: EditorSelected persists across an editor toggle-off, so the
-    // rule can't rely on the filter alone to gate drawing.
-    CHECK(tick.contains("editor_is_active(registry)"));
-    // Mode drives both the projection and the mode-specific branches, not a hardcoded literal.
-    CHECK(tick.contains("editor_active_mode(registry)"));
-    CHECK(tick.contains("::cactus::runtime::entt_backend::project_trait<::cactus_gen::EditorGizmo2D>(registry, entity)"));
-    CHECK(tick.contains(".mode = mode;"));
-    // Always-drawn AABB outline, independent of mode.
-    CHECK(tick.contains("DrawDebugRectOutline2DEvent_buffer.push_back("));
-    // Translate handles only inside the mode == ::cactus_gen::GizmoMode::Translate branch.
-    const auto mode1 = tick.find("if (mode == ::cactus_gen::GizmoMode::Translate) {");
-    REQUIRE(mode1 != std::string::npos);
-    const auto mode2 = tick.find("if (mode == ::cactus_gen::GizmoMode::Rotate) {");
-    REQUIRE(mode2 != std::string::npos);
-    CHECK(tick.find("DrawDebugLine2DEvent_buffer.push_back(", mode1) < mode2);
-    CHECK(tick.find("DrawDebugRingOutline2DEvent_buffer.push_back(", mode2) != std::string::npos);
-}
-
-TEST_CASE(
-    "Codegen EnTT: EditorTemplatePalette iterates templates by index, tints via palette_color, and "
-    "hit-tests clicks",
-    "[codegen-entt][stdlib][editor]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(
-        "module std.editor\n"
-        "use std.editor\n"
-        "pub event render\n"
-        "pub enum GizmoMode:\n"
-        "    Select\n"
-        "    Place\n"
-        "pub trait EditorState:\n"
-        "    var active: bool = true\n"
-        "    var mode: GizmoMode = GizmoMode.Select\n"
-        "    var active_template: string = \"\"\n"
-        "pub entity Editor:\n"
-        "    EditorState\n"
-        "pub trait ScreenLabel:\n"
-        "    var text: string = \"\"\n"
-        "    var position: vec2\n"
-        "    var font_size: int = 32\n"
-        "    var color: color = #FFFFFFFF\n"
-        "    var visible: bool = true\n"
-        "pub event DrawScreenRect:\n"
-        "    position: vec2\n"
-        "    size: vec2\n"
-        "    color: color\n"
-        "    filled: bool\n"
-        "    thickness: float\n"
-        "pub extern func template_names() list[string]\n"
-        "pub extern func template_index(name: string) int\n"
-        "pub extern func palette_label_slot(index: int) entity_id\n"
-        "pub extern func palette_color(index: int) color\n"
-        "rule EditorTemplatePalette:\n"
-        "    each:\n"
-        "        EditorState\n"
-        "    on render:\n"
-        "        let names = template_names()\n"
-        "        if not active:\n"
-        "            for name in names:\n"
-        "                let idx = template_index(name)\n"
-        "                let slot = palette_label_slot(idx)\n"
-        "                project ScreenLabel to slot:\n"
-        "                    text = \"\"\n"
-        "                    position = vec2(0.0, 0.0)\n"
-        "                    font_size = 14\n"
-        "                    color = #FFFFFFFF\n"
-        "                    visible = false\n"
-        "            return\n"
-        "        for name in names:\n"
-        "            let idx = template_index(name)\n"
-        "            let x = 10.0\n"
-        "            let y = 40.0 + (idx * 30.0)\n"
-        "            let tint = palette_color(idx)\n"
-        "            emit DrawScreenRect:\n"
-        "                position = vec2(x, y)\n"
-        "                size = vec2(140.0, 26.0)\n"
-        "                color = tint\n"
-        "                filled = true\n"
-        "                thickness = 0.0\n"
-        "            let slot = palette_label_slot(idx)\n"
-        "            project ScreenLabel to slot:\n"
-        "                text = name\n"
-        "                position = vec2(x + 6.0, y + 6.0)\n"
-        "                font_size = 14\n"
-        "                color = #FFFFFFFF\n"
-        "                visible = true\n"
-        "            if x >= 0.0:\n"
-        "                if y >= 0.0:\n"
-        "                    active_template = name\n"
-        "                    mode = GizmoMode.Place\n",
-        program);
-
-    const auto code = CppEnttCodegen::generate(decorated);
-    const auto tick = generated_function(code, "void editor_template_palette_on");
-    // Inactive branch: labels hidden via ScreenLabel.visible = false, no DrawScreenRect emitted.
-    CHECK(tick.contains("visible = false;"));
-    // Active branch: index comes from template_index(name), not a loop-local counter — bounded
-    // `for` can't mutate an outer-scope var across iterations.
-    CHECK(tick.contains("editor_template_index(name)"));
-    // Color comes from the palette_color() extern func, not a DSL if-chain — `if`/`for` bodies
-    // can't mutate an outer-scope local either (same root cause), so a computed-then-conditionally
-    // -overridden local would silently keep its first value.
-    CHECK(tick.contains("editor_palette_color(idx)"));
-    CHECK(tick.contains("DrawScreenRectEvent_buffer.push_back("));
-    // Click hit-testing and the EditorState writes happen directly in this rule (self bound to
-    // EditorState), writing the real component fields, not a generic renderer.
-    CHECK(tick.contains(".active_template = name;"));
-    CHECK(tick.contains(".mode = ::cactus_gen::GizmoMode::Place;"));
-}
-
-TEST_CASE("Codegen EnTT: EditorHUDOverlay draws a screen border and mode-text label only while active",
-          "[codegen-entt][stdlib][editor]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(
-        "module std.editor\n"
-        "use std.editor\n"
-        "pub event render\n"
-        "pub enum GizmoMode:\n"
-        "    Select\n"
-        "pub trait EditorState:\n"
-        "    var active: bool = true\n"
-        "    var mode: GizmoMode = GizmoMode.Select\n"
-        "pub trait ScreenLabel:\n"
-        "    var text: string = \"\"\n"
-        "    var position: vec2\n"
-        "    var font_size: int = 32\n"
-        "    var color: color = #FFFFFFFF\n"
-        "    var visible: bool = true\n"
-        "pub entity Editor:\n"
-        "    EditorState\n"
-        "    ScreenLabel:\n"
-        "        text = \"\"\n"
-        "        position = vec2(10.0, 10.0)\n"
-        "        font_size = 14\n"
-        "        color = #FFFF00FF\n"
-        "        visible = false\n"
-        "pub event DrawScreenRect:\n"
-        "    position: vec2\n"
-        "    size: vec2\n"
-        "    color: color\n"
-        "    filled: bool\n"
-        "    thickness: float\n"
-        "pub extern func screen_size() vec2\n"
-        "pub extern func mode_label(mode: GizmoMode) string\n"
-        "rule EditorHUDOverlay:\n"
-        "    each:\n"
-        "        EditorState\n"
-        "        ScreenLabel\n"
-        "    on render:\n"
-        "        if not active:\n"
-        "            visible = false\n"
-        "            return\n"
-        "        emit DrawScreenRect:\n"
-        "            position = vec2(0.0, 0.0)\n"
-        "            size = screen_size()\n"
-        "            color = #FFFF00FF\n"
-        "            filled = false\n"
-        "            thickness = 3.0\n"
-        "        let label = mode_label(mode)\n"
-        "        text = label\n"
-        "        position = vec2(10.0, 10.0)\n"
-        "        color = #FFFF00FF\n"
-        "        visible = true\n",
-        program);
-
-    const auto code = CppEnttCodegen::generate(decorated);
-    // snake_case inserts an underscore before every uppercase letter, including consecutive
-    // ones in an acronym: "HUD" -> "_h_u_d", not "_hud".
-    const auto render = generated_function(code, "void editor_h_u_d_overlay_on");
-    // Inactive: hide the label and return, before the border/text-update code runs at all.
-    const auto inactive_hide = render.find("visible = false;");
-    const auto early_return  = render.find("return;");
-    REQUIRE(inactive_hide != std::string::npos);
-    REQUIRE(early_return != std::string::npos);
-    CHECK(inactive_hide < early_return);
-    // Border/label update only appear after the early return (i.e. gated on active).
-    const auto border = render.find("DrawScreenRectEvent_buffer.push_back(");
-    REQUIRE(border != std::string::npos);
-    CHECK(border > early_return);
-    // Active: border spans screen_size(), mode text built via mode_label(), then shown.
-    CHECK(render.contains("editor_screen_size()"));
-    CHECK(render.contains("editor_mode_label("));
-    CHECK(render.contains("visible = true;"));
-}
-
-TEST_CASE("Codegen EnTT: editor projected traits generate registry helpers", "[codegen-entt][stdlib][editor]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(
-        "module std.editor\n"
-        "pub event tick:\n"
-        "    dt: float\n"
-        "pub enum GizmoMode:\n"
-        "    Select\n"
-        "    Translate\n"
-        "pub trait EditorGizmo2D:\n"
-        "    var mode: GizmoMode = GizmoMode.Translate\n"
-        "    var color: color = #00FF00FF\n"
-        "    var size: float = 1.0\n"
-        "pub trait EditorGizmo3D:\n"
-        "    var mode: GizmoMode = GizmoMode.Translate\n"
-        "    var color: color = #00FF00FF\n"
-        "    var size: float = 1.0\n"
-        "rule Gizmo2D:\n"
-        "    each:\n"
-        "        EditorGizmo2D\n"
-        "    on tick:\n"
-        "        project EditorGizmo2D:\n"
-        "            mode = GizmoMode.Translate\n"
-        "            color = #00FF00FF\n"
-        "            size = 1.0\n"
-        "        project EditorGizmo3D:\n"
-        "            mode = GizmoMode.Translate\n"
-        "            color = #00FF00FF\n"
-        "            size = 1.0\n",
-        program);
-
-    auto code = CppEnttCodegen::generate(decorated);
-
-    CHECK(code.contains("project_trait<::cactus_gen::EditorGizmo2D>"));
-    CHECK(code.contains("project_trait<::cactus_gen::EditorGizmo3D>"));
-}
-
-TEST_CASE("Codegen EnTT: editor extern rules generate correct dispatch calls",
-          "[codegen-entt][stdlib][editor][extern-rule]") {
-    // GizmoRenderer2D/3D and EditorTemplatePalette stopped being compiler-owned extern rules
-    // (editor-declarative-rendering) — EditorPropertyPanel is the sole remaining one now; its
-    // own coverage is task 6/7's dedicated EditorTemplatePalette/EditorHUDOverlay tests plus
-    // the real editor-test.cactus/editor-3d example compiles.
-    ProgramNode program;
-    auto decorated = full_pipeline(
-        "module std.editor\n"
-        "pub event tick:\n"
-        "    dt: float\n"
-        "pub enum GizmoMode:\n"
-        "    Select\n"
-        "pub trait EditorState:\n"
-        "    var active: bool = true\n"
-        "    var mode: GizmoMode = GizmoMode.Select\n"
-        "pub extern rule EditorPropertyPanel:\n"
-        "    each:\n"
-        "        EditorState\n"
-        "    on tick:\n"
-        "        reads:\n"
-        "            EditorState\n"
-        "        effects:\n"
-        "            editor\n",
-        program);
-
-    auto code = CppEnttCodegen::generate(decorated);
-
-    // EditorPropertyPanel should have a tick call (snake_case name)
-    CHECK(code.contains("editor_property_panel_tick"));
-}
-
-// Replaces the old "GizmoRenderer3D emits grid wire boxes..." test, which asserted the hardcoded
-// C++ geometry a compiler-owned GizmoRenderer3D extern rule used to emit — GizmoRenderer3D
-// stopped being an extern rule entirely (editor-declarative-rendering); the geometry decision
-// moved into the plain rule EditorGizmoRenderer3D, mirroring the EditorGizmoRenderer2D test above.
-TEST_CASE("Codegen EnTT: EditorGizmoRenderer3D gates on is_editor_active and emits mode-specific debug-draw events",
-          "[codegen-entt][stdlib][editor][debug-draw]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(
-        "module std.editor\n"
-        "use std.editor\n"
-        "use std.debug as debug\n"
-        "pub event render\n"
-        "pub enum GizmoMode:\n"
-        "    Select\n"
-        "    Translate\n"
-        "    Rotate\n"
-        "    Scale\n"
-        "pub trait EditorState:\n"
-        "    var active: bool = true\n"
-        "    var mode: GizmoMode = GizmoMode.Select\n"
-        "pub entity Editor:\n"
-        "    EditorState\n"
-        "pub trait EditorSelected\n"
-        "pub trait EditorGizmo3D:\n"
-        "    var mode: GizmoMode = GizmoMode.Translate\n"
-        "    var color: color = #00FF00FF\n"
-        "    var size: float = 1.0\n"
-        "trait WorldTransform:\n"
-        "    var position: vec3\n"
-        "    var rotation: quat\n"
-        "    var scale: vec3\n"
-        "pub event DrawDebugLine3D:\n"
-        "    start: vec3\n"
-        "    end: vec3\n"
-        "    color: color\n"
-        "pub event DrawDebugWireBox3D:\n"
-        "    center: vec3\n"
-        "    size: vec3\n"
-        "    color: color\n"
-        "pub event DrawDebugCircle3D:\n"
-        "    center: vec3\n"
-        "    radius: float\n"
-        "    normal: vec3\n"
-        "    color: color\n"
-        "pub extern func active_mode() GizmoMode\n"
-        "pub extern func is_editor_active() bool\n"
-        "rule EditorGizmoRenderer3D:\n"
-        "    each:\n"
-        "        WorldTransform as xform\n"
-        "        EditorSelected\n"
-        "    on render:\n"
-        "        if not is_editor_active():\n"
-        "            return\n"
-        "        let mode = active_mode()\n"
-        "        project EditorGizmo3D:\n"
-        "            mode = mode\n"
-        "            color = #00FF00FF\n"
-        "            size = 1.0\n"
-        "        let origin = xform.position\n"
-        "        emit DrawDebugWireBox3D:\n"
-        "            center = origin\n"
-        "            size = vec3(1.0, 1.0, 1.0)\n"
-        "            color = #00FF00FF\n"
-        "        if mode == GizmoMode.Translate or mode == GizmoMode.Scale:\n"
-        "            emit DrawDebugLine3D:\n"
-        "                start = origin\n"
-        "                end = vec3(origin.x + 1.0, origin.y, origin.z)\n"
-        "                color = #E62937FF\n"
-        "        if mode == GizmoMode.Rotate:\n"
-        "            emit DrawDebugCircle3D:\n"
-        "                center = origin\n"
-        "                radius = 1.0\n"
-        "                normal = vec3(1.0, 0.0, 0.0)\n"
-        "                color = #66BFFFFF\n",
-        program);
-
-    const auto code = CppEnttCodegen::generate(decorated);
-    const auto tick = generated_function(code, "void editor_gizmo_renderer3_d_on");
-    // Early return when inactive: EditorSelected persists across an editor toggle-off, so the
-    // rule can't rely on the filter alone to gate drawing.
-    CHECK(tick.contains("editor_is_active(registry)"));
-    // Mode drives both the projection and the mode-specific branches, not a hardcoded literal.
-    CHECK(tick.contains("editor_active_mode(registry)"));
-    CHECK(tick.contains("::cactus::runtime::entt_backend::project_trait<::cactus_gen::EditorGizmo3D>(registry, entity)"));
-    CHECK(tick.contains(".mode = mode;"));
-    // Always-drawn wire box, independent of mode.
-    CHECK(tick.contains("DrawDebugWireBox3DEvent_buffer.push_back("));
-    // Translate/scale axis line only inside the (mode == Translate || mode == Scale) branch;
-    // circle only inside mode == Rotate.
-    const auto translate_branch = tick.find("mode == ::cactus_gen::GizmoMode::Translate");
-    REQUIRE(translate_branch != std::string::npos);
-    const auto rotate_branch = tick.find("if (mode == ::cactus_gen::GizmoMode::Rotate) {");
-    REQUIRE(rotate_branch != std::string::npos);
-    CHECK(tick.find("DrawDebugLine3DEvent_buffer.push_back(", translate_branch) < rotate_branch);
-    CHECK(tick.find("DrawDebugCircle3DEvent_buffer.push_back(", rotate_branch) != std::string::npos);
-
-    // The rule is not implicitly attached to either legacy hook — linked phase metadata is
-    // required to schedule it, same as any other rule.
-    const auto render_project = generated_function(code, "void generated_render_project");
-    CHECK(!render_project.contains("editor_gizmo_renderer3_d_render(registry)"));
-    const auto update_project = generated_function(code, "void generated_update_project");
-    CHECK(!update_project.contains("editor_gizmo_renderer3_d_render"));
-}
-
-TEST_CASE("Codegen EnTT: volume-transform editor program registers pos3d spawn impl and raycast impl",
-          "[codegen-entt][stdlib][editor]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(
-        "use std.editor\n"
-        "trait LocalTransform:\n"
-        "    var position: vec3\n"
-        "    var rotation: quat\n"
-        "    var scale: vec3\n"
-        "trait WorldTransform:\n"
-        "    var position: vec3\n"
-        "    var rotation: quat\n"
-        "    var scale: vec3\n"
-        "trait ModelRenderer:\n"
-        "    let model: model_id\n"
-        "    var visible: bool = true\n"
-        "trait EditorLocked\n",
-        program);
-
-    auto code = CppEnttCodegen::generate(decorated);
-
-    // Spawn impl writes the 3D position into both transform components
-    CHECK(code.contains("register_editor_spawn_impl"));
-    CHECK(code.contains("lt->position = pos3d"));
-    CHECK(code.contains("wt->position = pos3d"));
-    CHECK(!code.contains("wt->position = pos2d"));
-
-    // Raycast impl tests scaled/translated model bounds and skips locked entities
-    CHECK(code.contains("register_editor_raycast_impl"));
-    CHECK(code.contains("model_bounds_box"));
-    CHECK(code.contains("GetRayCollisionBox"));
-    CHECK(
-        code.contains("reg.view<::cactus_gen::WorldTransform, "
-                      "::cactus_gen::ModelRenderer>(entt::exclude<::cactus_gen::EditorLocked>)"));
-    // Exact distance ties go to the oldest model.
-    CHECK(code.contains("cactus::runtime::entt_backend::Closest closest(reg);"));
-}
-
-TEST_CASE("Codegen EnTT: flat-transform editor program keeps pos2d spawn impl and no raycast impl",
-          "[codegen-entt][stdlib][editor]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(
-        "use std.editor\n"
-        "trait LocalTransform:\n"
-        "    var position: vec2\n"
-        "    var rotation: float\n"
-        "    var scale: vec2\n"
-        "trait WorldTransform:\n"
-        "    var position: vec2\n"
-        "    var rotation: float\n"
-        "    var scale: vec2\n"
-        "trait EditorLocked\n",
-        program);
-
-    auto code = CppEnttCodegen::generate(decorated);
-
-    CHECK(code.contains("register_editor_spawn_impl"));
-    CHECK(code.contains("lt->position = pos2d"));
-    CHECK(code.contains("wt->position = pos2d"));
-    CHECK(!code.contains("pos3d;"));
-    CHECK(!code.contains("register_editor_raycast_impl"));
-}
-
-TEST_CASE("Codegen EnTT: volume editor program without ModelRenderer registers no raycast impl",
-          "[codegen-entt][stdlib][editor]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(
-        "use std.editor\n"
-        "trait WorldTransform:\n"
-        "    var position: vec3\n"
-        "    var rotation: quat\n"
-        "    var scale: vec3\n"
-        "trait EditorLocked\n",
-        program);
-
-    auto code = CppEnttCodegen::generate(decorated);
-
-    // Spawn impl still registers (WorldTransform only — no LocalTransform patch)
-    CHECK(code.contains("register_editor_spawn_impl"));
-    CHECK(code.contains("wt->position = pos3d"));
-    CHECK(!code.contains("lt->position"));
-    CHECK(!code.contains("register_editor_raycast_impl"));
-}
 
 static constexpr const char* kViewportTrait =
     "trait Viewport:\n"
@@ -5114,8 +4228,7 @@ TEST_CASE("Codegen EnTT: std.input mouse_delta and wheel_delta lower to correct 
     // input.wheel_delta() and input.mouse_delta() are qualified calls on the
     // std.input module and must lower to the prefixed runtime symbols.
     auto decorated = full_pipeline(
-        "use std.editor\n"
-        "use std.input\n"
+        "use std.input as inp\n"
         "pub event tick\n"
         "trait Rig:\n"
         "    var active: bool\n"
@@ -5125,20 +4238,18 @@ TEST_CASE("Codegen EnTT: std.input mouse_delta and wheel_delta lower to correct 
         "    on tick:\n"
         "        let _w = input.wheel_delta()\n"
         "        let _d = input.mouse_delta()\n",
-        program);
+        program,
+        std_input_imports());
 
     const auto code = CppEnttCodegen::generate(decorated);
     const auto rule = generated_function(code, "void nav_poll_on");
-    CHECK(rule.contains("cactus::runtime::entt_backend::editor_wheel_delta()"));
-    CHECK(rule.contains("cactus::runtime::entt_backend::editor_mouse_delta_screen()"));
+    CHECK(rule.contains("cactus::runtime::entt_backend::wheel_delta()"));
+    CHECK(rule.contains("cactus::runtime::entt_backend::mouse_delta()"));
 }
-
-// ── 5.3: editor_consume generates correct runtime call ───────────────────────
 
 TEST_CASE("Codegen EnTT: input.consume call generates runtime consume invocation", "[codegen-entt][editor][stdlib]") {
     ProgramNode program;
     auto decorated = full_pipeline(
-        "use std.editor\n"
         "pub event input\n"
         "use std.input as inp\n"
         "input NavDrag: button\n"
@@ -5155,98 +4266,14 @@ TEST_CASE("Codegen EnTT: input.consume call generates runtime consume invocation
 
     const auto code = CppEnttCodegen::generate(decorated);
     const auto rule = generated_function(code, "void editor_input_consume_on");
-    // The call must pass K_NAV_DRAG (the generated enum constant) to editor_consume.
-    CHECK(rule.contains("cactus::runtime::entt_backend::editor_consume(::cactus_gen::detail::K_NAV_DRAG)"));
+    CHECK(rule.contains("cactus::runtime::entt_backend::consume_input_button(::cactus_gen::detail::test::K_NAV_DRAG)"));
 }
-
-// ── 5.4: Camera rig lifecycle registration in generated_init_project ─────────
-
-static constexpr const char* kCameraVolumeTrait =
-    "trait Camera:\n"
-    "    var fov_y: float\n"
-    "    var near: float\n"
-    "    var far: float\n";
 
 static constexpr const char* kWorldTransformVolumeTrait =
     "trait WorldTransform:\n"
     "    var position: vec3\n"
     "    var rotation: quat\n"
     "    var scale: vec3\n";
-
-TEST_CASE("Codegen EnTT: 2D editor+viewport program registers 2D camera rig lifecycle impls",
-          "[codegen-entt][editor][camera-rig]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(std::string("use std.editor\n"
-                                               "use std.camera.viewport\n"
-                                               "use std.camera.flat\n") +
-                                       kViewportTrait + kCameraFlatTrait,
-                                   program);
-
-    const auto code = CppEnttCodegen::generate(decorated);
-    const auto init = generated_function(code, "void generated_init_project");
-
-    // Enter and exit impls are always registered together
-    CHECK(init.contains("register_editor_camera_enter_impl"));
-    CHECK(init.contains("register_editor_camera_exit_impl"));
-
-    // Enter impl captures 2D pose and spawns rig with EditorCamera2D
-    CHECK(init.contains("EditorCamera2D{.view_center"));
-    CHECK(init.contains(".min_zoom = 0.05F"));
-    CHECK(init.contains(".max_zoom = 20.0F"));
-    CHECK(init.contains("set_editor_saved_viewports"));
-
-    // Exit impl destroys rig and restores viewports
-    CHECK(init.contains("release_entity(reg, rig)"));
-    CHECK(init.contains("cactus_gen_vp->active = true"));
-
-    // 2D apply impl writes zoom and offset back to rig Camera
-    CHECK(init.contains("register_editor_apply_camera_2d_impl"));
-    CHECK(init.contains("cactus_gen_cam->zoom = zoom"));
-    CHECK(init.contains("cactus_gen_cam->offset = view_center"));
-
-    // No 3D impls without uses_volume
-    CHECK(!init.contains("register_editor_apply_camera_3d_impl"));
-}
-
-TEST_CASE("Codegen EnTT: 3D editor+viewport program registers 3D camera rig lifecycle impls",
-          "[codegen-entt][editor][camera-rig]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(std::string("use std.editor\n"
-                                               "use std.camera.viewport\n"
-                                               "use std.camera.volume\n") +
-                                       kViewportTrait + kCameraVolumeTrait + kWorldTransformVolumeTrait,
-                                   program);
-
-    const auto code = CppEnttCodegen::generate(decorated);
-    const auto init = generated_function(code, "void generated_init_project");
-
-    // Enter impl derives orbit state from camera pose
-    CHECK(init.contains("register_editor_camera_enter_impl"));
-    CHECK(init.contains("cactus::runtime::stdlib::math::atan2(-cactus_gen_dx, -cactus_gen_dz)"));  // yaw derivation
-    CHECK(init.contains("cactus::runtime::stdlib::math::atan2(cactus_gen_sin_pitch, "));   // pitch derivation
-    CHECK(init.contains("EditorCamera3D{.focus"));
-    CHECK(init.contains(".orbit_speed = 0.005F"));
-    CHECK(init.contains(".min_pitch = -1.5F"));
-    CHECK(init.contains(".max_pitch = 1.5F"));
-    CHECK(init.contains(".min_distance = 0.1F"));
-    CHECK(init.contains(".max_distance = 1000.0F"));
-
-    // Exit impl destroys rig
-    CHECK(init.contains("register_editor_camera_exit_impl"));
-    CHECK(init.contains("release_entity(reg, rig)"));
-
-    // 3D apply impl writes position and rotation to rig WorldTransform (5.5 clamping driven by these writes)
-    CHECK(init.contains("register_editor_apply_camera_3d_impl"));
-    CHECK(init.contains("cactus_gen_wt->position = position"));
-    CHECK(init.contains("cactus_gen_wt->rotation = rotation"));
-
-    // Entity position impl returns WorldTransform.position
-    CHECK(init.contains("register_editor_entity_position_3d_impl"));
-    CHECK(init.contains("return cactus_gen_wt->position"));
-
-    // No 2D-specific impls without uses_flat
-    CHECK(!init.contains("register_editor_apply_camera_2d_impl"));
-}
 
 // ── 5.5: Camera and transform projection lowering ─────────────────────────
 
@@ -5268,7 +4295,7 @@ TEST_CASE("Codegen EnTT: std.camera.flat projection helpers lower to correct run
 
     const auto code = CppEnttCodegen::generate(decorated);
     const auto rule = generated_function(code, "void project2_d_on");
-    CHECK(rule.contains("cactus::runtime::entt_backend::editor_screen_to_world_2d("));
+    CHECK(rule.contains("cactus::runtime::entt_backend::screen_to_world_2d("));
     CHECK(rule.contains("cactus::runtime::entt_backend::screen_delta_to_world_2d("));
 }
 
@@ -5289,7 +4316,7 @@ TEST_CASE("Codegen EnTT: std.transform.flat world_position injects registry as f
 
     const auto code = CppEnttCodegen::generate(decorated);
     const auto rule = generated_function(code, "void get_pos_on");
-    CHECK(rule.contains("cactus::runtime::entt_backend::editor_entity_position_2d(registry,"));
+    CHECK(rule.contains("cactus::runtime::entt_backend::entity_position_2d(registry,"));
 }
 
 TEST_CASE("Codegen EnTT: std.transform.flat world_position registers live-position impl without std.editor",
@@ -5311,7 +4338,7 @@ TEST_CASE("Codegen EnTT: std.transform.flat world_position registers live-positi
 
     const auto code = CppEnttCodegen::generate(decorated);
     const auto init = generated_function(code, "void generated_init_project");
-    CHECK(init.contains("register_editor_entity_position_2d_impl"));
+    CHECK(init.contains("register_entity_position_2d_impl"));
     CHECK(init.contains("return Vector2{.x = cactus_gen_wt->position.x, .y = cactus_gen_wt->position.y}"));
 }
 
@@ -5333,8 +4360,22 @@ TEST_CASE("Codegen EnTT: std.transform.volume world_position registers live-posi
 
     const auto code = CppEnttCodegen::generate(decorated);
     const auto init = generated_function(code, "void generated_init_project");
-    CHECK(init.contains("register_editor_entity_position_3d_impl"));
+    CHECK(init.contains("register_entity_position_3d_impl"));
     CHECK(init.contains("return cactus_gen_wt->position"));
+}
+
+TEST_CASE("Codegen EnTT: a public template with a parameter cannot be spawned by name", "[cpp_entt][editor]") {
+    const auto decorated = cactus_test::link_sources(
+        std::filesystem::path(CACTUS_TEST_BINARY_DIR) / "codegen_entt_linked" / "named_template_parameter",
+        {{"game",
+          "module game\nuse std.core\nuse std.editor as editor\ntrait Tag:\n    let size: int = 1\n"
+          "pub template Block(size: int):\n    Tag:\n        size = size\n"
+          "rule Place:\n    on tick:\n"
+          "        let made = editor.spawn_template(\"Block\", vec2(0.0, 0.0), vec3(0.0, 0.0, 0.0))\n"}},
+        "game");
+    REQUIRE(decorated.program.has_value());
+    CHECK_THROWS_WITH(CppEnttCodegen::generate(*decorated.program),
+                      Catch::Matchers::ContainsSubstring("'Block' takes template parameters"));
 }
 
 TEST_CASE("Codegen EnTT: clean-named editor extern func spawn_template lowers with registry injected",
@@ -5357,7 +4398,7 @@ TEST_CASE("Codegen EnTT: clean-named editor extern func spawn_template lowers wi
 
     const auto code = CppEnttCodegen::generate(decorated);
     const auto rule = generated_function(code, "void place_test_on");
-    CHECK(rule.contains("cactus::runtime::entt_backend::editor_spawn_template(registry,"));
+    CHECK(rule.contains("cactus::runtime::entt_backend::spawn_template(registry,"));
 }
 
 TEST_CASE("Codegen EnTT: same simple component name from different modules produces distinct C++ symbols",
@@ -5752,6 +4793,52 @@ TEST_CASE("Codegen EnTT: graph scheduler state owns typed events phases commands
     CHECK(!legacy_code.contains("struct TickEvent"));
 }
 
+TEST_CASE("Codegen EnTT: a phase without handlers does not activate", "[codegen-entt][phases]") {
+    const std::string phases =
+        "module game\n"
+        "extern event frame:\n"
+        "    dt: float\n"
+        "phase early:\n"
+        "    from:\n"
+        "        frame\n"
+        "phase fixed_tick:\n"
+        "    after:\n"
+        "        early\n"
+        "    every: 0.5\n"
+        "phase tick:\n"
+        "    after:\n"
+        "        fixed_tick\n"
+        "    dt: float = frame.dt\n"
+        "phase render:\n"
+        "    after:\n"
+        "        tick\n"
+        "    alpha: float = fixed_tick.alpha\n"
+        "trait Marker:\n"
+        "    var value: int = 0\n";
+    const auto activation = [](const std::string& code, const std::string& phase) {
+        const auto at = code.find("std::type_identity<::cactus_gen::game::" + phase + "> tag) {");
+        return at != std::string::npos &&
+               code.substr(at, code.find("\n}\n", at) - at).contains("generated_commit_activation(registry);");
+    };
+
+    ProgramNode idle_ast;
+    const auto idle = CppEnttCodegen::generate(full_pipeline(phases, idle_ast));
+    CHECK_FALSE(idle.contains("std::type_identity<::cactus_gen::game::EarlyPhase>"));
+    CHECK_FALSE(activation(idle, "TickPhase"));
+    CHECK(idle.contains("phase.dt = static_cast<float>(root_event.dt);"));
+    CHECK(activation(idle, "FixedTickPhase"));
+    CHECK(activation(idle, "RenderPhase"));
+
+    ProgramNode used_ast;
+    const auto used = CppEnttCodegen::generate(full_pipeline(phases +
+                                                                 "rule Count:\n"
+                                                                 "    each: Marker\n"
+                                                                 "    on early:\n"
+                                                                 "        value = value + 1\n",
+                                                             used_ast));
+    CHECK(activation(used, "EarlyPhase"));
+}
+
 TEST_CASE("Codegen EnTT: declared phase fields are assigned from their resolved binding",
           "[codegen-entt][phase-runtime][phase-field-initializer]") {
     ProgramNode program;
@@ -5844,6 +4931,9 @@ TEST_CASE("Codegen EnTT: graph-driven render flush wires per-frame housekeeping 
         "phase render:\n"
         "    after:\n"
         "        input\n"
+        "rule Poll:\n"
+        "    on input:\n"
+        "        let seen = 1\n"
         "extern rule SpriteRenderer:\n"
         "    each:\n"
         "        WorldTransform\n"
@@ -10463,6 +9553,18 @@ TEST_CASE("Codegen EnTT: a string slot bound from an outer template argument is 
     const auto code = CppEnttCodegen::generate(decorated);
     CHECK(code.contains("[[maybe_unused]] const std::string& cactus_gen_slot_1 = cactus_gen_slot_0;"));
     CHECK_FALSE(code.contains("const std::string cactus_gen_slot_"));
+}
+
+TEST_CASE("Codegen EnTT: a spawn command can move its string argument", "[codegen-entt][templates]") {
+    const auto linked = cactus_test::link_sources(
+        std::filesystem::path(CACTUS_TEST_BINARY_DIR) / "codegen_entt_linked" / "spawn_string_argument",
+        {{"game",
+          "module game\nuse std.core\ntrait Label:\n    let text: string = \"\"\n"
+          "template Tag(text: string):\n    Label:\n        text = text\n"
+          "rule Make:\n    on load:\n        spawn Tag(text = \"a\")\n"}},
+        "game");
+    REQUIRE(linked.program.has_value());
+    CHECK_FALSE(CppEnttCodegen::generate(*linked.program).contains("const std::string cactus_gen_slot_"));
 }
 
 TEST_CASE("Codegen EnTT: the int side of mixed int and float arithmetic is cast to float",

@@ -891,6 +891,7 @@ void finalize_own_row_traits(HandlerContract& contract);
 
 // Whether a call to this stdlib extern function changes the state of its
 // effect domains instead of only observing it.
+[[nodiscard]] const std::unordered_set<std::string>& acting_stdlib_functions();
 [[nodiscard]] bool stdlib_function_acts(const SymbolId& function);
 
 struct CallEffects {
@@ -1255,6 +1256,11 @@ struct FusionPlan {
     std::vector<HandlerIdentity> readers;  // the readers that may compute it, by canonical id
 };
 
+struct InputAction {
+    TypeKind type = TypeKind::Unknown;  // InputButton or InputAxis
+    bool is_pub   = false;
+};
+
 struct DecoratedProgram {
     std::string module_name;  // this program's explicit declaring module name
     // Map key: simple local declaration name. Each declaration still carries a non-empty
@@ -1283,6 +1289,7 @@ struct DecoratedProgram {
     // The links the reachable program can lose, sorted by marker; set on the whole program, never stored.
     std::vector<LinkField> losable_links;
     std::map<std::string, TypeKind> pub_assets;  // this module's pub assets and their handle types
+    std::map<std::string, InputAction> inputs;   // this module's input actions
     // Codegen may keep pair-binding indexes across passes; tests turn it off to
     // compare against the full product.
     bool index_pair_joins = true;
@@ -1389,6 +1396,7 @@ struct ImportedSymbols {
     std::unordered_map<std::string, ImportedEntity> entities;            // pub entities with their traits
     std::unordered_map<std::string, ResolvedConst> consts;               // every constant of the module
     std::map<std::string, TypeKind> assets;                              // pub assets and their handle types
+    std::map<std::string, InputAction> inputs;                           // every input action; lookup honors is_pub
     std::unordered_map<std::string, GroupDeclaration> groups;            // every group; lookup honors is_pub
 };
 
@@ -2482,6 +2490,8 @@ private:
                                  const std::string& context,
                                  std::vector<SymbolId>& containers);
     bool resolve_const_ident(IdentExpr& ident) const;
+    bool resolve_input_ident(IdentExpr& ident) const;
+    bool resolve_input_member(MemberExpr& member, const std::unordered_set<std::string>& shadowed) const;
     bool resolve_const_member(MemberExpr& member, const std::unordered_set<std::string>& shadowed) const;
     bool resolve_asset_member(MemberExpr& member, const SymbolId& asset) const;
     bool resolve_phase_dt(MemberExpr& member, const std::unordered_set<std::string>& shadowed) const;
@@ -2848,7 +2858,6 @@ private:
     // Maps identifier name → resolved TypeKind (e.g., "PlayerMesh" → MeshId)
     std::unordered_map<std::string, TypeKind> asset_decl_types_;
     // Maps identifier name → InputButton or InputAxis
-    std::unordered_map<std::string, TypeKind> input_decl_types_;
 
     // For recursion detection
     std::unordered_map<std::string, std::unordered_set<std::string>> call_graph_;

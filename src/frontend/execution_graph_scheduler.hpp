@@ -44,6 +44,9 @@ bool compute_handler_schedule(ExecutionGraph& graph,
 // then declaration order, then canonical id.
 [[nodiscard]] std::vector<const PhasePlan*> phase_activation_order(const ExecutionGraph& graph);
 
+// Whether the phase runs activations: a periodic one keeps its clock and `render` draws, even with no handler.
+[[nodiscard]] bool phase_activates(const ExecutionGraph& graph, const PhasePlan& phase);
+
 // Adds one ExplicitGroup edge per member handler for each of graph.group_orderings.
 // Run before compute_handler_schedule, on a module graph or on the linked program.
 void expand_group_orderings(ExecutionGraph& graph);

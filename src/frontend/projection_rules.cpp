@@ -1,7 +1,6 @@
 #include "frontend/projection_rules.hpp"
 
 #include "common/joined.hpp"
-#include "frontend/archetype_reachability.hpp"
 #include "frontend/single_traits.hpp"
 
 #include <algorithm>
@@ -245,14 +244,9 @@ bool sets(const HandlerNode& handler, const SymbolId& trait) {
     });
 }
 
-// Traits stored by declaration rather than by a handler.
-struct DeclaredStorage {
-    std::vector<SymbolId> singles;
-    std::set<std::string> native;
-};
-
+// Where `trait` is stored by declaration rather than by a handler.
 std::vector<std::string> declared_storage(const DecoratedProgram& program,
-                                          const DeclaredStorage& declared,
+                                          const std::vector<SymbolId>& singles,
                                           const SymbolId& trait) {
     std::vector<std::string> sites;
     for (const auto& node : program.persistence.archetypes) {
@@ -262,17 +256,14 @@ std::vector<std::string> declared_storage(const DecoratedProgram& program,
                 std::format("{} '{}' carries it", entity ? "entity" : "template", canonical_node_string(node.node)));
         }
     }
-    if (std::ranges::contains(declared.singles, trait)) {
+    if (std::ranges::contains(singles, trait)) {
         sites.emplace_back("it is declared `single`");
-    }
-    if (declared.native.contains(make_canonical_id(trait))) {
-        sites.emplace_back("the runtime creates it");
     }
     return sites;
 }
 
 void check_trait_storage(const DecoratedProgram& program,
-                         const DeclaredStorage& declared,
+                         const std::vector<SymbolId>& singles,
                          const SymbolId& trait,
                          const HandlerNode& projector,
                          ErrorReporter& errors) {
@@ -282,7 +273,7 @@ void check_trait_storage(const DecoratedProgram& program,
         errors.error(location,
                      std::format("projected trait '{}' cannot be stored: {}; it is projected by '{}'", name, site, by));
     };
-    for (const auto& site : declared_storage(program, declared, trait)) {
+    for (const auto& site : declared_storage(program, singles, trait)) {
         stored(projector.location, site);
     }
     for (const auto& handler : program.execution_graph.handlers) {
@@ -313,9 +304,9 @@ void derive_projection_phases(DecoratedProgram& program, ErrorReporter& errors) 
 }
 
 void check_projected_storage(const DecoratedProgram& program, ErrorReporter& errors) {
-    const DeclaredStorage declared{.singles = single_trait_ids(program), .native = native_created_traits()};
+    const auto singles = single_trait_ids(program);
     for (const auto& projected : projected_traits(program) | std::views::values) {
-        check_trait_storage(program, declared, projected.trait, *projected.handlers.front(), errors);
+        check_trait_storage(program, singles, projected.trait, *projected.handlers.front(), errors);
     }
 }
 

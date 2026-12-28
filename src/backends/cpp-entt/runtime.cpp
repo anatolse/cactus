@@ -83,31 +83,6 @@ Camera3D& active_camera_3d_storage() noexcept {
     return cam;
 }
 
-EditorHitTestImpl& hit_test_impl_storage() noexcept {
-    static EditorHitTestImpl impl;
-    return impl;
-}
-
-EditorSpawnImpl& spawn_impl_storage() noexcept {
-    static EditorSpawnImpl impl;
-    return impl;
-}
-
-EditorRaycastImpl& raycast_impl_storage() noexcept {
-    static EditorRaycastImpl impl;
-    return impl;
-}
-
-EditorActiveModeImpl& active_mode_impl_storage() noexcept {
-    static EditorActiveModeImpl impl;
-    return impl;
-}
-
-EditorIsActiveImpl& is_active_impl_storage() noexcept {
-    static EditorIsActiveImpl impl;
-    return impl;
-}
-
 PointerCandidatesImpl& pointer_window_candidates_impl_storage() noexcept {
     static PointerCandidatesImpl impl;
     return impl;
@@ -1443,7 +1418,7 @@ void SapBroadPhase3D::set_small_domain_threshold_for_testing(std::size_t thresho
     small_domain_threshold_ = threshold;
 }
 
-// ── Frame-local consumed input (editor input override) ────────────────────────
+// ── Frame-local consumed input ────────────────────────
 
 namespace {
 
@@ -2141,54 +2116,6 @@ void bind_drawing_rule_surface(DrawingRuleTexture& texture, const entt::entity v
     enable_drawing_rule_texture(texture, id);
 }
 
-// ── Editor extern func implementations (std.editor) ──────────────────────────
-
-void register_editor_hit_test_impl(EditorHitTestImpl fn) noexcept {
-    hit_test_impl_storage() = std::move(fn);
-}
-
-void register_editor_spawn_impl(EditorSpawnImpl fn) noexcept {
-    spawn_impl_storage() = std::move(fn);
-}
-
-void register_editor_raycast_impl(EditorRaycastImpl fn) noexcept {
-    raycast_impl_storage() = std::move(fn);
-}
-
-void register_editor_active_mode_impl(EditorActiveModeImpl fn) noexcept {
-    active_mode_impl_storage() = std::move(fn);
-}
-
-void register_editor_is_active_impl(EditorIsActiveImpl fn) noexcept {
-    is_active_impl_storage() = std::move(fn);
-}
-
-entt::entity editor_spawn_template(entt::registry& registry,
-                                   const std::string& template_name,
-                                   Vector2 position_2d,
-                                   Vector3 position_3d) noexcept {
-    if (spawn_impl_storage()) {
-        return spawn_impl_storage()(registry, template_name, position_2d, position_3d);
-    }
-    return entt::entity{entt::null};
-}
-
-entt::entity editor_hit_test_2d(entt::registry& registry, Vector2 screen_pos, int mask) noexcept {
-    const Vector2 world_pos = editor_screen_to_world_2d(screen_pos);
-    if (hit_test_impl_storage()) {
-        return hit_test_impl_storage()(registry, world_pos, mask);
-    }
-    return entt::entity{entt::null};
-}
-
-entt::entity editor_raycast_3d(entt::registry& registry, Vector2 screen_pos, int mask) noexcept {
-    if (raycast_impl_storage()) {
-        const Ray ray = screen_to_world_ray(screen_pos, get_active_camera_3d());
-        return raycast_impl_storage()(registry, ray, mask);
-    }
-    return entt::entity{entt::null};
-}
-
 void register_pointer_window_candidates_impl(PointerCandidatesImpl fn) noexcept {
     pointer_window_candidates_impl_storage() = std::move(fn);
 }
@@ -2273,21 +2200,7 @@ PointerFrameTransitions compute_pointer_frame_transitions(entt::registry& regist
     return result;
 }
 
-int editor_active_mode(entt::registry& registry) noexcept {
-    if (active_mode_impl_storage()) {
-        return active_mode_impl_storage()(registry);
-    }
-    return 0;
-}
-
-bool editor_is_active(entt::registry& registry) noexcept {
-    if (is_active_impl_storage()) {
-        return is_active_impl_storage()(registry);
-    }
-    return false;
-}
-
-Vector2 editor_screen_size() noexcept {
+Vector2 screen_size() noexcept {
     return Vector2{.x = static_cast<float>(cactus::runtime::raylib::GetScreenWidth()),
                    .y = static_cast<float>(cactus::runtime::raylib::GetScreenHeight())};
 }
@@ -2590,41 +2503,7 @@ bool point_in_flat_circle(const Vector2 point, const Vector2 center, const float
     return ((dx * dx) + (dy * dy)) <= (radius * radius);
 }
 
-CactusColor editor_palette_color(const int index) noexcept {
-    static constexpr std::array<CactusColor, 6> kPalette{{
-        color_from_bytes(230, 41, 55, 255),
-        color_from_bytes(0, 228, 48, 255),
-        color_from_bytes(0, 121, 241, 255),
-        color_from_bytes(253, 249, 0, 255),
-        color_from_bytes(200, 122, 255, 255),
-        color_from_bytes(255, 161, 0, 255),
-    }};
-    const int remainder = ((index % 6) + 6) % 6;
-    return kPalette[static_cast<std::size_t>(remainder)];
-}
-
-std::string editor_mode_label(const int mode) noexcept try {
-    switch (mode) {
-        case 1:
-            return "TRANSLATE";
-        case 2:
-            return "ROTATE";
-        case 3:
-            return "SCALE";
-        case 4:
-            return "PLACE";
-        default:
-            return "SELECT";
-    }
-} catch (...) {
-    std::terminate();
-}
-
-float editor_palette_button_y(const int index) noexcept {
-    return 40.0F + (static_cast<float>(index) * 30.0F);
-}
-
-Vector2 editor_screen_to_world_2d(Vector2 screen) noexcept {
+Vector2 screen_to_world_2d(Vector2 screen) noexcept {
     const Camera2D cam = get_active_camera_2d();
     return Vector2{
         .x = ((screen.x - cam.offset.x) / cam.zoom) + cam.target.x,
@@ -2632,114 +2511,35 @@ Vector2 editor_screen_to_world_2d(Vector2 screen) noexcept {
     };
 }
 
-Vector2 editor_mouse_delta_2d() noexcept {
-    const Camera2D cam  = get_active_camera_2d();
-    const Vector2 delta = cactus::runtime::raylib::GetMouseDelta();
-    return Vector2{.x = delta.x / cam.zoom, .y = delta.y / cam.zoom};
-}
-
 Vector2 screen_delta_to_world_2d(Vector2 delta) noexcept {
-    return editor_screen_to_world_2d(delta) - editor_screen_to_world_2d(Vector2{.x = 0.0F, .y = 0.0F});
+    return screen_to_world_2d(delta) - screen_to_world_2d(Vector2{.x = 0.0F, .y = 0.0F});
 }
 
-// ── Camera rig lifecycle ──────────────────────────────────────────────────────
+// ── Positions by handle ──────────────────────────────────────────────────────
 
 namespace {
 
-EditorCameraEnterImpl& camera_enter_impl_storage() noexcept {
-    static EditorCameraEnterImpl impl;
+EntityPosition2DImpl& entity_position_2d_impl_storage() noexcept {
+    static EntityPosition2DImpl impl;
     return impl;
 }
-EditorCameraExitImpl& camera_exit_impl_storage() noexcept {
-    static EditorCameraExitImpl impl;
+EntityPosition3DImpl& entity_position_3d_impl_storage() noexcept {
+    static EntityPosition3DImpl impl;
     return impl;
 }
-EditorApplyCamera2DImpl& apply_camera_2d_impl_storage() noexcept {
-    static EditorApplyCamera2DImpl impl;
-    return impl;
-}
-EditorApplyCamera3DImpl& apply_camera_3d_impl_storage() noexcept {
-    static EditorApplyCamera3DImpl impl;
-    return impl;
-}
-EditorEntityPosition2DImpl& entity_position_2d_impl_storage() noexcept {
-    static EditorEntityPosition2DImpl impl;
-    return impl;
-}
-EditorEntityPosition3DImpl& entity_position_3d_impl_storage() noexcept {
-    static EditorEntityPosition3DImpl impl;
-    return impl;
-}
-entt::entity& camera_rig_entity_storage() noexcept {
-    static entt::entity ent{entt::null};
-    return ent;
-}
-std::vector<entt::entity>& saved_viewports_storage() noexcept {
-    static std::vector<entt::entity> viewports;
-    return viewports;
-}
-
 }  // namespace
 
-void register_editor_camera_enter_impl(EditorCameraEnterImpl fn) noexcept {
-    camera_enter_impl_storage() = std::move(fn);
-}
-void register_editor_camera_exit_impl(EditorCameraExitImpl fn) noexcept {
-    camera_exit_impl_storage() = std::move(fn);
-}
-void register_editor_apply_camera_2d_impl(EditorApplyCamera2DImpl fn) noexcept {
-    apply_camera_2d_impl_storage() = std::move(fn);
-}
-void register_editor_apply_camera_3d_impl(EditorApplyCamera3DImpl fn) noexcept {
-    apply_camera_3d_impl_storage() = std::move(fn);
-}
-void register_editor_entity_position_2d_impl(EditorEntityPosition2DImpl fn) noexcept {
+void register_entity_position_2d_impl(EntityPosition2DImpl fn) noexcept {
     entity_position_2d_impl_storage() = std::move(fn);
 }
-void register_editor_entity_position_3d_impl(EditorEntityPosition3DImpl fn) noexcept {
+void register_entity_position_3d_impl(EntityPosition3DImpl fn) noexcept {
     entity_position_3d_impl_storage() = std::move(fn);
 }
 
-void set_editor_saved_viewports(std::vector<entt::entity> viewports) noexcept {
-    saved_viewports_storage() = std::move(viewports);
-}
-const std::vector<entt::entity>& editor_saved_viewports() noexcept {
-    return saved_viewports_storage();
-}
-entt::entity editor_rig_entity() noexcept {
-    return camera_rig_entity_storage();
-}
-void reset_editor_camera_rig_state() noexcept {
-    camera_rig_entity_storage() = entt::entity{entt::null};
-    saved_viewports_storage().clear();
-}
-
-entt::entity editor_camera_enter(entt::registry& registry, bool use_3d) noexcept {
-    if (camera_enter_impl_storage()) {
-        camera_rig_entity_storage() = camera_enter_impl_storage()(registry, use_3d);
-    }
-    return camera_rig_entity_storage();
-}
-void editor_camera_exit(entt::registry& registry) noexcept {
-    if (camera_exit_impl_storage()) {
-        camera_exit_impl_storage()(registry, camera_rig_entity_storage());
-    }
-    camera_rig_entity_storage() = entt::entity{entt::null};
-}
-void editor_apply_camera_2d(entt::registry& registry, Vector2 view_center, float zoom) noexcept {
-    if (apply_camera_2d_impl_storage()) {
-        apply_camera_2d_impl_storage()(registry, camera_rig_entity_storage(), view_center, zoom);
-    }
-}
-void editor_apply_camera_3d(entt::registry& registry, Vector3 position, Quat rotation) noexcept {
-    if (apply_camera_3d_impl_storage()) {
-        apply_camera_3d_impl_storage()(registry, camera_rig_entity_storage(), position, rotation);
-    }
-}
-float editor_wheel_delta() noexcept {
+float wheel_delta() noexcept {
     return cactus::runtime::raylib::GetMouseWheelMove();
 }
-Vector2 editor_mouse_delta_screen() noexcept {
+Vector2 mouse_delta() noexcept {
     return cactus::runtime::raylib::GetMouseDelta();
 }
 namespace {
@@ -3171,13 +2971,13 @@ void set_cursor_captured(const bool captured) noexcept {
     }
     cactus::runtime::raylib::EnableCursor();
 }
-Vector2 editor_entity_position_2d(entt::registry& registry, entt::entity entity_id) noexcept {
+Vector2 entity_position_2d(entt::registry& registry, entt::entity entity_id) noexcept {
     if (entity_position_2d_impl_storage()) {
         return entity_position_2d_impl_storage()(registry, entity_id);
     }
     return Vector2{.x = 0.0F, .y = 0.0F};
 }
-Vector3 editor_entity_position_3d(entt::registry& registry, entt::entity entity_id) noexcept {
+Vector3 entity_position_3d(entt::registry& registry, entt::entity entity_id) noexcept {
     if (entity_position_3d_impl_storage()) {
         return entity_position_3d_impl_storage()(registry, entity_id);
     }

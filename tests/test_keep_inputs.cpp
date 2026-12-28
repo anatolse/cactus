@@ -5,6 +5,7 @@
 #include "frontend/lexer.hpp"
 #include "frontend/parser.hpp"
 #include "frontend/semantic_analyzer.hpp"
+#include "linked_program.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -193,7 +194,7 @@ Analysis analyze(const std::string& body) {
     analysis.ast = std::make_unique<ProgramNode>(parser.parse_program());
     REQUIRE_FALSE(errors.has_errors());
     SemanticAnalyzer analyzer(errors);
-    analysis.program     = analyzer.analyze(*analysis.ast);
+    analysis.program     = analyzer.analyze(*analysis.ast, cactus_test::leaf_module_imports("std.input", "std.input"));
     analysis.diagnostics = errors.diagnostics();
     for (const auto& diagnostic : analysis.diagnostics) {
         INFO(diagnostic.message);
@@ -729,7 +730,7 @@ TEST_CASE("phase handler levels: each construct that runs a handler every activa
         {"        l.glow = fixed_tick.dt\n", "the phase payload read `fixed_tick.dt`"},
         {"        u.y = query.count[Marked]()\n", "the world scan `query.count`"},
         {"        u.y = roll()\n", "the call to `roll`, which is not pure"},
-        {"        if input.down(Fire):\n            u.y = u.x\n", "the input read `input.down`"},
+        {"        if input.down(Fire):\n            u.y = u.x\n", "the call to `input.down`, which is not pure"},
         {"        l.glow = l.glow * 0.9\n", "the read of written field `Look.glow`"},
         {"        u.y += 1\n", "the compound assignment to `Unit.y`"},
         {"        Board[Stats].limit = u.x\n", "the write to `Board[Stats].limit`, outside its own rows"},

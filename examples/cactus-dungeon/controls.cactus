@@ -147,7 +147,6 @@ rule CastPointer:
     each:
         camera.CameraView as cv
         voxel.RayProbe
-    after: ui.RoutePointer
     before: voxel.probes
 
     on input:
@@ -165,7 +164,6 @@ rule PointerUIStatus:
         widget:
             ui.Node
             pointer.PointerState as state
-    after: ui.RoutePointer
     before: Pointer
     reduce per port:
         hovered = any(state.hovered)
@@ -177,7 +175,7 @@ rule Pointer:
     each:
         Selector as selector
         voxel.RayProbe
-    after: ui.RoutePointer, voxel.probes
+    after: voxel.probes
     before: units.orders
 
     when: session.Game[session.Session].mode == session.SessionMode.Playing
@@ -439,7 +437,6 @@ rule MoveCamera:
             Rig as rig
             camera.CameraView as cv
         terrain: voxel.Volume as volume
-    after: ui.RoutePointer
     limit: 1 per port
 
     on tick:

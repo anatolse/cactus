@@ -98,7 +98,7 @@ struct OwnRowPure {
         return true;
     }
     bool operator()(const IdentExpr& node) const {
-        return node.resolved_const_id.has_value() ||
+        return node.resolved_const_id.has_value() || node.resolved_input_id.has_value() ||
                (!node.resolved_entity_id.has_value() && !node.template_slot.has_value() && filter_alias(*rule, node.name));
     }
     bool operator()(const MemberExpr& node) const {
@@ -106,7 +106,7 @@ struct OwnRowPure {
             return false;
         }
         return node.resolved_const_id.has_value() || node.resolved_enum_member.has_value() ||
-               node.resolved_asset_id.has_value() || (*this)(*node.object);
+               node.resolved_asset_id.has_value() || node.resolved_input_id.has_value() || (*this)(*node.object);
     }
     bool operator()(const BinaryExpr& node) const {
         return (*this)(*node.left) && (*this)(*node.right);

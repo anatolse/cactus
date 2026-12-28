@@ -1,0 +1,9 @@
+module volume_closed
+
+use std.editor as editor
+use std.editor.volume
+
+# No camera and no template; the game opens with the editor closed.
+rule StartClosed:
+    on load:
+        editor.Editor[editor.EditorState].active = false

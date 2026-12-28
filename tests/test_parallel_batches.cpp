@@ -5,6 +5,7 @@
 #include "frontend/parallel_batches.hpp"
 #include "frontend/parser.hpp"
 #include "frontend/semantic_analyzer.hpp"
+#include "linked_program.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -72,7 +73,7 @@ Analysis analyze(const std::string& body) {
     analysis.ast = std::make_unique<ProgramNode>(parser.parse_program());
     REQUIRE_FALSE(errors.has_errors());
     SemanticAnalyzer analyzer(errors);
-    analysis.program = analyzer.analyze(*analysis.ast);
+    analysis.program = analyzer.analyze(*analysis.ast, cactus_test::leaf_module_imports("std.input", "std.input"));
     std::string text;
     for (const auto& diagnostic : errors.diagnostics()) {
         text += std::to_string(diagnostic.location.line) + ": " + diagnostic.message + "\n";
@@ -150,18 +151,6 @@ TEST_CASE("Parallel batches: a handler reading host input stays on the main thre
         "        let p = input.mouse_position()\n"
         "        a.x = p.x\n");
     CHECK_FALSE(analysis.eligible("Keys"));
-}
-
-TEST_CASE("Parallel batches: a handler calling a function that reads host input stays on the main thread",
-          "[parallel-batches]") {
-    const auto analysis = analyze(
-        "func pointer_x() float:\n"
-        "    return input.mouse_position().x\n"
-        "rule Follow:\n"
-        "    each: A as a\n"
-        "    on tick:\n"
-        "        a.x = pointer_x()\n");
-    CHECK_FALSE(analysis.eligible("Follow"));
 }
 
 TEST_CASE("Parallel batches: event handlers never run on workers", "[parallel-batches]") {

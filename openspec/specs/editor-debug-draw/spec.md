@@ -1,7 +1,8 @@
 # Spec: editor-debug-draw
 
 ## Purpose
-Define the `std.debug` stdlib module, which provides world-space 2D and 3D one-shot debug-draw primitive events usable by any Cactus program (not only the in-game editor), their generic backend renderers, and the dedicated 3D edit-mode ground-grid extern rule.
+Define the `std.debug` stdlib module, which provides world-space 2D and 3D one-shot debug-draw primitive
+events usable by any Cactus program (not only the in-game editor), and their generic backend renderers.
 
 ## Requirements
 
@@ -39,14 +40,3 @@ Each event declared by `std.debug` SHALL have exactly one compiler-implemented h
 #### Scenario: No events emitted draws nothing
 - **WHEN** no `std.debug` event is emitted during a frame
 - **THEN** the corresponding renderer draws nothing that frame
-
-### Requirement: 3D edit-mode ground grid remains a dedicated generic extern rule
-The always-on edit-mode ground grid (`DrawGrid(20, 1.0)`) SHALL be implemented as a small, dedicated, compiler-owned extern rule filtered on the existence of an `EditorCamera3D` entity (the existing edit-mode rig-existence gate used elsewhere in `std.editor`), independent of any specific gizmo or debug-draw event. It SHALL require no per-entity data.
-
-#### Scenario: Grid renders whenever the 3D edit rig exists
-- **WHEN** an `EditorCamera3D` entity exists
-- **THEN** the render phase draws the y=0 ground grid, regardless of whether any `DrawDebugWireBox3D` or other debug-draw event was emitted that frame
-
-#### Scenario: No grid without an active 3D rig
-- **WHEN** no `EditorCamera3D` entity exists
-- **THEN** no ground grid is drawn

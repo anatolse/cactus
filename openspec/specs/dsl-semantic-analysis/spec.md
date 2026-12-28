@@ -2,6 +2,7 @@
 
 Define the semantic analysis pass's validation responsibilities, including type resolution, const-string enforcement, func purity and recursion checks, `persist`/`sync` modifier validation, and rule filter/event validation.
 ## Requirements
+
 ### Requirement: Type resolution
 The semantic analyzer SHALL resolve all type references in the AST to concrete TypeInfo objects. Struct names, trait names, enum names, and parameterized types (`list[T]`) SHALL be resolved against declared types. Unresolved type references SHALL produce an error.
 
@@ -1177,3 +1178,14 @@ Function validation SHALL traverse loop iterable expressions and bodies for type
 #### Scenario: Unsupported render-stage use stays explicit
 - **WHEN** a render-stage expression transitively invokes a function construct unsupported by that stage
 - **THEN** the compiler rejects that use with a source-located diagnostic instead of silently changing execution semantics
+
+### Requirement: Arithmetic does not guess a type
+When the type of one operand of `+`, `-`, `*`, `/` or `%` is unknown to the analyzer, the type of the result SHALL be unknown too, also when the other operand is a `float`. A type error SHALL be reported only for types that are known.
+
+#### Scenario: A vector sum times a number
+- **WHEN** a handler has `let step = quat.up(turn) * d.y - quat.right(turn) * d.x` and then `p.v += step * p.k`, with `p.v: vec3` and `p.k: float`
+- **THEN** the program compiles, and `p.v` changes by that vector
+
+#### Scenario: A known mismatch is still an error
+- **WHEN** a handler has `p.v += 2.0` with `p.v: vec3`
+- **THEN** compilation fails and names both types

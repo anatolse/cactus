@@ -43,6 +43,7 @@ public:
     static std::string type_to_cpp(const TypeInfo& type);
     // Stored-value type: entity ids use the live registry entity type.
     static std::string value_type_to_cpp(const TypeInfo& type);
+    static bool owns_memory(const TypeInfo& type);
     // Member initializer for a field with no declared default; an unset entity id is stale, and a
     // class type with its own default constructor gets none.
     static std::string value_initializer(const TypeInfo& type);
@@ -74,6 +75,8 @@ public:
     // Canonical generated names. These overloads are the codegen-facing path:
     // resolved SymbolIds are lowered directly without alias/module lookup.
     static std::string symbol_cpp_name(const SymbolId& symbol);
+    static DetailName input_action_name(const SymbolId& input);
+    static std::string input_action_cpp(const SymbolId& input);
     // The generated constant holding a periodic phase's fixed `dt` or `delta`.
     static DetailName phase_dt_name(const SymbolId& phase, std::string_view member = "dt");
     static std::string phase_dt_cpp_name(const SymbolId& phase, std::string_view member = "dt");
@@ -212,7 +215,7 @@ public:
                                                 const DecoratedProgram& program,
                                                 const std::function<std::string(const ExprNode&)>& emit_argument);
 
-    // Prefer entry references, then authored modules; std.editor imports both variants.
+    // Prefer entry references, then authored modules.
     static WorldTransformUsage world_transform_usage(const DecoratedProgram& program);
 
     // A trait field's declared `= expression` default, read from the AST so the

@@ -127,7 +127,6 @@ rule BuildWorldViews:
 rule PauseKeys:
     after:
         editing.Select
-        ui.RoutePointer
 
     on input:
         if not input.pressed(PauseKey):

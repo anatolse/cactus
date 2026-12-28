@@ -2409,6 +2409,8 @@ frame -> input -> fixed_tick -> tick -> late_tick -> render
 
 The host injects exactly one typed `frame { dt = ... }` occurrence per host frame. Runtime dispatch follows phase metadata, never lifecycle spelling or renderer names. The frame's step is finite and not negative: where it enters the runtime, a negative, infinite or NaN `dt` becomes `0.0` and a negative `delta` becomes `0s`, so `tick.dt` is never negative and a periodic phase never runs backward or on a step that never happened.
 
+`early_input` is for tools. A rule there reads a control and hides it with `input.consume`, and every later phase of the frame sees that control at rest. So a game rule on `input` needs no `after:` against the tool. A phase that has no handler, and whose fields nothing reads, does not run.
+
 The canonical declarations are equivalent to:
 
 ```cactus
@@ -2416,9 +2418,13 @@ pub extern event frame:
     dt: float
     delta: duration
 
-pub phase input:
+pub phase early_input:
     from:
         frame
+
+pub phase input:
+    after:
+        early_input
 
 pub phase fixed_tick:
     after:
@@ -2712,6 +2718,25 @@ rule Darken:
 
 **Choosing what a viewport draws (`std.camera.viewport`).** An entity that carries `OnlyIn` (a required link `let viewport: Viewport`) is drawn only in the viewport it names. A viewport that carries the marker `Exclusive` draws only entities whose `OnlyIn` names it. Both hold for sprites, shapes, 2D and 3D text, meshes, models, volumes and every drawing rule's rows, world space and screen space; lights, screen labels and standard UI are not drawn per viewport and ignore them. When the named viewport is destroyed, the stdlib rule `ForgetLostView` removes `OnlyIn`, so the entity is drawn in every viewport that is not `Exclusive`. `HiddenIn` keeps its meaning for the 3D renderers. A program with neither trait tests nothing per entity.
 
+#### 7.1.1 Reading Input
+
+In a handler the name `input` means `std.input`. `input.pressed(Jump)` and, after `use std.input as inp`, `inp.pressed(Jump)` are the same call, with the same result type and the same effect. Reading a control observes input and `consume` acts on it, so two rules that read and consume in one phase need an order. A function that reads input is not pure.
+
+An input action is private to its module unless it is declared `pub input`. Another module then names it through its alias: `input.pressed(controls.Jump)`. Two modules may declare actions with one name.
+
+#### 7.1.2 The Scene Editor (`std.editor`)
+
+`use std.editor.flat` in a 2D game, or `use std.editor.volume` in a 3D game, adds a scene editor. The game needs nothing else. The editor is ordinary Cactus code on `early_input`.
+
+- **Edit mode.** `Editor[EditorState].active` switches it. It is on at the start, F1 flips it, and a game may write it. In edit mode the editor's camera starts with the game's view, the game's viewports are off, and the game does not see the editor's controls. The game itself keeps running.
+- **Objects.** A click selects the object under the pointer and gives it `EditorSelected`. `EditorLocked` objects are skipped. In Translate mode (W) a drag moves the selected object. Rotate (E) and Scale (R) only draw their handles. An object with an enabled `PointerTarget` takes the click itself and is not selected.
+- **Palette.** It has a button for each `pub template` of the game. A click on a button enters Place mode (T), and a click on the scene then creates the template there.
+- **Camera.** Drag with the right or middle button to pan in 2D and orbit in 3D (with Shift: pan). The wheel, `-` and `=` zoom, and F centers the selected object.
+
+Two native functions support the palette. `template_names()` lists the `pub template`s of the program's own modules in declaration order. `spawn_template(name, position_2d, position_3d)` creates one of them like `spawn`: at the commit, with the handle returned at once. Flat transforms get `position_2d` and volume transforms `position_3d`, and a save keeps the position. A name that is not listed gives a dead handle. For conflicts and for `single` traits the call counts as a spawn of every listed template.
+
+A template with parameters cannot be created by name, so a program that calls `spawn_template` and lists such a template is rejected.
+
 ### 7.2 Extern Functions
 
 `extern func` provides engine/runtime functionality such as math helpers, rendering calls, camera setters, collision helpers, and input helpers.
@@ -2750,10 +2775,10 @@ Standard UI is an ordinary ECS capability, not core-language syntax: every widge
 Within the canonical phase graph (§5.1), Standard UI's rules run in this fixed order:
 
 ```text
-input:      RoutePointer
-tick:       AnimateUiFrames, AnimateUiBump
-late_tick:  MeasureUi -> ArrangeUi
-render:     RenderUi
+early_input: RoutePointer
+tick:        AnimateUiFrames, AnimateUiBump
+late_tick:   MeasureUi -> ArrangeUi
+render:      RenderUi
 ```
 
 `MeasureUi` and `ArrangeUi` run once in `late_tick`, so tick animation affects that frame's picture. `Visual.scale` leaves logical hit bounds unchanged.

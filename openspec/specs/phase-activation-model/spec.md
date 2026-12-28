@@ -164,3 +164,14 @@ A phase without `rate:` SHALL behave as before. A phase whose rate field holds 1
 #### Scenario: Rate is not a named field read
 - **WHEN** a phase declares `rate: 0.5` or `rate: Clock[Pace].scale * 2.0`
 - **THEN** the compiler reports an error saying `rate:` takes one named `float` field
+
+### Requirement: A phase without handlers costs nothing
+The generated program SHALL run no activation for a phase that has no handler and whose fields no handler or other phase reads. Leaving it out SHALL NOT change the order of the other phases.
+
+#### Scenario: A game without tools
+- **WHEN** no rule of the linked program handles `early_input`
+- **THEN** the generated frame has no work for it, and `input` runs first
+
+#### Scenario: A periodic phase that is read stays
+- **WHEN** no rule handles `fixed_tick` and a rule reads `render.alpha`
+- **THEN** the accumulator of `fixed_tick` still runs

@@ -98,9 +98,9 @@ bool touches_directly(const HandlerContract& contract, const AccumulationTarget&
     return reads || writes || contract.projects.contains(target.trait);
 }
 
-// Editor and unknown extern actions may create or destroy entities at once, moving component storage.
+// An unknown extern action may create or destroy entities at once, moving component storage.
 bool may_move_storage(const HandlerContract& contract) {
-    return contract.effect_acts.contains("editor") || contract.effect_acts.contains("external");
+    return contract.effect_acts.contains("external");
 }
 
 // Whether some access of the field in `handler` has no settle call at its site.

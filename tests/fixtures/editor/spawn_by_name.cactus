@@ -1,0 +1,129 @@
+module spawn_by_name
+
+use std.editor as editor
+use std.transform.flat as tf
+use std.transform.volume as tv
+
+trait Label:
+    let id: int
+
+pub template Flat:
+    tf.LocalTransform
+    tf.WorldTransform
+
+pub template Deep:
+    tv.LocalTransform
+    tv.WorldTransform
+
+pub template Bare:
+    Label:
+        id = 7
+
+single trait Only
+
+pub template Solo:
+    Only
+
+template Private:
+    Label:
+        id = 8
+
+pub template Kind01:
+    Label:
+        id = 101
+
+pub template Kind02:
+    Label:
+        id = 102
+
+pub template Kind03:
+    Label:
+        id = 103
+
+pub template Kind04:
+    Label:
+        id = 104
+
+pub template Kind05:
+    Label:
+        id = 105
+
+pub template Kind06:
+    Label:
+        id = 106
+
+pub template Kind07:
+    Label:
+        id = 107
+
+pub template Kind08:
+    Label:
+        id = 108
+
+pub template Kind09:
+    Label:
+        id = 109
+
+pub template Kind10:
+    Label:
+        id = 110
+
+pub template Kind11:
+    Label:
+        id = 111
+
+pub template Kind12:
+    Label:
+        id = 112
+
+pub template Kind13:
+    Label:
+        id = 113
+
+pub template Kind14:
+    Label:
+        id = 114
+
+pub template Kind15:
+    Label:
+        id = 115
+
+pub template Kind16:
+    Label:
+        id = 116
+
+pub template Kind17:
+    Label:
+        id = 117
+
+pub template Kind18:
+    Label:
+        id = 118
+
+pub template Kind19:
+    Label:
+        id = 119
+
+pub template Kind20:
+    Label:
+        id = 120
+
+trait Made
+
+# The test writes a name; the rule spawns that template once.
+trait Order:
+    var name: string = ""
+    var alive_at_once: bool = false
+
+entity Desk:
+    Order
+
+rule Serve:
+    each: Order as order
+    on tick:
+        if order.name == "":
+            return
+        let made = editor.spawn_template(order.name, vec2(1.0, 2.0), vec3(3.0, 4.0, 5.0))
+        order.alive_at_once = exists(made)
+        add Made to made
+        order.name = ""

@@ -1,0 +1,170 @@
+module flat_session
+
+use std.core as core
+use std.editor as editor
+use std.editor.flat
+use std.input as inp
+use std.transform.flat as tf
+use std.physics.flat as phys
+use std.camera.flat as cam
+use std.camera.viewport as vp
+use std.render.shapes as shapes
+use std.render.sprites as sprites
+use std.render.textures as textures
+
+# ── What the palette offers ───────────────────────────────────────────────────
+
+pub template Box:
+    tf.LocalTransform
+    tf.WorldTransform
+    shapes.Shape:
+        type = shapes.ShapeType.Rectangle
+
+pub template Ball:
+    tf.WorldTransform
+    shapes.Shape:
+        type = shapes.ShapeType.Circle
+
+template Hidden:
+    tf.WorldTransform
+
+# ── What a click can hit ──────────────────────────────────────────────────────
+
+trait Name:
+    let id: int
+
+template Thing(id: int, at: vec2):
+    Name:
+        id = id
+    tf.WorldTransform:
+        position = at
+    shapes.Shape:
+        type = shapes.ShapeType.Rectangle
+        size = vec2(1.0, 1.0)
+
+trait Health:
+    persist var points: int = 3
+
+entity Green:
+    Health
+    Name:
+        id = 1
+    tf.LocalTransform:
+        position = vec2(3.0, 0.0)
+    tf.WorldTransform:
+        position = vec2(3.0, 0.0)
+    shapes.Shape:
+        type = shapes.ShapeType.Rectangle
+        size = vec2(1.0, 1.0)
+
+entity Wall:
+    Name:
+        id = 2
+    tf.WorldTransform:
+        position = vec2(0.0, 3.0)
+    phys.BoxCollider:
+        size = vec2(1.0, 1.0)
+
+asset Face: texture = "face.png"
+
+entity Picture:
+    Name:
+        id = 3
+    tf.WorldTransform:
+        position = vec2(0.0, -3.0)
+    sprites.Renderer:
+        texture = Face
+        size = vec2(1.0, 1.0)
+
+entity Locked:
+    Name:
+        id = 4
+    tf.WorldTransform:
+        position = vec2(3.0, 3.0)
+    shapes.Shape:
+        type = shapes.ShapeType.Rectangle
+        size = vec2(1.0, 1.0)
+    editor.EditorLocked
+
+# Under the first palette button.
+entity Covered:
+    Name:
+        id = 5
+    tf.WorldTransform:
+        position = vec2(-5.5, -4.2)
+    shapes.Shape:
+        type = shapes.ShapeType.Rectangle
+        size = vec2(1.0, 1.0)
+
+# ── The game ──────────────────────────────────────────────────────────────────
+
+pub entity GameCamera:
+    cam.Camera:
+        zoom = 64.0
+    vp.Viewport
+
+pub entity SpareCamera:
+    cam.Camera:
+        zoom = 32.0
+    vp.Viewport:
+        active = false
+
+single trait Late
+
+template LateCamera:
+    Late
+    cam.Camera:
+        zoom = 16.0
+    vp.Viewport
+
+input Fire: button
+    mouse = inp.MouseButton.Left
+
+input AddCamera: button
+    key = inp.Key.C
+
+input Switch: button
+    key = inp.Key.P
+
+trait Session:
+    persist var shots: int = 0
+    var sparks: int = 0
+    var faded: int = 0
+
+pub entity Game:
+    Session
+
+trait Glow
+trait Fading
+
+template Spark:
+    Glow
+    Fading
+
+# Two things at one place: a click takes the older one.
+rule FillScene:
+    on load:
+        spawn Thing(id = 10, at = vec2(-3.0, 0.0))
+        spawn Thing(id = 11, at = vec2(-3.0, 0.0))
+
+rule Shoot:
+    each: Session as game
+    on input:
+        if input.pressed(Fire):
+            game.shots += 1
+            spawn Spark
+        if input.pressed(AddCamera):
+            spawn LateCamera
+        if input.pressed(Switch):
+            editor.Editor[editor.EditorState].active = not editor.Editor[editor.EditorState].active
+
+rule Fade:
+    each: Fading
+    on tick:
+        remove Fading
+
+rule Faded:
+    each: Glow
+    on removed Fading:
+        Game[Session].faded += 1
+        destroy self

@@ -6,7 +6,6 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
-#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -16,14 +15,11 @@ namespace cactus {
 
 // What one stdlib native function creates when a handler calls it.
 struct NativeCreation {
-    bool pub_templates = false;                        // any `pub template` of the program
-    std::vector<std::vector<std::string>> trait_sets;  // canonical trait ids, one set per entity kind
+    bool pub_templates = false;  // any `pub template` of the program
 };
 
 // Null unless the function, by canonical id, creates entities.
 [[nodiscard]] const NativeCreation* native_creation(std::string_view function);
-// Canonical ids of every trait a stdlib native function may give a new entity.
-[[nodiscard]] std::set<std::string> native_created_traits();
 
 // How many entities can carry every required trait: 1 when one of them is
 // `single`, else the count when only named entities can; nullopt when a

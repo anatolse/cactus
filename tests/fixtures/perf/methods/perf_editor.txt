@@ -1,0 +1,32 @@
+perf_editor.Fill/on std.core.load  single run
+std.core.SceneCleanup/on std.core.unload  entity scan
+std.editor.ChooseMode/on std.core.early_input  view
+std.editor.ChooseTemplate/on std.pointer.Click  storage walk
+std.editor.ClearSelection/on std.editor.Deselect  view
+std.editor.CloseEye/on std.editor.Left  view
+std.editor.DropDragged/on std.core.early_input  view
+std.editor.EmptyPalette/on std.editor.Left  storage walk
+std.editor.HideControls/on std.core.early_input  storage walk
+std.editor.PauseNewViews/on std.core.early_input  nested loop
+std.editor.PauseViews/on std.editor.HideGame  view
+std.editor.ResumeViews/on std.editor.Left  view
+std.editor.SendClick/on std.core.early_input  storage walk
+std.editor.ShowOverlay/on std.editor.Entered  view
+std.editor.ShowOverlay/on std.editor.Left  view
+std.editor.SwitchMode/on std.core.early_input  storage walk
+std.editor.WriteMode/on std.core.tick  single run
+std.editor.flat.AimPick/on std.editor.PickAt  single run
+std.editor.flat.CloseCamera/on std.editor.Left  single run
+std.editor.flat.DrawHandles/on std.core.render  nested loop
+std.editor.flat.DrawOutline/on std.core.render  nested loop
+std.editor.flat.FrameSelected/on std.core.early_input  nested loop
+std.editor.flat.MeasureExtents/on std.core.early_input  view
+std.editor.flat.MoveWorld/on std.core.early_input  storage walk
+std.editor.flat.Navigate/on std.core.early_input  storage walk
+std.editor.flat.OpenDefaultEye/on std.editor.Entered  view, creation order
+std.editor.flat.OpenEye/on std.editor.Entered  sort
+std.editor.flat.Pick/on std.editor.flat.PickWorld  view, creation order
+std.editor.flat.Place/on std.core.early_input  storage walk
+std.render.shapes.DrawShapes/on std.core.render  storage walk
+std.ui.ArrangeUi/on std.core.late_tick  single run
+std.ui.MeasureUi/on std.core.late_tick  single run

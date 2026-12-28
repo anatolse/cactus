@@ -450,7 +450,7 @@ rule ArrangeUi:
                 draw_order = std.ui.stacking_order(of = item)
 
 # Advances horizontal-strip frame animation from a monotonic elapsed clock
-# (design decision #12: tick, between input RoutePointer and late_tick
+# (design decision #12: tick, between early_input RoutePointer and late_tick
 # MeasureUi). `frame` is recomputed each tick as floor(elapsed * fps) mod the
 # clamped frame count rather than accumulated step-by-step, so elapsed never
 # needs subdividing into "whole frames consumed" — floor(float) already
@@ -517,6 +517,10 @@ pub extern rule RenderUi:
         effects:
             graphics
 
+# A group of tools in `early_input` runs after this one, so it sees clicks the UI did not take.
+pub group routing:
+    phase: core.early_input
+
 # Standard pointer router (design decisions #8/#9): merges window/flat-world/
 # volume-world PointerTarget candidates (std.pointer.top_target(), see
 # cpp_entt_codegen.cpp's candidate-provider registration), tracks singleton
@@ -526,7 +530,9 @@ pub extern rule RenderUi:
 # for why). ArrangeUi runs in late_tick, so routing hits the layout the
 # previous frame drew.
 pub extern rule RoutePointer:
-    on core.input:
+    group: routing
+
+    on core.early_input:
         reads:
             Node
             ComputedLayout

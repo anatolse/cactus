@@ -61,13 +61,13 @@ public:
         if (frame == kFrames / 2) {
             resize(641, 480);
         }
-        interpreter_->set_screen_size(backend::editor_screen_size());
+        interpreter_->set_screen_size(backend::screen_size());
     }
 
 private:
     void resize(int width, int height) {
         cactus_raylib_fake::set_screen_size(width, height);
-        interpreter_->set_screen_size(backend::editor_screen_size());
+        interpreter_->set_screen_size(backend::screen_size());
     }
 
     cactus::interp::Interpreter* interpreter_;

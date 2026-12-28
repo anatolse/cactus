@@ -9,9 +9,11 @@
 #include "backends/cpp-entt/cpp_entt_codegen.hpp"
 #include "backends/cpp-entt/persistence_emitter.hpp"
 #include "common/persistence_schema.hpp"
+#include "linked_program.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <type_traits>
@@ -463,45 +465,44 @@ extern rule Native:
     CHECK(contains(remove_command, discard("::cactus_gen::world::Health")));
 }
 
-// An entity placed via the in-game editor palette gets its
-// LocalTransform/WorldTransform position at editor-click time, the same kind
-// of per-entity override an authored `spawn Template: Field: value:` gets —
-// this site must retain it the same way, or a saved editor-placed entity
-// would report its template's baseline position instead of where it was
-// actually placed.
-TEST_CASE("editor-placed entity retains its placed position for persistence",
+// A saved entity must report where it was placed, not its template's position.
+TEST_CASE("an entity spawned by name retains its position for persistence",
           "[codegen-entt][persistence][provenance][editor]") {
-    const auto unit = generate(R"(module world
+    const auto linked = cactus_test::link_sources(
+        std::filesystem::path(CACTUS_TEST_BINARY_DIR) / "persistence_provenance" / "spawn_by_name",
+        {{"world", R"(module world
 
-use std.editor
-
-trait LocalTransform:
-    var position: vec3
-    var rotation: quat
-    var scale: vec3
-
-trait WorldTransform:
-    var position: vec3
-    var rotation: quat
-    var scale: vec3
-
-trait EditorLocked
+use std.core
+use std.editor as editor
+use std.transform.volume as tv
 
 trait Health:
     persist var current: int = 100
 
-entity Marker:
+pub template Marker:
     Health
-)");
+    tv.LocalTransform
+    tv.WorldTransform
 
-    const auto spawn_impl_start = unit->code.find("register_editor_spawn_impl");
-    REQUIRE(spawn_impl_start != std::string::npos);
-    const auto spawn_impl_end = unit->code.find("});\n", spawn_impl_start);
-    REQUIRE(spawn_impl_end != std::string::npos);
-    const auto spawn_impl_body = unit->code.substr(spawn_impl_start, spawn_impl_end - spawn_impl_start);
+rule Place:
+    on load:
+        let placed = editor.spawn_template("Marker", vec2(0.0, 0.0), vec3(1.0, 2.0, 3.0))
 
-    CHECK(contains(spawn_impl_body, "retain_construction<::cactus_gen::world::LocalTransform>(reg, entity, *lt)"));
-    CHECK(contains(spawn_impl_body, "retain_construction<::cactus_gen::world::WorldTransform>(reg, entity, *wt)"));
+rule Drift:
+    each: tv.LocalTransform as place
+    on tick:
+        place.position.x += tick.dt
+)"}},
+        "world");
+    INFO(linked.describe());
+    REQUIRE_FALSE(linked.has_errors());
+    const auto code = CppEnttCodegen::generate(linked.program.value());
+
+    const auto start = code.find("entt::entity spawn_template(");
+    REQUIRE(start != std::string::npos);
+    const auto body = code.substr(start, code.find("\n}\n", start) - start);
+    CHECK(contains(body, "retain_construction<::cactus_gen::stdlib::transform::volume::LocalTransform>"));
+    CHECK(contains(body, "retain_construction<::cactus_gen::stdlib::transform::volume::WorldTransform>"));
 }
 
 TEST_CASE("marker traits carry no construction payload", "[codegen-entt][persistence][provenance]") {

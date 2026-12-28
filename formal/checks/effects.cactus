@@ -3,7 +3,6 @@ module effects
 use std.core
 use std.camera.flat as cam
 use std.camera.viewport as vp
-use std.editor as editor
 
 trait Log:
     var was_active: bool = false
@@ -17,7 +16,7 @@ pub extern event Inspect
 
 rule Enter:
     on Inspect:
-        editor.camera_enter(false)
+        Scene[vp.Viewport].active = false
 
 rule Sample:
     on Inspect:

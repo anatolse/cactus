@@ -327,8 +327,8 @@ std::string EnttRestoreEmitter::emit_world_restore(const DecoratedProgram& progr
     out << "// assignment: no partially restored world and no staged entity are ever\n";
     out << "// observable through `registry`. Runs no gameplay handler or lifecycle trigger.\n";
     out << "// Publication also resets every runtime holder of a replaced-world handle\n";
-    out << "// (pointer hover/capture, the pending-destruction cascade guard, the editor\n";
-    out << "// camera rig, and the whole scheduler's fixed-step/catch-up state) so none\n";
+    out << "// (pointer hover/capture, the pending-destruction cascade guard, and the\n";
+    out << "// whole scheduler's fixed-step/catch-up state) so none\n";
     out << "// of them can reference an entity the restore just discarded. Ineligible\n";
     out << "// content (cameras, HUD, anything with no persist field) does not survive —\n";
     out << "// rebuild it from a RestoreCompleted handler, not from a holder reset.\n";
@@ -421,7 +421,6 @@ std::string EnttRestoreEmitter::emit_world_restore(const DecoratedProgram& progr
     out << "    ::cactus_gen::detail::reset_projections(registry);\n";
     out << "    reset_world(registry);\n";
     out << "    reset_pointer_router_state();\n";
-    out << "    reset_editor_camera_rig_state();\n";
     // Resets the whole SchedulerState, not just .activation: per-phase
     // runtime state (fixed-step accumulators and catch-up counters) also
     // holds backlog that must not carry into the restored world.

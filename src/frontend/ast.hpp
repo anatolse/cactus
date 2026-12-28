@@ -202,6 +202,7 @@ struct IdentExpr {
     TypeInfo template_type;
     std::optional<SymbolId> resolved_entity_id;  // set by semantic analysis when the name is a declared entity
     std::optional<SymbolId> resolved_const_id;   // set by semantic analysis when the name is a module constant
+    std::optional<SymbolId> resolved_input_id;   // set by semantic analysis when the name is an input action
 };
 
 struct SelfExpr {
@@ -265,6 +266,9 @@ struct MemberExpr {
     // Set by semantic analysis on a module-qualified asset (`world.Stone`) and its handle type.
     std::optional<SymbolId> resolved_asset_id;
     std::optional<TypeKind> resolved_asset_type;
+    // Set by semantic analysis on a module-qualified input action (`controls.Jump`) and its type.
+    std::optional<SymbolId> resolved_input_id;
+    std::optional<TypeKind> resolved_input_type;
 };
 
 // `object[Trait]`: a trait reached through a named entity or a pair binding.

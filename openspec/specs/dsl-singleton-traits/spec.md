@@ -24,7 +24,7 @@ pub single trait Terrain
 - **THEN** the compiler reports an error at `single`
 
 ### Requirement: A second carrier is a fault
-At a commit round, a `spawn` or `add` that would give `T` to an entity SHALL be checked against the carriers that stay. A carrier stays unless a command of that round destroys it, destroys an owner it is destroyed with, or removes `T` from it, wherever that command falls in the round. When a carrier stays, or an earlier command of the round already gave `T` to another entity, the command SHALL fail. A failed command SHALL have no effect, fire no lifecycle trigger, and report a deterministic fault with a diagnostic that names `T`. A failed `spawn` SHALL create no entity, including its descendants, and its handle SHALL be stale. `add T` on the entity that already carries `T` SHALL NOT be a fault. A creation that applies at once, outside a commit round, SHALL be checked against the live world the same way: a `spawn` or `add` in a program without phases, and a native creation such as `std.editor.spawn_template`.
+At a commit round, a `spawn` or `add` that would give `T` to an entity SHALL fail when a carrier of `T` stays, or when an earlier command of the round already gave `T` to another entity. A failed command SHALL have no effect, fire no lifecycle trigger, and report a deterministic fault with a diagnostic that names `T`. A failed `spawn` SHALL create no entity, including its descendants, and its handle SHALL be stale. `add T` on the carrier itself SHALL NOT be a fault.
 
 #### Scenario: Second spawn fails
 - **WHEN** one entity carries `Terrain` and a handler spawns a template that carries `Terrain`
@@ -118,3 +118,10 @@ A pair binding, unary domain or query filter that requires a `single` trait SHAL
 #### Scenario: Exclusion does not bound
 - **WHEN** a rule has `each: Unit` and `without: Terrain`
 - **THEN** the domain is not bounded by `Terrain`
+
+### Requirement: What the check for a second carrier compares
+A carrier stays unless a command of the round destroys it, destroys an owner it is destroyed with, or removes `T` from it, wherever that command falls in the round. A call of `std.editor.spawn_template` SHALL be checked like a `spawn` of the named template. In a program without phases a `spawn` or `add` applies at once and SHALL be checked against the live world.
+
+#### Scenario: The carrier goes after the spawn
+- **WHEN** one round first spawns a template that carries `Terrain` and then destroys the old carrier
+- **THEN** the spawn succeeds and no fault is reported

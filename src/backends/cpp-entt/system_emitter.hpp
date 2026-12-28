@@ -55,6 +55,8 @@ public:
     static ViewSelection emit_view_selection(const DecoratedProgram& program,
                                              const std::string& exit,
                                              const std::string& indent);
+    // `template_names` and `spawn_template`: the program's public templates, reached by name.
+    static std::string emit_named_templates(const DecoratedProgram& program);
     // Lowers an expression that reads no row, such as a named entity's field.
     static std::string emit_world_value(const ExprNode& expr, const DecoratedProgram& program);
     static std::string emit_extern_system(const ExternRuleNode& sys, const DecoratedProgram& program);

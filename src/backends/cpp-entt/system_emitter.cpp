@@ -122,34 +122,15 @@ const std::unordered_map<std::string, FuncRenameMap>& runtime_func_names() {
           {"bounds_size", {.runtime_name = "model_bounds_size"}},
           {"bounds_center", {.runtime_name = "model_bounds_center"}}}},
         {"std.editor",
-         {{"spawn_template", {.runtime_name = "editor_spawn_template", .needs_registry = true}},
-          {"hit_test_2d", {.runtime_name = "editor_hit_test_2d", .needs_registry = true}},
-          {"raycast_3d", {.runtime_name = "editor_raycast_3d", .needs_registry = true}},
-          {"camera_enter", {.runtime_name = "editor_camera_enter", .needs_registry = true}},
-          {"camera_exit", {.runtime_name = "editor_camera_exit", .needs_registry = true}},
-          {"apply_camera_2d", {.runtime_name = "editor_apply_camera_2d", .needs_registry = true}},
-          {"apply_camera_3d", {.runtime_name = "editor_apply_camera_3d", .needs_registry = true}},
-          {"active_mode", {.runtime_name = "editor_active_mode", .needs_registry = true}},
-          {"is_editor_active", {.runtime_name = "editor_is_active", .needs_registry = true}},
-          {"template_names", {.runtime_name = "editor_template_names"}},
-          {"template_index", {.runtime_name = "editor_template_index"}},
-          {"screen_size", {.runtime_name = "editor_screen_size"}},
-          {"palette_label_slot", {.runtime_name = "editor_palette_label_slot", .needs_registry = true}},
-          {"palette_color", {.runtime_name = "editor_palette_color"}},
-          {"mode_label", {.runtime_name = "editor_mode_label"}},
-          {"palette_button_y", {.runtime_name = "editor_palette_button_y"}}}},
-        {"std.input",
-         {{"mouse_delta", {.runtime_name = "editor_mouse_delta_screen"}},
-          {"wheel_delta", {.runtime_name = "editor_wheel_delta"}},
-          {"consume", {.runtime_name = "editor_consume"}},
-          {"set_cursor_captured", {.runtime_name = "set_cursor_captured"}}}},
+         {{"spawn_template", {.runtime_name = "spawn_template", .needs_registry = true}}}},
+        {"std.input", {{"consume", {.runtime_name = "consume_input_button"}}}},
         {"std.camera.flat",
-         {{"screen_to_world", {.runtime_name = "editor_screen_to_world_2d"}},
+         {{"screen_to_world", {.runtime_name = "screen_to_world_2d"}},
           {"screen_delta_to_world", {.runtime_name = "screen_delta_to_world_2d"}}}},
         {"std.transform.flat",
-         {{"world_position", {.runtime_name = "editor_entity_position_2d", .needs_registry = true}}}},
+         {{"world_position", {.runtime_name = "entity_position_2d", .needs_registry = true}}}},
         {"std.transform.volume",
-         {{"world_position", {.runtime_name = "editor_entity_position_3d", .needs_registry = true}}}},
+         {{"world_position", {.runtime_name = "entity_position_3d", .needs_registry = true}}}},
         {"std.pointer", {{"top_target", {.runtime_name = "pointer_top_target", .needs_registry = true}}}},
     };
     return value;
@@ -241,29 +222,6 @@ std::string stdlib_runtime_call_name(const SymbolId& func_id) {
     return result;
 }
 
-bool is_stdlib_editor_gizmo_mode_call(const SymbolId& func_id) {
-    return symbol_is(func_id, SymbolKind::Func, "std.editor", "active_mode") ||
-           symbol_is(func_id, SymbolKind::Func, "std.editor", "mode_label");
-}
-
-// runtime.hpp's editor_active_mode/editor_mode_label are precompiled and program-independent,
-// so they stay int-based internally rather than naming a per-program generated enum type (see
-// editor-gizmo-mode-enum's design.md decision 1). Bridge the DSL's GizmoMode-typed signature at
-// the call site instead: cast the runtime's int return/param to/from the program's generated
-// GizmoMode enum class.
-std::string stdlib_editor_gizmo_mode_call(const SymbolId& func_id,
-                                          const std::vector<std::unique_ptr<ExprNode>>& args,
-                                          const DecoratedProgram& program,
-                                          const auto& emit_arg) {
-    const std::string runtime_name = stdlib_runtime_call_name(func_id);
-    if (func_id.local_name == "active_mode") {
-        const std::string gizmo_mode_cpp = EnttCodegenUtils::enum_cpp_name("GizmoMode", program);
-        return "static_cast<" + gizmo_mode_cpp + ">(" + runtime_name + "(registry))";
-    }
-    // mode_label(mode: GizmoMode) string
-    return runtime_name + "(static_cast<int>(" + emit_arg(*args[0]) + "))";
-}
-
 bool stdlib_call_needs_registry(const SymbolId& func_id) {
     if (func_id.kind != SymbolKind::Func) {
         return false;
@@ -278,7 +236,6 @@ bool stdlib_call_needs_registry(const SymbolId& func_id) {
 
 std::string lower_resolved_stdlib_call(const SymbolId& func_id,
                                        const std::vector<std::unique_ptr<ExprNode>>& args,
-                                       const DecoratedProgram& program,
                                        const auto& emit_arg) {
     if (symbol_is(func_id, SymbolKind::Func, "std.text", "format")) {
         std::string result = "std::format(";
@@ -295,9 +252,6 @@ std::string lower_resolved_stdlib_call(const SymbolId& func_id,
     }
     if (is_stdlib_ui_metric_func(func_id)) {
         return stdlib_ui_metric_func_call(func_id, args, emit_arg);
-    }
-    if (is_stdlib_editor_gizmo_mode_call(func_id)) {
-        return stdlib_editor_gizmo_mode_call(func_id, args, program, emit_arg);
     }
     const std::string runtime_name = stdlib_runtime_call_name(func_id);
     if (runtime_name.empty()) {
@@ -331,11 +285,6 @@ std::string snake_case(const std::string& value) {
         }
     }
     return result;
-}
-
-std::string upper_copy(std::string value) {
-    std::ranges::transform(value, value.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-    return value;
 }
 
 const std::string& template_creation_module(const SymbolId& template_id, const DecoratedProgram& program) {
@@ -589,24 +538,6 @@ bool reads_paint_order_cache() {
     }
     body->uses_paint_order = true;
     return true;
-}
-
-std::string input_action_constant_name(const std::string& input_name) {
-    return "K_" + upper_copy(snake_case(input_name));
-}
-
-bool is_input_action_name(const DecoratedProgram& program, const std::string& name) {
-    if (program.ast == nullptr) {
-        return false;
-    }
-    for (const auto& decl : program.ast->declarations) {
-        if (const auto* input = std::get_if<InputDeclNode>(&decl)) {
-            if (input->name == name) {
-                return true;
-            }
-        }
-    }
-    return false;
 }
 
 std::string filter_simple_name(const FilterEntry& entry) {
@@ -1015,15 +946,6 @@ bool is_screen_label_render(const ExternRuleNode& sys) {
     return symbol_is(sys.resolved_rule_id, SymbolKind::Rule, "std.render.text", "ScreenLabelRender");
 }
 
-// EditorTemplatePalette, GizmoRenderer2D, and GizmoRenderer3D are no longer compiler-owned
-// extern rules (editor-declarative-rendering) — their geometry/layout decisions moved into
-// DSL rules in std.editor.cactus (EditorTemplatePalette, EditorGizmoRenderer2D/3D) that emit
-// the generic std.debug/std.ui primitive events instead. EditorPropertyPanel remains the sole
-// extern rule here — still an unimplemented stub.
-bool is_editor_extern_system(const ExternRuleNode& sys) {
-    return symbol_is(sys.resolved_rule_id, SymbolKind::Rule, "std.editor", "EditorPropertyPanel");
-}
-
 bool is_standard_ui_render(const ExternRuleNode& sys) {
     return symbol_is(sys.resolved_rule_id, SymbolKind::Rule, "std.ui", "RenderUi");
 }
@@ -1036,11 +958,7 @@ bool is_measure_screen(const ExternRuleNode& sys) {
     return symbol_is(sys.resolved_rule_id, SymbolKind::Rule, "std.camera.viewport", "MeasureScreen");
 }
 
-bool is_debug_grid_3d(const ExternRuleNode& sys) {
-    return symbol_is(sys.resolved_rule_id, SymbolKind::Rule, "std.editor", "DebugGrid3D");
-}
-
-// Generic, non-branching event-payload renderers (editor-debug-draw / editor-screen-ui):
+// Generic, non-branching event-payload renderers:
 // exactly one compiler-owned handler per event, triggered by `on <Event>:` rather than a
 // filter+phase view. Each reads only its event's own payload fields (delivered as the
 // `occurrence` parameter — see generated_dispatch_event's HandlerImplementationKind::External
@@ -1803,93 +1721,6 @@ static std::string join_func_args(const std::vector<std::unique_ptr<ExprNode>>& 
     return result;
 }
 
-// (object, member) -> runtime-call dispatch table for rewrite_expr's
-// input/camera2d/camera3d/transform2d/transform3d builtin call rewriting
-// (camera2d/camera3d/transform2d/transform3d are aliases declared in
-// std.editor and are invisible from the root program's AST, so
-// imported_module_name cannot resolve them and they need hardcoded
-// dispatch). required_arg_count mirrors each original site's own
-// e.args.size() check (nullopt for the input.axis/pressed/down/released
-// group, which never checked arg count); call_body receives the args
-// already rewritten and comma-joined (join_rewritten_args on a single-arg
-// list is exactly rewrite_expr(*args[0], ...), so this covers the 1-arg
-// sites too without a separate code path).
-struct BuiltinMemberCallSpec {
-    const char* object_name;
-    const char* member_name;
-    std::optional<std::size_t> required_arg_count;
-    std::function<std::string(const std::string& joined_args)> call_body;
-};
-
-const std::array<BuiltinMemberCallSpec, 12>& builtin_member_call_specs() {
-    static const std::array<BuiltinMemberCallSpec, 12> specs{{
-        {.object_name        = "input",
-         .member_name        = "mouse_position",
-         .required_arg_count = 0,
-         .call_body          = [](const std::string&) { return "cactus::runtime::entt_backend::mouse_position()"; }},
-        {.object_name        = "input",
-         .member_name        = "axis",
-         .required_arg_count = std::nullopt,
-         .call_body = [](const std::string& args) { return "::cactus_gen::detail::InputEvent::axis(" + args + ")"; }},
-        {.object_name        = "input",
-         .member_name        = "pressed",
-         .required_arg_count = std::nullopt,
-         .call_body =
-             [](const std::string& args) { return "::cactus_gen::detail::InputEvent::pressed(" + args + ")"; }},
-        {.object_name        = "input",
-         .member_name        = "down",
-         .required_arg_count = std::nullopt,
-         .call_body = [](const std::string& args) { return "::cactus_gen::detail::InputEvent::down(" + args + ")"; }},
-        {.object_name        = "input",
-         .member_name        = "released",
-         .required_arg_count = std::nullopt,
-         .call_body =
-             [](const std::string& args) { return "::cactus_gen::detail::InputEvent::released(" + args + ")"; }},
-        {.object_name        = "input",
-         .member_name        = "mouse_delta",
-         .required_arg_count = 0,
-         .call_body = [](const std::string&) { return "cactus::runtime::entt_backend::editor_mouse_delta_screen()"; }},
-        {.object_name        = "input",
-         .member_name        = "wheel_delta",
-         .required_arg_count = 0,
-         .call_body = [](const std::string&) { return "cactus::runtime::entt_backend::editor_wheel_delta()"; }},
-        {.object_name        = "input",
-         .member_name        = "consume",
-         .required_arg_count = 1,
-         .call_body =
-             [](const std::string& args) { return "cactus::runtime::entt_backend::editor_consume(" + args + ")"; }},
-        {.object_name        = "camera2d",
-         .member_name        = "screen_to_world",
-         .required_arg_count = 1,
-         .call_body =
-             [](const std::string& args) {
-                 return "cactus::runtime::entt_backend::editor_screen_to_world_2d(" + args + ")";
-             }},
-        {.object_name        = "camera2d",
-         .member_name        = "screen_delta_to_world",
-         .required_arg_count = 1,
-         .call_body =
-             [](const std::string& args) {
-                 return "cactus::runtime::entt_backend::screen_delta_to_world_2d(" + args + ")";
-             }},
-        {.object_name        = "transform2d",
-         .member_name        = "world_position",
-         .required_arg_count = 1,
-         .call_body =
-             [](const std::string& args) {
-                 return "cactus::runtime::entt_backend::editor_entity_position_2d(registry, " + args + ")";
-             }},
-        {.object_name        = "transform3d",
-         .member_name        = "world_position",
-         .required_arg_count = 1,
-         .call_body =
-             [](const std::string& args) {
-                 return "cactus::runtime::entt_backend::editor_entity_position_3d(registry, " + args + ")";
-             }},
-    }};
-    return specs;
-}
-
 static std::string rewrite_stmt(const StmtNode& stmt,
                                 int indent,
                                 const std::vector<std::string>& trait_names,
@@ -2382,8 +2213,8 @@ static std::string emit_hierarchical_spawn_expansion(const SymbolId& template_id
     for (const auto& slot : template_node.initializers) {
         arguments += ", " + initializer_slot_name(slot.index);
         if (slot.value != nullptr) {
-            out << "    [[maybe_unused]] const " << EnttCodegenUtils::value_type_to_cpp(slot.type) << " "
-                << initializer_slot_name(slot.index) << " = "
+            out << "    [[maybe_unused]] " << (EnttCodegenUtils::owns_memory(slot.type) ? "" : "const ")
+                << EnttCodegenUtils::value_type_to_cpp(slot.type) << " " << initializer_slot_name(slot.index) << " = "
                 << rewrite_expr(*slot.value, trait_names, program, pointer_aliases, {}, pair_scope) << ";\n";
         }
     }
@@ -2467,8 +2298,9 @@ static std::string emit_template_bindings(std::ostringstream& out,
                                           const std::unordered_set<std::string>& pointer_aliases,
                                           const PairCodegenScope* pair_scope) {
     for (const auto& binding : arguments.bindings) {
-        out << indent << "const " << EnttCodegenUtils::value_type_to_cpp(binding.type) << " "
-            << initializer_slot_name(binding.index) << " = "
+        // A command captures the slot; a const string there would be copied when the command moves.
+        out << indent << (EnttCodegenUtils::owns_memory(binding.type) ? "" : "const ")
+            << EnttCodegenUtils::value_type_to_cpp(binding.type) << " " << initializer_slot_name(binding.index) << " = "
             << rewrite_expr(*binding.value, trait_names, program, pointer_aliases, {}, pair_scope) << ";\n";
     }
     // Bindings are written in evaluation order (explicit arguments first, then
@@ -3158,8 +2990,8 @@ static std::string rewrite_expr_node(  // NOLINT(readability-function-cognitive-
                 if (auto lowered = lowered_trigger_reference(expr)) {
                     return *std::move(lowered);
                 }
-                if (is_input_action_name(program, e.name)) {
-                    return "::cactus_gen::detail::" + input_action_constant_name(e.name);
+                if (e.resolved_input_id.has_value()) {
+                    return EnttCodegenUtils::input_action_cpp(*e.resolved_input_id);
                 }
                 // If it's a known trait field, qualify it with the canonical variable name
                 if (known_fields.contains(e.name) && (local_kinds == nullptr || !local_kinds->contains(e.name))) {
@@ -3208,16 +3040,8 @@ static std::string rewrite_expr_node(  // NOLINT(readability-function-cognitive-
                                         local_kinds) +
                            ")";
                 }
-                // Module-scope stdlib call: use resolved callee identity (preferred path).
+                // The resolved callee is the preferred path: a DSL body first, then a runtime function.
                 if (e.resolved_callee_id.has_value()) {
-                    auto lowered =
-                        lower_resolved_stdlib_call(*e.resolved_callee_id, e.args, program, [&](const ExprNode& arg) {
-                            return rewrite_expr(
-                                arg, trait_names, program, pointer_aliases, cpp_overrides, pair_scope, local_kinds);
-                        });
-                    if (!lowered.empty()) {
-                        return lowered;
-                    }
                     if (const auto* func = EnttCodegenUtils::find_func(program, *e.resolved_callee_id);
                         func != nullptr && !func->is_extern) {
                         return cpp_type_ref(*e.resolved_callee_id) + "(" +
@@ -3226,6 +3050,14 @@ static std::string rewrite_expr_node(  // NOLINT(readability-function-cognitive-
                                        arg, trait_names, program, pointer_aliases, cpp_overrides, pair_scope, local_kinds);
                                }) +
                                ")";
+                    }
+                    auto lowered =
+                        lower_resolved_stdlib_call(*e.resolved_callee_id, e.args, [&](const ExprNode& arg) {
+                            return rewrite_expr(
+                                arg, trait_names, program, pointer_aliases, cpp_overrides, pair_scope, local_kinds);
+                        });
+                    if (!lowered.empty()) {
+                        return lowered;
                     }
                 }
                 // Bare ident call — check program.funcs module identity, then scan unaliased UseNodes.
@@ -3237,7 +3069,7 @@ static std::string rewrite_expr_node(  // NOLINT(readability-function-cognitive-
                         }
                         const auto func_id =
                             make_symbol_id(SymbolKind::Func, ModuleId{.name = module_name}, ident->name);
-                        return lower_resolved_stdlib_call(func_id, e.args, program, [&](const ExprNode& arg) {
+                        return lower_resolved_stdlib_call(func_id, e.args, [&](const ExprNode& arg) {
                             return rewrite_expr(
                                 arg, trait_names, program, pointer_aliases, cpp_overrides, pair_scope, local_kinds);
                         });
@@ -3260,19 +3092,6 @@ static std::string rewrite_expr_node(  // NOLINT(readability-function-cognitive-
                             }
                         }
                     }
-                    // Bare DSL input-state builtins: fallback when no module resolved.
-                    if (ident->name == "axis" || ident->name == "pressed" || ident->name == "down" ||
-                        ident->name == "released") {
-                        return "::cactus_gen::detail::InputEvent::" + ident->name + "(" +
-                               join_rewritten_args(e.args,
-                                                   trait_names,
-                                                   program,
-                                                   pointer_aliases,
-                                                   cpp_overrides,
-                                                   pair_scope,
-                                                   local_kinds) +
-                               ")";
-                    }
                 }
                 // Disambiguate module-alias.func() when the alias shadows a known field name
                 // (e.g. `text.format(...)` where `text` is both a UseNode alias and a trait field).
@@ -3286,7 +3105,7 @@ static std::string rewrite_expr_node(  // NOLINT(readability-function-cognitive-
                                                                             ModuleId{.name = use_node->module_name},
                                                                             member_callee->member);
                                         const auto lowered = lower_resolved_stdlib_call(
-                                            func_id, e.args, program, [&](const ExprNode& arg) {
+                                            func_id, e.args, [&](const ExprNode& arg) {
                                                 return rewrite_expr(arg,
                                                                     trait_names,
                                                                     program,
@@ -3300,22 +3119,6 @@ static std::string rewrite_expr_node(  // NOLINT(readability-function-cognitive-
                                         }
                                     }
                                 }
-                            }
-                        }
-                    }
-                }
-                if (const auto* member = std::get_if<MemberExpr>(&e.callee->expr)) {
-                    if (const auto* object = std::get_if<IdentExpr>(&member->object->expr)) {
-                        for (const auto& spec : builtin_member_call_specs()) {
-                            if (object->name == spec.object_name && member->member == spec.member_name &&
-                                (!spec.required_arg_count.has_value() || e.args.size() == *spec.required_arg_count)) {
-                                return spec.call_body(join_rewritten_args(e.args,
-                                                                          trait_names,
-                                                                          program,
-                                                                          pointer_aliases,
-                                                                          cpp_overrides,
-                                                                          pair_scope,
-                                                                          local_kinds));
                             }
                         }
                     }
@@ -3388,6 +3191,9 @@ static std::string rewrite_expr_node(  // NOLINT(readability-function-cognitive-
                 }
                 if (e.resolved_asset_id.has_value()) {
                     return e.resolved_asset_id->local_name;
+                }
+                if (e.resolved_input_id.has_value()) {
+                    return EnttCodegenUtils::input_action_cpp(*e.resolved_input_id);
                 }
                 // Three-level access module.EnumName.Variant: emit CanonicalEnum::Variant.
                 if (const auto* enum_member = std::get_if<MemberExpr>(&e.object->expr)) {
@@ -7075,6 +6881,76 @@ EnttSystemEmitter::ViewSelection EnttSystemEmitter::emit_view_selection(const De
                            EnttCodegenUtils::trait_cpp_name("std.camera.viewport.Exclusive", program) +
                            "> selection(registry);\n",
             .skip = indent + "if (selection.skips(entity)) {\n" + indent + "    " + exit + ";\n" + indent + "}\n"};
+}
+
+namespace {
+
+// The template's own transforms, each placed at the argument of its dimension.
+std::vector<ArchetypeTraitEntry> placed_transforms(const TemplateNode& declaration) {
+    std::vector<ArchetypeTraitEntry> placed;
+    for (const auto& entry : declaration.traits) {
+        if (!entry.resolved_trait_id.has_value()) {
+            continue;
+        }
+        const auto& trait = *entry.resolved_trait_id;
+        const bool flat   = trait.module.name == "std.transform.flat";
+        if ((!flat && trait.module.name != "std.transform.volume") ||
+            (trait.local_name != "LocalTransform" && trait.local_name != "WorldTransform")) {
+            continue;
+        }
+        auto position  = std::make_unique<ExprNode>();
+        position->expr = IdentExpr{.name = flat ? "position_2d" : "position_3d", .location = entry.location};
+        ArchetypeTraitEntry override_entry{
+            .trait_name = entry.trait_name, .resolved_trait_id = trait, .location = entry.location};
+        override_entry.assignments.push_back(
+            FieldAssignment{.name = "position", .value = std::move(position), .location = entry.location});
+        placed.push_back(std::move(override_entry));
+    }
+    return placed;
+}
+
+}  // namespace
+
+std::string EnttSystemEmitter::emit_named_templates(const DecoratedProgram& program) {
+    std::string names;
+    std::string cases;
+    for (const auto& decl : program.ast->declarations) {
+        const auto* declaration = std::get_if<TemplateNode>(&decl);
+        if (declaration == nullptr || !declaration->is_pub || !declaration->resolved_template_id.has_value() ||
+            declaration->resolved_template_id->module.name.starts_with("std.")) {
+            continue;
+        }
+        if (!declaration->parameters.empty()) {
+            throw std::runtime_error("cpp-entt backend: pub template '" + declaration->name +
+                                     "' takes template parameters, but std.editor's palette can only spawn "
+                                     "parameterless templates; drop `pub`, or wrap it in a parameterless pub "
+                                     "template that applies it");
+        }
+        const auto name = EnttCodegenUtils::string_literal_cpp(declaration->name);
+        const SpawnExpr spawn{.template_name        = declaration->name,
+                              .resolved_template_id = declaration->resolved_template_id,
+                              .overrides            = placed_transforms(*declaration),
+                              .location             = declaration->location};
+        names += (names.empty() ? "" : ", ") + name;
+        cases += "    if (template_name == " + name + ") {\n";
+        cases += "        return " + emit_spawn_expression(spawn, {}, program, {}) + ";\n";
+        cases += "    }\n";
+    }
+    std::ostringstream out;
+    out << "// ── Templates by Name ───────────────────────────────────────────────\n\n";
+    out << "namespace cactus::runtime::entt_backend {\n\n";
+    out << "std::vector<std::string> template_names() {\n";
+    out << "    return {" << names << "};\n";
+    out << "}\n\n";
+    out << "entt::entity spawn_template([[maybe_unused]] entt::registry& registry,\n";
+    out << "                            [[maybe_unused]] const std::string& template_name,\n";
+    out << "                            [[maybe_unused]] const Vector2 position_2d,\n";
+    out << "                            [[maybe_unused]] const Vector3 position_3d) {\n";
+    out << cases;
+    out << "    return entt::entity{entt::null};\n";
+    out << "}\n\n";
+    out << "}  // namespace cactus::runtime::entt_backend\n\n";
+    return out.str();
 }
 
 std::string EnttSystemEmitter::emit_world_value(const ExprNode& expr, const DecoratedProgram& program) {
@@ -11410,31 +11286,6 @@ EnttSystemEmitter::emit_extern_system(  // NOLINT(readability-function-cognitive
         }
     }
 
-    if (is_debug_grid_3d(sys)) {
-        // Filter-gated existence check (no per-entity data needed) — same
-        // existence-scan shape the now-removed hardcoded GizmoRenderer2D/3D
-        // bodies used for their cactus_gen_editor_active check.
-        const std::string cam3d = filter_trait_cpp(sys, "EditorCamera3D", program);
-        out << tick_signature;
-        out << "    bool cactus_gen_has_3d_rig = false;\n";
-        out << "    auto cactus_gen_cam3d_view = registry.view<" << cam3d << ">();\n";
-        out << "    for (auto cactus_gen_e : cactus_gen_cam3d_view) { (void)cactus_gen_e; cactus_gen_has_3d_rig = true; break; }\n";
-        out << "    if (!cactus_gen_has_3d_rig) { return; }\n";
-        out << "    " << kBeginMode3D << "\n";
-        out << "    cactus::runtime::raylib::DrawGrid(20, 1.0F);\n";
-        out << "    " << kEndMode3D << "\n";
-        out << "}\n\n";
-        return out.str();
-    }
-
-    if (is_editor_extern_system(sys)) {
-        // EditorPropertyPanel — unimplemented stub.
-        out << tick_signature;
-        out << "    (void)registry;\n";
-        out << "}\n\n";
-        return out.str();
-    }
-
     if (is_standard_ui_render(sys)) {
         // ComputedLayout.draw_order (design decision #7) is already the
         // complete window-space painter order across the whole UI forest, so
@@ -11520,7 +11371,7 @@ EnttSystemEmitter::emit_extern_system(  // NOLINT(readability-function-cognitive
         const auto screen_size   = make_symbol_id(SymbolKind::Trait, "std.camera.viewport", "ScreenSize");
         out << tick_signature;
         out << reported_feeds(screen_size, {"size"});
-        out << "    const Vector2 size = cactus::runtime::entt_backend::editor_screen_size();\n";
+        out << "    const Vector2 size = cactus::runtime::entt_backend::screen_size();\n";
         out << "    for (const auto entity : registry.view<" << screen << ">()) {\n";
         out << reported_write(screen_size, "size", "registry.get<" + screen + ">(entity).size", "size", "entity", "        ");
         out << "    }\n";

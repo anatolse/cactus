@@ -1,0 +1,273 @@
+module std.editor.volume
+
+use std.core as core
+use std.math as math
+use std.math.quat as quat
+use std.math.vec3 as v3
+use std.editor as editor
+use std.input as inp
+use std.collision.volume as collision
+use std.camera.volume as cam
+use std.camera.viewport as vp
+use std.transform.volume as tv
+use std.render.models as models
+use std.debug as debug
+
+# The editor camera looks at focus from distance, along yaw and pitch in radians.
+single trait Rig:
+    var focus: vec3 = vec3(0.0, 0.0, 0.0)
+    var yaw: float = 0.0
+    var pitch: float = -0.5
+    var distance: float = 12.0
+    var orbit_speed: float = 0.005
+    var pan_speed: float = 0.002
+    var zoom_speed: float = 0.1
+
+entity EditorEye:
+    editor.Kept
+    editor.Eye
+    Rig
+    tv.WorldTransform
+
+const:
+    REACH = 10000.0
+    GRID_HALF = 10
+
+func yaw_of(forward: vec3) float:
+    return math.atan2(-forward.x, -forward.z)
+
+func pitch_of(forward: vec3) float:
+    return math.atan2(forward.y, math.sqrt(forward.x * forward.x + forward.z * forward.z))
+
+# Where the view line meets the ground, or a point ahead when it does not.
+func focus_distance(position: vec3, forward: vec3) float:
+    if forward.y < -0.05 and position.y > 0.0:
+        return math.min(position.y / -forward.y, 100.0)
+    return 10.0
+
+rule OpenEye:
+    each: cam.Camera as camera, vp.Viewport as port, tv.WorldTransform as pose
+    without: Rig
+    order by: port.depth asc
+    where: port.active
+    limit: 1
+    on editor.Entered:
+        let forward = quat.forward(pose.rotation)
+        let distance = focus_distance(pose.position, forward)
+        EditorEye[Rig].yaw = yaw_of(forward)
+        EditorEye[Rig].pitch = pitch_of(forward)
+        EditorEye[Rig].distance = distance
+        EditorEye[Rig].focus = pose.position + forward * distance
+        add cam.Camera to EditorEye:
+            fov_y = camera.fov_y
+            near = camera.near
+            far = camera.far
+
+rule OpenDefaultEye:
+    each: cam.Camera, vp.Viewport as port
+    without: Rig
+    after: OpenEye
+    where: port.active
+    reduce:
+        views = count()
+    on editor.Entered:
+        add vp.Viewport to EditorEye:
+            clear_color = #223047FF
+        if views == 0:
+            add cam.Camera to EditorEye
+
+rule CloseCamera:
+    on editor.Left:
+        remove cam.Camera from EditorEye
+
+rule Navigate:
+    each: Rig as rig, cam.Camera
+    group: editor.tools
+    on core.early_input:
+        if input.down(editor.EditorNavDrag) or input.down(editor.EditorNavDragAlt):
+            let delta = input.mouse_delta()
+            if input.down(editor.EditorNavPanModifier):
+                let turn = quat.from_euler(rig.pitch, rig.yaw, 0.0)
+                let step = quat.up(turn) * delta.y - quat.right(turn) * delta.x
+                let scale = rig.pan_speed * rig.distance
+                rig.focus += step * scale
+            else:
+                rig.yaw -= delta.x * rig.orbit_speed
+                rig.pitch = math.clamp(rig.pitch - delta.y * rig.orbit_speed, -1.5, 1.5)
+        var steps = input.wheel_delta()
+        if input.pressed(editor.EditorNavZoomIn):
+            steps += 1.0
+        if input.pressed(editor.EditorNavZoomOut):
+            steps -= 1.0
+        rig.distance = math.clamp(rig.distance * (1.0 - steps * rig.zoom_speed), 0.1, 1000.0)
+
+rule FrameSelected:
+    pairs:
+        eye:
+            Rig as rig
+            cam.Camera
+        target:
+            editor.EditorSelected
+            tv.WorldTransform as pose
+    group: editor.tools
+    after: Navigate
+    limit: 1 per eye
+    on core.early_input:
+        if input.pressed(editor.EditorFrameSelected):
+            rig.focus = pose.position
+
+rule PlaceEye:
+    each: Rig as rig, tv.WorldTransform as pose
+    group: editor.tools
+    after: FrameSelected
+    on core.early_input:
+        pose.rotation = quat.from_euler(rig.pitch, rig.yaw, 0.0)
+        pose.position = rig.focus - quat.forward(pose.rotation) * rig.distance
+
+# What a click can hit and what the outline shows.
+trait Extent:
+    var center: vec3 = vec3(0.0, 0.0, 0.0)
+    var size: vec3 = vec3(1.0, 1.0, 1.0)
+
+rule MeasureExtents:
+    each: tv.WorldTransform as pose
+    without: Rig
+    group: editor.tools
+    after: PlaceEye
+    when: editor.Editor[editor.EditorState].active
+    on core.early_input:
+        var middle = vec3(0.0, 0.0, 0.0)
+        var size = vec3(1.0, 1.0, 1.0)
+        match self:
+            models.ModelRenderer as shape =>
+                let measured = models.bounds_size(shape.model)
+                if measured.y > 0.0:
+                    size = measured
+                    middle = models.bounds_center(shape.model)
+        project Extent:
+            center = pose.position + middle * pose.scale
+            size = size * pose.scale
+
+event PickRay:
+    origin: vec3
+    direction: vec3
+
+rule AimPick:
+    each: Rig, cam.CameraView as sight
+    on editor.PickAt as click:
+        let line = cam.ray(sight, click.screen)
+        emit PickRay:
+            origin = line.origin
+            direction = line.direction
+
+func hit_distance(origin: vec3, direction: vec3, box: Extent) float:
+    let hit = collision.ray_box(origin, direction, REACH, box.center, box.size)
+    return if hit.hit and hit.distance > 0.0: hit.distance else: REACH
+
+rule Pick:
+    each: Extent as box
+    without: editor.EditorLocked
+    order by: hit_distance(line.origin, line.direction, box) asc
+    where: hit_distance(line.origin, line.direction, box) < REACH
+    limit: 1
+    on PickRay as line:
+        add editor.EditorSelected
+        add editor.Dragged
+
+rule Place:
+    each: Rig, cam.CameraView as sight
+    group: editor.tools
+    after: editor.SendClick
+    on core.early_input:
+        if editor.Editor[editor.EditorState].mode != editor.GizmoMode.Place or not input.pressed(editor.EditorSelectClick):
+            return
+        let ground = cam.ray_plane(cam.ray(sight, input.mouse_position()), vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0))
+        if not ground.hit:
+            return
+        let placed = editor.spawn_template(editor.Editor[editor.EditorState].active_template, vec2(0.0, 0.0), ground.point)
+        add editor.EditorSelected to placed
+
+# How far the drag moves a point on the level plane through `at`.
+func drag_step(sight: cam.CameraView, at: vec3, mouse: vec2, delta: vec2) vec3:
+    let now = cam.ray_plane(cam.ray(sight, mouse), at, vec3(0.0, 1.0, 0.0))
+    let before = cam.ray_plane(cam.ray(sight, mouse - delta), at, vec3(0.0, 1.0, 0.0))
+    return if now.hit and before.hit: now.point - before.point else: vec3(0.0, 0.0, 0.0)
+
+rule MoveLocal:
+    pairs:
+        eye:
+            Rig
+            cam.CameraView as sight
+        target:
+            editor.Dragged
+            tv.WorldTransform as pose
+            tv.LocalTransform as place
+    group: editor.tools
+    after: MeasureExtents
+    limit: 1 per target
+    on core.early_input:
+        if editor.Editor[editor.EditorState].mode == editor.GizmoMode.Translate:
+            place.position += drag_step(sight, pose.position, input.mouse_position(), input.mouse_delta())
+
+rule MoveWorld:
+    pairs:
+        eye:
+            Rig
+            cam.CameraView as sight
+        target:
+            editor.Dragged
+            tv.WorldTransform as pose
+            without: tv.LocalTransform
+    group: editor.tools
+    after: MeasureExtents, MoveLocal
+    limit: 1 per target
+    on core.early_input:
+        if editor.Editor[editor.EditorState].mode == editor.GizmoMode.Translate:
+            pose.position += drag_step(sight, pose.position, input.mouse_position(), input.mouse_delta())
+
+rule DrawGrid:
+    each: Rig, cam.Camera
+    on render:
+        for step in range(-GRID_HALF, GRID_HALF + 1):
+            let reach = GRID_HALF * 1.0
+            emit debug.DrawDebugLine3D:
+                start = vec3(step * 1.0, 0.0, -reach)
+                end = vec3(step * 1.0, 0.0, reach)
+                color = #808080FF
+            emit debug.DrawDebugLine3D:
+                start = vec3(-reach, 0.0, step * 1.0)
+                end = vec3(reach, 0.0, step * 1.0)
+                color = #808080FF
+
+rule DrawSelection:
+    pairs:
+        eye:
+            Rig
+            cam.Camera
+        target:
+            editor.EditorSelected
+            Extent as box
+            tv.WorldTransform as pose
+    after: DrawGrid
+    on render:
+        emit debug.DrawDebugWireBox3D:
+            center = box.center
+            size = box.size
+            color = #00FF00FF
+        let at = pose.position
+        let mode = editor.Editor[editor.EditorState].mode
+        if mode == editor.GizmoMode.Translate or mode == editor.GizmoMode.Scale:
+            emit debug.DrawDebugLine3D:
+                start = at
+                end = at + vec3(1.0, 0.0, 0.0)
+                color = #E62937FF
+            emit debug.DrawDebugLine3D:
+                start = at
+                end = at + vec3(0.0, 0.0, 1.0)
+                color = #0079F1FF
+        if mode == editor.GizmoMode.Rotate:
+            emit debug.DrawDebugCircle3D:
+                center = at
+                radius = 1.0
+                normal = vec3(1.0, 0.0, 0.0)
+                color = #66BFFFFF

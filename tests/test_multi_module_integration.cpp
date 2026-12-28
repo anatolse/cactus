@@ -496,7 +496,7 @@ TEST_CASE("integration: std.core declares canonical external frame and phase gra
     REQUIRE(core->phases.at("render").after_phases.size() == 1);
     CHECK(core->phases.at("render").after_phases.front().symbol ==
           make_symbol_id(SymbolKind::Phase, "std.core", "late_tick"));
-    CHECK(core->execution_graph.phases.size() == 5);
+    CHECK(core->execution_graph.phases.size() == 6);
 }
 
 TEST_CASE("integration: std.core exports KeepOnLoad, not Persistent", "[integration][stdlib][scene-loading]") {
@@ -881,103 +881,6 @@ TEST_CASE("integration: an imported relation has one keeper and no other writers
     }
 }
 
-TEST_CASE("integration: linked 2D editor program emits hit-test/spawn glue and 2D rig",
-          "[integration][editor][canonical]") {
-    auto build_dir = integration_build_dir() / "editor_glue_2d";
-    std::error_code ec;
-    fs::remove_all(build_dir, ec);
-
-    const std::string source =
-        "module editor2d_app\n"
-        "use std.transform.flat as tf\n"
-        "use std.physics.flat as phys\n"
-        "use std.camera.flat as cam2d\n"
-        "use std.camera.viewport as vp\n"
-        "use std.editor as editor\n"
-        "\n"
-        "pub template Crate:\n"
-        "    tf.WorldTransform\n"
-        "    phys.BoxCollider:\n"
-        "        size = vec2(1.0, 1.0)\n"
-        "\n"
-        "pub entity Cam:\n"
-        "    cam2d.Camera:\n"
-        "        zoom = 32.0\n"
-        "    vp.Viewport\n"
-        "\n"
-        "pub entity Crate1:\n"
-        "    tf.WorldTransform\n"
-        "    phys.BoxCollider:\n"
-        "        size = vec2(1.0, 1.0)\n";
-
-    ProgramNode merged_ast;
-    auto merged = link_with_stdlib(source, "editor2d_app", build_dir, merged_ast);
-    REQUIRE(merged.has_value());
-    // Linked programs key traits canonically — the shape this change fixes.
-    REQUIRE(merged->traits.contains("std.transform.flat.WorldTransform"));
-    REQUIRE(merged->traits.contains("std.transform.volume.WorldTransform"));
-
-    const auto code = CppEnttCodegen::generate(*merged);
-
-    // Hit-test and spawn impls are registered with resolved component names.
-    CHECK(code.find("register_editor_hit_test_impl") != std::string::npos);
-    CHECK(code.find("register_editor_spawn_impl") != std::string::npos);
-    CHECK(code.find("reg.view<::cactus_gen::stdlib::transform::flat::WorldTransform, "
-                    "::cactus_gen::stdlib::physics::flat::BoxCollider>") != std::string::npos);
-    CHECK(code.find("wt->position = pos2d") != std::string::npos);
-
-    // 2D rig branch and viewport camera helper.
-    CHECK(code.find("EditorCamera2D{.view_center") != std::string::npos);
-    CHECK(code.find("set_active_camera_2d") != std::string::npos);
-
-    // Edit-mode HUD overlay gated on the resolved EditorState component.
-    CHECK(code.find("registry.view<::cactus_gen::stdlib::editor::EditorState>()") != std::string::npos);
-    CHECK(code.find("EDIT [") != std::string::npos);
-
-    // No 3D glue for a flat-only root program.
-    CHECK(code.find("register_editor_raycast_impl") == std::string::npos);
-    CHECK(code.find("set_active_camera_3d") == std::string::npos);
-
-    // Dimensionality is deterministic across runs.
-    CHECK(code == CppEnttCodegen::generate(*merged));
-
-    fs::remove_all(build_dir, ec);
-}
-
-TEST_CASE("integration: the editor's spawn refuses a second carrier of a single trait",
-          "[integration][editor][single-traits]") {
-    auto build_dir = integration_build_dir() / "editor_single_trait";
-    std::error_code ec;
-    fs::remove_all(build_dir, ec);
-
-    const std::string source =
-        "module editor_single\n"
-        "use std.transform.flat as tf\n"
-        "use std.editor as editor\n"
-        "\n"
-        "single trait Board\n"
-        "\n"
-        "pub template Plain:\n"
-        "    tf.WorldTransform\n"
-        "\n"
-        "pub template Boarded:\n"
-        "    tf.WorldTransform\n"
-        "    Board\n";
-
-    ProgramNode merged_ast;
-    auto merged = link_with_stdlib(source, "editor_single", build_dir, merged_ast);
-    REQUIRE(merged.has_value());
-
-    const auto code = CppEnttCodegen::generate(*merged);
-
-    CHECK(code.contains("if (index == 1 && !cactus::runtime::entt_backend::admits_single_now<"
-                        "::cactus_gen::editor_single::Board>(reg, entt::entity{entt::null}, \"Board\")) "
-                        "{ return entt::entity{entt::null}; }"));
-    CHECK(!code.contains("if (index == 0 &&"));
-
-    fs::remove_all(build_dir, ec);
-}
-
 TEST_CASE("integration: commit rounds skip a single trait no command can give",
           "[integration][single-traits][commit-round]") {
     auto build_dir = integration_build_dir() / "untracked_single_round";
@@ -1163,64 +1066,6 @@ TEST_CASE("integration: every merged-AST event has a linked resolved event", "[i
     }
     CHECK(local_events == 1);
     CHECK(imported_events > 0);
-
-    fs::remove_all(build_dir, ec);
-}
-
-TEST_CASE("integration: linked 3D editor program emits raycast glue and 3D rig", "[integration][editor][canonical]") {
-    auto build_dir = integration_build_dir() / "editor_glue_3d";
-    std::error_code ec;
-    fs::remove_all(build_dir, ec);
-
-    const std::string source =
-        "module editor3d_app\n"
-        "use std.transform.volume as tv\n"
-        "use std.render.models as models\n"
-        "use std.camera.volume as cam3d\n"
-        "use std.camera.viewport as vp\n"
-        "use std.editor as editor\n"
-        "\n"
-        "asset Bot: model = \"bot.glb\"\n"
-        "\n"
-        "pub template Robot:\n"
-        "    tv.WorldTransform\n"
-        "    models.ModelRenderer:\n"
-        "        model = Bot\n"
-        "        visible = true\n"
-        "\n"
-        "pub entity MainCamera:\n"
-        "    tv.WorldTransform\n"
-        "    cam3d.Camera:\n"
-        "        fov_y = 60.0\n"
-        "    vp.Viewport\n";
-
-    ProgramNode merged_ast;
-    auto merged = link_with_stdlib(source, "editor3d_app", build_dir, merged_ast);
-    REQUIRE(merged.has_value());
-
-    const auto code = CppEnttCodegen::generate(*merged);
-
-    // Raycast and spawn impls with resolved volume component names.
-    CHECK(code.find("register_editor_raycast_impl") != std::string::npos);
-    CHECK(code.find("register_editor_spawn_impl") != std::string::npos);
-    CHECK(code.find("reg.view<::cactus_gen::stdlib::transform::volume::WorldTransform, "
-                    "::cactus_gen::stdlib::render::models::ModelRenderer>") != std::string::npos);
-    CHECK(code.find("wt->position = pos3d") != std::string::npos);
-
-    // 3D rig branch of camera_enter and the 3D viewport camera helper.
-    CHECK(code.find("if (use_3d)") != std::string::npos);
-    CHECK(code.find("EditorCamera3D{.focus") != std::string::npos);
-    CHECK(code.find("set_active_camera_3d") != std::string::npos);
-
-    // No 2D glue for a volume-only root program.
-    CHECK(code.find("register_editor_hit_test_impl") == std::string::npos);
-    CHECK(code.find("EditorCamera2D{.view_center") == std::string::npos);
-    // A restore may bring a flat-camera viewport, and its flat camera wins there.
-    CHECK(code.find("const bool cactus_gen_flat = registry.all_of<::cactus_gen::stdlib::camera::flat::Camera>(cactus_gen_vp_ent);") !=
-          std::string::npos);
-
-    // Dimensionality is deterministic across runs.
-    CHECK(code == CppEnttCodegen::generate(*merged));
 
     fs::remove_all(build_dir, ec);
 }

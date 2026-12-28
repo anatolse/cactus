@@ -135,24 +135,6 @@ std::string snake_case(const std::string& value) {
     return result;
 }
 
-std::string input_action_constant_name(const std::string& input_name) {
-    return "K_" + upper_copy(snake_case(input_name));
-}
-
-bool is_input_action_name(const ProgramNode* ast, const std::string& name) {
-    if (ast == nullptr) {
-        return false;
-    }
-    for (const auto& decl : ast->declarations) {
-        if (const auto* input = std::get_if<InputDeclNode>(&decl)) {
-            if (input->name == name) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
 }  // namespace
 
 std::string namespace_block(const std::string& ns, const std::string& body) {
@@ -236,7 +218,7 @@ DetailName archetype_create_at_function_name(const std::string& module_name, con
 }
 
 // Per-node helpers live in `<archetype>_nodes`: create_node for the root, create_node_<role path> for
-// descendants. These are not registered in the editor template palette.
+// descendants.
 DetailName archetype_node_create_function_name(const std::string& module_name,
                                                const std::string& archetype_name,
                                                const std::vector<std::string>& role_path) {
@@ -318,6 +300,10 @@ DetailName archetype_node_create_at_function_name(const std::string& module_name
 
 std::string event_cpp_type_name(const SymbolId& event_id) {
     return cpp_type_ref(SymbolKind::Event, event_id.module.name, event_id.local_name);
+}
+
+bool EnttCodegenUtils::owns_memory(const TypeInfo& type) {
+    return type.kind == TypeKind::String || type.kind == TypeKind::List || type.kind == TypeKind::Struct;
 }
 
 std::string EnttCodegenUtils::value_type_to_cpp(const TypeInfo& type) {
@@ -522,8 +508,8 @@ std::string EnttCodegenUtils::emit_expr(const ExprNode& expr, const ProgramNode*
                 if (e.resolved_const_id.has_value()) {
                     return symbol_cpp_name(*e.resolved_const_id);
                 }
-                if (is_input_action_name(ast, e.name)) {
-                    return "::cactus_gen::detail::" + input_action_constant_name(e.name);
+                if (e.resolved_input_id.has_value()) {
+                    return input_action_cpp(*e.resolved_input_id);
                 }
                 return e.name;
             } else if constexpr (std::is_same_v<E, BinaryExpr>) {
@@ -553,6 +539,9 @@ std::string EnttCodegenUtils::emit_expr(const ExprNode& expr, const ProgramNode*
                 }
                 if (e.resolved_asset_id.has_value()) {
                     return e.resolved_asset_id->local_name;
+                }
+                if (e.resolved_input_id.has_value()) {
+                    return input_action_cpp(*e.resolved_input_id);
                 }
                 if (e.resolved_phase_dt.has_value()) {
                     return phase_dt_cpp_name(*e.resolved_phase_dt, e.member);
@@ -729,6 +718,9 @@ std::string EnttCodegenUtils::emit_expr(const ExprNode& expr, const DecoratedPro
                 if (e.resolved_asset_id.has_value()) {
                     return e.resolved_asset_id->local_name;
                 }
+                if (e.resolved_input_id.has_value()) {
+                    return input_action_cpp(*e.resolved_input_id);
+                }
                 if (e.resolved_phase_dt.has_value()) {
                     return phase_dt_cpp_name(*e.resolved_phase_dt, e.member);
                 }
@@ -765,6 +757,14 @@ std::string EnttCodegenUtils::emit_expr(const ExprNode& expr, const DecoratedPro
 
 std::string EnttCodegenUtils::symbol_cpp_name(const SymbolId& symbol) {
     return cpp_type_ref(symbol);
+}
+
+DetailName EnttCodegenUtils::input_action_name(const SymbolId& input) {
+    return detail_name(input.module.name, "K_" + upper_copy(snake_case(input.local_name)));
+}
+
+std::string EnttCodegenUtils::input_action_cpp(const SymbolId& input) {
+    return input_action_name(input).ref();
 }
 
 DetailName EnttCodegenUtils::phase_dt_name(const SymbolId& phase, std::string_view member) {
@@ -882,6 +882,11 @@ std::vector<const ResolvedTrait*> EnttCodegenUtils::single_traits_of(const Decor
 
 std::vector<const ResolvedTrait*> EnttCodegenUtils::round_single_traits(const DecoratedProgram& program) {
     std::unordered_set<SymbolId> given;
+    const auto add_singles_of = [&](const SymbolId& archetype) {
+        for (const auto* trait : single_traits_of(program, archetype)) {
+            given.insert(*trait->symbol_id);
+        }
+    };
     for (const auto& handler : program.execution_graph.handlers) {
         for (const auto& command : handler.contract.commands) {
             if (!command.target.has_value()) {
@@ -894,10 +899,12 @@ std::vector<const ResolvedTrait*> EnttCodegenUtils::round_single_traits(const De
             if (command.kind != HandlerCommandKind::Spawn) {
                 continue;
             }
-            for (const auto* trait : single_traits_of(program, *command.target)) {
-                given.insert(*trait->symbol_id);
-            }
+            add_singles_of(*command.target);
         }
+    }
+    if (std::ranges::any_of(program.execution_graph.handlers, spawns_by_name, &HandlerNode::contract)) {
+        std::ranges::for_each(find_named_spawns(program),
+                              [&](const InferredHandlerCommand& spawn) { add_singles_of(*spawn.target); });
     }
     auto singles = single_traits(program);
     std::erase_if(singles, [&](const ResolvedTrait* trait) { return !given.contains(*trait->symbol_id); });

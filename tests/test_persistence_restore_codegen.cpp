@@ -170,18 +170,15 @@ TEST_CASE("publication resets every enumerated holder of a replaced-world handle
     const auto publish_at            = body.find("registry = std::move(staged);");
     const auto reset_projected_at    = body.find("reset_projections(registry);");
     const auto reset_pointer_at      = body.find("reset_pointer_router_state();");
-    const auto reset_editor_at       = body.find("reset_editor_camera_rig_state();");
     const auto reset_activation_at   = body.find("generated_reset_scheduler_state();");
     REQUIRE(publish_at != std::string::npos);
     REQUIRE(reset_projected_at != std::string::npos);
     REQUIRE(reset_pointer_at != std::string::npos);
-    REQUIRE(reset_editor_at != std::string::npos);
     REQUIRE(reset_activation_at != std::string::npos);
 
     // The restored world starts with every projected table empty.
     CHECK(publish_at < reset_projected_at);
     CHECK(publish_at < reset_pointer_at);
-    CHECK(publish_at < reset_editor_at);
     CHECK(publish_at < reset_activation_at);
 }
 TEST_CASE("restore rebinds named slots by archetype origin", "[codegen-entt][persistence][restore][named-entity]") {

@@ -728,29 +728,6 @@ The cpp-entt backend SHALL allocate a single plane mesh (XY-oriented, 1×1 world
 - **WHEN** the backend draws two volume-world `TextLabel` entities with different text in the same frame
 - **THEN** each `DrawMesh` call uses the plane mesh but a distinct `RenderTexture2D`-backed material
 
-### Requirement: editor_spawn_template resolves template names at runtime via codegen-emitted registry
-`editor_spawn_template` SHALL NOT return `entt::null` for valid `pub template` names declared in the current module. It SHALL consult a `cactus_template_registry` map (emitted by the codegen) to resolve the name to a factory function, create the entity, and patch its position. Previously this function was a stub returning `entt::null` unconditionally.
-
-#### Scenario: Spawn by name succeeds for registered template
-- **WHEN** the module declares `pub template Box` and `editor_spawn_template(registry, "Box", {2.0, 1.0}, {})` is called
-- **THEN** a new entity is created with all Box template components and `LocalTransform.position = {2.0, 1.0}`
-- **THEN** a valid entity handle is returned
-
-#### Scenario: Spawn by unregistered name returns null
-- **WHEN** `editor_spawn_template(registry, "DoesNotExist", {}, {})` is called
-- **THEN** `entt::null` is returned
-
-### Requirement: editor_hit_test_2d performs world-space AABB hit testing
-`editor_hit_test_2d` SHALL convert the screen position to world space using `editor_screen_to_world_2d` and test it against all entities with `WorldTransform` and `BoxCollider`. Previously this function returned `entt::null` unconditionally.
-
-#### Scenario: Hit test finds entity under cursor
-- **WHEN** the cursor is at a screen position that maps to world point inside an entity's AABB
-- **THEN** `editor_hit_test_2d` returns that entity (not `entt::null`)
-
-#### Scenario: Hit test skips locked entities
-- **WHEN** the entity under the cursor has `EditorLocked`
-- **THEN** `editor_hit_test_2d` returns `entt::null`
-
 ### Requirement: editor_screen_to_world_2d applies camera inverse transform
 `editor_screen_to_world_2d` SHALL return the world-space point corresponding to the given screen coordinate, using the active camera set by `set_active_camera_2d`. Previously this function returned the screen coordinate unchanged.
 
@@ -859,70 +836,6 @@ The cpp-entt backend SHALL implement the search logic for `nearest`, `overlap_bo
 #### Scenario: ECS query call sites avoid reserved identifiers
 - **WHEN** the backend lowers a `std.query` expression (`exists`, `count`, `first`, `all`, `parent`)
 - **THEN** the generated code does not declare or reference a C++ reserved (double-leading-underscore) local identifier
-
-### Requirement: Editor glue emission is gated on canonical trait identity
-The cpp-entt backend SHALL decide whether to emit editor runtime glue — the
-`register_editor_hit_test_impl`, `register_editor_spawn_impl`, and
-`register_editor_raycast_impl` registrations, the edit-mode HUD overlay, and the viewport
-camera translation helpers — using trait lookups that succeed for both canonically-keyed
-linked programs (trait map keyed by `std.module.Name`) and simple-name-keyed
-single-module programs. Simple-name presence probes that only match the map key SHALL NOT
-be used as emission gates.
-
-#### Scenario: Hit-test and spawn impls emitted for a linked 2D editor program
-- **WHEN** a multi-module program using `std.editor`, `std.transform.flat`, and
-  `std.physics.flat` is linked from artifacts (traits keyed by canonical id) and code is
-  generated
-- **THEN** the generated `generated_init_project` registers
-  `register_editor_hit_test_impl` and `register_editor_spawn_impl`
-
-#### Scenario: Raycast impl emitted for a linked 3D editor program
-- **WHEN** a multi-module program using `std.editor`, `std.transform.volume`, and
-  `std.render.models` is linked from artifacts and code is generated
-- **THEN** the generated `generated_init_project` registers
-  `register_editor_raycast_impl`
-
-#### Scenario: Edit-mode overlay emitted for a linked editor program
-- **WHEN** any linked program whose merged traits include `std.editor.EditorState` is
-  generated
-- **THEN** the edit-mode HUD overlay block gated on `EditorState.active` is emitted within
-  the render-frame flush boundary — inside `generated_render_project` for the legacy main
-  loop, or inside the render phase activation's dispatch for the graph-driven main loop
-
-#### Scenario: Emitted impl lambdas reference resolved component names
-- **WHEN** the hit-test, spawn, or raycast impl registration is emitted for a linked
-  program
-- **THEN** the lambda bodies reference the namespace-qualified C++ component types (e.g.
-  `cactus_gen::stdlib::transform::flat::WorldTransform`) rather than bare simple names, and the
-  generated translation unit compiles
-
-### Requirement: Editor rig dimensionality derives from root-program transform usage
-The cpp-entt backend SHALL derive the editor camera rig dimensionality (2D, 3D, or both)
-from which `WorldTransform` variant(s) — `std.transform.flat.WorldTransform` or
-`std.transform.volume.WorldTransform` — the root module's declarations resolve to. Mere
-presence of a variant in the merged trait map SHALL NOT be used, because `std.editor`
-transitively imports both variants into every editor program. The selected dimensionality
-determines which `camera_enter` rig branch, which viewport camera helper
-(`set_active_camera_2d` / `set_active_camera_3d`), and which transform component the
-emitted glue uses.
-
-#### Scenario: 3D program generates the 3D rig path and active 3D camera
-- **WHEN** a program whose root module entities and templates reference only
-  `std.transform.volume.WorldTransform` is generated with `std.editor` and a viewport
-- **THEN** the generated `camera_enter` impl contains the 3D rig branch (spawning
-  `EditorCamera3D`), and the viewport render loop calls `set_active_camera_3d` for
-  viewport entities carrying the volume camera
-
-#### Scenario: 2D program generates the 2D rig path and active 2D camera
-- **WHEN** a program whose root module entities and templates reference only
-  `std.transform.flat.WorldTransform` is generated with `std.editor` and a viewport
-- **THEN** the generated `camera_enter` impl contains the 2D rig branch (spawning
-  `EditorCamera2D`), and the viewport render loop calls `set_active_camera_2d`
-
-#### Scenario: Dimensionality is deterministic
-- **WHEN** the same program is generated repeatedly
-- **THEN** the emitted rig branches and camera helper calls are identical across runs
-  (independent of trait map iteration order)
 
 ### Requirement: Ambiguous simple-name trait lookups fail loudly in codegen
 When a codegen trait lookup by simple name matches two or more traits with different
@@ -1079,15 +992,15 @@ When the cpp-entt backend generates the graph-driven main loop, and the linked p
 ### Requirement: Graph-driven main loop executes per-frame render and input housekeeping
 When the cpp-entt backend generates the graph-driven main loop (`graph_driven_frame` true — the program has a non-empty execution graph and a resolved external frame event), the generated code SHALL still execute, once per real display frame, the same housekeeping the legacy main loop performs via `generated_update_project`/`generated_render_project`:
 
-- Input-consumption reset (`reset_consumed_input()`) SHALL execute before the input phase activates for that frame occurrence.
-- The render-frame flush boundary (`begin_render_frame()` / `end_render_frame()`) SHALL wrap the render phase activation's system dispatch, so render-phase extern rules (mesh/sprite/light/text renderers, the viewport loop, and the editor HUD overlay) submit draw work that reaches the screen.
+- Input-consumption reset (`reset_consumed_input()`) SHALL execute before the first phase of that frame occurrence activates.
+- The render-frame flush boundary (`begin_render_frame()` / `end_render_frame()`) SHALL wrap the render phase activation's system dispatch, so render-phase extern rules (mesh/sprite/light/text renderers, and the viewport loop) submit draw work that reaches the screen.
 - Projected traits SHALL be reset at the start of each activation of their projectors' phase, and SHALL NOT be cleared at the frame boundary.
 
 This SHALL hold regardless of custom phase names — the program's identified render phase (the phase already used to decide which extern rules are render-phase systems) is the one wrapped by the render-frame flush boundary, not necessarily a phase literally named `render`.
 
 #### Scenario: Input reset runs once per frame under the graph-driven loop
 - **WHEN** a graph-driven program's main loop injects one frame occurrence
-- **THEN** `reset_consumed_input()` executes exactly once before that frame's input phase activation runs
+- **THEN** `reset_consumed_input()` executes exactly once before that frame's `early_input` activation runs
 
 #### Scenario: Render-phase systems draw between begin and end render frame
 - **WHEN** a graph-driven program declares a `MeshRenderer`-recognized render-phase extern rule
@@ -2030,3 +1943,18 @@ In a build with the reference comparison enabled, the `add` and `remove` command
 #### Scenario: A host edit out of range does nothing
 - **WHEN** a host edit adds a ranged trait with a value outside its range
 - **THEN** the entity is unchanged and the runtime reports the range fault
+
+### Requirement: Viewport camera helpers follow root-program transform usage
+The cpp-entt backend SHALL choose the viewport camera helper of a program (2D, 3D or both) from the `WorldTransform` variants that the root module's declarations resolve to. A variant that is only present in the merged trait map SHALL NOT count.
+
+#### Scenario: 3D program
+- **WHEN** the root module's entities and templates use only `std.transform.volume.WorldTransform`, with a viewport
+- **THEN** the viewport loop draws with the volume camera
+
+#### Scenario: 2D program
+- **WHEN** the root module's entities and templates use only `std.transform.flat.WorldTransform`, with a viewport
+- **THEN** the viewport loop draws with the flat camera
+
+#### Scenario: Deterministic choice
+- **WHEN** the same program is generated repeatedly
+- **THEN** the generated camera calls are the same

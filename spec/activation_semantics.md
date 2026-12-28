@@ -1086,7 +1086,7 @@ check that it preserves the required equivalence through the remaining steps.
   of `d` give the same responses in either order by the host contract and are
   equivalent in `τ`.
 - **C5, contracts.** S2 holds for `h` and `k`: every access they make, including inside
-  native calls, is in their contracts. This includes native writes to traits (F17).
+  native calls, is in their contracts. This includes native writes to traits, which F17 lacked.
 
 *Why C3 is needed (Model, sketch).* Swapping `h` and `k` permutes the entries they add
 to `Q`. Entries from one handler keep their relative order. Consider the positions in
@@ -1130,8 +1130,7 @@ equivalence.
 
 **Open obligation O1.** The compiler must place a schedule edge between every two
 co-eligible handlers that do not commute (`handler-execution-graph`: "An activation
-denotes a trace"). F1, F2, F15, F16 and F18–F22 are resolved. F17 in §10 demonstrates an open
-failure of this obligation. A proof for a modeled plan requires a legal
+denotes a trace"). F1, F2 and F15–F22 are resolved. A proof for a modeled plan requires a legal
 schedule, safe swaps in context and complete coverage of downstream work.
 It does not establish that the compiler supplies that coverage.
 
@@ -2219,7 +2218,7 @@ fixture is `tests/fixtures/interp/states_and_ranges.cactus`.
 | S2 native reads | handler-contracts: "Native stdlib reads are part of the caller's contract" | `native_field_reads` (`native_field_reads.cpp`), `add_contract_call_effects` (`semantic_analyzer.cpp`) | not in slice 0: no interpreter native reads `w` | Tested: `test_semantic` "Native field reads: …", `test_native_result_ordering` "Native field reads: …", `test_native_field_reads_headless_behavior`, `test_native_field_reads_swapped_headless_behavior`, codegen "a native read of a buffered field flushes it on entry" (F2) |
 | S2 contract audit | handler-contracts: "Contracts are audited against real accesses", "Every summarized native runs under audit" | `contract_audit_emitter.cpp`, `contract_audit.hpp` | not in slice 0 | Tested: `test_contract_audit_headless_behavior`, `ContractAuditNativeCoverageTests`, `ContractAuditUntakenFailureTests`, and every headless test built with `CONTRACT_AUDIT` |
 | §7.3 C2–C4 | handler-execution-graph, channel conflicts and disjoint domains | `command_conflicts`, `contested_trait`, `find_commit_checks`, `own_row_command`, `OccurrenceReach`, `RunConflicts`, `ConflictNodes` | Static check | `test_semantic` and `test_program_linker` cover ordered conflicts. F15 and F21 are covered by the hierarchy order tests, `test_semantic_disjoint_domains` and `test_linearization_hierarchy_headless_behavior`. F16, F19, F20 and F22 are covered by `test_semantic_commit_order`, `test_commit_order_headless_behavior`, `test_merged_delivery_headless_behavior` and `test_linearization_commit_order_headless_behavior`. |
-| §7.3 C5 | handler-contracts, coverage of native accesses | `add_contract_call_effects`, `contract_audit_emitter.cpp` | Static check and runtime audit | F17. The effects probe exposes an undeclared write despite the declared editor effect. |
+| §7.3 C5 | handler-contracts, coverage of native accesses | `add_contract_call_effects`, `contract_audit_emitter.cpp` | Static check and runtime audit | Tested: the effects probe under `--contract-audit`; `test_semantic` holds the reviewed list of native functions that act |
 | §7.3 spawn order | archetype-reachability, observable spawn order | `spawn_order_conflicts`, `order_observer` | Static check | `test_archetype_reachability` covers row observers. `test_semantic_commit_order` and `test_spawn_query_order_headless_behavior` cover queries (F18). |
 | §7.4 structural liveness | archetype-reachability; handler-execution-graph: "A trigger with no producer is a compile error" | `archetype_reachability.cpp` | not in slice 0 (static) | Tested: `test_archetype_reachability` |
 | Trace 8.1 | as R2, R3, R8 | — | `test_reference_interpreter` "§8.1: …" | Tested by the reference interpreter only; no native test checks a live value read next to an unchanged membership in one activation |
@@ -2244,7 +2243,7 @@ fixture is `tests/fixtures/interp/states_and_ranges.cactus`.
 | §7.7 P3 | DSL §3.16: "a program cannot tell the difference"; projection-fusion | `fusion_plan_of`, `fused_entry` | the table is always stored | Tested: the differential comparison, whose native dump computes a fused entry |
 | §6.9 N, §7.7 N1 | handler-contracts; DSL §3.11.1 | drawing rules and graphics-only extern rules | `is_world_neutral` (`reference_externs.cpp`); such handlers are not indexed | Tested: `test_reference_interpreter` "[neutral]" |
 | §6.9 T, §7.7 T1 | stdlib-hierarchical-transforms | `propagate_hierarchy` (`runtime.cpp`), `DepthOrder` when a rule can reparent | `Machine::propagate_transforms` | Tested: `test_reference_interpreter` "[propagation]"; `test_runtime_hierarchy`; `test_propagation_reparent_headless_behavior` (a younger parent) |
-| §6.9 S | reference-interpreter: "The screen size is host state read between activations" | `editor_screen_size` | `Interpreter::set_screen_size`, `Machine::measure_screen` | Tested: `test_reference_interpreter` "[screen]" |
+| §6.9 S | reference-interpreter: "The screen size is host state read between activations" | `screen_size` | `Interpreter::set_screen_size`, `Machine::measure_screen` | Tested: `test_reference_interpreter` "[screen]" |
 | §3.6 assets, §7.7 A1 | reference-interpreter: "Asset values are references to declarations"; backend-cpp-entt: "The differential dump writes asset handles by name" | the handle constants; the asset name table in differential builds | `AssetValue` | Tested: `test_reference_interpreter` "[asset]"; `test_reference_dump_assets_headless_behavior` |
 | Trace 8.13 | as R3 Project | — | `test_reference_interpreter` "§8.13: …" | Tested by the reference interpreter; the patches: `test_projection_patches_headless_behavior` |
 | §3.1 `Σ_S`, R8 state commands, §7.8 T1–T3 | dsl-exclusive-states: "Exactly one variant per carrier", "Add swaps the variant", "Removing a state", "Final variants are never left" | the slot and the variant as two components: `enter_state`, `leave_state` (`runtime.hpp`) | `World::variant` computes the slot from the variant's record; `Machine::add`, `Machine::remove` | Tested: `test_exclusive_states_headless_behavior`; `test_reference_interpreter` "[state]" |
@@ -2950,13 +2949,13 @@ explicit orders in [merged_delivery](../examples/stdlib-fixtures/merged_delivery
 
 ### F17. A native camera action also writes viewport state
 
-**Open, determinacy (C5).** In [effects](../formal/checks/effects.cactus),
-Enter calls `editor.camera_enter(false)` with a viewport initially active.
-Sample logs false if Enter runs first and true if Sample runs first.
-The editor effect omits the viewport access. The storage audit also reports
-EditorCamera2D and Camera. Include the native reads and writes in the
-contract and order the writer before the reader. The model checks the
-viewport conflict only. F2 covered a different native read.
+**Resolved, determinacy (C5).** The native call `editor.camera_enter` declared an
+action on the editor and also wrote Viewport.active, so a rule that read the field
+stayed unordered. Its value depended on which rule ran first. The editor is now written in
+Cactus, and the native call is gone. Its rules write the viewport in the open. In
+[effects](../formal/checks/effects.cactus) Enter writes the field and Sample reads it.
+The compiler puts the writer first without an `after:`, and the storage audit
+reports nothing. F2 covered a different native read.
 
 ### F18. A world query observes spawn order
 
@@ -3032,13 +3031,10 @@ orders in [commit_order](../examples/stdlib-fixtures/commit_order.cactus).
 
 **Evidence for F15–F20 and F22.** Each of these cases above has a model witness and a compiled
 headless reproduction. [CheckOrders](../formal/checks/CheckOrders.lean)
-checks rejection and both explicit orders for each of them except F17. For F17 it
-builds the accepted program, requests the opposite linearization, then
-adds an explicit edge and requests the swap again. In the ordered control
-the result is the first result listed above. The F17 storage audit is an
-additional check. See the [proof table](../formal/README.md#conflict-table)
-for the Lean declarations, limits and reproduction commands. F17 limits O1.
-A fix needs a separate change.
+checks rejection and both explicit orders for each of them except F17. The pair of F17 has
+a defined order, so the check requests the opposite linearization and expects no change. The
+storage audit of F17 is an additional check. See the [proof table](../formal/README.md#conflict-table)
+for the Lean declarations, limits and reproduction commands.
 
 ### Note on the known gaps list
 
@@ -3047,7 +3043,7 @@ that may break a correctness property, once found, is listed until a change clos
 F1, F2 and F6 were such classes (determinacy). All are resolved, and that requirement
 lists no row for any of them. F10 (determinacy) and
 F13 (totality) were such classes too, as was F14, and their rows are gone.
-F15, F16 and F18–F22 are resolved. F17 remains open. It has an accepted witness that breaks determinacy.
+F15–F22 are resolved.
 
 ## 11. One rule from source to execution
 
@@ -3285,7 +3281,7 @@ obligation in the table. No theorem in the tree covers the whole chain.
 
 **A claim about one program** must name the resolved rule, the required rows or handlers
 and the plan it was checked against. If one of them changes, the check runs again. If a
-proof rests on a supplied contract that omits an access, such as a native write (F17), it
+proof rests on a supplied contract that omits an access, such as a native write, it
 holds only for the contract and says nothing about the real handlers.
 
 **The freedom is limited.** It allows any sequential order of the rows. It does not show

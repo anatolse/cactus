@@ -353,9 +353,6 @@ private:
             function(*call.resolved_callee_id, call.location);
             return;
         }
-        if (find_built_in_input(call) != nullptr) {
-            return;
-        }
         const auto* name = std::get_if<IdentExpr>(&call.callee->expr);
         if (name == nullptr || !std::ranges::contains(kBuiltinCalls, std::string_view{name->name})) {
             reject(call.location, "a call of `" + expression_spelling(*call.callee, "?") + "`");

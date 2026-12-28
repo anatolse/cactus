@@ -163,9 +163,9 @@ void report_range_fault(const RangeFault& fault);
 void clear_runtime_faults() noexcept;
 [[nodiscard]] std::string describe_range_fault(const RangeFault& fault);
 
-// ── Frame-local consumed input (editor input override) ────────────────────────
+// ── Frame-local consumed input ───────────────────────────────────────────────
 // Consumption is keyed by physical raylib key / mouse button code, not by
-// declared action, so consuming an editor control also hides same-key gameplay
+// declared action, so consuming a control also hides same-key gameplay
 // bindings. Reset at the top of every generated update frame.
 void reset_consumed_input() noexcept;
 void mark_input_key_consumed(int key) noexcept;
@@ -734,32 +734,8 @@ void submit_text_3d(std::uint32_t entity_id,
                     const std::string& text,
                     bool visible) noexcept;
 
-// ── Editor extern func bridges (std.editor) ───────────────────────────────────
-
-/// Spawn a template entity by name at the given 2D/3D position.
-/// Returns the created entity handle, or entt::null on failure.
-[[nodiscard]] entt::entity editor_spawn_template(entt::registry& registry,
-                                                 const std::string& template_name,
-                                                 Vector2 position_2d,
-                                                 Vector3 position_3d) noexcept;
-
-/// 2D hit-test: return the top-most entity under screen_pos matching mask, or entt::null.
-[[nodiscard]] entt::entity editor_hit_test_2d(entt::registry& registry, Vector2 screen_pos, int mask) noexcept;
-
-/// Current EditorState.mode of the singleton Editor entity (0 if none exists). Narrow
-/// singleton-read accessor mirroring world_position(of:) — for rules (e.g. the gizmo
-/// renderers) that are not filtered on EditorState itself and have no other way to read it.
-[[nodiscard]] int editor_active_mode(entt::registry& registry) noexcept;
-
-/// Current EditorState.active of the singleton Editor entity (false if none exists). Same
-/// narrow-accessor idiom as editor_active_mode — needed because EditorSelected persists across
-/// an editor deactivate (only a selection change clears it), so a rule filtered on
-/// EditorSelected but not EditorState (e.g. the gizmo renderers) has no other way to detect
-/// "editor is off" and stop drawing.
-[[nodiscard]] bool editor_is_active(entt::registry& registry) noexcept;
-
 /// Current window/render-target size in screen pixels.
-[[nodiscard]] Vector2 editor_screen_size() noexcept;
+[[nodiscard]] Vector2 screen_size() noexcept;
 
 // ── Standard UI metric fact bridges (std.ui) ───────────────────────────────
 
@@ -901,8 +877,7 @@ void sort_volume_world_pointer_candidates(std::vector<PointerCandidate>& candida
 /// True when `point` falls within a circle collider (std.physics.flat.CircleCollider).
 [[nodiscard]] bool point_in_flat_circle(Vector2 point, Vector2 center, float radius) noexcept;
 
-// ── Pointer candidate gathering (registered by generated_init_project, like
-//    the editor hit-test/raycast impls above) ───────────────────────────────
+// ── Pointer candidate gathering (registered by generated_init_project) ────
 // Each impl gathers its domain's PointerCandidate list (already sorted by
 // that domain's own rule) from the real, program-specific component types,
 // which this shared runtime cannot reference directly. Absent impls (a
@@ -957,85 +932,20 @@ struct PointerFrameTransitions {
 /// way they call cactus_raylib_fake::reset() for raylib's scripted state.
 void reset_pointer_router_state() noexcept;
 
-/// Cycles a small fixed 6-color palette by index % 6, for index-based palette
-/// button tinting (editor-declarative-rendering design decision 6). Computed
-/// here rather than as a DSL if-chain assigning into a `let`-bound local:
-/// VarAssign to a plain local inside a nested `if`/`for` block always
-/// redeclares with `auto` instead of mutating the outer binding (confirmed
-/// codegen bug — see the design notes on task 1.1's foreach-mutation finding,
-/// which is the same root cause, just also reachable via `if`, not only
-/// `for`), so a DSL `let color = <default>` followed by `if ...: color =
-/// ...` branches would silently keep the first-declared value.
-[[nodiscard]] CactusColor editor_palette_color(int index) noexcept;
+// ── Positions by handle (registered by generated_init_project) ───────────────
+using EntityPosition2DImpl = std::function<Vector2(entt::registry&, entt::entity)>;
+using EntityPosition3DImpl = std::function<Vector3(entt::registry&, entt::entity)>;
 
-/// GizmoMode name (SELECT/TRANSLATE/ROTATE/SCALE/PLACE) for the HUD overlay's mode text.
-/// Same reason this is a backend accessor and not a DSL if-chain as editor_palette_color.
-[[nodiscard]] std::string editor_mode_label(int mode) noexcept;
+void register_entity_position_2d_impl(EntityPosition2DImpl fn) noexcept;
+void register_entity_position_3d_impl(EntityPosition3DImpl fn) noexcept;
 
-/// Y screen position (pixels) for the index'th palette button: 40 + index * 30 (140x26px
-/// buttons, 4px gap). Computed here rather than DSL `40.0 + (idx * 30.0)`: the DSL has no
-/// explicit int-to-float cast, so the generated C++ promotes `idx` implicitly, which
-/// clang-tidy's narrowing-conversion check (correctly, if pedantically) flags — the explicit
-/// cast here is exception-free and warning-free.
-[[nodiscard]] float editor_palette_button_y(int index) noexcept;
-
-// ── Editor impl registration (called by generated_init_project) ───────────────
-using EditorHitTestImpl    = std::function<entt::entity(entt::registry&, Vector2, int)>;
-using EditorSpawnImpl      = std::function<entt::entity(entt::registry&, const std::string&, Vector2, Vector3)>;
-using EditorRaycastImpl    = std::function<entt::entity(entt::registry&, Ray, int)>;
-using EditorActiveModeImpl = std::function<int(entt::registry&)>;
-using EditorIsActiveImpl   = std::function<bool(entt::registry&)>;
-void register_editor_hit_test_impl(EditorHitTestImpl fn) noexcept;
-void register_editor_spawn_impl(EditorSpawnImpl fn) noexcept;
-void register_editor_raycast_impl(EditorRaycastImpl fn) noexcept;
-void register_editor_active_mode_impl(EditorActiveModeImpl fn) noexcept;
-void register_editor_is_active_impl(EditorIsActiveImpl fn) noexcept;
-
-// ── Editor camera rig lifecycle ───────────────────────────────────────────────
-// Impl callbacks registered from generated_init_project; they reference
-// generated component types (Camera, Viewport, WorldTransform, EditorCamera2D/3D).
-using EditorCameraEnterImpl      = std::function<entt::entity(entt::registry&, bool)>;
-using EditorCameraExitImpl       = std::function<void(entt::registry&, entt::entity)>;
-using EditorApplyCamera2DImpl    = std::function<void(entt::registry&, entt::entity, Vector2, float)>;
-using EditorApplyCamera3DImpl    = std::function<void(entt::registry&, entt::entity, Vector3, Quat)>;
-using EditorEntityPosition2DImpl = std::function<Vector2(entt::registry&, entt::entity)>;
-using EditorEntityPosition3DImpl = std::function<Vector3(entt::registry&, entt::entity)>;
-
-void register_editor_camera_enter_impl(EditorCameraEnterImpl fn) noexcept;
-void register_editor_camera_exit_impl(EditorCameraExitImpl fn) noexcept;
-void register_editor_apply_camera_2d_impl(EditorApplyCamera2DImpl fn) noexcept;
-void register_editor_apply_camera_3d_impl(EditorApplyCamera3DImpl fn) noexcept;
-void register_editor_entity_position_2d_impl(EditorEntityPosition2DImpl fn) noexcept;
-void register_editor_entity_position_3d_impl(EditorEntityPosition3DImpl fn) noexcept;
-
-void set_editor_saved_viewports(std::vector<entt::entity> viewports) noexcept;
-[[nodiscard]] const std::vector<entt::entity>& editor_saved_viewports() noexcept;
-[[nodiscard]] entt::entity editor_rig_entity() noexcept;
-
-// Clears saved viewports and the camera rig entity without invoking the
-// registered exit-impl callback: world replacement has already discarded
-// the registry those handles pointed into, so there is nothing left for
-// that callback to act on.
-void reset_editor_camera_rig_state() noexcept;
-
-entt::entity editor_camera_enter(entt::registry& registry, bool use_3d) noexcept;
-void editor_camera_exit(entt::registry& registry) noexcept;
-void editor_apply_camera_2d(entt::registry& registry, Vector2 view_center, float zoom) noexcept;
-void editor_apply_camera_3d(entt::registry& registry, Vector3 position, Quat rotation) noexcept;
-[[nodiscard]] float editor_wheel_delta() noexcept;
-[[nodiscard]] Vector2 editor_mouse_delta_screen() noexcept;
-[[nodiscard]] Vector2 editor_entity_position_2d(entt::registry& registry, entt::entity entity_id) noexcept;
-[[nodiscard]] Vector3 editor_entity_position_3d(entt::registry& registry, entt::entity entity_id) noexcept;
-
-/// 3D raycast: return the nearest entity hit by the picking ray through
-/// screen_pos, or entt::null (always null when no impl is registered).
-[[nodiscard]] entt::entity editor_raycast_3d(entt::registry& registry, Vector2 screen_pos, int mask) noexcept;
+[[nodiscard]] float wheel_delta() noexcept;
+[[nodiscard]] Vector2 mouse_delta() noexcept;
+[[nodiscard]] Vector2 entity_position_2d(entt::registry& registry, entt::entity entity_id) noexcept;
+[[nodiscard]] Vector3 entity_position_3d(entt::registry& registry, entt::entity entity_id) noexcept;
 
 /// Convert a screen position to a 2D world position.
-[[nodiscard]] Vector2 editor_screen_to_world_2d(Vector2 screen) noexcept;
-
-/// Return the current frame's mouse delta in 2D world space.
-[[nodiscard]] Vector2 editor_mouse_delta_2d() noexcept;
+[[nodiscard]] Vector2 screen_to_world_2d(Vector2 screen) noexcept;
 
 /// Convert a screen-space delta to a 2D world-space delta (std.camera.flat.screen_delta_to_world).
 [[nodiscard]] Vector2 screen_delta_to_world_2d(Vector2 delta) noexcept;
@@ -3693,11 +3603,6 @@ inline void consume_input_button(std::uint8_t button) noexcept {
         return;
     }
     mark_input_key_consumed(cactus_input_button_key(button));
-}
-
-// editor_consume is inline for the same reason: resolves through generated tables.
-inline void editor_consume(std::uint8_t button) noexcept {
-    consume_input_button(button);
 }
 
 [[nodiscard]] inline bool pressed(std::uint8_t button) noexcept {

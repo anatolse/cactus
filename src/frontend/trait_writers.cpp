@@ -32,9 +32,6 @@ public:
         : handler_(&handler), contract_(&handler.contract), filter_(&filter) {}
 
     void collect(const SymbolId& trait, TraitWriters& out) const {
-        if (contract_->effect_acts.contains("editor")) {
-            out.target_sets.push_back({trait});
-        }
         if (contract_->writes.contains(trait) && counts(trait, field_access(contract_->write_fields, trait))) {
             collect_write(trait, out);
         }

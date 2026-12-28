@@ -89,9 +89,6 @@ bool module_uses_camera_viewport(const DecoratedProgram& program) {
 bool module_uses_camera_volume(const DecoratedProgram& program) {
     return program_uses_module(program, "std.camera.volume");
 }
-bool module_uses_editor(const DecoratedProgram& program) {
-    return program_uses_module(program, "std.editor");
-}
 
 // Task 6.1: Check if the program has any extern funcs requiring the runtime header
 bool has_extern_funcs(const DecoratedProgram& program) {
@@ -1380,15 +1377,22 @@ void emit_phase_rate_read(std::ostringstream& out,
         << "});\n";
 }
 
+// A phase that neither activates nor carries a value from upstream takes no part in the frame.
+bool phase_runs(const DecoratedProgram& program, const PhasePlan& phase) {
+    return phase_activates(program.execution_graph, phase) ||
+           std::ranges::any_of(phase.fields, [](const auto& field) { return field.source_binding.has_value(); });
+}
+
 void emit_phase_batch(std::ostringstream& out,
                       const DecoratedProgram& program,
                       const DeliveryPlan& delivery,
                       const auto* phase,
                       const auto* render_phase,
                       const auto& emit_render_phase_dispatch) {
-    if (!phase->runtime_root.has_value()) {
+    if (!phase->runtime_root.has_value() || !phase_runs(program, *phase)) {
         return;
     }
+    const bool activates             = phase_activates(program.execution_graph, *phase);
     const auto phase_type            = cpp_type_ref(phase->phase);
     const auto root_type             = event_runtime_cpp_type(program, *phase->runtime_root);
     const bool is_render_phase_batch = phase == render_phase;
@@ -1429,7 +1433,9 @@ void emit_phase_batch(std::ostringstream& out,
         out << indent << "generated_commit_activation(registry);\n";
         out << indent << "scheduler.activation.active = false;\n";
     };
-    out << "void generated_dispatch_phase(entt::registry& registry, const " << phase_type << "& phase);\n\n";
+    if (activates) {
+        out << "void generated_dispatch_phase(entt::registry& registry, const " << phase_type << "& phase);\n\n";
+    }
     if (keep_depth > 0) {
         out << "void generated_keep_round(entt::registry& registry, const " << phase_type
             << "& phase, std::size_t round);\n\n";
@@ -1440,7 +1446,11 @@ void emit_phase_batch(std::ostringstream& out,
     out << "    auto& phase = " << phase_state(phase_type) << ";\n";
     if (!phase->every_seconds.has_value()) {
         emit_phase_field_bindings(out, phase);
-        emit_activation("    ", "0");
+        if (activates) {
+            emit_activation("    ", "0");
+        } else {
+            out << "    (void)registry;\n";
+        }
         out << "    ++phase.completed_batches;\n";
         out << "}\n\n";
         return;
@@ -1490,6 +1500,9 @@ void emit_root_event_processor(std::ostringstream& out,
     for (const auto* phase : phase_order) {
         if (phase->runtime_root.has_value() && *phase->runtime_root == *event->symbol_id) {
             routed_to_phase = true;
+            if (!phase_runs(program, *phase)) {
+                continue;
+            }
             out << "    generated_run_phase_batch(registry, root_event, " << phase_batch_tag(cpp_type_ref(phase->phase))
                 << "{});\n";
         }
@@ -1778,28 +1791,6 @@ void emit_host_clock_entry_points(std::ostringstream& out, const DeliveryPlan& d
     out << "    generated_process_persistence_boundary(registry);\n";
     out << host_write_check_call("End");
     out << "}\n\n";
-}
-
-// The editor's spawn creates at once, so it checks the live registry: per
-// palette index, a refusal for each `single` trait that template's tree carries.
-std::string emit_native_spawn_single_guards(const DecoratedProgram& program) {
-    std::ostringstream out;
-    int index = 0;
-    for (const auto& decl : program.ast->declarations) {
-        const auto* tmpl = std::get_if<TemplateNode>(&decl);
-        if (tmpl == nullptr || !tmpl->is_pub) {
-            continue;
-        }
-        const auto id =
-            resolved_or_local_symbol(SymbolKind::Template, tmpl->resolved_template_id, program.module_name, tmpl->name);
-        for (const auto* trait : EnttCodegenUtils::single_traits_of(program, id)) {
-            out << "            if (index == " << index << " && !cactus::runtime::entt_backend::admits_single_now<"
-                << EnttCodegenUtils::trait_cpp_name(*trait->symbol_id) << ">(reg, entt::entity{entt::null}, \""
-                << trait->name << "\")) { return entt::entity{entt::null}; }\n";
-        }
-        ++index;
-    }
-    return out.str();
 }
 
 // Single traits track each round's carriers; a lost link left unresolved faults at the round's end.
@@ -2560,10 +2551,9 @@ void emit_event_handler_dispatch(std::ostringstream& out,
         if (graph_node->implementation == HandlerImplementationKind::External) {
             const auto* rule = find_external_rule(program, graph_node->identity.rule);
             if (rule != nullptr && rule->is_stdlib) {
-                // Event-triggered extern rules (editor-debug-draw / editor-screen-ui generic
-                // renderers) have no filter view to iterate, so their generated body takes the
-                // occurrence directly instead of the (registry)-only shape phase-triggered
-                // filter/view extern rules use — see emit_event_renderer_body in system_emitter.cpp.
+                // Event-triggered extern rules (generic renderers) have no filter view to
+                // iterate, so their generated body takes the occurrence directly instead of the
+                // (registry)-only shape phase-triggered filter/view extern rules use — see emit_event_renderer_body in system_emitter.cpp.
                 call << "    " << extern_rule_function_name(*rule, program, "tick").ref()
                      << "(registry, occurrence);\n";
                 calls.push_back(DispatchCall{.identity = identity, .text = std::move(call).str()});
@@ -2597,7 +2587,9 @@ std::string emit_graph_handler_dispatch(const DecoratedProgram& program,
     std::ostringstream out;
     out << "namespace cactus::runtime::entt_backend {\n\n";
     for (const auto& phase : program.execution_graph.phases) {
-        emit_phase_handler_dispatch(out, program, accumulation, delivery, phase);
+        if (phase_activates(program.execution_graph, phase)) {
+            emit_phase_handler_dispatch(out, program, accumulation, delivery, phase);
+        }
     }
 
     const auto events = sorted_events(program);
@@ -2889,10 +2881,6 @@ std::string snake_case(const std::string& value) {
     return result;
 }
 
-std::string input_action_constant_name(const std::string& input_name) {
-    return "K_" + upper_copy(snake_case(input_name));
-}
-
 // Asset paths are module-relative (dsl-model-assets D5): join the declaring
 // module's directory with the declared path and normalize. Absolute module
 // paths (e.g. from build tooling) are relativized against the compiler's
@@ -2991,17 +2979,25 @@ std::optional<std::string> raylib_mouse_constant(const ExprNode& expr) {
                              "' lacks a resolved std.input binding; semantic analysis must reject this program");
 }
 
+// The program's actions of one kind, in declaration order; an action's index is its runtime value.
+std::vector<const InputDeclNode*> input_actions(const DecoratedProgram& program, InputKind kind) {
+    std::vector<const InputDeclNode*> actions;
+    for (const auto& decl : program.ast->declarations) {
+        const auto* input = std::get_if<InputDeclNode>(&decl);
+        if (input != nullptr && input->input_kind == kind) {
+            actions.push_back(input);
+        }
+    }
+    return actions;
+}
+
 // Each button's `prop` binding as a raylib constant, in declaration order; `fallback` when unbound.
 std::vector<std::string> button_bindings(const DecoratedProgram& program,
                                          const std::string& prop_key,
                                          const std::string& fallback,
                                          const auto& to_raylib) {
     std::vector<std::string> bindings;
-    for (const auto& decl : program.ast->declarations) {
-        const auto* input = std::get_if<InputDeclNode>(&decl);
-        if (input == nullptr || input->input_kind != InputKind::Button) {
-            continue;
-        }
+    for (const auto* input : input_actions(program, InputKind::Button)) {
         std::string binding = fallback;
         for (const auto& prop : input->props) {
             if (prop.key != prop_key) {
@@ -3055,140 +3051,80 @@ void emit_button_binding_switch(std::ostringstream& out,
     out << "}\n";
 }
 
-// Emits InputButton/InputAxis constants, their cactus_input_button_key/mouse
-// and cactus_input_axis_value lookup functions, and the InputEvent facade
-// struct, for whichever of axis/button input kinds the program declares.
+void emit_action_constants(std::ostringstream& out,
+                           const std::string& type,
+                           const std::vector<const InputDeclNode*>& actions) {
+    out << "namespace cactus_gen::detail {\n";
+    out << "using " << type << " = std::uint8_t;\n";
+    out << "}  // namespace cactus_gen::detail\n";
+    for (const auto [index, action] : actions | std::views::enumerate) {
+        const auto constant = EnttCodegenUtils::input_action_name(*action->resolved_input_id);
+        out << namespace_block(constant.ns,
+                               "[[maybe_unused]] constexpr " + type + " " + constant.name + " = static_cast<" + type +
+                                   ">(" + std::to_string(index) + ");\n");
+    }
+    out << "\n";
+}
+
+// Emits InputButton/InputAxis constants and their cactus_input_button_key/mouse
+// and cactus_input_axis_value lookup functions, for whichever of axis/button input kinds the program declares.
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
 std::string emit_input_constants(const DecoratedProgram& program) {
     std::ostringstream out;
     if (program.ast == nullptr) {
         return out.str();
     }
-    bool has_axis_input   = false;
-    bool has_button_input = false;
-    for (const auto& decl : program.ast->declarations) {
-        if (const auto* input = std::get_if<InputDeclNode>(&decl)) {
-            has_axis_input   = has_axis_input || input->input_kind == InputKind::Axis;
-            has_button_input = has_button_input || input->input_kind == InputKind::Button;
-        }
-    }
+    const auto buttons          = input_actions(program, InputKind::Button);
+    const auto axes             = input_actions(program, InputKind::Axis);
 
-    if (has_button_input) {
-        out << "namespace cactus_gen::detail {\n";
-        out << "using InputButton = std::uint8_t;\n";
-        std::uint8_t button_index = 0;
-        for (const auto& decl : program.ast->declarations) {
-            if (const auto* input = std::get_if<InputDeclNode>(&decl)) {
-                if (input->input_kind != InputKind::Button) {
-                    continue;
-                }
-                out << "[[maybe_unused]] constexpr InputButton " << input_action_constant_name(input->name)
-                    << " = static_cast<InputButton>(" << static_cast<int>(button_index++) << ");\n";
-            }
-        }
-        out << "}  // namespace cactus_gen::detail\n\n";
-
+    if (!buttons.empty()) {
+        emit_action_constants(out, "InputButton", buttons);
         out << "namespace cactus::runtime::entt_backend {\n";
         emit_button_binding_switch(out, program, "cactus_input_button_key", "key", "0", raylib_key_constant);
         emit_button_binding_switch(out, program, "cactus_input_button_mouse", "mouse", "-1", raylib_mouse_constant);
         out << "}  // namespace cactus::runtime::entt_backend\n\n";
     }
 
-    if (has_axis_input) {
-        out << "namespace cactus_gen::detail {\n";
-        out << "using InputAxis = std::uint8_t;\n";
-        out << "enum class InputAxisTag : std::uint8_t { ";
-        bool first = true;
-        for (const auto& decl : program.ast->declarations) {
-            if (const auto* input = std::get_if<InputDeclNode>(&decl)) {
-                if (input->input_kind != InputKind::Axis) {
-                    continue;
-                }
-                out << (first ? "" : ", ") << input->name;
-                first = false;
-            }
-        }
-        out << " };\n\n";
-
-        for (const auto& decl : program.ast->declarations) {
-            if (const auto* input = std::get_if<InputDeclNode>(&decl)) {
-                if (input->input_kind != InputKind::Axis) {
-                    continue;
-                }
-                out << "[[maybe_unused]] constexpr InputAxis " << input_action_constant_name(input->name)
-                    << " = static_cast<InputAxis>(InputAxisTag::" << input->name << ");\n";
-            }
-        }
-        out << "}  // namespace cactus_gen::detail\n\n";
-
+    if (!axes.empty()) {
+        emit_action_constants(out, "InputAxis", axes);
         out << "namespace cactus::runtime::entt_backend {\n";
         out << "float cactus_input_axis_value(std::uint8_t action) noexcept {\n";
         out << "    switch (action) {\n";
-        for (const auto& decl : program.ast->declarations) {
-            if (const auto* input = std::get_if<InputDeclNode>(&decl)) {
-                if (input->input_kind != InputKind::Axis) {
-                    continue;
-                }
-                // Consumed keys contribute 0.0 so editor-owned controls stay
-                // invisible to same-key gameplay axes (editor input override).
-                const auto axis_side = [](const std::string& key) {
-                    std::string result = "((!is_input_key_consumed(";
-                    result += key;
-                    result += ") && cactus::runtime::raylib::IsKeyDown(";
-                    result += key;
-                    result += ")) ? 1.0F : 0.0F)";
-                    return result;
-                };
-                std::string negative = "0";
-                std::string positive = "0";
-                for (const auto& prop : input->props) {
-                    if (prop.key == "negative") {
-                        if (auto key = raylib_key_constant(*prop.value)) {
-                            negative = axis_side(*key);
-                        } else {
-                            fail_unresolved_input_binding(input->name, prop.key);
-                        }
-                    } else if (prop.key == "positive") {
-                        if (auto key = raylib_key_constant(*prop.value)) {
-                            positive = axis_side(*key);
-                        } else {
-                            fail_unresolved_input_binding(input->name, prop.key);
-                        }
+        for (const auto [index, input] : axes | std::views::enumerate) {
+            // Consumed keys contribute 0.0, so gameplay axes on the same key don't see them.
+            const auto axis_side = [](const std::string& key) {
+                std::string result = "((!is_input_key_consumed(";
+                result += key;
+                result += ") && cactus::runtime::raylib::IsKeyDown(";
+                result += key;
+                result += ")) ? 1.0F : 0.0F)";
+                return result;
+            };
+            std::string negative = "0";
+            std::string positive = "0";
+            for (const auto& prop : input->props) {
+                if (prop.key == "negative") {
+                    if (auto key = raylib_key_constant(*prop.value)) {
+                        negative = axis_side(*key);
+                    } else {
+                        fail_unresolved_input_binding(input->name, prop.key);
+                    }
+                } else if (prop.key == "positive") {
+                    if (auto key = raylib_key_constant(*prop.value)) {
+                        positive = axis_side(*key);
+                    } else {
+                        fail_unresolved_input_binding(input->name, prop.key);
                     }
                 }
-                out << "        case static_cast<::cactus_gen::detail::InputAxis>(::cactus_gen::detail::InputAxisTag::"
-                    << input->name << "):\n";
-                out << "            return " << positive << " - " << negative << ";\n";
             }
+            out << "        case static_cast<::cactus_gen::detail::InputAxis>(" << index << "):\n";
+            out << "            return " << positive << " - " << negative << ";\n";
         }
         out << "        default:\n";
         out << "            return 0.0F;\n";
         out << "    }\n";
         out << "}\n\n";
         out << "}  // namespace cactus::runtime::entt_backend\n\n";
-    }
-
-    if (has_axis_input || has_button_input) {
-        out << "namespace cactus_gen::detail {\n";
-        out << "struct InputEvent {\n";
-        if (has_axis_input) {
-            out << "    [[nodiscard]] static float axis(InputAxis action) {\n";
-            out << "        return cactus::runtime::entt_backend::axis(action);\n";
-            out << "    }\n";
-        }
-        if (has_button_input) {
-            out << "    [[nodiscard]] static bool pressed(InputButton action) {\n";
-            out << "        return cactus::runtime::entt_backend::pressed(action);\n";
-            out << "    }\n";
-            out << "    [[nodiscard]] static bool down(InputButton action) {\n";
-            out << "        return cactus::runtime::entt_backend::down(action);\n";
-            out << "    }\n";
-            out << "    [[nodiscard]] static bool released(InputButton action) {\n";
-            out << "        return cactus::runtime::entt_backend::released(action);\n";
-            out << "    }\n";
-        }
-        out << "};\n";
-        out << "}  // namespace cactus_gen::detail\n\n";
     }
 
     return out.str();
@@ -3429,12 +3365,7 @@ void emit_archetype_trait_initializers(std::ostringstream& out,
     const std::string ind(static_cast<std::size_t>(indent) * 4U, ' ');
     // Every DSL-authored creation site (load-time archetypes, hierarchical
     // children, and committed spawns) funnels through this helper, so
-    // assigning the creation ordinal here covers all three. A small number of
-    // engine-internal entities are created outside the DSL entirely (e.g. the
-    // editor camera rig in emit_camera_rig_activation/-exit below) and must
-    // independently emplace CreationOrdinal at their own create_entity()
-    // site, since any pairs: rule binding on a trait such an entity also
-    // carries could otherwise match it in emit_pair_binding_snapshot's view.
+    // assigning the creation ordinal here covers all three.
     out << ind << "registry.emplace<cactus::runtime::entt_backend::CreationOrdinal>(" << entity_name
         << ", cactus::runtime::entt_backend::CreationOrdinal{.value = "
            "cactus::runtime::entt_backend::generated_next_creation_ordinal()});\n";
@@ -3576,13 +3507,9 @@ bool creation_takes_parameters(const std::vector<InitializerSlot>& slots) {
 }
 
 // Slot values that own memory travel by const reference.
-bool owns_memory(const TypeInfo& type) {
-    return type.kind == TypeKind::String || type.kind == TypeKind::List || type.kind == TypeKind::Struct;
-}
-
 std::string slot_parameter_type(const TypeInfo& type) {
     const auto cpp = EnttCodegenUtils::value_type_to_cpp(type);
-    return owns_memory(type) ? "const " + cpp + "&" : cpp;
+    return EnttCodegenUtils::owns_memory(type) ? "const " + cpp + "&" : cpp;
 }
 
 // For hierarchical archetypes, emit per-node helpers plus a canonical
@@ -3635,7 +3562,7 @@ std::string emit_planned_creation_functions(const std::string& name,
     for (const auto& slot : slots) {
         if (slot.value != nullptr) {
             creators << "    [[maybe_unused]] const " << EnttCodegenUtils::value_type_to_cpp(slot.type)
-                     << (owns_memory(slot.type) ? "& " : " ") << initializer_slot_name(slot.index) << " = "
+                     << (EnttCodegenUtils::owns_memory(slot.type) ? "& " : " ") << initializer_slot_name(slot.index) << " = "
                      << EnttCodegenUtils::emit_expr(*slot.value, program) << ";\n";
         }
     }
@@ -3704,7 +3631,7 @@ std::string emit_range_value_functions(const std::string& archetype_name,
     for (const auto& slot : slots) {
         if (slot.value != nullptr) {
             bound_slots << "    [[maybe_unused]] const " << EnttCodegenUtils::value_type_to_cpp(slot.type)
-                        << (owns_memory(slot.type) ? "& " : " ") << initializer_slot_name(slot.index) << " = "
+                        << (EnttCodegenUtils::owns_memory(slot.type) ? "& " : " ") << initializer_slot_name(slot.index) << " = "
                         << EnttCodegenUtils::emit_expr(*slot.value, program) << ";\n";
             continue;
         }
@@ -3818,7 +3745,7 @@ bool trait_field_is(const DecoratedProgram& program,
 bool has_flat_collider_support(const DecoratedProgram& program) {
     // Canonical ids: Collider/WorldTransform/BoxCollider/CapsuleCollider exist in
     // both flat and volume stdlib modules, so simple-name lookups are ambiguous
-    // whenever both variants are linked (std.editor imports both transforms).
+    // whenever both variants are linked.
     const auto* collider = find_trait(program, "std.physics.flat.Collider");
     return collider != nullptr && collider->is_stdlib && find_field(collider, "layer") != nullptr &&
            find_field(collider, "mask") != nullptr &&
@@ -4375,7 +4302,7 @@ bool program_has_event_handler(const DecoratedProgram& program, const SymbolId& 
 // The phase treated as "the render phase" for graph-driven codegen: the
 // phase batch whose dispatch call gets wrapped in generated_begin_render()/
 // generated_end_render() so render-phase extern rules (mesh/sprite/light/text
-// renderers, the viewport loop, editor HUD overlay, gizmos) actually flush
+// renderers, the viewport loop) actually flush
 // to the screen. Prefers std.core's `render` phase (present in every real
 // program); falls back to a linked program's own phase literally named
 // "render" for programs that don't import std.core. Programs with no phase
@@ -4895,22 +4822,12 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program, PassMethod
     const KeepSlotScope keep_slot_scope(keep_slots);
     const DeliveryPlan delivery(program);
 
-    const bool uses_flat     = module_uses_camera_flat(program);
     const bool uses_viewport = module_uses_camera_viewport(program);
     const bool uses_volume   = module_uses_camera_volume(program);
     const bool uses_text     = uses_text_format(program);
-    const bool uses_editor   = module_uses_editor(program);
     // Dimensionality from the root module's resolved WorldTransform references —
-    // deterministic even when std.editor links both flat and volume variants.
+    // deterministic even when both flat and volume variants are linked.
     const WorldTransformUsage wt_usage = EnttCodegenUtils::world_transform_usage(program);
-    // Camera-rig classification, computed once and reused everywhere it's
-    // needed below (the early cactus_gen_translate_camera_2d/3d helper emission and
-    // the legacy generated_render_project viewport loop): the 2D rig stores
-    // only EditorCamera2D + Camera + Viewport, so it exists for any
-    // flat-camera program that is not 3D (including transforms-free UI
-    // tools); the 3D rig carries a volume WorldTransform and requires it.
-    const bool rig_is_2d        = wt_usage.flat || (uses_flat && !wt_usage.volume);
-    const bool rig_is_3d        = wt_usage.volume;
     const std::string cam2d_cpp = EnttCodegenUtils::trait_cpp_name("std.camera.flat.Camera", program);
     const std::string cam3d_cpp = EnttCodegenUtils::trait_cpp_name("std.camera.volume.Camera", program);
     const std::string wt3d_cpp  = EnttCodegenUtils::trait_cpp_name("std.transform.volume.WorldTransform", program);
@@ -4919,7 +4836,7 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program, PassMethod
                                         ? EnttCodegenUtils::trait_cpp_name(make_canonical_id(drawn3d_id), program)
                                         : std::string{};
     const bool emit_2d_helper   = uses_viewport && flat_camera_may_exist(program);
-    const bool emit_3d_helper   = uses_viewport && uses_volume && rig_is_3d;
+    const bool emit_3d_helper   = uses_viewport && uses_volume && wt_usage.volume;
 
     emit_headers(out, program, uses_text);
 
@@ -5112,117 +5029,8 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program, PassMethod
         }
     }
 
-    // Template registry (used by editor_spawn_template and EditorTemplatePalette)
-    if (uses_editor && program.ast != nullptr) {
-        // kEditorPaletteMaxSlots below sizes a fixed palette-button label pool; a
-        // pub template count beyond it would silently drop palette buttons with no
-        // indication why (editor-declarative-rendering), so fail the build instead.
-        constexpr std::size_t kEditorPaletteMaxSlots = 16;
-        std::size_t pub_template_count               = 0;
-        for (const auto& decl : program.ast->declarations) {
-            const auto* tmpl = std::get_if<TemplateNode>(&decl);
-            if (tmpl == nullptr || !tmpl->is_pub) {
-                continue;
-            }
-            ++pub_template_count;
-            // The palette stores each factory as a plain entt::entity(*)(entt::registry&);
-            // a template parameter would add an argument the palette cannot supply.
-            if (creation_takes_parameters(tmpl->initializers)) {
-                throw std::runtime_error(
-                    "cpp-entt backend: pub template '" + tmpl->name +
-                    "' takes template parameters, but std.editor's palette can only spawn parameterless "
-                    "templates; drop `pub`, or wrap it in a parameterless pub template that applies it");
-            }
-        }
-        if (pub_template_count > kEditorPaletteMaxSlots) {
-            throw std::runtime_error(
-                "cpp-entt backend: " + std::to_string(pub_template_count) +
-                " pub templates registered, but std.editor's palette button pool only supports " +
-                std::to_string(kEditorPaletteMaxSlots) +
-                "; reduce the number of pub templates or raise kEditorPaletteMaxSlots in cpp_entt_codegen.cpp");
-        }
-
-        out << "// ── Template Registry ───────────────────────────────────────────────\n\n";
-        out << "namespace cactus_gen::detail {\n";
-        out << "using TemplateFactory = entt::entity(*)(entt::registry&);\n";
-        out << "struct TemplateEntry {\n";
-        out << "    std::string_view name;\n";
-        out << "    TemplateFactory create;\n";
-        out << "};\n";
-        // Declaration order is template_names()/template_index() order (editor-template-registry).
-        out << "inline constexpr std::array<TemplateEntry, " << pub_template_count
-            << "> cactus_template_registry = {{\n";
-        for (const auto& decl : program.ast->declarations) {
-            if (const auto* tmpl = std::get_if<TemplateNode>(&decl); tmpl != nullptr && tmpl->is_pub) {
-                out << "    {.name = \"" << tmpl->name << "\", .create = &"
-                    << archetype_create_function_name(program.module_name, tmpl->name).ref() << "},\n";
-            }
-        }
-        out << "}};\n";
-        out << "}  // namespace cactus_gen::detail\n\n";
-        out << "namespace cactus::runtime::entt_backend {\n";
-        // Not noexcept: returns std::vector<std::string> by value, which allocates and could
-        // (in principle, on OOM) throw — clang-tidy's bugprone-exception-escape correctly flags
-        // a noexcept function that isn't actually exception-safe.
-        out << "std::vector<std::string> editor_template_names() {\n";
-        out << "    std::vector<std::string> names;\n";
-        out << "    names.reserve(::cactus_gen::detail::cactus_template_registry.size());\n";
-        out << "    for (const auto& entry : ::cactus_gen::detail::cactus_template_registry) {\n";
-        out << "        names.emplace_back(entry.name);\n";
-        out << "    }\n";
-        out << "    return names;\n";
-        out << "}\n";
-        out << "int editor_template_index(const std::string& name) noexcept {\n";
-        out << "    const auto& order = ::cactus_gen::detail::cactus_template_registry;\n";
-        out << "    for (std::size_t index = 0; index < order.size(); ++index) {\n";
-        out << "        if (order[index].name == name) {\n";
-        out << "            return static_cast<int>(index);\n";
-        out << "        }\n";
-        out << "    }\n";
-        out << "    return -1;\n";
-        out << "}\n";
-        out << "}  // namespace cactus::runtime::entt_backend\n\n";
-
-        // EditorTemplatePalette (stdlib-editor) needs one ScreenLabel-carrying entity per
-        // button, but ScreenLabel is entity-attached, not an event, and the palette rule
-        // (self-scoped to EditorState) has no DSL mechanism to spawn or discover entities
-        // indexed by an arbitrary per-frame count — bounded `for` can't mutate an outer-scope
-        // counter (see editor-declarative-rendering design notes) and there's no list-index
-        // or query-by-field-value expression. A small fixed pool of lazily-spawned label
-        // entities, indexed by editor_palette_label_slot(), sidesteps both: the palette rule
-        // gets a stable per-index entity_id via `project ScreenLabel to
-        // palette_label_slot(idx): ...` (the existing cross-entity project-to-target
-        // mechanism). Sized generously past any realistic template count; the pub
-        // template count is checked against this pool size above and the build
-        // fails loudly rather than silently dropping palette buttons.
-        const std::string sl_cpp = EnttCodegenUtils::trait_cpp_name("ScreenLabel", program);
-        out << "// ── Editor Palette Label Slot Pool ──────────────────────────────────\n\n";
-        out << "namespace cactus::runtime::entt_backend {\n";
-        out << "inline constexpr int kEditorPaletteMaxSlots = " << kEditorPaletteMaxSlots << ";\n";
-        // Not noexcept: reserve()/push_back() allocate and could (in principle, on OOM) throw —
-        // same reasoning as editor_template_names() above.
-        out << "std::vector<entt::entity>& editor_palette_label_slots(entt::registry& registry) {\n";
-        out << "    static std::unordered_map<entt::registry*, std::vector<entt::entity>> pools;\n";
-        out << "    auto& slots = pools[&registry];\n";
-        out << "    if (slots.empty()) {\n";
-        out << "        slots.reserve(kEditorPaletteMaxSlots);\n";
-        out << "        for (int i = 0; i < kEditorPaletteMaxSlots; ++i) {\n";
-        out << "            auto entity = cactus::runtime::entt_backend::create_entity(registry);\n";
-        out << "            registry.emplace<" << sl_cpp << ">(entity);\n";
-        out << "            slots.push_back(entity);\n";
-        out << "        }\n";
-        out << "    }\n";
-        out << "    return slots;\n";
-        out << "}\n";
-        // Not noexcept either: calls editor_palette_label_slots() above, which isn't noexcept.
-        out << "entt::entity editor_palette_label_slot(entt::registry& registry, int index) {\n";
-        out << "    auto& slots = editor_palette_label_slots(registry);\n";
-        out << "    if (index < 0 || static_cast<std::size_t>(index) >= slots.size()) { return "
-               "entt::entity{entt::null}; "
-               "}\n";
-        out << "    return slots[static_cast<std::size_t>(index)];\n";
-        out << "}\n";
-        out << "}  // namespace cactus::runtime::entt_backend\n\n";
+    if (program.ast != nullptr && program_uses_module(program, "std.editor")) {
+        out << EnttSystemEmitter::emit_named_templates(program);
     }
 
     // Authored pure functions must precede systems that call them.
@@ -5363,269 +5171,9 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program, PassMethod
             out << "    }\n";
         }
     }
-    // ── Editor runtime glue ───────────────────────────────────────────────────
-    // Gates use canonical trait identity (D1) and root-program dimensionality
-    // (D2). Simple-name presence probes on the merged trait map are ambiguous
-    // once std.editor links both stdlib transform variants, and linked programs
-    // key the map by canonical id, so `contains(<simple>)` is always false.
-    // rig_is_2d/rig_is_3d/cam2d_cpp/cam3d_cpp/wt3d_cpp are computed once, above.
-    const std::string wt2d_cpp   = EnttCodegenUtils::trait_cpp_name("std.transform.flat.WorldTransform", program);
-    const std::string locked_cpp = uses_editor ? EnttCodegenUtils::trait_cpp_name("EditorLocked", program) : "";
-    if (uses_editor && wt_usage.flat && EnttCodegenUtils::has_trait(program, "std.physics.flat.BoxCollider")) {
-        const std::string box_cpp = EnttCodegenUtils::trait_cpp_name("std.physics.flat.BoxCollider", program);
-        out << "    cactus::runtime::entt_backend::register_editor_hit_test_impl(\n";
-        out << "        [](entt::registry& reg, Vector2 world_pos, int /*mask*/) -> entt::entity {\n";
-        out << "            auto view = reg.view<" << wt2d_cpp << ", " << box_cpp << ">(entt::exclude<" << locked_cpp
-            << ">);\n";
-        out << "            std::vector<entt::entity> hits;\n";
-        out << "            for (auto entity : view) {\n";
-        out << "                const auto& xform = reg.get<" << wt2d_cpp << ">(entity);\n";
-        out << "                const auto& box   = reg.get<" << box_cpp << ">(entity);\n";
-        out << "                if (world_pos.x < xform.position.x || world_pos.x > xform.position.x + box.size.x) { "
-               "continue; }\n";
-        out << "                if (world_pos.y < xform.position.y || world_pos.y > xform.position.y + box.size.y) { "
-               "continue; }\n";
-        out << "                hits.push_back(entity);\n";
-        out << "            }\n";
-        out << "            return cactus::runtime::entt_backend::oldest(reg, hits);\n";
-        out << "        });\n";
-    }
-    if (uses_editor && (wt_usage.flat || wt_usage.volume)) {
-        // The applied position argument follows the rig dimensionality: volume
-        // programs place with pos3d, flat with pos2d (volume wins when both).
-        const bool volume_transform    = wt_usage.volume;
-        const std::string wt_cpp_spawn = volume_transform ? wt3d_cpp : wt2d_cpp;
-        const std::string lt_canonical =
-            volume_transform ? "std.transform.volume.LocalTransform" : "std.transform.flat.LocalTransform";
-        const bool has_local     = EnttCodegenUtils::has_trait(program, lt_canonical);
-        const std::string lt_cpp = has_local ? EnttCodegenUtils::trait_cpp_name(lt_canonical, program) : "";
-        const char* pos_arg2d    = volume_transform ? "Vector2 /*pos2d*/" : "Vector2 pos2d";
-        const char* pos_arg3d    = volume_transform ? "Vector3 pos3d" : "Vector3 /*pos3d*/";
-        const char* pos_value    = volume_transform ? "pos3d" : "pos2d";
-        out << "    cactus::runtime::entt_backend::register_editor_spawn_impl(\n";
-        out << "        [](entt::registry& reg, const std::string& name, " << pos_arg2d << ", " << pos_arg3d
-            << ") -> entt::entity {\n";
-        out << "            const int index = cactus::runtime::entt_backend::editor_template_index(name);\n";
-        out << "            if (index < 0) { return entt::entity{entt::null}; }\n";
-        out << emit_native_spawn_single_guards(program);
-        out << "            auto entity = "
-               "::cactus_gen::detail::cactus_template_registry[static_cast<std::size_t>(index)].create(reg);\n";
-        // The editor places an entity at a runtime-chosen position, the same
-        // kind of per-entity override an authored `spawn Template: Field:
-        // value:` gets from emit_spawn_overrides — so this site must retain
-        // it the same way, or a saved editor-placed entity would report its
-        // template's baseline position instead of where it was placed.
-        const std::string wt_canonical =
-            volume_transform ? "std.transform.volume.WorldTransform" : "std.transform.flat.WorldTransform";
-        if (has_local) {
-            out << "            if (auto* lt = reg.try_get<" << lt_cpp << ">(entity)) {\n";
-            out << "                lt->position = " << pos_value << ";\n";
-            if (EnttPersistenceEmitter::structural_site_tracks_construction(program, std::nullopt, lt_canonical)) {
-                out << "                cactus::runtime::entt_backend::retain_construction<" << lt_cpp
-                    << ">(reg, entity, *lt);\n";
-            }
-            out << "            }\n";
-        }
-        out << "            if (auto* wt = reg.try_get<" << wt_cpp_spawn << ">(entity)) {\n";
-        out << "                wt->position = " << pos_value << ";\n";
-        if (EnttPersistenceEmitter::structural_site_tracks_construction(program, std::nullopt, wt_canonical)) {
-            out << "                cactus::runtime::entt_backend::retain_construction<" << wt_cpp_spawn
-                << ">(reg, entity, *wt);\n";
-        }
-        out << "            }\n";
-        out << "            return entity;\n";
-        out << "        });\n";
-    }
-    if (uses_editor && rig_is_3d && EnttCodegenUtils::has_trait(program, "ModelRenderer")) {
-        const std::string mr_cpp = EnttCodegenUtils::trait_cpp_name("ModelRenderer", program);
-        out << "    cactus::runtime::entt_backend::register_editor_raycast_impl(\n";
-        out << "        [](entt::registry& reg, Ray ray, int /*mask*/) -> entt::entity {\n";
-        out << "            cactus::runtime::entt_backend::Closest closest(reg);\n";
-        out << "            auto view = reg.view<" << wt3d_cpp << ", " << mr_cpp << ">(entt::exclude<" << locked_cpp
-            << ">);\n";
-        out << "            for (auto entity : view) {\n";
-        out << "                const auto& xform    = reg.get<" << wt3d_cpp << ">(entity);\n";
-        out << "                const auto& renderer = reg.get<" << mr_cpp << ">(entity);\n";
-        out << "                BoundingBox box = cactus::runtime::entt_backend::model_bounds_box(renderer.model);\n";
-        out << "                if (box.max.x - box.min.x <= 0.0F && box.max.y - box.min.y <= 0.0F &&\n";
-        out << "                    box.max.z - box.min.z <= 0.0F) {\n";
-        out << "                    box = BoundingBox{.min = {.x = -0.5F, .y = -0.5F, .z = -0.5F},\n";
-        out << "                                      .max = {.x = 0.5F, .y = 0.5F, .z = 0.5F}};\n";
-        out << "                }\n";
-        out << "                box.min = Vector3{.x = xform.position.x + (box.min.x * xform.scale.x),\n";
-        out << "                                  .y = xform.position.y + (box.min.y * xform.scale.y),\n";
-        out << "                                  .z = xform.position.z + (box.min.z * xform.scale.z)};\n";
-        out << "                box.max = Vector3{.x = xform.position.x + (box.max.x * xform.scale.x),\n";
-        out << "                                  .y = xform.position.y + (box.max.y * xform.scale.y),\n";
-        out << "                                  .z = xform.position.z + (box.max.z * xform.scale.z)};\n";
-        out << "                const RayCollision hit = GetRayCollisionBox(ray, box);\n";
-        out << "                if (hit.hit) { closest.offer(entity, hit.distance); }\n";
-        out << "            }\n";
-        out << "            return closest.entity();\n";
-        out << "        });\n";
-    }
-    if (uses_editor) {
-        // EditorState/Editor are declared unconditionally in std.editor, so this is
-        // always available whenever std.editor is imported.
-        const std::string es_cpp = EnttCodegenUtils::trait_cpp_name("EditorState", program);
-        out << "    cactus::runtime::entt_backend::register_editor_active_mode_impl(\n";
-        out << "        [](entt::registry& reg) -> int {\n";
-        out << "            auto view = reg.view<" << es_cpp << ">();\n";
-        out << "            for (auto entity : view) { return static_cast<int>(view.get<" << es_cpp
-            << ">(entity).mode); }\n";
-        out << "            return 0;\n";
-        out << "        });\n";
-        out << "    cactus::runtime::entt_backend::register_editor_is_active_impl(\n";
-        out << "        [](entt::registry& reg) -> bool {\n";
-        out << "            auto view = reg.view<" << es_cpp << ">();\n";
-        out << "            for (auto entity : view) { return view.get<" << es_cpp << ">(entity).active; }\n";
-        out << "            return false;\n";
-        out << "        });\n";
-    }
-    // ── Camera rig lifecycle impls ────────────────────────────────────────────
-    // Rig dimensionality comes from wt_usage (D2) — std.editor imports both
-    // camera and transform modules transitively, so map presence and
-    // uses_flat/uses_volume cannot distinguish 2D from 3D programs. When the
-    // root references both variants, both rig branches are emitted and the
-    // existing camera_enter(use_3d) dispatch selects at runtime.
-    const std::string vp_cpp_rig   = uses_editor ? EnttCodegenUtils::trait_cpp_name("Viewport", program) : "";
-    const std::string ec2d_cpp_rig = uses_editor ? EnttCodegenUtils::trait_cpp_name("EditorCamera2D", program) : "";
-    const std::string ec3d_cpp_rig = uses_editor ? EnttCodegenUtils::trait_cpp_name("EditorCamera3D", program) : "";
-    if (uses_editor && uses_viewport) {
-        out << "    cactus::runtime::entt_backend::register_editor_camera_enter_impl(\n";
-        out << "        [](entt::registry& reg, bool use_3d) -> entt::entity {\n";
-        if (!rig_is_2d && !rig_is_3d) {
-            out << "            (void)use_3d;\n";
-            out << "            return entt::entity{entt::null};\n";
-        } else {
-            if (rig_is_2d) {
-                out << "            if (!use_3d) {\n";
-                out << "                auto cactus_gen_cam2d = cactus::runtime::entt_backend::get_active_camera_2d();\n";
-                out << "                if (cactus_gen_cam2d.zoom == 0.0F) {\n";
-                out << "                    for (const auto& [cactus_gen_e, cactus_gen_vp, cactus_gen_cam] : reg.view<" << vp_cpp_rig << ", "
-                    << cam2d_cpp << ">().each()) {\n";
-                out << "                        if (cactus_gen_vp.active) {\n";
-                out << "                            cactus_gen_cam2d.target = cactus_gen_cam.offset;\n";
-                out << "                            cactus_gen_cam2d.zoom = (cactus_gen_cam.zoom == 0.0F) ? 1.0F : cactus_gen_cam.zoom;\n";
-                out << "                            break;\n";
-                out << "                        }\n";
-                out << "                    }\n";
-                out << "                }\n";
-                out << "                if (cactus_gen_cam2d.zoom == 0.0F) { cactus_gen_cam2d.zoom = 1.0F; }\n";
-                out << "                std::vector<entt::entity> cactus_gen_saved;\n";
-                out << "                for (auto cactus_gen_ent : reg.view<" << vp_cpp_rig << ">()) {\n";
-                out << "                    if (auto* cactus_gen_vp = reg.try_get<" << vp_cpp_rig
-                    << ">(cactus_gen_ent); cactus_gen_vp != nullptr && cactus_gen_vp->active) {\n";
-                out << "                        cactus_gen_saved.push_back(cactus_gen_ent); cactus_gen_vp->active = false;\n";
-                out << "                    }\n";
-                out << "                }\n";
-                out << "                "
-                       "cactus::runtime::entt_backend::set_editor_saved_viewports(std::move(cactus_gen_saved));\n";
-                out << "                auto cactus_gen_rig = cactus::runtime::entt_backend::create_entity(reg);\n";
-                // The editor camera rig is created outside the archetype/spawn choke point in
-                // emit_archetype_trait_initializers, so it must independently receive a creation
-                // ordinal: any pairs: rule binding on a trait this rig also carries (e.g.
-                // Viewport) would otherwise match it in emit_pair_binding_snapshot's view and
-                // read a CreationOrdinal component that was never emplaced (UB).
-                out << "                reg.emplace<cactus::runtime::entt_backend::CreationOrdinal>(cactus_gen_rig, "
-                       "cactus::runtime::entt_backend::CreationOrdinal{.value = "
-                       "cactus::runtime::entt_backend::generated_next_creation_ordinal()});\n";
-                out << "                reg.emplace<" << ec2d_cpp_rig << ">(cactus_gen_rig, " << ec2d_cpp_rig
-                    << "{.view_center = cactus_gen_cam2d.target, .zoom = cactus_gen_cam2d.zoom, .pan_speed = 1.0F, .zoom_speed = 0.1F, "
-                       ".min_zoom = 0.05F, .max_zoom = 20.0F});\n";
-                out << "                reg.emplace<" << cam2d_cpp << ">(cactus_gen_rig, " << cam2d_cpp
-                    << "{.zoom = cactus_gen_cam2d.zoom, .offset = cactus_gen_cam2d.target});\n";
-                out << "                reg.emplace<" << vp_cpp_rig << ">(cactus_gen_rig);\n";
-                out << "                return cactus_gen_rig;\n";
-                out << "            }\n";
-            }
-            if (rig_is_3d) {
-                out << "            if (use_3d) {\n";
-                out << "                auto cactus_gen_cam3d = cactus::runtime::entt_backend::get_active_camera_3d();\n";
-                out << "                if (cactus_gen_cam3d.fovy == 0.0F) {\n";
-                out << "                    for (const auto& [cactus_gen_e, cactus_gen_vp, cactus_gen_cam, cactus_gen_wt] : reg.view<" << vp_cpp_rig << ", "
-                    << cam3d_cpp << ", " << wt3d_cpp << ">().each()) {\n";
-                out << "                        if (cactus_gen_vp.active) {\n";
-                out << "                            cactus_gen_cam3d.fovy = cactus_gen_cam.fov_y;\n";
-                out << "                            cactus_gen_cam3d.position = cactus_gen_wt.position;\n";
-                out << "                            const Vector3 cactus_gen_fwd = "
-                       "cactus::runtime::stdlib::math::quat::forward(cactus_gen_wt.rotation);\n";
-                out << "                            cactus_gen_cam3d.target = {.x = cactus_gen_wt.position.x + cactus_gen_fwd.x, .y = "
-                       "cactus_gen_wt.position.y + cactus_gen_fwd.y, .z = cactus_gen_wt.position.z + cactus_gen_fwd.z};\n";
-                out << "                            break;\n";
-                out << "                        }\n";
-                out << "                    }\n";
-                out << "                }\n";
-                out << "                if (cactus_gen_cam3d.fovy == 0.0F) {\n";
-                out << "                    cactus_gen_cam3d.fovy = 60.0F;\n";
-                out << "                    cactus_gen_cam3d.position = Vector3{.x = 0.0F, .y = 5.0F, .z = 10.0F};\n";
-                out << "                    cactus_gen_cam3d.target = Vector3{.x = 0.0F, .y = 0.0F, .z = 0.0F};\n";
-                out << "                }\n";
-                out << "                const Vector3 cactus_gen_pos = cactus_gen_cam3d.position;\n";
-                out << "                const Vector3 cactus_gen_tgt = cactus_gen_cam3d.target;\n";
-                out << "                const float cactus_gen_dx = cactus_gen_pos.x - cactus_gen_tgt.x;\n";
-                out << "                const float cactus_gen_dy = cactus_gen_pos.y - cactus_gen_tgt.y;\n";
-                out << "                const float cactus_gen_dz = cactus_gen_pos.z - cactus_gen_tgt.z;\n";
-                out << "                const float cactus_gen_dist = cactus::runtime::stdlib::math::vec3::length(Vector3{.x = "
-                       "cactus_gen_dx, .y = cactus_gen_dy, .z = cactus_gen_dz});\n";
-                out << "                const float cactus_gen_distance = (cactus_gen_dist < 0.1F) ? 0.1F : cactus_gen_dist;\n";
-                out << "                const float cactus_gen_sin_pitch = std::clamp(cactus_gen_dy / cactus_gen_distance, -1.0F, 1.0F);\n";
-                out << "                const float cactus_gen_pitch = cactus::runtime::stdlib::math::atan2(cactus_gen_sin_pitch, "
-                       "std::sqrt(1.0F - (cactus_gen_sin_pitch * cactus_gen_sin_pitch)));\n";
-                out << "                const float cactus_gen_yaw = cactus::runtime::stdlib::math::atan2(-cactus_gen_dx, -cactus_gen_dz);\n";
-                out << "                const Quat cactus_gen_rot = cactus::runtime::stdlib::math::quat::from_euler(cactus_gen_pitch, "
-                       "cactus_gen_yaw, 0.0F);\n";
-                out << "                std::vector<entt::entity> cactus_gen_saved;\n";
-                out << "                for (auto cactus_gen_ent : reg.view<" << vp_cpp_rig << ">()) {\n";
-                out << "                    if (auto* cactus_gen_vp = reg.try_get<" << vp_cpp_rig
-                    << ">(cactus_gen_ent); cactus_gen_vp != nullptr && cactus_gen_vp->active) {\n";
-                out << "                        cactus_gen_saved.push_back(cactus_gen_ent); cactus_gen_vp->active = false;\n";
-                out << "                    }\n";
-                out << "                }\n";
-                out << "                "
-                       "cactus::runtime::entt_backend::set_editor_saved_viewports(std::move(cactus_gen_saved));\n";
-                out << "                auto cactus_gen_rig = cactus::runtime::entt_backend::create_entity(reg);\n";
-                // See the matching comment in the 2D branch above: this rig is created outside
-                // the archetype/spawn choke point and must independently receive an ordinal.
-                out << "                reg.emplace<cactus::runtime::entt_backend::CreationOrdinal>(cactus_gen_rig, "
-                       "cactus::runtime::entt_backend::CreationOrdinal{.value = "
-                       "cactus::runtime::entt_backend::generated_next_creation_ordinal()});\n";
-                out << "                reg.emplace<" << ec3d_cpp_rig << ">(cactus_gen_rig, " << ec3d_cpp_rig
-                    << "{.focus = cactus_gen_tgt, .yaw = cactus_gen_yaw, .pitch = cactus_gen_pitch, .distance = cactus_gen_distance, .orbit_speed = "
-                       "0.005F, .pan_speed = 0.002F, .zoom_speed = 0.1F, .min_pitch = -1.5F, .max_pitch = 1.5F, "
-                       ".min_distance = 0.1F, .max_distance = 1000.0F});\n";
-                out << "                reg.emplace<" << cam3d_cpp << ">(cactus_gen_rig, " << cam3d_cpp
-                    << "{.fov_y = cactus_gen_cam3d.fovy, .near = 0.1F, .far = 1000.0F});\n";
-                out << "                reg.emplace<" << vp_cpp_rig << ">(cactus_gen_rig);\n";
-                out << "                reg.emplace<" << wt3d_cpp << ">(cactus_gen_rig, " << wt3d_cpp
-                    << "{.position = cactus_gen_pos, .rotation = cactus_gen_rot, .scale = Vector3{.x = 1.0F, .y = 1.0F, .z = 1.0F}});\n";
-                out << "                return cactus_gen_rig;\n";
-                out << "            }\n";
-            }
-            out << "            return entt::entity{entt::null};\n";
-        }
-        out << "        });\n";
-        out << "    cactus::runtime::entt_backend::register_editor_camera_exit_impl(\n";
-        out << "        [](entt::registry& reg, entt::entity rig) {\n";
-        out << "            cactus::runtime::entt_backend::release_entity(reg, rig);\n";
-        out << "            for (auto cactus_gen_saved_ent : cactus::runtime::entt_backend::editor_saved_viewports()) {\n";
-        out << "                if (auto* cactus_gen_vp = reg.try_get<" << vp_cpp_rig
-            << ">(cactus_gen_saved_ent)) { cactus_gen_vp->active = true; }\n";
-        out << "            }\n";
-        out << "            cactus::runtime::entt_backend::set_editor_saved_viewports({});\n";
-        out << "        });\n";
-    }
-    if (uses_editor && rig_is_2d && uses_viewport) {
-        out << "    cactus::runtime::entt_backend::register_editor_apply_camera_2d_impl(\n";
-        out << "        [](entt::registry& reg, entt::entity rig, Vector2 view_center, float zoom) {\n";
-        out << "            if (auto* cactus_gen_cam = reg.try_get<" << cam2d_cpp << ">(rig)) {\n";
-        out << "                cactus_gen_cam->zoom = zoom;\n";
-        out << "                cactus_gen_cam->offset = view_center;\n";
-        out << "            }\n";
-        out << "        });\n";
-    }
+    const std::string wt2d_cpp = EnttCodegenUtils::trait_cpp_name("std.transform.flat.WorldTransform", program);
     if (wt_usage.flat) {
-        out << "    cactus::runtime::entt_backend::register_editor_entity_position_2d_impl(\n";
+        out << "    cactus::runtime::entt_backend::register_entity_position_2d_impl(\n";
         out << "        [](entt::registry& reg, entt::entity cactus_gen_eid) -> Vector2 {\n";
         out << "            if (reg.valid(cactus_gen_eid)) {\n";
         out << "                if (const auto* cactus_gen_wt = reg.try_get<" << wt2d_cpp << ">(cactus_gen_eid)) {\n";
@@ -5635,17 +5183,8 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program, PassMethod
         out << "            return Vector2{.x = 0.0F, .y = 0.0F};\n";
         out << "        });\n";
     }
-    if (uses_editor && rig_is_3d && uses_viewport) {
-        out << "    cactus::runtime::entt_backend::register_editor_apply_camera_3d_impl(\n";
-        out << "        [](entt::registry& reg, entt::entity rig, Vector3 position, Quat rotation) {\n";
-        out << "            if (auto* cactus_gen_wt = reg.try_get<" << wt3d_cpp << ">(rig)) {\n";
-        out << "                cactus_gen_wt->position = position;\n";
-        out << "                cactus_gen_wt->rotation = rotation;\n";
-        out << "            }\n";
-        out << "        });\n";
-    }
-    if (rig_is_3d) {
-        out << "    cactus::runtime::entt_backend::register_editor_entity_position_3d_impl(\n";
+    if (wt_usage.volume) {
+        out << "    cactus::runtime::entt_backend::register_entity_position_3d_impl(\n";
         out << "        [](entt::registry& reg, entt::entity cactus_gen_eid) -> Vector3 {\n";
         out << "            if (reg.valid(cactus_gen_eid)) {\n";
         out << "                if (const auto* cactus_gen_wt = reg.try_get<" << wt3d_cpp << ">(cactus_gen_eid)) {\n";
@@ -5656,11 +5195,10 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program, PassMethod
         out << "        });\n";
     }
     // ── Generic pointer candidate providers (std.pointer, design decision #8) ──
-    // Registered like the editor hit-test/raycast impls above: real component
+    // Real component
     // types are only known here (codegen time), so the shared, program-
     // agnostic pointer_top_target() in runtime.cpp delegates to whichever
-    // impls a given program actually needs. Window and world (flat XOR
-    // volume, matching rig_is_2d/rig_is_3d's mutual exclusivity) are gated
+    // impls a given program actually needs. Window and world are gated
     // independently since a program may use either, both, or neither.
     if (EnttCodegenUtils::has_trait(program, "std.pointer.PointerTarget")) {
         const std::string ptarget_cpp = EnttCodegenUtils::trait_cpp_name("std.pointer.PointerTarget", program);
@@ -5702,7 +5240,7 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program, PassMethod
                    "std::vector<cactus::runtime::entt_backend::PointerCandidate> {\n";
             out << "            std::vector<cactus::runtime::entt_backend::PointerCandidate> cactus_gen_result;\n";
             out << "            const Vector2 cactus_gen_world_pos = "
-                   "cactus::runtime::entt_backend::editor_screen_to_world_2d(pointer_screen_pos);\n";
+                   "cactus::runtime::entt_backend::screen_to_world_2d(pointer_screen_pos);\n";
             if (has_flat_box) {
                 const std::string box_cpp = EnttCodegenUtils::trait_cpp_name("std.physics.flat.BoxCollider", program);
                 out << "            {\n";
@@ -5834,9 +5372,7 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program, PassMethod
     out << "    (void)registry;\n";
     out << "    (void)dt;\n\n";
 
-    // Editor input override: consumption only lasts one frame, so clear it
-    // before any input handler runs (stdlib editor handlers consume first,
-    // gameplay handlers later in the same frame observe the consumed state).
+    // Consumption lasts one frame, so clear it before any input handler runs.
     out << "    cactus::runtime::entt_backend::reset_consumed_input();\n\n";
 
     out << "    dispatcher.update();\n";
@@ -5886,15 +5422,6 @@ std::string CppEnttCodegen::generate(const DecoratedProgram& program, PassMethod
     }
 
     out << "    cactus::runtime::entt_backend::generated_end_render();\n";
-
-    // The unconditional HUD overlay splice that used to live here is gone —
-    // EditorHUDOverlay (stdlib/std/editor.cactus) draws it now via the standard
-    // DSL rule dispatch (editor-declarative-rendering). That relies on custom
-    // event dispatch (emit DrawScreenRect), which — like all custom events —
-    // only works under the graph-driven main loop; the legacy path here has no
-    // custom-event dispatch regardless (a pre-existing gap this change doesn't
-    // change the scope of, consistent with task 2.2's scoping of the new
-    // debug-draw/screen-ui event dispatch to graph-driven only).
 
     out << "}\n";
     out << "\n}  // namespace cactus::runtime::entt_backend\n";

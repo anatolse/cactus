@@ -273,7 +273,7 @@ TEST_CASE("Programs outside the fragment are rejected with their locations", "[i
                                  "outside_fragment.cactus:68: `text.format` of an entity or asset handle is not supported",
                                  "outside_fragment.cactus:74: an accumulation into a clamped field is not supported",
                                  "outside_fragment.cactus:101: an `extern rule` is not supported",
-                                 "outside_fragment.cactus:115: a call of `input.axis` is not supported",
+                                 "outside_fragment.cactus:115: `extern func std.input.axis` is not supported",
                                  "outside_fragment.cactus:154: a spawn or `add` of a single trait is not supported"}) {
         CHECK(run.diagnostics.contains(expected));
     }

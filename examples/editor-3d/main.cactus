@@ -1,6 +1,6 @@
 module main
 
-use std.editor as editor
+use std.editor.volume
 use std.input as inp
 use std.math.quat as quat
 use std.transform.volume as tv
@@ -20,7 +20,7 @@ const:
 asset Robot: model = "../model-renderer/art/robot.glb"
 asset Knight: model = "../model-renderer/art/Crispoly-Characters-Mini-Red-Knight.glb"
 
-# ── Character Templates (palette-spawnable via EditorPlace3D) ─────────────────
+# ── Character Templates (offered by the palette) ─────────────────
 # Each carries the CharacterScale normalization marker: palette spawns happen
 # mid-session, so scale normalization runs on tick instead of at load.
 
@@ -73,17 +73,13 @@ pub entity FillLight:
         enabled = true
 
 # ── Camera ────────────────────────────────────────────────────────────────────
-# Authored camera entity. When edit mode activates (F1), this viewport is
-# deactivated and an editor rig is spawned at the captured pose. The rig's
-# EditorCamera3D orbit state (yaw, pitch, distance, focus) is derived from
-# MainCamera's position and target at the moment of entry. On exit the rig is
-# destroyed and this viewport is restored — MainCamera is never mutated.
+# While edit mode is on (F1 switches it), this view waits and the editor looks through
+# a camera of its own that starts at the same place.
 #
-# Navigation controls (while edit mode is active):
-#   Right/middle drag         Orbit around focus point
-#   Shift + right/middle drag Pan focus point parallel to view plane
-#   Scroll / - / =            Dolly (zoom distance in/out)
-#   F                         Frame the selected entity
+#   Right/middle drag         Orbit around the focus point
+#   Shift + right/middle drag Move the focus point
+#   Scroll / - / =            Come closer or go away
+#   F                         Go to the selected entity
 
 pub entity MainCamera:
     tv.WorldTransform:
@@ -101,20 +97,6 @@ pub entity MainCamera:
         height = 1.0
         depth = 0
         clear_color = #223047FF
-
-# ── Editor 3D Mode ────────────────────────────────────────────────────────────
-# std.editor auto-creates the Editor entity with EditorState defaults (2D
-# interaction). This one-shot load handler flips the editor to the 3D path so
-# clicks raycast against models and Place-mode clicks land on the y=0 plane.
-# EditorModeToggle (in std.editor) reads use_3d on the first input frame and
-# spawns an EditorCamera3D rig at MainCamera's captured pose.
-
-rule Enable3DEditor:
-    each:
-        editor.EditorState
-
-    on load:
-        use_3d = true
 
 # ── Spawn-Time Scale Normalization ────────────────────────────────────────────
 # Scene-authored and palette-spawned characters go through the same path: any

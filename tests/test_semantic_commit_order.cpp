@@ -7,6 +7,7 @@
 #include "frontend/parser.hpp"
 #include "frontend/program_linker.hpp"
 #include "frontend/semantic_analyzer.hpp"
+#include "linked_program.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -569,6 +570,25 @@ TEST_CASE("Commit order is decided for the linked program", "[commit-order][link
               .contains("commands std.core.Node"));
     // The sure ends reach the final link through the artifact.
     CHECK(link(rule("One", "        add Node to C\n"), rule("Two", "        add Link(a, b)\n", pairs)) == "");
+}
+
+TEST_CASE("A spawn by name needs an order against a destroy of the template's parent", "[commit-order][hierarchy-order]") {
+    const auto link = [](const std::string& name, const std::string& template_body, const std::string& clause) {
+        const auto linked = cactus_test::link_sources(
+            fs::path(CACTUS_TEST_BINARY_DIR) / "semantic_commit_order" / name,
+            {{"game",
+              "module game\nuse std.core\nuse std.editor as editor\ntrait Tag\nentity Root:\n    Tag\n"
+              "pub template Hung:\n    Tag\n" + template_body +
+                  "rule Place:\n    on tick:\n"
+                  "        let made = editor.spawn_template(\"Hung\", vec2(0.0, 0.0), vec3(0.0, 0.0, 0.0))\n"
+                  "rule Delete:\n" + clause + "    on tick:\n        destroy Root\n"}},
+            "game");
+        return linked.describe();
+    };
+    const std::string parent = "    Parent:\n        parent = Root\n";
+    CHECK(link("race", parent, "").contains("commands std.core.Parent: spawn / destroy"));
+    CHECK_FALSE(link("ordered", parent, "    after: Place\n").contains("unorientable"));
+    CHECK_FALSE(link("free", "", "").contains("unorientable"));
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison,bugprone-unchecked-optional-access,readability-function-cognitive-complexity)

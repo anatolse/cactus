@@ -88,6 +88,26 @@ theorem differentLogs (s : State Bool) (enabled : s (.field active) = true) :
   unfold active at enabled
   simp [run, execute, sample, enter, put, use, enabled, active, logField]
 
+/-- `Enter` of `checks/effects.cactus`. The contract declares its write; `x = false` joins with `and`. -/
+def direct : Program Bool := .step (.write active "Join and") (fun _ => false) fun _ => .stop
+def writer : Contract := [.read active, .write active "Join and"]
+
+theorem directComplete : Complete writer direct := certified both (by decide)
+
+theorem directMustOrder :
+    decideBlocks conflict (writer.map use) (reader.map use) none = .reject := by decide
+
+theorem directOrdered (s : Output Bool) :
+    Independent ⟨[false, true], fun a b => !a && b⟩ Same
+      (fun xs => xs.foldl (fun w h => pass (run (if h then sample else direct)) w) s) := by
+  apply Contracts.checkedSchedules [false, true] (fun h => if h then reader else writer)
+    (fun a _ => some (!a)) (fun a b => !a && b) (fun h => if h then sample else direct) s
+  · intro h _
+    cases h
+    · exact directComplete
+    exact sampleComplete
+  decide
+
 end Camera
 
 end Cactus.Schedule.Contracts.Examples

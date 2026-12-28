@@ -2,282 +2,193 @@
 
 ## Purpose
 
-The `std.editor` module provides the standard in-game editor infrastructure for Cactus projects. It exposes traits, enums, events, extern function bridges, and built-in rules that allow scene editing (selection, translation, placement, gizmo rendering) to be wired into any game that imports the module.
+Define what the in-game editor does: how edit mode starts and ends, how objects are selected, moved and
+placed, the template palette, the editor's camera, and how editor controls stay hidden from the game. One import of
+`std.editor.flat` or `std.editor.volume` gives a game the whole editor, written in Cactus.
 
 ## Requirements
 
-### Requirement: std.editor module exposes EditorState trait and singleton entity
-The `std.editor` module SHALL declare a `pub trait EditorState` with fields `active: bool` (default `true`), `mode: GizmoMode` (default `GizmoMode.Select`), `selected: entity_id` (default `0`), `active_template: string` (default `""`), `focused_trait: string` (default `""`), `focused_field: string` (default `""`), and `use_3d: bool` (default `false`). The module SHALL declare a `pub entity Editor` with `EditorState` initialized to its defaults. The `use_3d` field selects which interaction dimension is active: 2D selection/placement rules run only when it is `false`, 3D selection/placement rules only when it is `true`.
+### Requirement: One import gives the whole editor
+`use std.editor.flat` SHALL add the complete editor to a 2D game, and `use std.editor.volume` SHALL add it to a 3D game. The game SHALL need no other declaration, rule, template marker or `after:` clause for selection, placement, movement, the camera, the palette or the mode text. The game's own rules SHALL compile unchanged, also when they read input, spawn on `load`, spawn from `input` rules or react to `on removed`.
 
-#### Scenario: Editor entity exists in registry after module load
-- **WHEN** a module imports `use std.editor` and the scene loads
-- **THEN** exactly one entity with `EditorState` component exists in the registry
-- **AND** the `EditorState.active` field is `true`
-- **AND** the `EditorState.mode` field is `GizmoMode.Select`
-- **AND** the `EditorState.selected` field is `0`
-- **AND** the `EditorState.use_3d` field is `false`
+#### Scenario: A 2D game adds one line
+- **WHEN** a game with a flat camera, shapes and two `pub template`s adds `use std.editor.flat` and nothing else
+- **THEN** it compiles without errors or warnings, and the palette shows both templates
 
-#### Scenario: EditorState fields are writable by rules
-- **WHEN** a rule filters on `EditorState as state`
-- **THEN** the rule can read and write `state.active`, `state.mode`, `state.selected`, `state.active_template`, `state.focused_trait`, `state.focused_field`, and `state.use_3d`
+#### Scenario: A 3D game adds one line
+- **WHEN** a game with a volume camera and models adds `use std.editor.volume` and nothing else
+- **THEN** it compiles without errors or warnings, and the editor starts in 3D
 
-### Requirement: std.editor module exposes GizmoMode enum
-The `std.editor` module SHALL declare a `pub enum GizmoMode` with variants `Select`, `Translate`, `Rotate`, `Scale`, and `Place`.
+#### Scenario: The game spawns too
+- **WHEN** the game has one rule that spawns on `load`, one that spawns from `input` and one on `removed` of a trait
+- **THEN** adding the editor gives no order conflict
 
-#### Scenario: GizmoMode variants accessible after import
-- **WHEN** authored code contains `use std.editor`
-- **THEN** `GizmoMode.Select`, `GizmoMode.Translate`, `GizmoMode.Rotate`, `GizmoMode.Scale`, and `GizmoMode.Place` are valid enum values
+### Requirement: EditorState holds the state of the editor
+`std.editor` SHALL declare `pub entity Editor` with `EditorState`: `active: bool` (default `true`), `mode: GizmoMode` (default `Select`) and `active_template: string` (default `""`). `GizmoMode` SHALL have `Select`, `Translate`, `Rotate`, `Scale` and `Place`. In edit mode W, E, R and T SHALL choose `Translate`, `Rotate`, `Scale` and `Place`. `Rotate` and `Scale` SHALL draw their handles only.
 
-### Requirement: std.editor module exposes selection marker traits
-The `std.editor` module SHALL declare `pub trait EditorSelected`, `pub trait EditorLocked`, and `pub trait EditorHidden` as marker traits (no fields).
+#### Scenario: Keys choose the mode
+- **WHEN** edit mode is on and W is pressed
+- **THEN** `EditorState.mode` is `Translate`
 
-#### Scenario: EditorSelected can be added and removed at runtime
-- **WHEN** a rule calls `add EditorSelected to entity` on an entity
-- **THEN** the entity has the `EditorSelected` component
-- **WHEN** a rule calls `remove EditorSelected from entity` on the same entity
-- **THEN** the entity no longer has the `EditorSelected` component
+#### Scenario: Keys do nothing outside edit mode
+- **WHEN** edit mode is off and W is pressed
+- **THEN** `EditorState.mode` keeps its value and the game sees the key
 
-#### Scenario: EditorLocked excludes entity from selection
-- **WHEN** an entity has `EditorLocked` component
-- **AND** an editor selection rule uses `without: EditorLocked` in its filter
-- **THEN** the entity is not considered for selection
+### Requirement: EditorState.active switches edit mode
+Edit mode SHALL follow `EditorState.active`, whoever writes it. F1 SHALL flip it. The camera, palette and border SHALL appear and disappear together in the first `early_input` activation that sees the new value.
 
-### Requirement: std.editor module exposes EditorSnap trait
-The `std.editor` module SHALL declare a `pub trait EditorSnap` with fields `position_snap: float` (default `0.0`), `rotation_snap: float` (default `0.0`), and `scale_snap: float` (default `0.0`).
+#### Scenario: Edit mode is on at the start
+- **WHEN** the game starts with the defaults
+- **THEN** the first drawn frame shows the editor
 
-#### Scenario: EditorSnap fields are writable
-- **WHEN** a rule filters on `EditorSnap as snap`
-- **THEN** the rule can read and write `snap.position_snap`, `snap.rotation_snap`, and `snap.scale_snap`
+#### Scenario: The game starts without the editor
+- **WHEN** a `load` rule sets `Editor[EditorState].active = false`
+- **THEN** the editor never appears until F1 is pressed
 
-#### Scenario: EditorSnap with position_snap=0 means no snap
-- **WHEN** an entity has `EditorSnap` with `position_snap = 0.0`
-- **THEN** a transform rule MAY skip position snapping for that entity
+#### Scenario: Leaving and coming back
+- **WHEN** F1 is pressed twice
+- **THEN** the editor closes and opens again with one button for each template
 
-### Requirement: std.editor module exposes EditorCategory trait
-The `std.editor` module SHALL declare a `pub trait EditorCategory` with fields `category: string` (let, no default) and `visible: bool` (var, default `true`).
+### Requirement: Edit mode starts with the game's view
+On entry the editor's camera SHALL take the pose and zoom of the active game camera with the lowest `Viewport.depth`, also on the first frame. With no game camera it SHALL use a default one.
 
-#### Scenario: EditorCategory fields are readable after assignment
-- **WHEN** an entity is created with `EditorCategory:` block setting `category = "Vegetation"` and `visible = true`
-- **THEN** a rule filtering on `EditorCategory as cat` can read `cat.category` as `"Vegetation"` and `cat.visible` as `true`
+#### Scenario: The view does not jump in 2D
+- **WHEN** the game camera has zoom 64 and offset (0, 0) and the game starts in edit mode
+- **THEN** the editor's camera has zoom 64 and offset (0, 0)
 
-### Requirement: std.editor module exposes EditorGizmo2D and EditorGizmo3D projection traits
-The `std.editor` module SHALL declare `pub trait EditorGizmo2D` with fields `mode: GizmoMode`, `color: color`, and `size: float`. The module SHALL declare `pub trait EditorGizmo3D` with the same fields. Both traits SHALL be designed for projection via `project`.
+#### Scenario: The view does not jump in 3D
+- **WHEN** the game camera stands at (0, 7, 10) and looks down at the ground
+- **THEN** the editor's camera stands at (0, 7, 10) with the same direction
 
-#### Scenario: EditorGizmo2D can be projected onto a flat-world entity
-- **WHEN** a rule calls `project EditorGizmo2D:` with `mode = GizmoMode.Translate`, `color = #00FF00FF`, `size = 1.0` on an entity with `std.transform.flat.WorldTransform`
-- **THEN** the entity has projected `EditorGizmo2D` component during the current frame
-- **AND** the projected component is cleared after the render pass
+### Requirement: Only one side has active viewports
+In edit mode only the editor's viewport SHALL be active, also when the game creates a camera during it. On exit the viewports that the editor turned off SHALL be active again, and those the game had turned off SHALL stay off. The editor SHALL NOT change any other field of a game camera. These writes SHALL be in the contracts of the rules that make them.
 
-#### Scenario: EditorGizmo3D can be projected onto a volume-world entity
-- **WHEN** a rule calls `project EditorGizmo3D:` with `mode = GizmoMode.Translate`, `color = #00FF00FF`, `size = 1.0` on an entity with `std.transform.volume.WorldTransform`
-- **THEN** the entity has projected `EditorGizmo3D` component during the current frame
-- **AND** the projected component is cleared after the render pass
+#### Scenario: A viewport that was off stays off
+- **WHEN** the game has one active and one inactive viewport, and edit mode is entered and left
+- **THEN** only the first is active
 
-### Requirement: std.editor module exposes editor events
-The `std.editor` module SHALL declare `pub event EditorSelectionChanged` with fields `previous: entity_id` and `current: entity_id`. The module SHALL declare `pub event EditorModeChanged` with fields `previous_mode: GizmoMode` and `current_mode: GizmoMode`.
+#### Scenario: A camera made during edit mode waits
+- **WHEN** the game spawns an entity with an active `Viewport` during edit mode
+- **THEN** that viewport is inactive until edit mode ends
 
-#### Scenario: EditorSelectionChanged event can be emitted
-- **WHEN** a rule calls `emit EditorSelectionChanged:` with `previous = old_id` and `current = new_id`
-- **THEN** rules with `on EditorSelectionChanged:` handlers receive the event
+#### Scenario: A reader of the viewport is ordered
+- **WHEN** a game rule on `early_input` reads `Viewport.active` and nothing orders it against the editor
+- **THEN** the write is visible to the scheduler, which orders the pair or reports it
 
-#### Scenario: EditorModeChanged event can be emitted
-- **WHEN** a rule calls `emit EditorModeChanged:` with `previous_mode = GizmoMode.Select` and `current_mode = GizmoMode.Translate`
-- **THEN** rules with `on EditorModeChanged:` handlers receive the event
+### Requirement: Clicks select objects
+A left press in any mode but `Place` SHALL give `EditorSelected` to the object under the pointer and take it from all others. A press on empty space SHALL clear the selection. `EditorLocked` objects SHALL be skipped. A press over a pointer target, such as a palette button or a scene object with `PointerTarget`, SHALL go to that target and SHALL NOT select.
 
-### Requirement: std.editor module exposes extern func bridges
-The `std.editor` module SHALL declare the following `pub extern func` declarations:
-- `editor_spawn_template(template_name: string, position_2d: vec2, position_3d: vec3) entity_id`
-- `editor_hit_test_2d(screen_pos: vec2, mask: int) entity_id`
-- `editor_raycast_3d(screen_pos: vec2, mask: int) entity_id`
-- `editor_screen_to_world_2d(screen: vec2) vec2`
-- `editor_mouse_delta_2d() vec2`
-- `active_mode() GizmoMode` — returns the current `EditorState.mode` of the singleton `Editor` entity, for use by rules (such as the gizmo renderers) that are not filtered on `EditorState` itself and therefore have no other way to read it.
-- `is_editor_active() bool` — returns the current `EditorState.active` of the singleton `Editor` entity, same narrow-accessor idiom as `active_mode()`. Needed because `EditorSelected` persists across an editor deactivate (only a selection change clears it), so a rule filtered on `EditorSelected` but not `EditorState` — such as the gizmo renderers — has no other way to detect "editor is off" and stop drawing.
-- `template_names() list[string]` — returns the registered `pub template` names in declaration order, per `editor-template-registry`.
-- `template_index(name: string) int` — returns `name`'s zero-based position in the same order `template_names()` returns (or `-1` if unregistered), per `editor-template-registry`. Used to obtain a per-item index for layout/tint without relying on loop-local mutation inside `for`, which bounded `foreach` does not support (see `editor-declarative-rendering` design notes).
-- `screen_size() vec2` — returns the current window/render-target size in screen pixels.
-- `palette_label_slot(index: int) entity_id` — returns the entity handle for the `index`'th pre-spawned palette-button label slot from a small fixed pool (or an invalid `entity_id` past the pool size), so `EditorTemplatePalette` has a stable per-index entity to `project ScreenLabel to` each frame. `ScreenLabel` is entity-attached, not an event, and there is no DSL mechanism to spawn or discover entities indexed by an arbitrary per-frame count (see `editor-declarative-rendering` design notes, decision 9).
-- `palette_color(index: int) color` — cycles a small fixed 6-color palette by `index % 6`, for index-based palette button tinting. Backend-computed rather than a DSL if-chain assigning into a `let`-bound local, since `VarAssign` to a plain local inside a nested `if`/`for` block always redeclares with `auto` instead of mutating the outer binding (the same root-cause codegen limitation as the `foreach`-mutation finding in `editor-declarative-rendering`'s design notes, confirmed also reachable via `if`).
-- `mode_label(mode: GizmoMode) string` — returns the `GizmoMode` name (`SELECT`/`TRANSLATE`/`ROTATE`/`SCALE`/`PLACE`) for the HUD overlay's mode text. Same backend-accessor rationale as `palette_color`.
-- `palette_button_y(index: int) float` — returns the Y screen position (pixels) for the `index`'th palette button (`40 + index * 30`, matching the 140×26px buttons with a 4px gap). Backend-computed because the DSL has no explicit int-to-float cast, so `40.0 + (idx * 30.0)` promotes `idx` implicitly, which this project's `clang-tidy` narrowing-conversion check (run with `--warnings-as-errors=*` on every curated example) flags.
+#### Scenario: Locked objects are skipped
+- **WHEN** the object under the pointer carries `EditorLocked`
+- **THEN** it is not selected
 
-#### Scenario: editor_spawn_template declared with correct signature
-- **WHEN** `std.editor` is imported
-- **THEN** `editor_spawn_template` is callable with `(string, vec2, vec3)` arguments and returns `entity_id`
+#### Scenario: Selection can be observed
+- **WHEN** a game rule has `on added EditorSelected`
+- **THEN** it runs once for the object that was selected
 
-#### Scenario: editor_hit_test_2d declared with correct signature
-- **WHEN** `std.editor` is imported
-- **THEN** `editor_hit_test_2d` is callable with `(vec2, int)` arguments and returns `entity_id`
+### Requirement: Picking uses the size of the object
+In 2D the box of an object SHALL come from its `Shape`, sprite `Renderer` or `BoxCollider`, and the oldest hit SHALL win. In 3D it SHALL come from the bounds of its model, else be one unit wide, both scaled by the transform. The nearest hit SHALL win, and a box that contains the camera SHALL be skipped.
 
-#### Scenario: editor_raycast_3d declared with correct signature
-- **WHEN** `std.editor` is imported
-- **THEN** `editor_raycast_3d` is callable with `(vec2, int)` arguments and returns `entity_id`
+#### Scenario: Click on a shape without a collider
+- **WHEN** the user clicks a 2D object that has a `Shape` and no `BoxCollider`
+- **THEN** it carries `EditorSelected`
 
-#### Scenario: active_mode reflects the live EditorState.mode
-- **WHEN** `EditorState.mode` is `GizmoMode.Rotate` on the singleton `Editor` entity
-- **THEN** `active_mode()` called from any rule returns `GizmoMode.Rotate`
+#### Scenario: Click on a model
+- **WHEN** two models lie under the pointer
+- **THEN** the nearer one carries `EditorSelected`
 
-#### Scenario: mode_label accepts a GizmoMode argument
-- **WHEN** a rule calls `mode_label(GizmoMode.Scale)`
-- **THEN** the call type-checks against a `GizmoMode` parameter and returns `"SCALE"`
+#### Scenario: The game's camera does not catch the click
+- **WHEN** edit mode has just started, so the editor's camera is inside the box of the game's camera, and the user clicks a model
+- **THEN** the model is selected
 
-#### Scenario: is_editor_active reflects the live EditorState.active
-- **WHEN** `EditorState.active` is `false` on the singleton `Editor` entity
-- **THEN** `is_editor_active()` called from any rule returns `false`, even if `EditorSelected` is still present on an entity from a prior edit session
+### Requirement: Dragging moves the selected object
+In `Translate` mode, an object pressed with the left button SHALL follow the pointer until the button is released or edit mode ends. In 2D it SHALL move by the pointer's step in world units. In 3D it SHALL move in the horizontal plane through its position. The editor SHALL write `LocalTransform.position` when the object has one, else `WorldTransform.position`.
 
-#### Scenario: template_names is callable and returns a list
-- **WHEN** `std.editor` is imported and at least one `pub template` is declared
-- **THEN** `template_names()` is callable with no arguments and returns `list[string]`
+#### Scenario: Drag in 2D
+- **WHEN** zoom is 64 and the user drags an object at (3, 0) by (-128, 64) pixels
+- **THEN** it is at (1, 1)
 
-#### Scenario: template_index returns the declaration-order position
-- **WHEN** `std.editor` is imported and templates `"Box"`, `"PlayerSpawn"` are declared in that order
-- **THEN** `template_index("PlayerSpawn")` returns `1`
+#### Scenario: Drag in 3D
+- **WHEN** the user drags a model on the ground
+- **THEN** its x and z change and its y does not
 
-#### Scenario: screen_size reflects the current window size
-- **WHEN** the render target is 1280x720 pixels
-- **THEN** `screen_size()` returns `{1280.0, 720.0}`
+#### Scenario: Closing ends the drag
+- **WHEN** F1 closes the editor while the button is held, and the pointer moves
+- **THEN** the object stays
 
-### Requirement: std.editor module exposes extern rule declarations
-The `std.editor` module SHALL declare `pub extern rule EditorPropertyPanel` with filter requiring `EditorState`. `EditorPropertyPanel` remains an unimplemented (no-op) compiler-provided stub.
+#### Scenario: Other modes do not move
+- **WHEN** the mode is `Select` and the user drags an object
+- **THEN** it stays
 
-`EditorTemplatePalette`, `GizmoRenderer2D`, and `GizmoRenderer3D` are no longer declared as `extern rule`; they are ordinary `pub rule` (or `rule`) declarations with DSL-authored bodies, specified under the requirements below and in `editor-debug-draw`/`editor-screen-ui`.
+### Requirement: Clicks place the chosen template
+In `Place` mode a left press SHALL create the object named by `active_template` and select it. In 2D it SHALL stand at the point under the pointer. In 3D it SHALL stand where the pointer's ray meets the plane y = 0; when the ray misses, nothing is created.
 
-#### Scenario: EditorPropertyPanel extern rule is declared with correct filter
-- **WHEN** `std.editor` is imported
-- **THEN** `EditorPropertyPanel` is an available extern rule that filters on entities with `EditorState`
+#### Scenario: Place in 2D
+- **WHEN** `Box` is chosen and the user clicks the world point (-2, -2)
+- **THEN** a new `Box` stands at (-2, -2) and is the only selected object
 
-#### Scenario: GizmoRenderer2D is not a compiler-implemented extern rule
-- **WHEN** `std.editor` is imported
-- **THEN** `GizmoRenderer2D` resolves to a plain DSL rule defined in `std.editor`, not a compiler-provided extern rule implementation
+#### Scenario: Place in 3D
+- **WHEN** a template is chosen and the user clicks the ground
+- **THEN** a new object stands at that point with y = 0
 
-### Requirement: std.editor module provides EditorModeToggle rule
-The `std.editor` module SHALL declare a `rule EditorModeToggle` that filters on `EditorState as state` and handles keyboard shortcuts:
-- `on input:` with `input.pressed(Key.F1)` toggles `state.active`
-- `on input:` with `input.pressed(Key.W)` sets `state.mode = GizmoMode.Translate`
-- `on input:` with `input.pressed(Key.E)` sets `state.mode = GizmoMode.Rotate`
-- `on input:` with `input.pressed(Key.R)` sets `state.mode = GizmoMode.Scale`
-- `on input:` with `input.pressed(Key.T)` sets `state.mode = GizmoMode.Place`
+#### Scenario: Click at the sky
+- **WHEN** the pointer's ray does not meet the ground
+- **THEN** no object is created
 
-#### Scenario: F1 toggles editor active state
-- **WHEN** `EditorState.active` is `true` and `input.pressed(Key.F1)` is called
-- **THEN** `EditorState.active` becomes `false`
-- **WHEN** `EditorState.active` is `false` and `input.pressed(Key.F1)` is called again
-- **THEN** `EditorState.active` becomes `true`
+### Requirement: The palette lists the public templates
+In edit mode the palette SHALL show one labelled button for each name of `template_names`, in declaration order. A click SHALL store its name in `active_template` and set the mode to `Place`. The editor SHALL also show a border and the mode text with the key list.
 
-#### Scenario: W key sets Translate mode
-- **WHEN** `input.pressed(Key.W)` is called
-- **THEN** `EditorState.mode` is set to `GizmoMode.Translate`
+#### Scenario: Labels are readable
+- **WHEN** edit mode is on with templates `Box` and `Ball`
+- **THEN** two buttons with the texts "Box" and "Ball" are drawn, the first above the second
 
-### Requirement: std.editor module provides 2D selection and transform rules
-The `std.editor` module SHALL declare:
-- `rule EditorSelection2D` with filter requiring `std.transform.flat.WorldTransform` and `BoxCollider`, excluding `EditorLocked`, that on input click calls `editor_hit_test_2d` and adds `EditorSelected` to the hit entity
-- `rule EditorTranslate2D` with filter requiring `std.transform.flat.WorldTransform as xform` and `EditorSelected`, that on tick while mouse is held adds `editor_mouse_delta_2d()` to `xform.position`
-- `rule EditorPlace2D` with filter requiring `EditorState as state`, that on input click in `GizmoMode.Place` mode calls `editor_spawn_template` with `state.active_template` and the screen-to-world position, then adds `EditorSelected` to the spawned entity
-- `rule EditorGizmoRenderer2D` with filter requiring `std.transform.flat.WorldTransform` and `EditorSelected`, that on render reads `active_mode()`, projects `EditorGizmo2D` with that mode, color `#00FF00FF`, and size `1.0`, and emits the `std.debug`/`std.ui` primitive events (per `editor-debug-draw`) corresponding to that mode's gizmo geometry: an always-drawn AABB outline, plus mode-specific axis lines (Translate), a ring (Rotate), or axis lines with tip markers (Scale). It uses `on render:`, not `on tick:`, so its emitted events are drained within the render-frame flush boundary (see `editor-visual-runtime`), using that frame's camera rather than a stale one from the previous frame.
+#### Scenario: Choose a template
+- **WHEN** the user clicks "Box"
+- **THEN** `active_template` is `"Box"`, the mode is `Place`, and the click creates no object
 
-`EditorSelection2D` and `EditorPlace2D` SHALL act only when `EditorState.use_3d` is `false`; when it is `true` their input handlers SHALL perform no selection and no spawning.
+### Requirement: The editor's camera can be moved
+Dragging with the right or middle button SHALL pan in 2D and orbit in 3D; with Shift it SHALL pan in 3D. The wheel and the `-` and `=` keys SHALL zoom. F SHALL center the selected object. With no selection F SHALL do nothing.
 
-#### Scenario: Click selects a 2D entity
-- **WHEN** editor is active, `use_3d` is `false`, and user clicks on a flat-world entity with `BoxCollider`
-- **THEN** the entity receives `EditorSelected` component
+#### Scenario: Pan in 2D
+- **WHEN** zoom is 64 and the user drags right by 64 pixels
+- **THEN** the camera's offset moves by (-1, 0)
 
-#### Scenario: Drag translates a 2D entity
-- **WHEN** an entity has `EditorSelected` and `std.transform.flat.WorldTransform`
-- **AND** mouse is held
-- **THEN** the entity's `WorldTransform.position` changes by the mouse delta each frame
+#### Scenario: Orbit keeps the focus
+- **WHEN** the user drags with the right button in 3D
+- **THEN** the camera moves around its focus point at the same distance
 
-#### Scenario: Click in Place mode spawns a template entity
-- **WHEN** `EditorState.mode` is `GizmoMode.Place`, `EditorState.use_3d` is `false`, and `EditorState.active_template` is `"Tree"`
-- **AND** user clicks in the world
-- **THEN** a new entity is created from the `Tree` template at the clicked position
-- **AND** the new entity receives `EditorSelected` component
+### Requirement: The selected object is outlined
+In edit mode the selected object SHALL have an outline of its real box and the handles of the mode. In 3D a ground grid of 20 by 20 units SHALL be drawn. Outside edit mode nothing of the editor SHALL be drawn.
 
-#### Scenario: 2D placement is inert when use_3d is true
-- **WHEN** `EditorState.mode` is `GizmoMode.Place` and `EditorState.use_3d` is `true`
-- **AND** user clicks in the world
-- **THEN** `EditorPlace2D` spawns no entity
+#### Scenario: The outline fits
+- **WHEN** a 2D object with a shape of size (1, 1) at (1, 1) is selected
+- **THEN** the outline goes from (1, 1) to (2, 2)
 
-#### Scenario: Gizmo mode follows EditorState.mode
-- **WHEN** an entity has `EditorSelected` and `std.transform.flat.WorldTransform`, and `EditorState.mode` is `GizmoMode.Rotate`
-- **THEN** `EditorGizmoRenderer2D` projects `EditorGizmo2D` with `mode = GizmoMode.Rotate` and emits a `DrawDebugRingOutline2D` event that frame, not translate arrows
+#### Scenario: Nothing is left after exit
+- **WHEN** an object is selected and F1 closes the editor
+- **THEN** no outline, grid, button, border or text is drawn
 
-#### Scenario: Gizmo AABB outline always drawn regardless of mode
-- **WHEN** an entity has `EditorSelected` and `std.transform.flat.WorldTransform`
-- **THEN** `EditorGizmoRenderer2D` emits a `DrawDebugRectOutline2D` event around the entity's AABB every render frame, in addition to any mode-specific geometry
+### Requirement: Editor controls are hidden from the game
+In edit mode the game's `input` queries SHALL NOT see the controls of the editor, on press, hold and release. The editor itself SHALL see them. F1 SHALL always be hidden. The game SHALL see all its controls again after exit.
 
-### Requirement: std.editor module provides 3D selection and placement rules
-The `std.editor` module SHALL declare:
-- `rule EditorSelection3D` with filter requiring `std.transform.volume.WorldTransform`, excluding `EditorLocked`, that on input click calls `editor_raycast_3d` and adds `EditorSelected` to the hit entity
-- `rule EditorPlace3D`, a pair rule over `EditorState` and the editor rig camera (`EditorCamera3D` with `std.camera.volume.CameraView as cv`) with `limit: 1 per` the editor binding, that on input click in `GizmoMode.Place` mode calls `editor_spawn_template` with the editor's `active_template` and the point of `ray_plane(ray(cv, mouse), (0,0,0), (0,1,0))` (the origin when it misses), then adds `EditorSelected` to the spawned entity
-- `rule EditorGizmoRenderer3D` with filter requiring `std.transform.volume.WorldTransform` and `EditorSelected`, that on render reads `active_mode()`, projects `EditorGizmo3D` with that mode, color `#00FF00FF`, and size `1.0`, and emits the `std.debug` primitive events (per `editor-debug-draw`) corresponding to that mode's gizmo geometry: an always-drawn wire box, plus mode-specific axis lines (Translate), a circle (Rotate), or axis lines with tip markers (Scale). Like `EditorGizmoRenderer2D`, it uses `on render:` so its emitted events are drained within the render-frame flush boundary using that frame's camera.
+#### Scenario: A click in edit mode does not shoot
+- **WHEN** a game rule counts presses of the left button and the user selects, drags and places in edit mode
+- **THEN** the count is 0
 
-`EditorSelection3D` and `EditorPlace3D` SHALL act only when `EditorState.use_3d` is `true`; when it is `false` their input handlers SHALL perform no selection and no spawning.
+#### Scenario: A click after exit shoots
+- **WHEN** edit mode is off and the user clicks once
+- **THEN** the count is 1
 
-#### Scenario: Click selects a 3D entity
-- **WHEN** editor is active, `use_3d` is `true`, and user clicks on a volume-world entity
-- **THEN** the entity receives `EditorSelected` component
+### Requirement: The editor is ordinary Cactus code
+Except for `template_names` and `spawn_template`, the editor SHALL have no `extern func` and no `extern rule` of its own, and the compiler SHALL have no case that depends on another editor name.
 
-#### Scenario: Click in Place mode spawns a template at the ground-plane hit point
-- **WHEN** `EditorState.mode` is `GizmoMode.Place`, `EditorState.use_3d` is `true`, and `EditorState.active_template` names a registered template
-- **AND** user clicks in the world
-- **THEN** a new entity is created from the template at the point where the cursor ray intersects the y=0 plane
-- **AND** the new entity receives `EditorSelected` component
+#### Scenario: Only two native functions
+- **WHEN** the modules `std.editor`, `std.editor.flat` and `std.editor.volume` are searched for `extern`
+- **THEN** only `template_names` and `spawn_template` are found
 
-#### Scenario: 3D placement is inert when use_3d is false
-- **WHEN** `EditorState.mode` is `GizmoMode.Place` and `EditorState.use_3d` is `false`
-- **AND** user clicks in the world
-- **THEN** `EditorPlace3D` spawns no entity
+### Requirement: A restore during edit mode keeps one view
+After a successful restore, edit mode SHALL agree with `EditorState.active`, and exactly one side, the editor or the game, SHALL have active viewports. The restored value of `EditorState.active` SHALL decide which one. The entities of the editor SHALL be part of every save. No entity SHALL be selected or dragged.
 
-#### Scenario: Gizmo mode follows EditorState.mode
-- **WHEN** an entity has `EditorSelected` and `std.transform.volume.WorldTransform`, and `EditorState.mode` is `GizmoMode.Scale`
-- **THEN** `EditorGizmoRenderer3D` projects `EditorGizmo3D` with `mode = GizmoMode.Scale` and emits axis-line and tip-marker (`DrawDebugCube3D`) events that frame, not a rotate circle
-
-#### Scenario: Gizmo wire box always drawn regardless of mode
-- **WHEN** an entity has `EditorSelected` and `std.transform.volume.WorldTransform`
-- **THEN** `EditorGizmoRenderer3D` emits a `DrawDebugWireBox3D` event around the entity every render frame, in addition to any mode-specific geometry
-
-### Requirement: std.editor module provides a DSL-authored template palette rule
-The `std.editor` module SHALL declare a plain `rule EditorTemplatePalette` filtered on `EditorState`, active only when `EditorState.active` is `true`, that on each render frame:
-1. Calls `template_names()` to get the registered template list.
-2. For each name, computes a screen position (starting at `(10, 40)`, each button `140x26` pixels, `4px` gap, stacked vertically by index) and a color chosen by cycling a small fixed palette indexed by that template's position in the list.
-3. Emits a `DrawScreenRect` event (filled) for the button background and projects/uses `ScreenLabel` for the template name text.
-4. When the left mouse button is pressed and the cursor is within a button's screen rectangle, sets `EditorState.active_template` to that template's name and `EditorState.mode` to `GizmoMode.Place`.
-
-Click hit-testing and the `EditorState` writes SHALL be performed by this rule directly (it has `self` bound to the `EditorState` entity), not by the generic `DrawScreenRect` renderer.
-
-#### Scenario: Palette visible in edit mode
-- **WHEN** `EditorState.active` is `true` and templates `"Box"` and `"PlayerSpawn"` are registered
-- **THEN** two `DrawScreenRect` events are emitted that frame, at `(10, 40)` and `(10, 70)`, with different palette colors
-
-#### Scenario: Palette hidden outside edit mode
-- **WHEN** `EditorState.active` is `false`
-- **THEN** `EditorTemplatePalette` emits no `DrawScreenRect` events that frame, and updates every label's `ScreenLabel.visible` to `false`
-
-Explicit hide, not merely "no update": a button label's `ScreenLabel` is a persistent pool-slot entity (see the requirement above), so if the rule simply stopped updating it on deactivate, it would keep showing whatever it last displayed while active — this scenario was revised from "emits no ... `ScreenLabel` updates" to match `EditorHUDOverlay`'s already-correct "update to `visible = false`" behavior below.
-
-#### Scenario: Clicking a template button
-- **WHEN** `EditorState.active` is `true` and the user clicks within the `"Box"` button's screen rectangle
-- **THEN** `EditorState.active_template` is set to `"Box"` and `EditorState.mode` is set to `GizmoMode.Place`
-
-#### Scenario: Button color depends on registration order
-- **WHEN** two templates are registered in a given declaration order
-- **THEN** their button colors are assigned deterministically by that order (index-based), not derived from the template name itself
-
-### Requirement: std.editor module provides a DSL-authored edit-mode HUD overlay rule
-The `std.editor` module SHALL declare a plain `rule EditorHUDOverlay` filtered on `EditorState`, that on each render frame, when `EditorState.active` is `true`:
-1. Emits a `DrawScreenRect` event (outline, `3px` thickness, `YELLOW`) spanning the full screen bounds (using `screen_size()`).
-2. Maintains a `ScreenLabel` at screen position `(10, 10)` in yellow, with text built via `text.format` showing the current mode: `"EDIT [<MODE>]  F1:toggle  W:trans  E:rot  R:scale  T:place"`, where `<MODE>` is one of `SELECT` / `TRANSLATE` / `ROTATE` / `SCALE` / `PLACE` based on `EditorState.mode`.
-
-When `EditorState.active` is `false`, the rule SHALL draw no border and update the HUD `ScreenLabel` to `visible = false`.
-
-#### Scenario: Overlay visible in edit mode
-- **WHEN** `EditorState.active` is `true` and `EditorState.mode` is `GizmoMode.Translate`
-- **THEN** a `DrawScreenRect` outline event spanning the screen and a `ScreenLabel` reading `"EDIT [TRANSLATE]  F1:toggle  W:trans  E:rot  R:scale  T:place"` are produced that frame
-
-#### Scenario: Overlay hidden outside edit mode
-- **WHEN** `EditorState.active` is `false`
-- **THEN** no border `DrawScreenRect` event is emitted, and the HUD `ScreenLabel` has `visible = false`
-
-#### Scenario: Overlay is a documented, DSL-visible rule
-- **WHEN** a Cactus program imports `std.editor`
-- **THEN** `EditorHUDOverlay` appears as an ordinary rule in the merged program, orderable via `after:`/`before:` like any other rule — unlike the prior compiler-spliced overlay, which had no DSL-visible identity
+#### Scenario: Restore while editing
+- **WHEN** a save is restored during edit mode and the first `early_input` after it has run
+- **THEN** the palette has one button for each template, only the editor's viewport is active, and F1 brings the game's cameras back

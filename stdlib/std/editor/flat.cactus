@@ -1,0 +1,201 @@
+module std.editor.flat
+
+use std.core as core
+use std.math as math
+use std.editor as editor
+use std.input as inp
+use std.camera.flat as cam
+use std.camera.viewport as vp
+use std.transform.flat as tf
+use std.physics.flat as phys
+use std.render.shapes as shapes
+use std.render.sprites as sprites
+use std.debug as debug
+
+single trait Rig:
+    var zoom_speed: float = 0.1
+    var min_zoom: float = 0.05
+    var max_zoom: float = 1000.0
+
+entity EditorEye:
+    editor.Kept
+    editor.Eye
+    Rig
+
+rule OpenEye:
+    each: cam.Camera as camera, vp.Viewport as port
+    without: Rig
+    order by: port.depth asc
+    where: port.active
+    limit: 1
+    on editor.Entered:
+        add cam.Camera to EditorEye:
+            offset = camera.offset
+            zoom = camera.zoom
+
+rule OpenDefaultEye:
+    each: cam.Camera, vp.Viewport as port
+    without: Rig
+    after: OpenEye
+    where: port.active
+    reduce:
+        views = count()
+    on editor.Entered:
+        add vp.Viewport to EditorEye
+        if views == 0:
+            add cam.Camera to EditorEye
+
+rule CloseCamera:
+    on editor.Left:
+        remove cam.Camera from EditorEye
+
+rule Navigate:
+    each: Rig as rig, cam.Camera as camera
+    group: editor.tools
+    on core.early_input:
+        if input.down(editor.EditorNavDrag) or input.down(editor.EditorNavDragAlt):
+            camera.offset -= cam.screen_delta_to_world(input.mouse_delta())
+        var steps = input.wheel_delta()
+        if input.pressed(editor.EditorNavZoomIn):
+            steps += 1.0
+        if input.pressed(editor.EditorNavZoomOut):
+            steps -= 1.0
+        camera.zoom = math.clamp(camera.zoom * (1.0 + steps * rig.zoom_speed), rig.min_zoom, rig.max_zoom)
+
+rule FrameSelected:
+    pairs:
+        eye:
+            Rig
+            cam.Camera as camera
+        target:
+            editor.EditorSelected
+            tf.WorldTransform as pose
+    group: editor.tools
+    after: Navigate
+    limit: 1 per eye
+    on core.early_input:
+        if input.pressed(editor.EditorFrameSelected):
+            camera.offset = pose.position
+
+# What a click can hit and what the outline shows.
+trait Extent:
+    var corner: vec2 = vec2(0.0, 0.0)
+    var size: vec2 = vec2(0.0, 0.0)
+
+rule MeasureExtents:
+    each: tf.WorldTransform as pose
+    group: editor.tools
+    when: editor.Editor[editor.EditorState].active
+    on core.early_input:
+        var corner = vec2(0.0, 0.0)
+        var size = vec2(0.0, 0.0)
+        match self:
+            phys.BoxCollider as box =>
+                size = box.size
+        match self:
+            sprites.Renderer as sprite =>
+                size = sprite.size
+        match self:
+            shapes.Shape as shape =>
+                size = shape.size
+                corner = shape.origin * -1.0
+                if shape.type == shapes.ShapeType.Circle:
+                    size = vec2(shape.size.x, shape.size.x)
+                    corner = shape.origin * -1.0 - size * 0.5
+        if size.x > 0.0 and size.y > 0.0:
+            project Extent:
+                corner = pose.position + corner * pose.scale
+                size = size * pose.scale
+
+func inside(point: vec2, box: Extent) bool:
+    return point.x >= box.corner.x and point.x <= box.corner.x + box.size.x and point.y >= box.corner.y and point.y <= box.corner.y + box.size.y
+
+event PickWorld:
+    point: vec2
+
+rule AimPick:
+    on editor.PickAt as click:
+        emit PickWorld:
+            point = cam.screen_to_world(click.screen)
+
+rule Pick:
+    each: Extent as box
+    without: editor.EditorLocked
+    where: inside(click.point, box)
+    limit: 1
+    on PickWorld as click:
+        add editor.EditorSelected
+        add editor.Dragged
+
+rule Place:
+    each: editor.EditorState as state
+    group: editor.tools
+    after: editor.SendClick
+    on core.early_input:
+        if not state.active or state.mode != editor.GizmoMode.Place or not input.pressed(editor.EditorSelectClick):
+            return
+        let placed = editor.spawn_template(state.active_template, cam.screen_to_world(input.mouse_position()), vec3(0.0, 0.0, 0.0))
+        add editor.EditorSelected to placed
+
+rule MoveLocal:
+    each: editor.Dragged, tf.LocalTransform as place
+    group: editor.tools
+    on core.early_input:
+        if editor.Editor[editor.EditorState].mode == editor.GizmoMode.Translate:
+            place.position += cam.screen_delta_to_world(input.mouse_delta())
+
+rule MoveWorld:
+    each: editor.Dragged, tf.WorldTransform as place
+    without: tf.LocalTransform
+    group: editor.tools
+    after: MeasureExtents
+    on core.early_input:
+        if editor.Editor[editor.EditorState].mode == editor.GizmoMode.Translate:
+            place.position += cam.screen_delta_to_world(input.mouse_delta())
+
+rule DrawOutline:
+    pairs:
+        eye:
+            Rig
+            cam.Camera as camera
+        target:
+            editor.EditorSelected
+            Extent as box
+    on render:
+        emit debug.DrawDebugRectOutline2D:
+            position = box.corner
+            size = box.size
+            thickness = 2.0 / camera.zoom
+            color = #00FF00FF
+
+rule DrawHandles:
+    pairs:
+        eye:
+            Rig
+            cam.Camera as camera
+        target:
+            editor.EditorSelected
+            tf.WorldTransform as pose
+    after: DrawOutline
+    on render:
+        let px = 1.0 / camera.zoom
+        let arm = 60.0 * px
+        let at = pose.position
+        let mode = editor.Editor[editor.EditorState].mode
+        if mode == editor.GizmoMode.Translate or mode == editor.GizmoMode.Scale:
+            emit debug.DrawDebugLine2D:
+                start = at
+                end = at + vec2(arm, 0.0)
+                color = #E62937FF
+                thickness = 3.0 * px
+            emit debug.DrawDebugLine2D:
+                start = at
+                end = at + vec2(0.0, arm)
+                color = #00E430FF
+                thickness = 3.0 * px
+        if mode == editor.GizmoMode.Rotate:
+            emit debug.DrawDebugRingOutline2D:
+                center = at
+                inner_radius = arm * 0.95
+                outer_radius = arm
+                color = #66BFFFFF

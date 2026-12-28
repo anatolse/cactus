@@ -2034,6 +2034,12 @@ bool ModuleArtifact::save(const DecoratedProgram& program,
         write_str(out, name);
         write_u8(out, static_cast<uint8_t>(kind));
     }
+    write_u32(out, static_cast<uint32_t>(program.inputs.size()));
+    for (const auto& [name, input] : program.inputs) {
+        write_str(out, name);
+        write_u8(out, static_cast<uint8_t>(input.type));
+        write_bool(out, input.is_pub);
+    }
 
     return out.good();
 }
@@ -2096,6 +2102,12 @@ std::optional<DecoratedProgram> ModuleArtifact::load(const fs::path& path, std::
         auto name                = read_str(in);
         program.pub_assets[name] = static_cast<TypeKind>(read_u8(in));
     }
+    const auto input_count = read_u32(in);
+    for (uint32_t i = 0; i < input_count && in.good(); ++i) {
+        const auto name      = read_str(in);
+        const auto type      = static_cast<TypeKind>(read_u8(in));
+        program.inputs[name] = {.type = type, .is_pub = read_bool(in)};
+    }
     program.ast               = nullptr;  // not serialized
 
     if (!in.good()) {
@@ -2146,6 +2158,7 @@ ImportedSymbols ModuleArtifact::extract_pub_symbols(const std::string& module_na
     symbols.module_name = module_name;
     symbols.consts      = program.consts;
     symbols.assets      = program.pub_assets;
+    symbols.inputs      = program.inputs;
 
     export_declarations<true>(program.traits, symbols.traits, SymbolKind::Trait, module_name);
     symbols.states = program.states;
@@ -2301,6 +2314,7 @@ void ModuleArtifact::write_expression(std::ostream& out, const ExprNode& express
             write_type_info(out, node.template_type);
             write_optional_symbol_id(out, node.resolved_entity_id);
             write_optional_symbol_id(out, node.resolved_const_id);
+            write_optional_symbol_id(out, node.resolved_input_id);
         } else if constexpr (std::is_same_v<Node, BinaryExpr>) {
             write_str(out, node.op);
             write_expression(out, *node.left);
@@ -2329,6 +2343,8 @@ void ModuleArtifact::write_expression(std::ostream& out, const ExprNode& express
             write_optional_symbol_id(out, node.resolved_asset_id);
             write_bool(out, node.resolved_asset_type.has_value());
             write_u8(out, static_cast<uint8_t>(node.resolved_asset_type.value_or(TypeKind::Unknown)));
+            write_optional_symbol_id(out, node.resolved_input_id);
+            write_u8(out, static_cast<uint8_t>(node.resolved_input_type.value_or(TypeKind::Unknown)));
         } else if constexpr (std::is_same_v<Node, IfExpr>) {
             write_expression(out, *node.condition);
             write_expression(out, *node.then_expr);
@@ -2392,6 +2408,7 @@ std::unique_ptr<ExprNode> ModuleArtifact::read_expression(std::istream& in) {
             node.template_type = read_type_info(in);
             node.resolved_entity_id = read_optional_symbol_id(in);
             node.resolved_const_id = read_optional_symbol_id(in);
+            node.resolved_input_id = read_optional_symbol_id(in);
             return wrap(std::move(node));
         }
         case 3: {
@@ -2440,6 +2457,11 @@ std::unique_ptr<ExprNode> ModuleArtifact::read_expression(std::istream& in) {
             const auto asset_type     = static_cast<TypeKind>(read_u8(in));
             if (has_asset_type) {
                 node.resolved_asset_type = asset_type;
+            }
+            node.resolved_input_id = read_optional_symbol_id(in);
+            const auto input_type  = static_cast<TypeKind>(read_u8(in));
+            if (node.resolved_input_id.has_value()) {
+                node.resolved_input_type = input_type;
             }
             return wrap(std::move(node));
         }

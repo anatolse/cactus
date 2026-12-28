@@ -1142,11 +1142,6 @@ TraitArgument Machine::trait_argument(Frame& frame, const ExprNode& given, const
     return {.entity = entity, .trait = index_.trait(trait)->index, .snapshot = removed_record(frame, entity, trait)};
 }
 
-std::optional<InputValue> Machine::input_named(const std::string& name) const {
-    const auto input = index_.input(name);
-    return input.has_value() ? std::optional(InputValue{.input = *input}) : std::nullopt;
-}
-
 Value Machine::constant(const SymbolId& symbol) {
     const auto canonical = make_canonical_id(symbol);
     if (const auto found = constants_.find(canonical); found != constants_.end()) {
@@ -1169,6 +1164,9 @@ Value Machine::identifier(Frame& frame, const ExprNode& expr, const IdentExpr& i
     if (ident.resolved_const_id.has_value()) {
         return constant(*ident.resolved_const_id);
     }
+    if (ident.resolved_input_id.has_value()) {
+        return Value{InputValue{.input = *ident.resolved_input_id}};
+    }
     if (ident.template_slot.has_value()) {
         return frame.slots.at(*ident.template_slot);
     }
@@ -1183,9 +1181,6 @@ Value Machine::identifier(Frame& frame, const ExprNode& expr, const IdentExpr& i
     }
     if (auto payload = trigger_value(frame, expr)) {
         return *std::move(payload);
-    }
-    if (const auto input = input_named(ident.name)) {
-        return Value{*input};
     }
     if (auto asset = index_.asset(ident.name)) {
         return Value{AssetValue{.asset = std::move(asset)}};
@@ -1208,6 +1203,9 @@ Value Machine::member(Frame& frame, const ExprNode& expr, const MemberExpr& memb
     if (member.resolved_asset_id.has_value()) {
         return Value{AssetValue{.asset = member.resolved_asset_id}};
     }
+    if (member.resolved_input_id.has_value()) {
+        return Value{InputValue{.input = *member.resolved_input_id}};
+    }
     if (member.resolved_const_id.has_value()) {
         return constant(*member.resolved_const_id);
     }
@@ -1216,9 +1214,6 @@ Value Machine::member(Frame& frame, const ExprNode& expr, const MemberExpr& memb
     }
     if (auto payload = trigger_value(frame, expr)) {
         return *std::move(payload);
-    }
-    if (const auto input = input_named(dotted_name_of(expr))) {
-        return Value{*input};
     }
     if (const auto* param = trait_param(frame, *member.object)) {
         const auto& [entity, trait, snapshot] = *param;
@@ -1340,10 +1335,6 @@ Value Machine::call(Frame& frame, const CallExpr& call) {
     }
     if (call.resolved_callee_id.has_value()) {
         return call_function(frame, *call.resolved_callee_id, call);
-    }
-    if (const auto native = find_built_in_input(call)) {
-        const std::array args{evaluate(frame, *call.args.front())};
-        return native(args, native_context());
     }
     const auto* ident = std::get_if<IdentExpr>(&call.callee->expr);
     if (ident == nullptr) {

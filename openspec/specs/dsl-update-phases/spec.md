@@ -1,11 +1,12 @@
 ## Purpose
 
-Define the four-phase per-frame update model (`on input`, `fixed_tick`, `tick`, `late_tick`), including each phase's event-binding data and how rule filters apply across phases.
+Define the per-frame update phases (`early_input`, `input`, `fixed_tick`, `tick`, `late_tick`), including each
+phase's event-binding data and how rule filters apply across phases.
 
 ## Requirements
 
 ### Requirement: Four-phase per-frame update model
-The standard library SHALL declare runtime-rooted phases in the invariant order input -> fixed_tick -> tick -> late_tick -> render. Rules SHALL participate by declaring handlers for those phase symbols. Input, tick, late_tick, and render SHALL activate once per frame; fixed_tick SHALL activate zero or more times under its declared accumulator cadence and catch-up limit.
+The standard library SHALL declare runtime-rooted phases in the invariant order early_input -> input -> fixed_tick -> tick -> late_tick -> render. Rules SHALL participate by declaring handlers for those phase symbols. early_input, input, tick, late_tick, and render SHALL activate once per frame; fixed_tick SHALL activate zero or more times under its declared accumulator cadence and catch-up limit.
 
 #### Scenario: Input precedes physics
 - **WHEN** one runtime frame occurrence is injected
@@ -52,3 +53,9 @@ The `each:` and `without:` clauses of a `rule` declaration SHALL apply uniformly
 - **WHEN** a rule declares `each: Transform, FollowCamera` and both `on tick:` and `on late_tick:`
 - **THEN** both handlers operate on entities that have both `Transform` and `FollowCamera` traits
 
+### Requirement: Tools read input before the game
+The `early_input` phase SHALL be the place for a tool that reads a control before the game and hides it with `input.consume`. A control consumed there SHALL be hidden from every later phase of the same frame.
+
+#### Scenario: A tool hides a control from the game
+- **WHEN** a rule on `early_input` reads `input.pressed(Fire)` and then consumes `Fire`, and a rule on `input` reads `input.pressed(Fire)` in the same frame
+- **THEN** the first reads `true`, the second reads `false`, and no `after:` is needed

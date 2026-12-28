@@ -11,11 +11,11 @@ int main(int argc, char** argv) {
     const OrderProbe probe(argc, argv);
     const rt::LinearizationPair pair{"spawn_query.SpawnCoins/on std.core.load",
                                      "spawn_query.SpawnGems/on std.core.load"};
-    rt::set_linearization_swap(pair, probe.swap);
+    rt::set_linearization_swap(pair, true);
     entt::registry registry;
     cactus_headless_test::drive_one_frame(registry, 1.0F / 60.0F);
     const auto winners = registry.view<Winner>();
-    if (std::ranges::contains(rt::linearization_pairs(), pair) == probe.ordered ||
+    if (std::ranges::contains(rt::linearization_pairs(), pair) ||
         registry.view<Pickup>().size() != 2 || winners.size() != 1) {
         std::cerr << "Unexpected spawn order constraints or entity count\n";
         return 1;

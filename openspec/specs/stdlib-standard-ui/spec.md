@@ -173,10 +173,10 @@ The standard graph SHALL measure and arrange UI once per frame, in `late_tick`, 
 - **THEN** measurement and arrangement each visit the tree once
 
 ### Requirement: Pointer routing hits the drawn layout
-Pointer routing in the input phase SHALL read the `ComputedLayout` of the previous frame, which is the layout that frame drew. Render and the following input SHALL use the same bounds for a surviving eligible window target because no arrangement runs between them. A node first laid out in a frame SHALL become eligible for layout-based hit testing in the next frame. World collider queries retain their current-position semantics.
+Pointer routing in the `early_input` phase SHALL read the `ComputedLayout` of the previous frame, which is the layout that frame drew. Render and the following `early_input` SHALL use the same bounds for a surviving eligible window target because no arrangement runs between them. A node first laid out in a frame SHALL become eligible for layout-based hit testing in the next frame. World collider queries retain their current-position semantics.
 
 #### Scenario: A click hits what was drawn
-- **WHEN** frame N draws a button at one place, and an `input` handler of frame N+1 changes its anchors before pointer routing runs
+- **WHEN** frame N draws a button at one place, and an `early_input` handler of frame N+1 changes its anchors before pointer routing runs
 - **THEN** the click in frame N+1 is routed against the place frame N drew
 
 #### Scenario: A new button is not clickable before it is drawn

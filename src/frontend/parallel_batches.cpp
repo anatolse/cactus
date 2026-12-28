@@ -1,8 +1,5 @@
 #include "frontend/parallel_batches.hpp"
 
-#include "common/ast_expressions.hpp"
-#include "common/host_facades.hpp"
-
 #include <algorithm>
 #include <ranges>
 
@@ -41,22 +38,6 @@ namespace {
     });
 }
 
-[[nodiscard]] const EventHandlerNode* find_handler_body(const HandlerIdentity& identity, const DecoratedProgram& program) {
-    if (program.ast == nullptr) {
-        return nullptr;
-    }
-    for (const auto& declaration : program.ast->declarations) {
-        const auto* rule = std::get_if<RuleNode>(&declaration);
-        if (rule == nullptr || rule->resolved_rule_id != identity.rule) {
-            continue;
-        }
-        const auto handler = std::ranges::find(rule->handlers, std::optional{identity.trigger},
-                                               &EventHandlerNode::resolved_trigger);
-        return handler == rule->handlers.end() ? nullptr : &*handler;
-    }
-    return nullptr;
-}
-
 // A repeating rule's shared indexes must catch up with its own writes before every pass, not once per level.
 void add_repeating_handlers(const DecoratedProgram& program,
                             std::unordered_set<HandlerIdentity, HandlerIdentityHash>& handlers) {
@@ -74,43 +55,6 @@ void add_repeating_handlers(const DecoratedProgram& program,
             }
         }
     }
-}
-
-// Whether `body`, or a function it calls, calls a host facade such as `input.pressed(Jump)`.
-[[nodiscard]] bool calls_host_facade(const std::vector<std::unique_ptr<StmtNode>>& body,
-                                     const ProgramNode& ast,
-                                     std::vector<const FuncNode*>& visited) {
-    bool found = false;
-    std::vector<const FuncNode*> callees;
-    for_each_statement_expression(body, [&](const ExprNode& root) {
-        visit_expression(root, [&](const ExprNode& node) {
-            const auto* call = std::get_if<CallExpr>(&node.expr);
-            if (call == nullptr) {
-                return;
-            }
-            const auto* member = std::get_if<MemberExpr>(&call->callee->expr);
-            const auto* object = member == nullptr ? nullptr : std::get_if<IdentExpr>(&member->object->expr);
-            found |= object != nullptr && is_host_facade(object->name);
-            const auto* func = call->resolved_callee_id.has_value() ? find_func_decl(ast, *call->resolved_callee_id) : nullptr;
-            if (func != nullptr && !std::ranges::contains(visited, func)) {
-                visited.push_back(func);
-                callees.push_back(func);
-            }
-        });
-    });
-    return found || std::ranges::any_of(callees, [&](const FuncNode* func) {
-               return calls_host_facade(func->body, ast, visited);
-           });
-}
-
-// The contract does not record host state a facade call reads.
-[[nodiscard]] bool calls_host_facade(const HandlerNode& handler, const DecoratedProgram& program) {
-    const auto* body = find_handler_body(handler.identity, program);
-    if (body == nullptr) {
-        return true;
-    }
-    std::vector<const FuncNode*> visited;
-    return calls_host_facade(body->body, *program.ast, visited);
 }
 
 [[nodiscard]] const HandlerNode* find_handler(const ExecutionGraph& graph, const HandlerIdentity& identity) {
@@ -187,7 +131,7 @@ bool parallel_eligible(const HandlerNode& handler, const DecoratedProgram& progr
                         std::ranges::contains(contract.commands, HandlerCommandKind::Spawn, &InferredHandlerCommand::kind);
     return !runs_alone(handler) && handler.identity.trigger.kind == HandlerTriggerKind::Phase &&
            contract.effects.empty() && !spawns && !looks_up_keyed_relation(contract, program) &&
-           !calls_host_facade(handler, program) && !writes_link(contract, program);
+           !writes_link(contract, program);
 }
 
 ParallelPlan plan_parallel_handlers(const DecoratedProgram& program) {

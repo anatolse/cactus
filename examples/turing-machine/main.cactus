@@ -124,7 +124,6 @@ rule ResetMachine:
 
 rule KeyStep:
     each: Machine as m
-    after: ui.RoutePointer
     on input:
         if inp.pressed(SingleStep) and can_step(m):
             m.step_requested = true

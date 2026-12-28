@@ -739,7 +739,9 @@ std::unique_ptr<ExprNode> clone_expr(const ExprNode& expr) {
                                 .resolved_const_id    = e.resolved_const_id,
                                 .resolved_phase_dt    = e.resolved_phase_dt,
                                 .resolved_asset_id    = e.resolved_asset_id,
-                                .resolved_asset_type  = e.resolved_asset_type};
+                                .resolved_asset_type  = e.resolved_asset_type,
+                                .resolved_input_id    = e.resolved_input_id,
+                                .resolved_input_type  = e.resolved_input_type};
                 return std::make_unique<ExprNode>(ExprNode::Variant{std::move(copy)}, expr.location);
             } else if constexpr (std::is_same_v<E, TraitAccessExpr>) {
                 TraitAccessExpr copy{.object             = clone_expr(*e.object),
@@ -1157,18 +1159,18 @@ std::optional<std::unordered_set<std::string>> known_stdlib_effect_summary(const
 
 }  // namespace
 
-bool stdlib_function_acts(const SymbolId& function) {
+const std::unordered_set<std::string>& acting_stdlib_functions() {
     static const std::unordered_set<std::string> acting{
         "std.input.consume",
         "std.input.set_cursor_captured",
         "std.app.request_quit",
         "std.editor.spawn_template",
-        "std.editor.camera_enter",
-        "std.editor.camera_exit",
-        "std.editor.apply_camera_2d",
-        "std.editor.apply_camera_3d",
     };
-    return function.kind == SymbolKind::Func && acting.contains(make_canonical_id(function));
+    return acting;
+}
+
+bool stdlib_function_acts(const SymbolId& function) {
+    return function.kind == SymbolKind::Func && acting_stdlib_functions().contains(make_canonical_id(function));
 }
 
 CallEffects extern_call_effects(const SymbolId& callee, const ResolvedFunc& function) {
@@ -1332,7 +1334,6 @@ DecoratedProgram SemanticAnalyzer::analyze(ProgramNode& program, const ModuleImp
     const_initializers_.clear();
     module_scope_symbols_.clear();
     asset_decl_types_.clear();
-    input_decl_types_.clear();
     call_graph_.clear();
     template_names_.clear();
     entity_names_.clear();
@@ -1675,7 +1676,7 @@ void SemanticAnalyzer::collect_types(ProgramNode& program) {
                     // Register input name → InputButton or InputAxis (task 6.4)
                     declare_module_scope_symbol(SymbolKind::Input, node.name, node.location);
                     TypeKind tk = (node.input_kind == InputKind::Button) ? TypeKind::InputButton : TypeKind::InputAxis;
-                    input_decl_types_[node.name] = tk;
+                    result_.inputs[node.name] = {.type = tk, .is_pub = node.is_pub};
                 }
             },
             decl);
@@ -3325,6 +3326,38 @@ bool SemanticAnalyzer::resolve_const_ident(IdentExpr& ident) const {
     return true;
 }
 
+bool SemanticAnalyzer::resolve_input_ident(IdentExpr& ident) const {
+    if (ident.template_slot.has_value() || !result_.inputs.contains(ident.name)) {
+        return false;
+    }
+    ident.resolved_input_id = make_symbol_id(SymbolKind::Input, current_module_id_, ident.name);
+    return true;
+}
+
+bool SemanticAnalyzer::resolve_input_member(MemberExpr& member, const std::unordered_set<std::string>& shadowed) const {
+    if (member.resolved_input_id.has_value()) {
+        return true;
+    }
+    const auto chain = member_chain_segments(member);
+    if (!chain.has_value() || shadowed.contains(chain->front())) {
+        return false;
+    }
+    const auto resolved = resolve_name(*chain);
+    if (!resolved.has_value() || !resolved->member_segments.empty() || resolved->symbol.kind != SymbolKind::Input) {
+        return false;
+    }
+    const auto& input  = resolved->symbol;
+    const auto* module = find_imported_module(input.module.name);
+    const auto action  = module == nullptr ? result_.inputs.at(input.local_name) : module->inputs.at(input.local_name);
+    if (module != nullptr && !action.is_pub) {
+        errors_.error(member.location,
+                      "input '" + input.local_name + "' is not public in module '" + input.module.name + "'");
+    }
+    member.resolved_input_id   = input;
+    member.resolved_input_type = action.type;
+    return true;
+}
+
 bool SemanticAnalyzer::resolve_const_member(MemberExpr& member, const std::unordered_set<std::string>& shadowed) const {
     const auto chain = member_chain_segments(member);
     if (!chain.has_value() || shadowed.contains(chain->front()) || const_initializers_.contains(chain->front())) {
@@ -3436,9 +3469,11 @@ void SemanticAnalyzer::resolve_const_refs(ExprNode& expr) const {
     const std::unordered_set<std::string> no_locals;
     visit_expression(expr, [&](ExprNode& node) {
         if (auto* ident = std::get_if<IdentExpr>(&node.expr)) {
-            resolve_const_ident(*ident);
+            if (!resolve_const_ident(*ident)) {
+                resolve_input_ident(*ident);
+            }
         } else if (auto* member = std::get_if<MemberExpr>(&node.expr)) {
-            if (!resolve_const_member(*member, no_locals)) {
+            if (!resolve_const_member(*member, no_locals) && !resolve_input_member(*member, no_locals)) {
                 resolve_phase_dt(*member, no_locals);
             }
         }
@@ -7130,7 +7165,7 @@ void SemanticAnalyzer::resolve_named_ident(IdentExpr& e,
     if (e.template_slot.has_value() || shadowed.contains(e.name)) {
         return;
     }
-    if (resolve_const_ident(e)) {
+    if (resolve_const_ident(e) || resolve_input_ident(e)) {
         return;
     }
     if (entity_names_.contains(e.name) && context != NamedAccessContext::Elsewhere) {
@@ -7148,7 +7183,7 @@ void SemanticAnalyzer::resolve_named_expression(E& e,
     if constexpr (std::is_same_v<E, IdentExpr>) {
         resolve_named_ident(e, shadowed, context);
     } else if constexpr (std::is_same_v<E, MemberExpr>) {
-        if (resolve_const_member(e, shadowed) || resolve_phase_dt(e, shadowed)) {
+        if (resolve_const_member(e, shadowed) || resolve_input_member(e, shadowed) || resolve_phase_dt(e, shadowed)) {
             return;
         }
         if (!resolve_named_access_chain(e, shadowed, context)) {
@@ -9684,6 +9719,12 @@ void merge_field_access(FieldAccess& into, const FieldAccess& from) {
     into.fields.insert(from.fields.begin(), from.fields.end());
 }
 
+// Rows write traits, never input state, so input read by one row is the same for every other row.
+static bool effects_show_row_order(const HandlerContract& contract) {
+    return !contract.effect_acts.empty() ||
+           std::ranges::any_of(contract.effects, [](const std::string& domain) { return domain != "input"; });
+}
+
 IterationOrder derive_iteration_order(const HandlerContract& contract, bool unordered_limit) {
     if (contract.domain_kind != HandlerDomainKind::Unary) {
         return IterationOrder::Free;
@@ -9696,7 +9737,7 @@ IterationOrder derive_iteration_order(const HandlerContract& contract, bool unor
                        .has_value();
         });
     });
-    const bool observes = unordered_limit || !contract.emits.empty() || !contract.effects.empty() ||
+    const bool observes = unordered_limit || !contract.emits.empty() || effects_show_row_order(contract) ||
                           !contract.named_writes.empty() || reads_own_write || contract.observes_own_projection();
     if (observes) {
         return IterationOrder::Creation;
@@ -12645,7 +12686,7 @@ bool SemanticAnalyzer::local_non_template_symbol_exists(const std::string& name)
     return trait_names_.contains(name) || entity_names_.contains(name) || struct_names_.contains(name) ||
            enum_names_.contains(name) || event_names_.contains(name) || func_names_.contains(name) ||
            rule_names_.contains(name) || const_initializers_.contains(name) || asset_decl_types_.contains(name) ||
-           input_decl_types_.contains(name) || use_names_.contains(name);
+           result_.inputs.contains(name) || use_names_.contains(name);
 }
 
 bool SemanticAnalyzer::imported_non_template_symbol_exists(const std::string& name) const {
@@ -12900,6 +12941,11 @@ std::optional<SymbolId> SemanticAnalyzer::resolve_struct_callee(const ExprNode& 
     return resolved->symbol;
 }
 
+// `input.pressed(...)` calls `std.input.pressed` whatever alias the module gives `std.input`.
+static bool is_built_in_input_call(const std::vector<std::string>& segments) {
+    return segments.size() == 2 && segments.front() == "input";
+}
+
 // `alias.name(...)` where the imported module declares nothing named `name`.
 void SemanticAnalyzer::check_module_member_call(const CallExpr& call) {
     if (call.resolved_callee_id.has_value() || call.resolved_struct_id.has_value() ||
@@ -12908,6 +12954,13 @@ void SemanticAnalyzer::check_module_member_call(const CallExpr& call) {
     }
     const auto segments = callee_chain_segments(*call.callee);
     if (!segments.has_value() || segments->size() != 2) {
+        return;
+    }
+    if (is_built_in_input_call(*segments)) {
+        errors_.error(call.location,
+                      find_imported_module("std.input") == nullptr
+                          ? "`input." + segments->back() + "` needs `use std.input`"
+                          : "unknown function '" + segments->back() + "' in module 'std.input'");
         return;
     }
     const auto module = imports_.modules.find(segments->front());
@@ -13393,6 +13446,9 @@ std::optional<SymbolId> SemanticAnalyzer::lookup_imported_symbol(const ImportedS
     if (syms.assets.contains(name)) {
         return make_symbol_id(SymbolKind::Asset, syms.module_name, name);
     }
+    if (syms.inputs.contains(name)) {
+        return make_symbol_id(SymbolKind::Input, syms.module_name, name);
+    }
     if (auto group_it = syms.groups.find(name); group_it != syms.groups.end() && group_it->second.is_pub) {
         return group_it->second.group;
     }
@@ -13532,6 +13588,9 @@ std::optional<SymbolId> SemanticAnalyzer::resolve_callee_symbol(const ExprNode& 
     auto segments = callee_chain_segments(callee);
     if (!segments.has_value()) {
         return std::nullopt;
+    }
+    if (is_built_in_input_call(*segments)) {
+        segments->front() = "std.input";
     }
     auto resolved = resolve_name(*segments);
     if (!resolved.has_value() || !resolved->member_segments.empty() || resolved->symbol.kind != SymbolKind::Func) {
@@ -14229,8 +14288,8 @@ TypeInfo SemanticAnalyzer::infer_ident_expr_type(
             return *type;
         }
     }
-    if (auto input_it = input_decl_types_.find(ident.name); input_it != input_decl_types_.end()) {
-        return input_it->second == TypeKind::InputAxis ? make_input_axis_type() : make_input_button_type();
+    if (auto input_it = result_.inputs.find(ident.name); input_it != result_.inputs.end()) {
+        return input_it->second.type == TypeKind::InputAxis ? make_input_axis_type() : make_input_button_type();
     }
     if (entity_names_.contains(ident.name)) {
         errors_.error(location,
@@ -14559,6 +14618,9 @@ TypeInfo SemanticAnalyzer::infer_member_expr_type(
     if (member.resolved_asset_type.has_value()) {
         return asset_handle_type(*member.resolved_asset_type).value_or(make_unknown_type());
     }
+    if (member.resolved_input_type.has_value()) {
+        return *member.resolved_input_type == TypeKind::InputAxis ? make_input_axis_type() : make_input_button_type();
+    }
     if (const auto path = trait_field_path(member); path.has_value()) {
         return infer_trait_access_type(
             *path->first, path->second, location, filter_bindings, local_bindings, handler_event, pair_scope);
@@ -14587,8 +14649,11 @@ TypeInfo SemanticAnalyzer::infer_member_expr_type(
         return infer_handler_field_type(member, location, *handler_event);
     }
     const auto local = local_bindings.find(owner->name);
-    if (local == local_bindings.end() || !has_fields(local->second)) {
+    if (local == local_bindings.end()) {
         return make_unknown_type();
+    }
+    if (!has_fields(local->second)) {
+        return descend_vector_color_members(local->second, {member.member}, 0);
     }
     const auto& local_type = local->second;
     if (local_type.symbol_id.has_value()) {
@@ -14951,6 +15016,10 @@ TypeInfo SemanticAnalyzer::infer_expr_type(const ExprNode& expr,
             return make_string_type();
         }
         if (const auto* ident = std::get_if<IdentExpr>(&call->callee->expr);
+            ident != nullptr && ident->name == "float" && !func_names_.contains(ident->name)) {
+            return make_float_type();
+        }
+        if (const auto* ident = std::get_if<IdentExpr>(&call->callee->expr);
             ident != nullptr && ident->name == "adjacent" && !func_names_.contains(ident->name)) {
             return make_bool_type();
         }
@@ -15063,14 +15132,14 @@ TypeInfo SemanticAnalyzer::infer_expr_type(const ExprNode& expr,
                                               "' and '" + right.name + "'");
             return make_unknown_type();
         }
+        if (left.kind == TypeKind::Unknown || right.kind == TypeKind::Unknown) {
+            return make_unknown_type();
+        }
         if (left.kind == TypeKind::Float || right.kind == TypeKind::Float) {
             return make_float_type();
         }
         if (left.kind == TypeKind::Int && right.kind == TypeKind::Int) {
             return make_int_type();
-        }
-        if (left.kind == TypeKind::Unknown || right.kind == TypeKind::Unknown) {
-            return make_unknown_type();
         }
         return left;
     }

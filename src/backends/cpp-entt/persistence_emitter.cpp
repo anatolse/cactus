@@ -349,14 +349,15 @@ void emit_string_array(std::ostringstream& out, const std::string& name, const s
 }
 
 // Traits restore does not compare: those any entity may carry or lack, states
-// (a save does not record them) and Parent (restored from the hierarchy).
+// and projected traits (a save does not record them) and Parent (restored from the hierarchy).
 std::vector<std::string> unchecked_traits(const DecoratedProgram& program) {
     std::set<std::string> unchecked;
     for (const auto& trait : program.reachability.free_traits) {
         unchecked.insert(make_canonical_id(trait));
     }
     for (const auto& [_, trait] : program.traits) {
-        if (trait.state.has_value() || trait.name == "Parent") {
+        const bool projected = trait.symbol_id.has_value() && program.projection_phase.contains(*trait.symbol_id);
+        if (trait.state.has_value() || projected || trait.name == "Parent") {
             unchecked.insert(declaration_identity(trait));
         }
     }

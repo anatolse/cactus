@@ -162,3 +162,33 @@ The `std.input` `Key` enum SHALL include `Insert`, `Delete`, `Home` and `End`, n
 #### Scenario: Home and End bind buttons
 - **WHEN** two button inputs use `key = inp.Key.Home` and `key = inp.Key.End`
 - **THEN** each reports `down` only while its own key is held
+
+### Requirement: The built-in input name means std.input
+A call `input.f(...)` in a handler SHALL be a call of `std.input.f`, with the same parameter types, result type, effect and purity as the call through an import alias. An unknown function name SHALL be an error.
+
+#### Scenario: The result has a type
+- **WHEN** a handler has `let step = input.mouse_delta()` and then `p.v += step * p.k`, with `p.v: vec2` and `p.k: float`
+- **THEN** the program compiles
+
+#### Scenario: Hiding and reading need an order
+- **WHEN** two unordered rules of one phase call `input.consume(Fire)` and `input.pressed(Fire)`
+- **THEN** compilation fails with an unorientable-conflict error that names both and the `input` effect, as it does for `inp.consume` and `inp.pressed`
+
+#### Scenario: Reading input keeps the row order free
+- **WHEN** a rule only reads input and writes fields of its own row
+- **THEN** its rows need no fixed order, whichever spelling it uses
+
+### Requirement: Input actions of other modules can be used
+`alias.Action` SHALL be usable wherever a local input action is, when the module declares it `pub`. Two modules MAY declare actions with one name, and each use SHALL mean the action of its own module.
+
+#### Scenario: Read another module's action
+- **WHEN** module A declares `pub input Jump: button` and a rule of B calls `input.pressed(a.Jump)`
+- **THEN** the program compiles, and the call reads the control of `a.Jump`
+
+#### Scenario: A private action is rejected
+- **WHEN** module A declares `input Jump: button` and a rule of B calls `input.pressed(a.Jump)`
+- **THEN** compilation fails and says that `Jump` is not exported from A
+
+#### Scenario: One name in two modules
+- **WHEN** A and B both declare an action `Fire` with different keys
+- **THEN** each rule reads the key of its own module

@@ -255,24 +255,6 @@ TEST_CASE("Projection rules: every other writer of a projected trait is rejected
     }
 }
 
-TEST_CASE("Projection rules: a trait the runtime creates cannot be projected", "[projection-rules][storage]") {
-    auto source = kBase + R"(
-rule Caption:
-    each: Src
-    on render:
-        project rtext.ScreenLabel:
-            text = "a"
-            position = vec2(0.0, 0.0)
-)";
-    source.replace(source.find("use std.core\n"), std::string("use std.core\n").size(),
-                   "use std.core\nuse std.render.text as rtext\n");
-    const auto linked = link_program("stored_native", source);
-    INFO(linked.describe());
-    const auto error = error_naming(linked, "std.render.text.ScreenLabel");
-    CHECK(error.contains("the runtime creates it"));
-    CHECK(error.contains("clock_case.Caption/on std.core.render"));
-}
-
 // The keep and `single` checks report at the rule and at the `project` statement.
 TEST_CASE("Projection rules: a kept projected trait is rejected", "[projection-rules][storage]") {
     const auto linked = link_program("stored_keep", kBase + kShine + R"(

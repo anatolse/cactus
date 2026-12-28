@@ -146,21 +146,26 @@ void Machine::boundary(const SymbolId& event) {
     run_activation(kHostClock, {}, nullptr, {host_event(event, {}, 0)});
 }
 
-void Machine::activate(const SymbolId& phase, const std::vector<std::pair<std::string, Value>>& fields) {
+Occurrence Machine::bind_phase(const SymbolId& phase, const std::vector<std::pair<std::string, Value>>& fields) {
     const auto* plan = index_.phase(phase);
     if (plan == nullptr) {
         throw std::runtime_error("no phase " + make_canonical_id(phase));
     }
     const auto canonical = make_canonical_id(phase);
-    const Occurrence occurrence{.kind    = OccurrenceKind::Phase,
-                                .symbol  = phase,
-                                .payload = payload_of(plan->fields, canonical, fields, nullptr)};
+    Occurrence occurrence{.kind    = OccurrenceKind::Phase,
+                          .symbol  = phase,
+                          .payload = payload_of(plan->fields, canonical, fields, nullptr)};
     phase_payloads_.insert_or_assign(canonical, occurrence.payload);
+    return occurrence;
+}
+
+void Machine::activate(const SymbolId& phase, const std::vector<std::pair<std::string, Value>>& fields) {
+    const auto occurrence = bind_phase(phase, fields);
     for (const auto trait : index_.projected_in(phase)) {
         world_.clear_projected(trait);
     }
     const auto first = index_.handlers_for(ResolvedHandlerTrigger{.kind = HandlerTriggerKind::Phase, .symbol = phase});
-    run_activation(canonical, first, &occurrence, {}, &phase);
+    run_activation(make_canonical_id(phase), first, &occurrence, {}, &phase);
 }
 
 void Machine::post(const SymbolId& event,
@@ -732,7 +737,11 @@ void Interpreter::frame(const Fields& root) {
             run_periodic(*plan, dt);
             continue;
         }
-        machine_->activate(plan->phase, bound_fields(*plan, root));
+        if (phase_activates(machine_->index().program().execution_graph, *plan)) {
+            machine_->activate(plan->phase, bound_fields(*plan, root));
+        } else {
+            machine_->bind_phase(plan->phase, bound_fields(*plan, root));
+        }
     }
     machine_->drain_host();
 }

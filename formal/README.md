@@ -525,17 +525,19 @@ or prove that the compiler translated a handler or native body faithfully.
 
 ### C5 and native writes to traits
 
-In [effects.cactus](checks/effects.cactus), `Enter` calls
-`editor.camera_enter(false)`. The [analyzer](../src/frontend/semantic_analyzer.cpp)
-classifies it as an action on `editor`. The [generated callback](../src/backends/cpp-entt/cpp_entt_codegen.cpp)
-also disables active viewports. `Sample` copies `Scene[vp.Viewport].active`
-into `Scene[Log].was_active`. The generated graph leaves this pair unordered.
+F17 was a native editor call, `camera_enter`, that declared an action on
+`editor` and also disabled active viewports. No contract named that write, so
+a reader of the viewport stayed unordered. The editor is now written in Cactus and
+the native call is gone. In [effects.cactus](checks/effects.cactus), `Enter`
+writes `Scene[vp.Viewport].active` and `Sample` copies it into
+`Scene[Log].was_active`. The contract names both accesses, so the compiler puts
+the writer first.
 
 | Order on Inspect | Final active | Logged was_active |
 |---|---|---|
-| Enter then Sample | false | false |
-| Sample then Enter | false | true |
+| No `after:`, swap requested | false | false |
 | Sample declares `after: Enter`, swap requested | false | false |
+| Enter declares `after: Sample`, swap requested | false | true |
 
 The [headless probe](checks/effects.cpp) starts each run with an active
 scene viewport. Run it from `formal/` with the Windows build described above.
@@ -544,13 +546,15 @@ scene viewport. Run it from `formal/` with the Windows build described above.
 lake env lean --run checks/CheckOrders.lean effects
 ```
 
-[ContractExamples.lean](Cactus/ContractExamples.lean) models the editor
-action and two boolean fields. `violatesFrame` proves the current contract
-allows too few writes. Adding only a read would pass for an inactive
+[ContractExamples.lean](Cactus/ContractExamples.lean) models the removed editor
+action and two boolean fields. `violatesFrame` proves that its contract
+allowed too few writes. Adding only a read would pass for an inactive
 viewport and miss the write for an active one (`readAloneInsufficient`).
 Adding both accesses covers this model and exposes the conflict.
 `Camera.ordered` verifies the explicit edge. Under the field policy,
-the writer would automatically go first ([Viewport.withField](Cactus/EffectExamples.lean)).
+the writer goes first ([Viewport.withField](Cactus/EffectExamples.lean)).
+`directComplete`, `directMustOrder` and `directOrdered` show the same for the
+plain write of the new fixture.
 
 Run both checks below from `formal/` after `lake build`.
 
@@ -561,21 +565,14 @@ lake env lean --run checks/CheckOrders.lean effects-audit
 
 The [first check](checks/CheckContracts.lean) reads literal audit tables
 from C++ generated with `--contract-audit`. It compares 11 handlers against
-selected operations from three fixtures. The two camera contracts must
-match the Lean declarations up to permutation. The expected gaps are the
-read and assignment of `std.camera.viewport.Viewport.active` in `Enter`.
-The other ten cover the operations checked. This samples the compiler
+selected operations from three fixtures. The two viewport contracts must
+match the Lean declarations up to permutation. No handler may have a gap.
+This samples the compiler
 and depends on the audit table format.
 
 The [second check](checks/CheckOrders.lean) runs the audited C++ in all
-three cases above. It expects the audit to fail and checks the exact set
-of storage diagnostics. `Enter` accesses `std.camera.viewport.Viewport`,
-`std.editor.EditorCamera2D` and `std.camera.flat.Camera` outside its
-contract. The explicit edge fixes the observed order but leaves these
-diagnostics unchanged. The storage audit identifies traits only. The
-two-field model omits camera rig creation and other native accesses.
-This editor call is outside the reference fragment in §1. Update these
-reproductions when the compiler changes how it handles the pair.
+three cases above and expects no storage diagnostic. The storage audit
+identifies traits only.
 
 ### Compare conflict decisions with the scheduler
 
@@ -665,7 +662,7 @@ lost `after:`.
 **Assumptions.** An accepted plan is conditional on
 
 * the parser, name resolution and resolved rule ids;
-* contracts that cover the real handler bodies, which [the next check](#check-contracts-against-handler-bodies) decides for some handlers ([F17](../spec/activation_semantics.md#f17-a-native-camera-action-also-writes-viewport-state) is a counterexample);
+* contracts that cover the real handler bodies, which [the next check](#check-contracts-against-handler-bodies) decides for some handlers ([F17](../spec/activation_semantics.md#f17-a-native-camera-action-also-writes-viewport-state) was a counterexample);
 * the exported facts, which the check compares with the source only for `plan.cactus`;
 * associative and commutative reductions.
 
@@ -739,8 +736,7 @@ needs the assumption that its contract covers its body. The other handlers still
 **Unsupported handlers.** The check names every reason it finds and does not count the handler
 as covered. The reasons are
 
-* a call to any native function except `max` and `min`, directly or through a function. This
-  includes the camera call of F17, which stays open;
+* a call to any native function except `max` and `min`, directly or through a function;
 * commands, emitted events, projections, world queries, relation tests, loops and `match`
   statements;
 * pairs, relation rows, trait cells, links and states;
@@ -950,7 +946,7 @@ and [schedule](Cactus/ConflictScheduleExamples.lean) examples build by default.
 | 11a S `OccurrenceReach::reach`, `race` | **Fixed** across distinct layers. **Proved** for commuting jobs at one position. | `Occurrences.exactClosure`, `detection`, `acrossLayers`. Cover each job and route. Group delayed runs together. A cached visit may stand for the same handler and position only if it has the same successors and access summary. Preserve every invocation in the layer. |
 | 11b S `OccurrenceReach::race`, merged routes | **Fixed** for F16. First touch changes the log even though F1 routing is fixed, so the search follows both routes. | `Occurrences.Examples.Merged.counterexample`, `caught`, `mergedRejected` and `orderedAccepted`. `Occurrences.missesNothing` proves that the bounded search is complete. Use `Occurrences.checkedSchedules` on covered layers. |
 | 12 S `RunConflicts::compute`, `executions_conflict` | **Proved** for repeated runs with the same complete, self-compatible contract. | `ConflictSchedule.repeated` allows different field operands, as in `ConflictSchedule.Examples.twoRuns`. Use `foldsCommute` for all cross-command pairs and `Effects.commute` for observations. Require no acting effect, named projection write or single grant. Check even empty projections for membership changes and apply 6–8 and 14 to each run. Two runs that create entities do not commute (F22): `Spawn.Examples.Repeated.counterexample` and `orderedSenders`. |
-| 13 S `pair_conflict`, effects | **Proved** for separate domains or two observations. **Refuted** for the incomplete camera contract by F17. | `Effects.commute` preserves host state and the trace up to observation swaps. `Contracts.Examples.Camera.uncovered`, `enterComplete`, `sampleComplete`, `mustOrder` and `ordered` check the added read and write of `Viewport.active`. Cover other native storage separately. |
+| 13 S `pair_conflict`, effects | **Proved** for separate domains or two observations. **Fixed** for F17: no native call writes a trait outside its contract. | `Effects.commute` preserves host state and the trace up to observation swaps. `Contracts.Examples.Camera.uncovered`, `enterComplete`, `sampleComplete`, `mustOrder` and `ordered` check the added read and write of `Viewport.active`; `directComplete` and `directOrdered` check the plain write that replaced them. |
 | 14a A `order_observer`, `domain_meets` | **Proved** for unreachable readers, no shared matching domain or commuting folds. | `Spawn.swap`, `commutingReader`, `ConflictSchedule.countMatches`. Require complete reachability, stable matches and reader coverage. An order-free iteration must preserve the whole result, including effects. |
 | 14b A `row_domains`, `order_observer` | **Fixed** for F18. A selectionless query can see both blocks, so its filter counts as a domain. | `Spawn.Examples.queryResults`, `queryRejected` and `ConflictSchedule.Examples.queries`. The contract records each native call that sees creation order. Apply `Spawn.conflictIff` to distinct labels. |
 | 15a A `spawn_order_conflicts`, `activations` | **Fixed** across separate activations. An unreachable handler or an empty spawn block contributes no pair. | `ConflictSchedule.separateRoots` assumes the root sets cover every actual run, including delayed work. `Spawn.swap` covers empty blocks. Two runs of one handler belong to 12. Keep the external input order fixed. |
@@ -1030,8 +1026,8 @@ lake env lean --run checks/CheckOrders.lean repeated_spawn
 [CheckOrders](checks/CheckOrders.lean) changes the two targets in the
 hierarchy fixture to `self` on Child and Root for `hierarchy-own`. Each probe
 requires a rejection of the program without an order, with a message that names both
-rules and the reason, and then runs both explicit orders. Only `effects` (F17) is still
-accepted without an order, so its probe swaps the free pair instead.
+rules and the reason, and then runs both explicit orders. The pair in `effects` needs no
+declared order, because its data gives one. That probe also runs the program without `after:`.
 
 | Finding | Observation | First, then second | Second, then first |
 |---|---|---|---|

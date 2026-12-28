@@ -604,6 +604,7 @@ rule CursorCaptureToggle:
         Player
     after:
         ReadPlayerLook
+        ApplyJump
 
     when:
         not Game[Match].over

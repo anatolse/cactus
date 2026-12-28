@@ -1,0 +1,32 @@
+module perf_editor
+
+use std.core
+use std.editor.flat
+use std.camera.flat as cam
+use std.camera.viewport as vp
+use std.render.shapes as shapes
+use std.transform.flat as tf
+
+# A level of plain shapes in a game that imports the editor.
+
+trait Board:
+    let size: int = 16
+
+entity Field:
+    Board
+
+entity Eye:
+    cam.Camera
+    vp.Viewport
+
+template Block(at: vec2):
+    tf.WorldTransform:
+        position = at
+    shapes.Shape:
+        type = shapes.ShapeType.Rectangle
+        size = vec2(1.0, 1.0)
+
+rule Fill:
+    on load:
+        for i in range(0, Field[Board].size):
+            spawn Block(at = vec2(i * 2.0, 0.0))

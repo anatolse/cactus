@@ -172,6 +172,7 @@ public:
     // The requests of §5.
     void arrive();
     void boundary(const SymbolId& event);
+    Occurrence bind_phase(const SymbolId& phase, const std::vector<std::pair<std::string, Value>>& fields);
     void activate(const SymbolId& phase, const std::vector<std::pair<std::string, Value>>& fields);
     void post(const SymbolId& event, const std::vector<std::pair<std::string, Value>>& fields, std::uint64_t recipient);
     // Throws std::invalid_argument, and queues nothing, when a command is not one a rule could issue.
@@ -359,7 +360,6 @@ private:
     [[nodiscard]] Value binary(Frame& frame, const BinaryExpr& binary);
     [[nodiscard]] Value unary(Frame& frame, const UnaryExpr& unary);
     [[nodiscard]] Value constant(const SymbolId& symbol);
-    [[nodiscard]] std::optional<InputValue> input_named(const std::string& name) const;
     [[nodiscard]] FieldPlace read_place_of(Frame& frame, const ExprNode& expr, const TraitFieldRef& ref);
     [[nodiscard]] TraitArgument trait_argument(Frame& frame, const ExprNode& given, const SymbolId& trait);
     [[nodiscard]] std::uint64_t entity_of(Frame& frame, const ExprNode& base);

@@ -1,0 +1,56 @@
+module main
+
+use std.core as core
+use std.input as inp
+use pad as pad
+
+# This module's Fire is another key than `pad.Fire`.
+input Fire: button
+    key = inp.Key.G
+
+trait Seen:
+    var own: int = 0
+    var other: int = 0
+    var steer: float = 0.0
+    var step: vec2
+
+entity Watcher:
+    Seen
+
+rule Watch:
+    each: Seen as seen
+    on input:
+        if input.pressed(Fire):
+            seen.own += 1
+        if input.pressed(pad.Fire):
+            seen.other += 1
+        seen.steer = input.axis(pad.Steer)
+        let moved = input.mouse_delta()
+        seen.step += moved * 0.5
+
+# ── A tool that takes a control before the game ───────────────────────────────
+
+input Menu: button
+    key = inp.Key.M
+
+trait Presses:
+    var tool: int = 0
+    var game: int = 0
+
+entity Pad:
+    Presses
+
+rule GameReads:
+    each: Presses as presses
+    on input:
+        if input.pressed(Menu):
+            presses.game += 1
+
+rule ToolTakes:
+    each: Presses as presses
+    on core.early_input:
+        if not input.pressed(Menu):
+            return
+        presses.tool += 1
+        if presses.tool > 1:
+            input.consume(Menu)

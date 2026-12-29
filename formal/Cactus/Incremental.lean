@@ -30,9 +30,11 @@ def varying (fixed : List String) (b : Body N F) : List String := b.inputs.filte
 def settles (fixed : List String) (c : Contract N F) (b : Body N F) : Bool :=
   c.free && (reread c b).isEmpty && (varying fixed b).isEmpty
 
--- The contract without the named reads that only the gate makes.
+-- The contract without the named places that the body does not touch.
 def Contract.within [DecidableEq N] (c : Contract N F) (b : Body N F) : Contract N F :=
-  { c with namedReads := c.namedReads.filter fun (n, f) => b.reads.contains (.named n f) }
+  { c with
+    namedReads := c.namedReads.filter fun (n, f) => (b.reads ++ b.writes).contains (.named n f)
+    namedWrites := c.namedWrites.filter fun (n, f) => b.writes.contains (.named n f) }
 
 end Check
 
@@ -98,7 +100,7 @@ private theorem sameEval (I : Meaning V) (input : String → V) (row : E) (x : E
     simp only [eval, hc fun n h => same n (.inl (.inl h)), hx fun n h => same n (.inl (.inr h)),
       hy fun n h => same n (.inr h)]
 
-private theorem sameRun (I : Meaning V) (input : String → V) (row : E) (b : Body N F) (s : State E F V)
+theorem sameRun (I : Meaning V) (input : String → V) (row : E) (b : Body N F) (s : State E F V)
     (same : ∀ name ∈ b.inputs, input name = I.input name) :
     run { I with input } row entity b s = run I row entity b s := by
   induction b generalizing s with

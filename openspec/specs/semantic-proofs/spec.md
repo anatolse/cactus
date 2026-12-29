@@ -807,3 +807,113 @@ The check SHALL read a call to a function of `std.math`, one of its submodules o
 
 - **WHEN** the read of `pose.angle` is removed from that contract
 - **THEN** the check rejects the contract and names the missing read
+
+### Requirement: Contracts of pair rules are checked
+
+The check of handler bodies SHALL read a rule over pairs of entities. Accesses through either binding, and reads in `where:`, `limit:`, `order by:` and `reduce`, SHALL count as accesses of the handler. The guide SHALL state that the check finds a lost field but not a lost side of the pair. Rules over relation rows and `keep` rules SHALL be reported as unsupported with that reason.
+
+#### Scenario: A limited pair rule
+
+- **WHEN** a pair rule with `where:`, `order by:` and `limit: 1 per` one binding copies a field from the other binding, and its contract lists all accesses
+- **THEN** the check accepts the contract
+
+#### Scenario: A read in one clause
+
+- **WHEN** only one clause of a pair rule reads a field, and that field is removed from the contract
+- **THEN** the check rejects the contract and names the field and the binding
+
+#### Scenario: A reduced pair rule
+
+- **WHEN** a pair rule sums a field of one binding and writes the sum to the other
+- **THEN** the check accepts the contract, and rejects it without the summed field
+
+#### Scenario: A rule over relation rows
+
+- **WHEN** a binding of a rule ranges over the rows of a relation
+- **THEN** the handler is reported as unsupported with that reason
+
+### Requirement: A relation test is an access
+
+A test of a relation SHALL count as a read of that relation. The check SHALL reject a contract that omits it.
+
+#### Scenario: A lost relation
+
+- **WHEN** a pair rule tests a relation in `where:`, and the relation is removed from its contract
+- **THEN** the check rejects the contract and names the relation
+
+### Requirement: Skipping a whole pass has a proved condition
+
+The proofs SHALL establish that a pass which runs only after a recorded change gives the same worlds as one that runs on every activation, for every meaning of the operations. The premises SHALL be:
+- The pass reads no field it writes.
+- Its choice of runs depends only on the entities with their traits and on fields it reads.
+- No input varies between activations.
+- Each change of these entities, of a read field or of a written field is recorded.
+
+#### Scenario: Any choice of pairs
+
+- **WHEN** a rule keeps the first pair for each entity, or a sum over its pairs
+- **THEN** the proof covers skipping its pass, without a definition of the limit or the sum
+
+#### Scenario: A pass that reads what it writes
+
+- **WHEN** a pass adds 1 to a field for each pair
+- **THEN** the condition fails
+- **AND** an example shows that a skipped pass gives a different world
+
+#### Scenario: A choice that reads an unrecorded field
+
+- **WHEN** a field that only `where:` reads changes, and the change is not recorded
+- **THEN** an example shows that the skipped pass differs from the full pass
+
+#### Scenario: A written field changes from outside
+
+- **WHEN** the host changes a field that the pass wrote, and the change is not recorded
+- **THEN** an example shows that the skipped pass differs from the full pass
+
+### Requirement: Pair rules that run all or nothing are checked
+
+For each supported pair rule that the compiler runs in full or not at all, the check SHALL decide the condition from the checked contract. It SHALL require that the rule follows each field it reads or writes, each relation it tests, and each trait that a binding requires or excludes. A missing entry SHALL be an error that names it. A pair rule that runs only the pairs of changed rows, or that shares a written field with another such rule, SHALL be reported as not covered with that reason.
+
+#### Scenario: A complete list
+
+- **WHEN** a pair rule with a relation test follows all of these entries
+- **THEN** the check accepts the rule
+
+#### Scenario: A lost entry
+
+- **WHEN** any one of these entries is removed from what the rule follows
+- **THEN** the check fails and names that entry
+
+#### Scenario: A derived relation
+
+- **WHEN** a pair rule tests the closure of a relation and follows that relation
+- **THEN** the check accepts the rule
+
+#### Scenario: One trait on both sides
+
+- **WHEN** both bindings require one trait and the rule writes a field of only one of them
+- **THEN** the check accepts the rule
+
+#### Scenario: Only changed pairs
+
+- **WHEN** a pair rule runs only the pairs of changed rows
+- **THEN** the check reports it as not covered with that reason
+
+### Requirement: A recorded run covers pair rules
+
+The recorded run SHALL include a pair rule with a limit and one with a reducer. After each step their results SHALL equal those of full runs in the model. The run SHALL show that a pass without a change of its inputs did not run. The guide SHALL list as an assumption that the choice of pairs depends only on what the proof names.
+
+#### Scenario: The partner changes
+
+- **WHEN** a field changes that only the `where:` of the limited rule reads from the partner
+- **THEN** the pass runs and the world equals a full run
+
+#### Scenario: Nothing changed
+
+- **WHEN** a step changes nothing that the two rules read, write or select
+- **THEN** neither pass runs
+
+#### Scenario: A lost change of a partner
+
+- **WHEN** the program changes this field without reporting it
+- **THEN** the check rejects the run and names the step, the row and the written field

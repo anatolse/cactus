@@ -71,6 +71,50 @@ trait Watch:
 trait Handle:
     var turned: bool = false
 
+trait Tower:
+    var aim: float = 0.0
+
+trait Foe:
+    let hidden: bool = false
+    let distance: float = 1.0
+    let threat: float = 2.0
+
+trait Pot:
+    var fill: float = 0.0
+    var peak: float = 0.0
+
+trait Grain:
+    let weight: float = 1.0
+    let size: float = 2.0
+
+trait Plot:
+    var tint: float = 0.0
+
+trait Farmer:
+    let shade: float = 3.0
+
+relation Owns:
+    from: Plot one
+    to: Farmer
+
+trait Buyer:
+    let wish: float = 1.0
+    var paid: float = 0.0
+
+trait Seller:
+    let price: float = 2.0
+    var sold: float = 0.0
+
+entity Yard:
+    Tower
+    Foe
+    Pot
+    Grain
+    Plot
+    Farmer
+    Buyer
+    Seller
+
 entity Sign:
     Lamp
     Marked
@@ -216,6 +260,64 @@ rule Write:
         Caption as caption
     on tick:
         caption.text = text.format("{} left", caption.amount)
+
+# Each clause reads a field that nothing else reads.
+rule Aim:
+    pairs:
+        tower: Tower as t
+        foe: Foe as f
+    order by:
+        f.distance asc
+    where:
+        not f.hidden
+    limit: 1 per tower
+    on tick:
+        t.aim = f.threat
+
+rule Gather:
+    pairs:
+        pot: Pot as p
+        grain: Grain as g
+    where:
+        pot != grain
+    reduce per pot:
+        total = sum(g.weight)
+        most = max(g.size, default = 0.0)
+    on tick:
+        let half = total * 0.5
+        p.fill = half
+        p.peak = most
+
+rule Tend:
+    pairs:
+        plot: Plot as p
+        farmer: Farmer
+    where:
+        Owns(plot, farmer)
+    limit: 1 per plot
+    on tick:
+        p.tint = farmer[Farmer].shade
+
+rule Trade:
+    pairs:
+        buyer: Buyer as b
+        seller: Seller as s
+    limit: 1 per buyer, 1 per seller
+    on tick:
+        b.paid = s.price
+        s.sold = b.wish
+
+rule Walk:
+    pairs:
+        plot: Plot
+        row: Owns
+    after:
+        Tend
+    where:
+        row.from == plot
+    limit: 1 per plot
+    on tick:
+        plot[Plot].tint = 1.0
 
 rule Scroll:
     each:

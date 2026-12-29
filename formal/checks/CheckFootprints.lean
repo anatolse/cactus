@@ -1,4 +1,4 @@
-import Cactus.Incremental
+import Cactus.Passes
 import Lean.Data.Json
 import Std.Data.HashMap
 
@@ -24,6 +24,7 @@ private structure Handler where
   name : String
   trigger : String
   order : String
+  pairs : Bool
   unsupported : List String
   body : Code
   -- The body without the `when:` gate, which is tested once before the rows.
@@ -71,10 +72,12 @@ private def parse (json : Lean.Json) : Except String Handler := do
     match kinds.lookup kind with
     | some m => return (f, m)
     | none => throw s!"Unknown write kind {kind}"
-  let pass ← parseBody (← json.getObjVal? "body")
+  let clauses ← (← get (List Lean.Json) "clauses").mapM parseValue
+  let pass := guarded clauses (← parseBody (← json.getObjVal? "body"))
   let gate ← (← get (List Lean.Json) "gate").mapM parseValue
   return {
     name := ← get String "handler", trigger := ← get String "trigger", order := ← get String "order"
+    pairs := ← get Bool "pairs"
     unsupported := ← get (List String) "unsupported"
     body := gate.foldr (fun c inner => .branch c inner .done .done) pass, pass
     contract := ⟨← get (List String) "reads", writes, ← get (List (String × String)) "namedReads",
@@ -94,6 +97,7 @@ private def Verdict.text : Verdict → String
 
 private def placeText : Place String String → String
   | .own f => f
+  | .named "relation" f => f
   | .named n f => s!"{f} of {n}"
 
 private def kindText (m : Mode) : String := ((kinds.find? (·.2 == m)).map (·.1)).getD "?"
@@ -156,18 +160,19 @@ private def Skipping.text : Skipping → String
 private def needed (h : Handler) (u : Followed) : List String :=
   let trait := fun (f : String) => ".".intercalate (f.splitOn "." |>.dropLast)
   let fields := (h.contract.reads ++ h.contract.writes.map (·.1)).map fun f => if u.lets.contains f then trait f else f
-  let named := (h.contract.within h.pass).namedReads.map (trait ·.2)
+  let named := (h.contract.within h.pass).namedReads.map fun (n, f) => if n == "relation" then f else trait f
   (u.requires ++ u.excludes ++ named ++ fields).eraseDups
 
 private def skipping (h : Handler) : Skipping := Id.run do
   let some u := h.unit | return .none
   unless judge h == .covered do return .notCovered "outside the body model"
-  if h.order == "none" then return .notCovered "no selection of single entities"
+  if h.order == "none" && !h.pairs then return .notCovered "no selection of single entities"
   if u.fold > 1 then return .notCovered "a group of rules that write one field"
   if u.fused > 0 then return .notCovered "a fused projection"
+  if h.pairs && u.level != "full" then return .notCovered "only the pairs of changed rows"
   let contract := h.contract.within h.pass
   unless covers contract h.pass do return .notCovered "a contract that does not cover the pass"
-  unless settles h.constants contract h.pass do
+  unless (if h.pairs then quiet else settles) h.constants contract h.pass do
     unless (reread contract h.pass).isEmpty do return .notCovered "a read of a field that it writes"
     return .notCovered "an input that varies"
   if let (n, f) :: _ := contract.namedReads then
@@ -212,13 +217,14 @@ private def damageEach (h : Handler) : IO Unit := do
           s!"{f} is not only a {kind}"
   for (n, f) in c.namedReads do
     damage h s!"lost read {f} of {n}" { c with namedReads := c.namedReads.filter (· != (n, f)) }
-      s!"missing read of {f} of {n}"
+      s!"missing read of {placeText (.named n f)}"
   for (n, f) in c.namedWrites do
     damage h s!"lost write {f} of {n}" { c with namedWrites := c.namedWrites.filter (· != (n, f)) }
-      s!"missing write of {f} of {n}"
+      s!"missing write of {placeText (.named n f)}"
 
 private def own (f : String) : Place String String := .own s!"footprint.{f}"
 private def ofA (f : String) : Place String String := .named "footprint.A" s!"footprint.{f}"
+private def side (binding f : String) : Place String String := .named s!"@{binding}" s!"footprint.{f}"
 private def binary (name : String) (x y : Value) : Value := .call name (.pair x y)
 
 private def isColor (name : String) : Value :=
@@ -262,14 +268,33 @@ private def bodies : List (String × Code) :=
         .done),
     ("Write",
       .write (own "Caption.text")
-        (binary "std.text.format" (.input "\"{} left\"") (.read (own "Caption.amount"))) .done)]
+        (binary "std.text.format" (.input "\"{} left\"") (.read (own "Caption.amount"))) .done),
+    ("Aim",
+      guarded [.call "unary not" (.read (side "foe" "Foe.hidden")), .read (side "foe" "Foe.distance"), .input "1"] <|
+      .write (side "tower" "Tower.aim") (.read (side "foe" "Foe.threat")) .done),
+    ("Gather",
+      guarded [binary "!=" (.input "@pot") (.input "@grain"), .read (side "grain" "Grain.weight"),
+        .read (side "grain" "Grain.size"), .input "0.0"] <|
+      .set 2 (binary "*" (.slot 0) (.input "0.5")) <|
+      .write (side "pot" "Pot.fill") (.slot 2) <| .write (side "pot" "Pot.peak") (.slot 1) .done),
+    ("Tend",
+      guarded [binary "holds" (.read (.named "relation" "footprint.Owns")) (.pair (.input "@plot") (.input "@farmer")),
+        .input "1"] <|
+      .write (side "plot" "Plot.tint") (.read (side "farmer" "Farmer.shade")) .done),
+    ("Trade",
+      guarded [.input "1", .input "1"] <|
+      .write (side "buyer" "Buyer.paid") (.read (side "seller" "Seller.price")) <|
+      .write (side "seller" "Seller.sold") (.read (side "buyer" "Buyer.wish")) .done)]
 
 private def reasons : List (String × String) :=
-  [("Scroll", "native call std.input.wheel_delta"), ("Look", "a match on the traits of another entity"),
+  [("Walk", "relation rows"), ("Scroll", "native call std.input.wheel_delta"),
+    ("Look", "a match on the traits of another entity"),
     ("Turn", "a state match"), ("Enter", "native call std.input.set_cursor_captured"),
     ("Remove", "commands"), ("Ambiguous", "one name for two traits")]
 
 private def ordered : List String := ["CopyFromA", "Report"]
+
+private def pairRules : List String := ["Aim", "Gather", "Tend", "Trade"]
 
 private def damageOrder (h : Handler) (expected : RowOrder) : IO Unit := do
   unless rowOrder h == expected do fail s!"{h.name}: expected{expected.text}, found{(rowOrder h).text}"
@@ -293,7 +318,9 @@ private def checkFixture (probe : String) : IO Unit := do
       unless bodies.lookup name == some h.body do fail s!"{h.name}: the exported body differs from the source"
       unless judge h == .covered do fail s!"{h.name}: expected covered"
       damageEach h
-      damageOrder h (if ordered.contains name then .creation else .free)
+      if pairRules.contains name then
+        unless rowOrder h == .none do fail s!"{h.name}: a pass over pairs has no row order"
+      else damageOrder h (if ordered.contains name then .creation else .free)
 
 private structure Visit where
   handler : String
@@ -351,6 +378,28 @@ private def rejectVisit (h : Handler) (entities : Entities) (v : Visit) (change 
     fail s!"{h.name}, {change}: expected a rejection, {reason}, found {found.getD "none"}"
   IO.println s!"  {change} → rejected, {reason}"
 
+private abbrev Table := Std.HashMap (Nat × String) (List Int)
+
+private abbrev PairRun := Run String Nat (List Int)
+
+private def carriers (t : Table) (f : String) : List Nat := ((t.toList.filter (·.1.2 == f)).map (·.1.1)).mergeSort
+
+private def pairRun (e : Entities) (sides : List (String × Nat)) (slots : List Int) : PairRun :=
+  ⟨integers e 0, 0, fun n => (sides.lookup n).getD (e.number n), fun i => (slots[i]?).toList⟩
+
+private def first (t : Table) (n : Nat) (f : String) : Int := (t.getD (n, f) []).getD 0 0
+
+-- The runs of the two pair rules of rows.cactus, written by hand from their clauses.
+private def choices (e : Entities) (t : Table) : String → Option (List PairRun)
+  | "rows.Watch" =>
+    let guards := (carriers t "rows.Guard.reach").filter fun g => first t g "rows.Guard.reach" >= 2
+    some <| (carriers t "rows.Post.watched").flatMap fun p =>
+      (guards.take 1).map fun g => pairRun e [("@post", p), ("@guard", g)] []
+  | "rows.Collect" =>
+    let grams := (carriers t "rows.Apple.grams").map fun a => first t a "rows.Apple.grams"
+    some <| (carriers t "rows.Basket.sum").map fun b => pairRun e [("@basket", b)] [grams.foldl (· + ·) 0]
+  | _ => none
+
 private structure Activation where
   step : String
   passes : List (String × List Nat × Nat)
@@ -371,13 +420,16 @@ private def activations (rowsProbe mode : String) : IO (Entities × List Activat
     let steps ← (← json.getObjValAs? (List Lean.Json) "steps").mapM parseActivation
     return ({ named := ← json.getObjValAs? _ "named" }, steps)
 
-private abbrev Table := Std.HashMap (Nat × String) (List Int)
-
 -- Full runs of the same rules, from the recorded world before them. A table after each row keeps lookups cheap.
 private def fullRuns (handlers : List Handler) (entities : Entities) (a : Activation) : Except String Table := do
   let mut table : Table := Std.HashMap.ofList (a.start.map fun (k, x) => (k, [x]))
   for (name, rows, _) in a.passes do
     let some h := handlers.find? (·.name == name) | throw s!"{name} is not exported"
+    if let some runs := choices entities table name then
+      let before := table
+      let cells := execute h.constants (fun _ => []) h.pass runs (fun k => before.getD k [])
+      table := before.fold (init := ∅) fun next k _ => next.insert k (cells k)
+      continue
     for row in rows do
       let before := table
       let cells := pass (integers entities) entities.number h.body (fun _ => []) [row] (fun k => before.getD k [])
@@ -400,7 +452,7 @@ private def damageFollowed (h : Handler) : IO Unit := do
   let expect := fun (damaged : Handler) (reason : String) => do
     unless skipping damaged == .notCovered reason do fail s!"{h.name}: expected {reason}, found{(skipping damaged).text}"
     IO.println s!"  {reason} → not covered"
-  expect { h with constants := [] } "an input that varies"
+  unless h.pass.inputs.isEmpty do expect { h with constants := [] } "an input that varies"
 
 -- `Limit.most` is what the body reads from Board, so one change there concerns every row.
 private def damageNamed (h : Handler) : IO Unit := do
@@ -421,7 +473,11 @@ private def checkReasons (probe : String) : IO Unit := do
       ("Mark", .notCovered "a group of rules that write one field"),
       ("Light", .notCovered "a read of a field that it writes"),
       ("Show", .accepted), ("Own", .accepted), ("Weigh", .accepted), ("Follow", .accepted), ("Measure", .accepted),
-      ("Shelter", .accepted), ("Swing", .accepted)]
+      ("Shelter", .accepted), ("Swing", .accepted),
+      ("Watch", .accepted), ("Explore", .accepted), ("Stack", .accepted), ("Collect", .accepted), ("Color", .accepted),
+      ("Hoist", .notCovered "a group of rules that write one field"),
+      ("Strike", .notCovered "a group of rules that write one field"),
+      ("Lift", .notCovered "only the pairs of changed rows")]
   unless handlers.map (·.name) == expected.map ("incremental." ++ ·.1) do
     fail "The exported handlers differ from incremental.cactus"
   for (h, _, answer) in handlers.zip expected do
@@ -437,7 +493,8 @@ private def checkReasons (probe : String) : IO Unit := do
       let changing := skipping { h with unit := some { u with lets := [] } }
       unless changing == .missing "incremental.Weight.grams" do fail s!"{h.name}: found{changing.text}"
       IO.println "  Weight not followed → rejected"
-    if h.name == "incremental.Shelter" then damageFollowed h
+    let followed := ["Shelter", "Watch", "Explore", "Stack", "Collect", "Color"].map ("incremental." ++ ·)
+    if followed.contains h.name then damageFollowed h
 
 -- Equal end values do not show which rows ran, so compare the visits too.
 private def checkNamedSteps (steps : List Activation) : IO Unit := do
@@ -456,6 +513,15 @@ private def checkNamedSteps (steps : List Activation) : IO Unit := do
   expect "the tested trait returns" "rows.Name" fun visited _ => visited == 1
   IO.println "  a named change runs every row, an opening gate only the changed ones, a lost trait only its row"
 
+-- A pair pass runs in exactly the steps that change what it reads, writes or selects.
+private def checkPairSteps (steps : List Activation) : IO Unit := do
+  let partners := ["first run", "a partner is spawned", "a partner is removed"]
+  for (rule, active) in [("rows.Watch", partners ++ ["a partner leaves the choice", "host edit of a pair result"]),
+      ("rows.Collect", partners)] do
+    let ran := steps.filter fun a => a.passes.any fun (name, _, visited) => name == rule && visited > 0
+    unless (ran.map (·.step)).isPerm active do fail s!"{rule} ran in {ran.map (·.step)}"
+  IO.println "  a pair pass runs only after a change of its inputs, its results or its partners"
+
 -- The same step without the change of the trait cell must not explain the end values.
 private def checkTraitCell (handlers : List Handler) (entities : Entities) (steps : List Activation) : IO Unit := do
   let some (before, a) := (steps.zip (steps.drop 1)).find? (·.2.step == "a tested trait leaves")
@@ -473,7 +539,8 @@ private def checkSteps (probe rowsProbe : String) : IO Unit := do
   checkReasons probe
   let handlers ← load probe "checks/rows.cactus"
   for (name, expected) in [("ApplyRequest", Skipping.accepted), ("Reader", .accepted),
-      ("Tell", .accepted), ("Show", .accepted), ("Hold", .accepted), ("Name", .accepted), ("Count", .none),
+      ("Tell", .accepted), ("Show", .accepted), ("Hold", .accepted), ("Name", .accepted), ("Watch", .accepted),
+      ("Collect", .accepted), ("Count", .none),
       ("CopyFromA", .none)] do
     let some h := handlers.find? (·.name == s!"rows.{name}") | fail s!"{name} is not exported"
     report h
@@ -486,7 +553,9 @@ private def checkSteps (probe rowsProbe : String) : IO Unit := do
   for a in steps do
     let model ← IO.ofExcept (fullRuns handlers entities a)
     if let some fault := activationFault a model then fail fault
-    let runs := a.passes.map fun (name, rows, visited) => s!"{name} {visited} of {rows.length}"
+    let runs := a.passes.map fun (name, rows, visited) =>
+      if handlers.any fun h => h.name == name && h.pairs then s!"{name} {visited} pairs"
+      else s!"{name} {visited} of {rows.length}"
     IO.println s!"  {a.step}: {", ".intercalate runs} rows, equal to full runs"
     for i in List.range a.finish.length do
       let damaged := { a with finish := a.finish.modify i fun (k, x) => (k, x + 1) }
@@ -499,8 +568,9 @@ private def checkSteps (probe rowsProbe : String) : IO Unit := do
   IO.println s!"  the self of A in every row → rejected, {fault.getD ""}"
   checkNamedSteps steps
   checkTraitCell handlers entities steps
+  checkPairSteps steps
   for (mode, field) in [("--lost", "rows.Motion.velocity"), ("--lost-with-another", "rows.Motion.velocity"),
-      ("--lost-named", "rows.Shown.most")] do
+      ("--lost-named", "rows.Shown.most"), ("--lost-partner", "rows.Post.watched")] do
     let (entities, steps) ← activations rowsProbe mode
     let faults ← steps.filterMapM fun a => return activationFault a (← IO.ofExcept (fullRuns handlers entities a))
     let [fault] := faults | fail s!"{mode}: expected one rejection, found {faults}"

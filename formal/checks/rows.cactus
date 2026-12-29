@@ -42,6 +42,32 @@ trait Label:
 
 trait Frozen
 
+trait Post:
+    var watched: int = 0
+
+trait Basket:
+    var sum: int = 0
+
+trait Guard:
+    var reach: int = 2
+    var rank: int = 0
+
+trait Apple:
+    let grams: int = 0
+
+entity Gatehouse:
+    Post
+
+entity Tower:
+    Post
+    Basket
+
+template Helper(rank: int):
+    Guard:
+        rank = rank
+    Apple:
+        grams = rank
+
 entity A:
     Request:
         velocity = 3
@@ -92,6 +118,23 @@ pub extern event Arrive:
 
 pub extern event Leave:
     velocity: int
+
+pub extern event Join:
+    rank: int
+
+pub extern event Quit:
+    rank: int
+
+rule Hire:
+    on Join:
+        spawn Helper(rank = Join.rank)
+
+rule Dismiss:
+    each:
+        Guard as guard
+    on Quit:
+        if guard.rank == Quit.rank:
+            destroy self
 
 rule Enter:
     on Arrive:
@@ -177,6 +220,26 @@ rule Name:
                 label.value = 2
             _ =>
                 label.value = 1
+
+# Only `where:` reads the reach of a guard. The oldest guard that passes gives its rank.
+rule Watch:
+    pairs:
+        post: Post as p
+        guard: Guard as g
+    where:
+        g.reach >= 2
+    limit: 1 per post
+    on tick:
+        p.watched = g.rank
+
+rule Collect:
+    pairs:
+        basket: Basket as b
+        apple: Apple as a
+    reduce per basket:
+        total = sum(a.grams)
+    on tick:
+        b.sum = total
 
 # The change feed records only fields that some rule reads incrementally.
 rule Reader:

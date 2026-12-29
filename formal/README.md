@@ -36,6 +36,7 @@ are in `Cactus.Schedule`.
 | A contract covers each access of a real body in a small fragment. | [`Bodies.covers`](Cactus/Bodies.lean) with `footprint`, `coverage` and `reduction`. [CheckFootprints](checks/CheckFootprints.lean) evaluates `covers` on exported bodies. | The [assumptions of the contract check](#check-contracts-against-handler-bodies). |
 | A real pass in the same fragment gives one world for every order of its rows. | [`Bodies.anyOrder`](Cactus/Rows.lean) with `rowsCommute` and `acceptedVisit`. [CheckFootprints](checks/CheckFootprints.lean) decides `Contract.free`. | A covered contract and the [assumptions of the row order check](#check-the-order-of-rows). |
 | A run over the changed rows gives the world of a full run. | [`Bodies.everyRun`](Cactus/Incremental.lean) with `settled` and `narrowedPass`. [CheckFootprints](checks/CheckFootprints.lean) decides `settles`. | A complete record of changes and the [assumptions of the skipped row check](#check-skipped-rows). |
+| A pass over pairs may be skipped if nothing that it reads, writes or selects changed. | [`Bodies.allOrNothing`](Cactus/Passes.lean) with `samePasses`, `passTwice` and `quietPass`. [CheckFootprints](checks/CheckFootprints.lean) decides `quiet`. | A complete record of changes and the [assumptions of the skipped pass check](#skipped-passes-over-pairs). |
 
 For the rows of a supported rule, use `anyOrder`. For another update, use `separateSchedules`
 with the entities of the pass as members, `before` always false, and cells keyed by entity and
@@ -716,6 +717,14 @@ A `match` on a value or on the traits of `self` becomes nested conditions, one f
 the first matching arm runs, even if it writes the matched field. An arm that names a trait reads
 one more place, whether the row has the trait. A contract that reads the whole trait allows it.
 
+**Pairs.** A rule with `pairs:` reads and writes the entities of its bindings. Each binding is a
+name in the tree, so `t.aim` of a tower and `f.threat` of a foe are different places. The clauses
+`where:`, `order by:`, `limit:` and `reduce:` choose the pairs, and the choice reads fields too.
+The probe exports what they read, and Lean puts it in front of the body (`guarded`). A relation
+is one place for all its rows, in rules without pairs too. The contract of the compiler names fields without a binding, so
+the check gives a field to each binding that requires its trait. It finds a field that the
+contract lost. It can't find a contract that means the other binding.
+
 The check removes each access of the fixture from its contract and gives each write every wrong
 reduction. It rejects each copy and names the access.
 [BodyExamples](Cactus/BodyExamples.lean) proves the same kinds of damage for small bodies.
@@ -739,10 +748,10 @@ needs the assumption that its contract covers its body. The other handlers still
 as covered. The reasons are
 
 * a call to any other native function;
-* commands, emitted events, projections, world queries, relation tests and loops;
+* commands, emitted events, projections, world queries and loops;
 * a `match` on a state or on the traits of another entity;
-* pairs, relation rows, trait cells, links and states;
-* keep, drawing and external rules, `reduce:`, `limit:`, `order_by:` and `repeat:`, and
+* a binding over the rows of a relation, trait cells, links and states;
+* keep, drawing and external rules, `repeat:`, `limit:` and `order by:` without pairs, and
   `on added`, `on removed` and `on lost`;
 * a trait passed to a function or used as a whole, and a name that the probe cannot resolve;
 * a reduction on one component of a value.
@@ -836,7 +845,7 @@ The names below are in `Cactus.Schedule.Bodies`. The first five are theorems.
 | `everyRun` | With complete records, every sequence of activations and outside changes gives the world of the full runs. An activation may have a closed gate. |
 | `settles` | The decision that the check evaluates and the theorems assume. The body reads no field that it writes, neither of its own row nor of a named entity, and uses no input that varies between runs, such as `tick.dt`. |
 | `Step.complete` | The record holds each row that entered the selection, and each row whose read or written field was changed by anything but the rule. A change of a named field that the body reads puts every row in the record. |
-| `Contract.within` | The contract of the body alone, without the named reads that only the gate makes. |
+| `Contract.within` | The contract of the body alone, without the named places that it does not touch: those that only the gate reads, and a write that the probe lists for the wrong binding. |
 
 The theorems hold for any meaning of the operations, so also for `float`. Another rule is an
 outside change like a host edit. [IncrementalExamples](Cactus/IncrementalExamples.lean) shows a
@@ -858,17 +867,18 @@ them in different ways.
   the record. A closed gate runs nothing and keeps the changed rows. An open one runs only them,
   so the level may be `delta`. The probe exports the gate apart from the body.
 
-**A real run.** The rows probe takes a world through 15 steps: the first run, no change, host
+**A real run.** The rows probe takes a world through 19 steps: the first run, no change, host
 edits of a read and of a written field, a spawn, a removal, and a row that leaves the selection,
 changes outside it and enters it. Then a field of A changes that `Show` reads, a row changes
 while the gate of `Hold` is closed, and the gate opens. At the end a row loses and regains the
-trait that `Name` tests. `Tell` compares `self` with A. `Reader` runs after `ApplyRequest` and
-reads what it writes. After each step Lean compares the world with full runs of the six rules.
-It also checks the number of visited rows: the change at A runs all rows of `Show`, the opening
-gate only the changed rows of `Hold`, and the lost trait only one row of `Name`. It rejects the
-step of the lost trait if the model does not see the loss, and a model in which every row has the
-`self` of A. In three more runs the probe changes a request or the field of A without reporting
-it. Lean must reject the run and name the row.
+trait that `Name` tests. Four more steps concern [pairs](#skipped-passes-over-pairs). `Tell`
+compares `self` with A. `Reader` runs after `ApplyRequest` and reads what it writes. After each
+step Lean compares the world with full runs of the rules. It also checks the number of visited
+rows: the change at A runs all rows of `Show`, the opening gate only the changed rows of `Hold`,
+and the lost trait only one row of `Name`. It rejects the step of the lost trait if the model
+does not see the loss, and a model in which every row has the `self` of A. In three more runs the
+probe changes a request or the field of A without reporting it. Lean must reject the run and name
+the row.
 
 `ctest -L formal` runs both checks. To run them by hand, build the probes and then use these
 commands in PowerShell from `formal/` after `lake build`.
@@ -878,18 +888,47 @@ $tests = '../build-clang-o3-release/tests'
 lake env lean --run checks/CheckFootprints.lean $tests/footprint_probe.exe --steps $tests/rows_probe.exe
 ```
 
+#### Skipped passes over pairs
+
+A rule with pairs has no rows of its own to skip. The compiler runs such a pass whole or not at
+all (level `full`), so the proof is about the whole pass. The names below are in
+[Passes.lean](Cactus/Passes.lean). The first four are theorems.
+
+| Declaration | What it says |
+|---|---|
+| `samePasses` | Two worlds that agree on what the contract reads and on the members choose the same pairs, and the pass gives them the same results. |
+| `passTwice` | A quiet pass that runs twice changes nothing the second time. |
+| `quietPass` | This stays true while the places that the contract names and the members keep their values. |
+| `allOrNothing` | With complete records, running the pass only after a recorded change gives the world of running it always. |
+| `quiet` | The decision that the check evaluates and the theorems assume. The contract covers the body together with its clauses, neither reads a field that the pass writes, and no input varies between runs. |
+
+The choice of pairs is any function of the members and of the places that the contract reads.
+The theorems don't need to know how `limit:` or a reducer works.
+[PassExamples](Cactus/PassExamples.lean) shows a different world for each condition that is
+dropped, such as a choice that reads an unrecorded field or a partner that enters unseen.
+
+The rule must follow the traits under each binding and its `without:`, the fields of the clauses
+and the relations that it tests. A derived relation such as `closure(Door)` is not stored, so the rule
+follows it by following `Door`. The recorded steps include two such rules. `Watch` takes the
+oldest guard whose reach is large enough, and `Collect` adds up all apples. A partner stops
+passing `where:`, is spawned and is removed, and a host edits a result. Each pass must run after
+exactly the steps that concern it. In one more run the reach of a guard changes without a
+report, and Lean must reject the run.
+
 **Not covered.** The check reports these rules with a reason and does not count them:
 
 * rules that write one field together and share one record;
 * readers of a fused projection;
+* rules with pairs that run only the pairs of changed rows (level `delta`);
 * rules that read a field they write, also by `or`, `max` or a write to one component. A second
   run can be harmless there, but that needs laws about the operations;
 * rules outside the [contract check](#check-contracts-against-handler-bodies).
 
 On 2026-12-29 the check ran on 355 programs: the examples, the test fixtures and the fixtures of
-`formal/checks`. Of the 227 distinct handlers that run by changes, 114 may skip rows by this
-proof, 24 of them in `formal/checks`. 83 are outside the contract check, 20 share a written
-field, 5 read a fused projection and 5 read a field that they write. No handler missed an entry.
+`formal/checks`. Of the 242 distinct handlers that run by changes, 153 may skip rows or whole
+passes by this proof, 34 of them in `formal/checks`. 37 are outside the contract check, 37 share a
+written field, 5 run only changed pairs, 5 read a fused projection and 5 read a field that they
+write. No handler missed an entry.
 
 **Limits.** The result needs the assumptions of the contract check. In addition
 
@@ -900,6 +939,8 @@ field, 5 read a fused projection and 5 read a field that they write. No handler 
   recorded steps show this for one gate. The test that a named entity is alive counts as a gate;
 * the probe marks which inputs are constant. Functions that only compute a value give the same
   result for the same arguments;
+* the choice of pairs depends only on the members, the traits and relations that the rule follows, and
+  the fields that its clauses read. The export of the clauses and the order of members are not proved;
 * the recorded steps cover one small world, not every world.
 
 ## Conflict table

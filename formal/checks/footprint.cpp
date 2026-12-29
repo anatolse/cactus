@@ -6,6 +6,7 @@
 
 #include "../../tests/linked_program.hpp"
 #include "backends/cpp-entt/keep_slots.hpp"
+#include "backends/cpp-entt/type_utils.hpp"
 #include "backends/interp/program_index.hpp"
 #include "program_facts.hpp"
 
@@ -57,6 +58,14 @@ std::string call(const std::string& name, const std::vector<std::string>& argume
     return call(name, packed);
 }
 
+// A whole relation is one place of this owner.
+constexpr const char* kRelations = "relation";
+
+// The owner of a place that the body reaches through a binding of a pair.
+std::string side(const std::string& binding) {
+    return "@" + binding;
+}
+
 // Copies a resolved body. It takes accesses from names and resolved ids, never from the marks
 // that contract inference leaves in the tree.
 class BodyExport {
@@ -84,6 +93,22 @@ public:
         }
     }
 
+    void bind(const PairClause& pairs) {
+        for (const auto& binding : pairs.bindings) {
+            bindings_.push_back(binding.name);
+            for (const auto& entry : binding.traits) {
+                if (entry.alias.has_value() && entry.resolved_trait_id.has_value()) {
+                    name_trait(*entry.alias, *entry.resolved_trait_id, side(binding.name));
+                }
+            }
+        }
+    }
+
+    // The result of a reducer is a local that has its value before the body starts.
+    void add_local(const std::string& name, Scope& scope) {
+        scope.insert_or_assign(name, next_slot_++);
+    }
+
     std::string statements(const Statements& body, Scope scope) {
         return json_list(body, [&](const auto& statement) { return this->statement(*statement, scope); });
     }
@@ -108,13 +133,22 @@ private:
         return input("?");
     }
 
-    void name_trait(const std::string& name, const SymbolId& trait) {
-        if (aliases_.emplace(name, trait).first->second != trait) {
+    // A trait of the row, or of the entity that `owner` names.
+    struct Alias {
+        SymbolId trait;
+        std::optional<std::string> owner;
+
+        friend bool operator==(const Alias&, const Alias&) = default;
+    };
+
+    void name_trait(const std::string& name, const SymbolId& trait, const std::optional<std::string>& owner = {}) {
+        const Alias alias{.trait = trait, .owner = owner};
+        if (aliases_.emplace(name, alias).first->second != alias) {
             reject("one name for two traits");
         }
     }
 
-    std::string place(const std::optional<SymbolId>& entity, const SymbolId& trait, const std::string& field) {
+    std::string place(const std::optional<std::string>& owner, const SymbolId& trait, const std::string& field) {
         const auto* record = find_program_trait(*program_, make_canonical_id(trait));
         if (record == nullptr || record->is_dimensioned() || record->lost_link.has_value() ||
             record->state.has_value()) {
@@ -124,7 +158,7 @@ private:
             return reject("an unknown field");
         }
         const auto key = quoted(make_canonical_id(trait) + "." + field);
-        return entity.has_value() ? node("named", {quoted(*entity), key}) : node("own", {key});
+        return owner.has_value() ? node("named", {quoted(*owner), key}) : node("own", {key});
     }
 
     // A bare name means a field only when exactly one trait of the row has it.
@@ -140,10 +174,14 @@ private:
     }
 
     std::string trait_access(const TraitAccessExpr& access, const std::string& field) {
-        const bool named = access.named_ref().has_value() && !access.link_target.has_value() && !access.cell &&
-                           !access.short_form && !access.carrier_self;
-        return named ? place(access.resolved_entity_id, *access.resolved_trait_id, field)
-                     : reject("an access through a link, a cell or a pair");
+        const bool bound = access.pair_binding_index.has_value();
+        if (access.link_target.has_value() || access.cell || access.short_form || access.carrier_self ||
+            !access.resolved_trait_id.has_value() || (!bound && !access.resolved_entity_id.has_value())) {
+            return reject("an access through a link or a cell");
+        }
+        const auto owner = bound ? side(bindings_.at(*access.pair_binding_index))
+                                 : make_canonical_id(*access.resolved_entity_id);
+        return place(owner, *access.resolved_trait_id, field);
     }
 
     std::string value(const LiteralExpr& literal, const Scope& /*scope*/) {
@@ -163,6 +201,9 @@ private:
         }
         if (ident.resolved_entity_id.has_value()) {
             return constant(make_canonical_id(*ident.resolved_entity_id));
+        }
+        if (std::ranges::contains(bindings_, ident.name)) {
+            return constant(side(ident.name));
         }
         return aliases_.contains(ident.name) ? reject("a whole trait as a value") : bare_field(ident.name);
     }
@@ -197,14 +238,16 @@ private:
             }
         }
         if (member.resolved_phase_dt.has_value()) {
-            return input(make_canonical_id(*member.resolved_phase_dt) + ".dt");
+            const auto name = make_canonical_id(*member.resolved_phase_dt) + ".dt";
+            return has_fixed_step(*member.resolved_phase_dt) ? constant(name) : input(name);
         }
         if (const auto* access = std::get_if<TraitAccessExpr>(&member.object->expr)) {
             return trait_access(*access, member.member);
         }
         if (const auto* owner = std::get_if<IdentExpr>(&member.object->expr);
             owner != nullptr && !scope.contains(owner->name) && aliases_.contains(owner->name)) {
-            return place(std::nullopt, aliases_.at(owner->name), member.member);
+            const auto& alias = aliases_.at(owner->name);
+            return place(alias.owner, alias.trait, member.member);
         }
         return call("get " + member.member, expression(*member.object, scope));
     }
@@ -254,8 +297,11 @@ private:
     std::string value(const TraitAccessExpr& /*access*/, const Scope& /*scope*/) {
         return reject("a whole trait as a value");
     }
-    std::string value(const RelationTestExpr& /*test*/, const Scope& /*scope*/) {
-        return reject("a relation test");
+    std::string value(const RelationTestExpr& test, const Scope& scope) {
+        const auto end = [&](const auto& expr) { return expr == nullptr ? constant("any") : expression(*expr, scope); };
+        return call("holds",
+                    pair(node("named", {quoted(kRelations), quoted(make_canonical_id(test.relation))}),
+                         pair(end(test.from), end(test.to))));
     }
 
     std::vector<std::string> expressions(const std::vector<std::unique_ptr<ExprNode>>& items, const Scope& scope) {
@@ -285,6 +331,12 @@ private:
             check_function(*found->second, *resolved);
         }
         return name;
+    }
+
+    bool has_fixed_step(const SymbolId& phase) const {
+        return std::ranges::any_of(program_->execution_graph.phases, [&](const PhasePlan& plan) {
+            return plan.phase == phase && plan.every_seconds.has_value();
+        });
     }
 
     // Kept apart from the compiler's own table of effects, which this check does not trust.
@@ -388,7 +440,7 @@ private:
         if (const auto alias = aliases_.find(assign.name); alias != aliases_.end()) {
             return assign.path.empty() ? reject("a whole trait as a value")
                                        : write(assign,
-                                               place(std::nullopt, alias->second, assign.path.front()),
+                                               place(alias->second.owner, alias->second.trait, assign.path.front()),
                                                {assign.path.begin() + 1, assign.path.end()},
                                                scope);
         }
@@ -472,7 +524,8 @@ private:
     std::set<std::string>* reasons_;
     std::set<std::string> constants_{"()"};
     std::vector<SymbolId> row_traits_;
-    std::map<std::string, SymbolId> aliases_;
+    std::map<std::string, Alias> aliases_;
+    std::vector<std::string> bindings_;
     std::set<std::string> checked_;
     std::size_t next_slot_ = 0;
     bool in_function_      = false;
@@ -484,11 +537,13 @@ void rule_reasons(const RuleNode& rule, std::set<std::string>& reasons) {
             reasons.insert(reason);
         }
     };
-    add_if(rule.pairs.has_value() || rule.rows.has_value() || rule.row_join.has_value(), "pairs or relation rows");
-    add_if(rule.cells.has_value(), "trait cells");
+    const auto binds = [&](auto test) {
+        return rule.pairs.has_value() && std::ranges::any_of(rule.pairs->bindings, test);
+    };
+    add_if(rule.rows.has_value() || rule.row_join.has_value() || binds(&PairBindingNode::is_row), "relation rows");
+    add_if(rule.cells.has_value() || binds(&PairBindingNode::cell), "trait cells");
     add_if(rule.keep.has_value(), "a keep rule");
-    add_if(rule.reduce.has_value(), "a reduce clause");
-    add_if(rule.limit.has_value() || !rule.order_by.empty(), "a limit or row order");
+    add_if(!rule.pairs.has_value() && (rule.limit.has_value() || !rule.order_by.empty()), "a limit or row order");
     add_if(rule.repeat.has_value(), "a repeat clause");
     add_if(is_drawing_rule(rule), "a drawing rule");
 }
@@ -496,8 +551,38 @@ void rule_reasons(const RuleNode& rule, std::set<std::string>& reasons) {
 struct Exported {
     std::string body = "[]";
     std::string gate = "[]";
+    std::string clauses = "[]";  // what chooses the pairs and gives the reducers their values
     std::set<std::string> constants;
 };
+
+void add_pair_clauses(const RuleNode& rule,
+                      BodyExport& body,
+                      BodyExport::Scope& scope,
+                      std::vector<std::string>& clauses) {
+    const auto add = [&](const std::unique_ptr<ExprNode>& expression, const BodyExport::Scope& names) {
+        if (expression != nullptr) {
+            clauses.push_back(body.expression(*expression, names));
+        }
+    };
+    if (rule.reduce.has_value()) {
+        const auto of_pair = scope;
+        for (const auto& reducer : rule.reduce->reducers) {
+            add(reducer.input, of_pair);
+            add(reducer.default_value, of_pair);
+            add(reducer.key, of_pair);
+            body.add_local(reducer.name, scope);
+        }
+    }
+    for (const auto& key : rule.order_by) {
+        add(key.expression, scope);
+    }
+    if (rule.limit.has_value()) {
+        add(rule.limit->count, scope);
+        for (const auto& part : rule.limit->parts) {
+            add(part.count, scope);
+        }
+    }
+}
 
 Exported handler_body(const interp::ProgramIndex& index,
                       const Functions& functions,
@@ -506,6 +591,9 @@ Exported handler_body(const interp::ProgramIndex& index,
                       std::set<std::string>& reasons) {
     BodyExport body(index, functions, reasons);
     body.bind(rule.filter);
+    if (rule.pairs.has_value()) {
+        body.bind(*rule.pairs);
+    }
     BodyExport::Scope scope{{handler.event_name, std::nullopt}};
     if (handler.alias.has_value()) {
         scope.emplace(*handler.alias, std::nullopt);
@@ -520,12 +608,20 @@ Exported handler_body(const interp::ProgramIndex& index,
         return conditions;
     };
     const auto gate       = conditions_of(rule.when_clause);
-    const auto conditions = conditions_of(rule.where_clause);
-    auto text             = body.statements(handler.body, scope);
-    for (auto condition = conditions.rbegin(); condition != conditions.rend(); ++condition) {
-        text = "[" + node("branch", {*condition, text, "[]"}) + "]";
+    auto conditions       = conditions_of(rule.where_clause);
+    if (rule.pairs.has_value()) {
+        add_pair_clauses(rule, body, scope, conditions);
     }
-    return {.body = text, .gate = json_list(gate, std::identity{}), .constants = body.constants()};
+    auto text = body.statements(handler.body, scope);
+    if (!rule.pairs.has_value()) {
+        for (const auto& condition : std::exchange(conditions, {}) | std::views::reverse) {
+            text = "[" + node("branch", {condition, text, "[]"}) + "]";
+        }
+    }
+    return {.body      = text,
+            .gate      = json_list(gate, std::identity{}),
+            .clauses   = json_list(conditions, std::identity{}),
+            .constants = body.constants()};
 }
 
 struct Facts {
@@ -554,9 +650,31 @@ void each_field(const DecoratedProgram& program,
     }
 }
 
+// The contract does not say through which binding a pair rule reaches a trait, so each one that requires it counts.
+void add_sides(const HandlerContract& contract, Facts& facts) {
+    for (const auto& binding : contract.pair_bindings) {
+        const auto required = [&](const std::string& field) {
+            return std::ranges::any_of(binding.required_traits, [&](const SymbolId& trait) {
+                return field.starts_with(make_canonical_id(trait) + ".");
+            });
+        };
+        for (const auto& field : facts.reads | std::views::filter(required)) {
+            facts.named_reads.emplace(side(binding.name), field);
+        }
+        for (const auto& field : facts.writes | std::views::keys | std::views::filter(required)) {
+            facts.named_writes.emplace(side(binding.name), field);
+        }
+    }
+}
+
 Facts facts_of(const DecoratedProgram& program, const HandlerContract& contract, std::set<std::string>& reasons) {
     Facts facts;
     for (const auto& trait : contract.reads) {
+        if (trait.kind == SymbolKind::Relation) {
+            facts.reads.insert(make_canonical_id(trait));
+            facts.named_reads.emplace(kRelations, make_canonical_id(trait));
+            continue;
+        }
         const auto access = field_access(contract.read_fields, trait);
         // A trait test is recorded as a read of the whole trait.
         if (access.all) {
@@ -584,6 +702,7 @@ Facts facts_of(const DecoratedProgram& program, const HandlerContract& contract,
     };
     named(contract.named_reads, facts.named_reads);
     named(contract.named_writes, facts.named_writes);
+    add_sides(contract, facts);
     return facts;
 }
 
@@ -634,19 +753,49 @@ std::string unit_of(const DecoratedProgram& program,
             }
         }
     }
-    const auto selected = [](const FilterClause& clause) {
-        std::set<std::string> traits;
-        for (const auto& entry : clause.entries) {
+    // The plan names no relation slots, so read them from what the program attaches.
+    const auto setup = plan.emit_setup(program);
+    for (const auto& [_, relation] : program.relations) {
+        const auto& symbol  = relation.symbol_id.value();
+        const auto attached = [&](const KeepSlotPlan::RelationInput& input) {
+            return setup.contains("uncompacted_relation_store<" + EnttCodegenUtils::relation_cpp_name(symbol) +
+                                  ">(registry).attach(feeds, " + std::to_string(input.slot) + ");");
+        };
+        if (std::ranges::any_of(unit->relations, attached)) {
+            follows.insert(make_canonical_id(symbol));
+        }
+    }
+    // A derived relation is not stored. It changes only with the relation at the start of its derivation.
+    for (const auto& [_, relation] : program.relations) {
+        const auto* stored = &relation;
+        while (stored != nullptr && stored->derivation.has_value()) {
+            stored = EnttCodegenUtils::find_relation(program, stored->derivation->source);
+        }
+        if (stored != nullptr && follows.contains(make_canonical_id(stored->symbol_id.value()))) {
+            follows.insert(make_canonical_id(relation.symbol_id.value()));
+        }
+    }
+    std::set<std::string> required;
+    std::set<std::string> excluded;
+    const auto select = [](const std::vector<FilterEntry>& entries, std::set<std::string>& traits) {
+        for (const auto& entry : entries) {
             traits.insert(entry.resolved_trait_id.has_value() ? make_canonical_id(*entry.resolved_trait_id)
                                                               : entry.qualified_name);
         }
-        return traits;
     };
+    select(rule.filter.entries, required);
+    select(rule.exclude.entries, excluded);
+    if (rule.pairs.has_value()) {
+        for (const auto& binding : rule.pairs->bindings) {
+            select(binding.traits, required);
+            select(binding.exclude.entries, excluded);
+        }
+    }
     const auto name    = [](const std::string& text) { return quoted(text); };
     const auto members = unit->fold.has_value() ? plan.folds().at(*unit->fold).members.size() : 0;
     return std::string("{\"level\":") + (unit->evaluation.level == HandlerLevel::Delta ? "\"delta\"" : "\"full\"") +
-           ",\"requires\":" + json_list(selected(rule.filter), name) +
-           ",\"excludes\":" + json_list(selected(rule.exclude), name) + ",\"follows\":" + json_list(follows, name) +
+           ",\"requires\":" + json_list(required, name) +
+           ",\"excludes\":" + json_list(excluded, name) + ",\"follows\":" + json_list(follows, name) +
            ",\"lets\":" + json_list(lets, name) + ",\"fold\":" + std::to_string(members) +
            ",\"fused\":" + std::to_string(fused_reads_of(program, identity).size()) + "}";
 }
@@ -661,9 +810,11 @@ void print_handlers(const interp::ProgramIndex& index,
     for (const auto& handler : rule.handlers) {
         std::set<std::string> reasons;
         std::string unit = "null";
+        bool over_pairs  = false;
         Exported exported;
         if constexpr (std::is_same_v<Rule, RuleNode>) {
             rule_reasons(rule, reasons);
+            over_pairs = rule.pairs.has_value();
             if (handler.has_lifecycle_trigger()) {
                 reasons.insert("a lifecycle trigger");
             }
@@ -688,8 +839,10 @@ void print_handlers(const interp::ProgramIndex& index,
         const auto entry = [](const auto& item) { return "[" + quoted(item.first) + "," + quoted(item.second) + "]"; };
         std::cout << (first ? "\n" : ",\n") << "{\"handler\":" << quoted(id)
                   << ",\"trigger\":" << quoted(trigger.debug_string()) << ",\"order\":" << quoted(row_order(contract))
+                  << ",\"pairs\":" << (over_pairs ? "true" : "false")
                   << ",\n \"unsupported\":" << json_list(reasons, name)
                   << ",\n \"body\":" << (reasons.empty() ? exported.body : "[]")
+                  << ",\n \"clauses\":" << (reasons.empty() ? exported.clauses : "[]")
                   << ",\n \"gate\":" << (reasons.empty() ? exported.gate : "[]")
                   << ",\n \"reads\":" << json_list(facts.reads, name)
                   << ",\n \"writes\":" << json_list(facts.writes, entry)

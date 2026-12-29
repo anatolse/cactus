@@ -53,6 +53,78 @@ trait Wave:
     let angle: float = 1.0
     var height: float = 0.0
 
+trait Room:
+    var size: int = 1
+    var reached: int = 0
+
+relation Door:
+    from: Room
+    to: Room
+
+relation Path = closure(Door)
+
+trait Crate:
+    var weight: int = 1
+    var beside: int = 0
+
+trait Post:
+    var watched: int = 0
+
+trait Guard:
+    var reach: int = 2
+    var rank: int = 1
+
+trait Asleep
+
+trait Basket:
+    var sum: int = 0
+
+trait Apple:
+    var grams: int = 1
+
+trait Flag:
+    var height: int = 0
+
+trait Torn
+
+trait House:
+    var color: int = 0
+
+trait Owner:
+    var color: int = 1
+
+relation Holds:
+    from: House one
+    to: Owner
+
+trait Column:
+    let x: int = 0
+    var height: int = 0
+
+trait Ground:
+    let x: int = 0
+    var level: int = 0
+
+entity Village:
+    Room
+    Crate
+    Post
+    Guard
+    Basket
+    Apple
+    House
+    Owner
+    Column
+    Ground
+
+entity Mast:
+    Flag
+    Torn
+
+entity Dozer:
+    Guard
+    Asleep
+
 entity Board:
     Limit
     Gate
@@ -165,3 +237,86 @@ rule Swing:
         Wave as wave
     on tick:
         wave.height = math.sin(wave.angle)
+
+rule Watch:
+    pairs:
+        post: Post as p
+        guard:
+            Guard as g
+            without: Asleep
+    where:
+        g.reach >= 2
+    limit: 1 per post
+    on tick:
+        p.watched = g.rank
+
+# The closure is never stored: a change of its source is a change of it.
+rule Explore:
+    pairs:
+        start: Room as s
+        room: Room as r
+    where:
+        r.size > 100 or Path(start, room)
+    reduce per start:
+        found = count()
+    on tick:
+        s.reached = found
+
+# Both bindings require one trait, and only one of them is written.
+rule Stack:
+    pairs:
+        crate: Crate
+        other: Crate
+    where:
+        crate != other
+    reduce per crate:
+        total = sum(other[Crate].weight)
+    on tick:
+        crate[Crate].beside = total
+
+rule Collect:
+    pairs:
+        basket: Basket as b
+        apple: Apple as a
+    reduce per basket:
+        total = sum(a.grams)
+    on tick:
+        b.sum = total
+
+rule Color:
+    pairs:
+        house: House as h
+        owner: Owner as o
+    where:
+        Holds(house, owner)
+    limit: 1 per house
+    on tick:
+        h.color = o.color
+
+rule Hoist:
+    pairs:
+        flag: Flag as f
+        guard: Guard as g
+    limit: 1 per flag
+    on tick:
+        f.height = g.rank
+
+rule Strike:
+    each:
+        Flag as f
+        Torn
+    after:
+        Hoist
+    on tick:
+        f.height = 0
+
+# Runs only the pairs of changed rows.
+rule Lift:
+    pairs:
+        column: Column as c
+        ground: Ground as g
+    where:
+        c.x == g.x
+    limit: 1 per column
+    on tick:
+        c.height = g.level

@@ -70,6 +70,11 @@ std::vector<Value> values(const entt::registry& registry) {
         add("rows.Shown.most", &rows::Shown::most);
         add("rows.Held.velocity", &rows::Held::velocity);
         add("rows.Label.value", &rows::Label::value);
+        add("rows.Post.watched", &rows::Post::watched);
+        add("rows.Basket.sum", &rows::Basket::sum);
+        add("rows.Guard.reach", &rows::Guard::reach);
+        add("rows.Guard.rank", &rows::Guard::rank);
+        add("rows.Apple.grams", &rows::Apple::grams);
         found.push_back({row, "rows.Marked", registry.all_of<rows::Marked>(entity) ? 1 : 0});
     }
     return found;
@@ -198,6 +203,12 @@ constexpr std::array kPasses{
          [](const entt::registry& registry) {
              return carriers<rows::Motion, rows::Echo, rows::Tally, rows::Total>(registry, true);
          }},
+    Pass{"rows.Watch",
+         cactus_gen::detail::rows::watch_on,
+         [](const entt::registry& registry) { return carriers<rows::Post>(registry, true); }},
+    Pass{"rows.Collect",
+         cactus_gen::detail::rows::collect_on,
+         [](const entt::registry& registry) { return carriers<rows::Basket>(registry, true); }},
 };
 
 // A world whose changes are followed by one activation of the incremental rules.
@@ -208,6 +219,9 @@ public:
         for (int velocity = 10; velocity < 26; ++velocity) {
             inject(registry_, rows::ArriveEvent{.velocity = velocity});
         }
+        for (const int rank : {5, 7}) {
+            inject(registry_, rows::JoinEvent{.rank = rank});
+        }
         step("first run", [](auto&) {});
     }
 
@@ -217,9 +231,9 @@ public:
         const auto start = json_list(values(registry_), entry);
         for (const auto& pass : kPasses) {
             const auto selection = pass.selection(registry_);
-            const auto before    = rt::perf_counters().domain_rows;
+            const auto before    = visits();
             pass.run(registry_, {}, std::nullopt);
-            const auto visited = rt::perf_counters().domain_rows - before;
+            const auto visited = visits() - before;
             narrowed_          = narrowed_ || (visited > 0 && visited < selection.size());
             passes.push_back("[" + quoted(std::string(pass.name)) + ",[" + json_list(selection, number) + "," +
                              std::to_string(visited) + "]]");
@@ -244,7 +258,21 @@ public:
         throw std::runtime_error("No row requests " + std::to_string(velocity));
     }
 
+    [[nodiscard]] entt::entity guard(int rank) const {
+        for (const auto [entity, guard] : registry_.view<rows::Guard>().each()) {
+            if (guard.rank == rank) {
+                return entity;
+            }
+        }
+        throw std::runtime_error("No guard has rank " + std::to_string(rank));
+    }
+
 private:
+    // Rows of a pass over entities, or pairs that a pair pass looked at.
+    static std::uint64_t visits() {
+        return rt::perf_counters().domain_rows + rt::perf_counters().candidates;
+    }
+
     entt::registry registry_;
     std::vector<std::string> steps_;
     bool narrowed_ = false;
@@ -284,6 +312,18 @@ void record_steps() {
     world.step("the gate opens", [=](entt::registry& registry) { set_gate(registry, 1); });
     world.step("a tested trait leaves", [=](entt::registry& registry) { registry.remove<rows::Marked>(kept); });
     world.step("the tested trait returns", [=](entt::registry& registry) { registry.emplace<rows::Marked>(kept); });
+    const auto oldest = world.guard(5);
+    world.step("a partner leaves the choice", [=](entt::registry& registry) {
+        registry.patch<rows::Guard>(oldest, [](auto& guard) { guard.reach = 0; });
+    });
+    world.step("a partner is spawned", [](entt::registry& registry) { inject(registry, rows::JoinEvent{.rank = 8}); });
+    // The storage now holds the newest guard first.
+    world.step("a partner is removed", [](entt::registry& registry) { inject(registry, rows::QuitEvent{.rank = 5}); });
+    world.step("host edit of a pair result", [](entt::registry& registry) {
+        for (const auto post : registry.view<rows::Post>()) {
+            registry.patch<rows::Post>(post, [](auto& value) { value.watched = 90; });
+        }
+    });
     std::cout << world.finish() << "\n";
 }
 
@@ -310,6 +350,18 @@ void record_lost_named() {
     const auto reported = world.requester(16);
     world.step("lost change", [=](entt::registry& registry) {
         registry.get<rows::Limit>(entity_a()).most = 9;
+        registry.patch<rows::Request>(reported, [](auto& value) { value.velocity = 60; });
+    });
+    std::cout << world.finish() << "\n";
+}
+
+// Changes what only the choice of pairs reads, behind the runtime's back.
+void record_lost_partner() {
+    Recording world;
+    const auto oldest   = world.guard(5);
+    const auto reported = world.requester(16);
+    world.step("lost change", [=](entt::registry& registry) {
+        registry.get<rows::Guard>(oldest).reach = 0;
         registry.patch<rows::Request>(reported, [](auto& value) { value.velocity = 60; });
     });
     std::cout << world.finish() << "\n";
@@ -394,6 +446,8 @@ int main(int argc, char** argv) {
             record_lost(mode == "--lost");
         } else if (mode == "--lost-named") {
             record_lost_named();
+        } else if (mode == "--lost-partner") {
+            record_lost_partner();
         } else {
             record();
         }

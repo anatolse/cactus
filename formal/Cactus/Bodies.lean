@@ -320,6 +320,17 @@ theorem rerun (b : Body N F)
   · exact same.symm
   · exact same
 
+-- Two worlds that agree on what the body reads get the same value in a cell, or both keep their own.
+theorem sameEffect (b : Body N F) (slots : Nat → V) {s t : Store (E × F) V}
+    (agree : ∀ p ∈ b.reads, s (cell row entity p) = t (cell row entity p)) (k : E × F) {x y : V}
+    (h : s k = t k ∨ s k = x ∧ t k = y) :
+    let s' := (run I row entity b ⟨slots, s, false⟩).cells k
+    let t' := (run I row entity b ⟨slots, t, false⟩).cells k
+    s' = t' ∨ s' = x ∧ t' = y :=
+  sameWrites I row entity (P := fun k => ∃ p ∈ b.reads, cell row entity p = k) (s := ⟨slots, s, false⟩)
+    (t := ⟨slots, t, false⟩) b (fun p h => ⟨p, h, rfl⟩)
+    ⟨rfl, rfl, fun _ ⟨p, read, eq⟩ => eq ▸ agree p read⟩ k h
+
 private theorem respects (b : Body N F) (a : Access (E × F))
     (reads : ∀ p ∈ b.reads, a.reads (cell row entity p))
     (writes : ∀ p ∈ b.writes, a.writes (cell row entity p))

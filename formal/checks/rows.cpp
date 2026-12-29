@@ -69,6 +69,8 @@ std::vector<Value> values(const entt::registry& registry) {
         add("rows.Gate.level", &rows::Gate::level);
         add("rows.Shown.most", &rows::Shown::most);
         add("rows.Held.velocity", &rows::Held::velocity);
+        add("rows.Label.value", &rows::Label::value);
+        found.push_back({row, "rows.Marked", registry.all_of<rows::Marked>(entity) ? 1 : 0});
     }
     return found;
 }
@@ -188,6 +190,9 @@ constexpr std::array kPasses{
     Pass{"rows.Hold",
          cactus_gen::detail::rows::hold_on,
          [](const entt::registry& registry) { return carriers<rows::Request, rows::Held>(registry, false); }},
+    Pass{"rows.Name",
+         cactus_gen::detail::rows::name_on,
+         [](const entt::registry& registry) { return carriers<rows::Label>(registry, false); }},
     Pass{"rows.Reader",
          cactus_gen::detail::rows::reader_on,
          [](const entt::registry& registry) {
@@ -277,6 +282,8 @@ void record_steps() {
         request(kept, 80)(registry);
     });
     world.step("the gate opens", [=](entt::registry& registry) { set_gate(registry, 1); });
+    world.step("a tested trait leaves", [=](entt::registry& registry) { registry.remove<rows::Marked>(kept); });
+    world.step("the tested trait returns", [=](entt::registry& registry) { registry.emplace<rows::Marked>(kept); });
     std::cout << world.finish() << "\n";
 }
 

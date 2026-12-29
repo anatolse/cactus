@@ -439,7 +439,7 @@ The check SHALL report a handler as unsupported when its rule or body needs anyt
 
 #### Scenario: Unknown native call
 
-- **WHEN** a handler calls a native function that the model does not know, directly or through a function
+- **WHEN** a handler calls a native function outside `std.math`, its submodules and `std.random`, such as one of `std.input`
 - **THEN** the handler is reported as unsupported with that reason
 
 #### Scenario: A handler issues commands
@@ -750,3 +750,60 @@ The proofs SHALL show that two runs of one spawning handler with different input
 #### Scenario: Two inputs
 - **WHEN** two runs of one handler create entities labeled 1 and 2, and a reader takes the oldest
 - **THEN** a checked example gives a different label in each order
+
+### Requirement: A match statement is a chain of conditions
+
+The check of handler bodies SHALL read a `match` statement on a value, and a `match self` on traits, as a chain of conditions in which only the first matching arm runs. Accesses of the subject, the patterns and every arm SHALL count as accesses of the body. A `match` on a state or on the traits of another entity SHALL be reported as unsupported with that reason.
+
+#### Scenario: A match on a value
+
+- **WHEN** a rule matches its own enum field and writes another field in two arms, and the contract lists all accesses
+- **THEN** the check accepts the contract
+
+#### Scenario: A read in one arm
+
+- **WHEN** only one arm reads a field, and that read is removed from the contract
+- **THEN** the check rejects the contract and names the missing read
+
+#### Scenario: An arm writes the subject
+
+- **WHEN** the first matching arm changes the matched field to the pattern of a later arm
+- **THEN** the later arm does not run in the exported body
+
+#### Scenario: A match on another entity
+
+- **WHEN** a rule matches the traits of an entity that a field holds
+- **THEN** the handler is reported as unsupported with that reason
+
+### Requirement: A trait test is an access
+
+A test whether the handler's own row has a trait SHALL count as an access to that trait. The check SHALL reject a contract that omits it. A rule that runs by changes and makes such a test SHALL follow the trait, and a rule that does not SHALL be an error.
+
+#### Scenario: A lost trait test
+
+- **WHEN** a rule tests a trait with `match self`, and the trait is removed from its contract
+- **THEN** the check rejects the contract and names the trait
+
+#### Scenario: A tested trait that is not followed
+
+- **WHEN** such a rule runs by changes and the trait is removed from what it follows
+- **THEN** the check rejects the rule and names the trait
+
+#### Scenario: The recorded run loses a tested trait
+
+- **WHEN** an entity loses a trait that a rule of the recorded run tests, and nothing else changes
+- **THEN** the next activation visits that row and the world equals a full run
+
+### Requirement: Calls that only compute a value are operations
+
+The check SHALL read a call to a function of `std.math`, one of its submodules or `std.random`, and a call to `std.text.format`, as one operation on its arguments. The guide SHALL state as an assumption that these functions keep no state and touch no entity.
+
+#### Scenario: A math call
+
+- **WHEN** a rule writes `math.sin(pose.angle)` to its own field, and its contract lists both fields
+- **THEN** the check accepts the contract
+
+#### Scenario: A read inside a math call
+
+- **WHEN** the read of `pose.angle` is removed from that contract
+- **THEN** the check rejects the contract and names the missing read

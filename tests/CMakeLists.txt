@@ -2573,7 +2573,7 @@ if(LAKE_EXE)
     add_executable(plan_probe EXCLUDE_FROM_ALL "${CMAKE_SOURCE_DIR}/formal/checks/plan.cpp")
     target_link_libraries(plan_probe PRIVATE cactus_frontend)
     add_executable(footprint_probe EXCLUDE_FROM_ALL "${CMAKE_SOURCE_DIR}/formal/checks/footprint.cpp")
-    target_link_libraries(footprint_probe PRIVATE cactus_backend_cpp_entt)
+    target_link_libraries(footprint_probe PRIVATE cactus_backend_cpp_entt cactus_interp)
     # The harness mode leaves out the comparison with the interpreter, which needs Catch2's main.
     cactus_add_headless_behavior_test(rows_probe
         CACTUS_SOURCE formal/checks/rows.cactus

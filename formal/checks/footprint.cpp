@@ -6,11 +6,13 @@
 
 #include "../../tests/linked_program.hpp"
 #include "backends/cpp-entt/keep_slots.hpp"
+#include "backends/interp/program_index.hpp"
 #include "program_facts.hpp"
 
 #include <iostream>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <string>
 #include <type_traits>
@@ -62,8 +64,9 @@ public:
     // A name in scope: a numbered local, or an input when it has no number.
     using Scope = std::map<std::string, std::optional<std::size_t>>;
 
-    BodyExport(const DecoratedProgram& program, const Functions& functions, std::set<std::string>& reasons)
-        : program_(&program)
+    BodyExport(const interp::ProgramIndex& index, const Functions& functions, std::set<std::string>& reasons)
+        : index_(&index)
+        , program_(&index.program())
         , functions_(&functions)
         , reasons_(&reasons) {}
 
@@ -221,6 +224,9 @@ private:
         if (is_builtin_value_constructor(call_expr)) {
             return call(std::get<IdentExpr>(call_expr.callee->expr).name + names, arguments);
         }
+        if (index_->is_text_format(call_expr)) {
+            return call("std.text.format" + names, arguments);
+        }
         return reject("an unresolved call");
     }
 
@@ -263,7 +269,8 @@ private:
     // The name of a call that only computes a value. Any other function adds a reason.
     std::string operation(const SymbolId& callee) {
         const auto name = make_canonical_id(callee);
-        if (callee.module.name == "std.math" && (callee.local_name == "max" || callee.local_name == "min")) {
+        const auto& module = callee.module.name;
+        if (module == "std.math" && (callee.local_name == "max" || callee.local_name == "min")) {
             return callee.local_name;
         }
         const auto* resolved = find_program_func(*program_, callee);
@@ -271,11 +278,18 @@ private:
         if (resolved == nullptr || found == functions_->end()) {
             reject("an unknown function");
         } else if (resolved->is_extern) {
-            reject("native call " + name);
+            if (!only_computes(module)) {
+                reject("native call " + name);
+            }
         } else if (checked_.insert(name).second) {
             check_function(*found->second, *resolved);
         }
         return name;
+    }
+
+    // Kept apart from the compiler's own table of effects, which this check does not trust.
+    static bool only_computes(const std::string& module) {
+        return module == "std.math" || module.starts_with("std.math.") || module == "std.random";
     }
 
     void check_function(const FuncNode& function, const ResolvedFunc& resolved) {
@@ -284,7 +298,7 @@ private:
             reject("a trait parameter");
             return;
         }
-        BodyExport body(*program_, *functions_, *reasons_);
+        BodyExport body(*index_, *functions_, *reasons_);
         body.checked_     = checked_;
         body.in_function_ = true;
         Scope scope;
@@ -405,15 +419,35 @@ private:
         return statements(loop.body, inner);
     }
 
+    // The arms become nested branches, so no arm can start another one.
     std::string step(const MatchStmt& match, Scope& scope) {
-        if (!in_function_ || match.kind != MatchKind::Value) {
-            return reject("a match statement");
+        const bool own_traits = match.kind == MatchKind::Trait && std::holds_alternative<SelfExpr>(match.subject->expr);
+        if (match.kind != MatchKind::Value && !own_traits) {
+            return reject(match.kind == MatchKind::State ? "a state match" : "a match on the traits of another entity");
         }
-        (void)expression(*match.subject, scope);
-        for (const auto& arm : match.arms) {
-            (void)statements(arm.body, scope);
+        const auto subject = own_traits ? std::string{} : expression(*match.subject, scope);
+        const auto test    = [&](const MatchStmtArm& arm) {
+            if (arm.is_wildcard()) {
+                return constant("true");
+            }
+            return own_traits ? trait_test(arm) : call("==", pair(subject, expression(*arm.pattern, scope)));
+        };
+        std::string chain;
+        for (const auto& arm : match.arms | std::views::reverse) {
+            const auto condition = test(arm);
+            chain                = node("branch", {condition, statements(arm.body, scope), "[" + chain + "]"});
         }
-        return input("?");
+        return chain;
+    }
+
+    std::string trait_test(const MatchStmtArm& arm) {
+        if (!arm.resolved_trait_id.has_value()) {
+            return reject("an unresolved trait");
+        }
+        if (arm.alias.has_value()) {
+            name_trait(*arm.alias, *arm.resolved_trait_id);
+        }
+        return node("own", {quoted(make_canonical_id(*arm.resolved_trait_id))});
     }
 
     std::string step(const EmitStmt& /*emit*/, Scope& /*scope*/) {
@@ -432,6 +466,7 @@ private:
         return reject("commands");
     }
 
+    const interp::ProgramIndex* index_;
     const DecoratedProgram* program_;
     const Functions* functions_;
     std::set<std::string>* reasons_;
@@ -464,12 +499,12 @@ struct Exported {
     std::set<std::string> constants;
 };
 
-Exported handler_body(const DecoratedProgram& program,
+Exported handler_body(const interp::ProgramIndex& index,
                       const Functions& functions,
                       const RuleNode& rule,
                       const EventHandlerNode& handler,
                       std::set<std::string>& reasons) {
-    BodyExport body(program, functions, reasons);
+    BodyExport body(index, functions, reasons);
     body.bind(rule.filter);
     BodyExport::Scope scope{{handler.event_name, std::nullopt}};
     if (handler.alias.has_value()) {
@@ -522,10 +557,12 @@ void each_field(const DecoratedProgram& program,
 Facts facts_of(const DecoratedProgram& program, const HandlerContract& contract, std::set<std::string>& reasons) {
     Facts facts;
     for (const auto& trait : contract.reads) {
-        each_field(
-            program, trait, field_access(contract.read_fields, trait), reasons, [&](const auto& key, const auto&) {
-                facts.reads.insert(key);
-            });
+        const auto access = field_access(contract.read_fields, trait);
+        // A trait test is recorded as a read of the whole trait.
+        if (access.all) {
+            facts.reads.insert(make_canonical_id(trait));
+        }
+        each_field(program, trait, access, reasons, [&](const auto& key, const auto&) { facts.reads.insert(key); });
     }
     for (const auto& trait : contract.writes) {
         each_field(program,
@@ -615,11 +652,12 @@ std::string unit_of(const DecoratedProgram& program,
 }
 
 template <typename Rule>
-void print_handlers(const DecoratedProgram& program,
+void print_handlers(const interp::ProgramIndex& index,
                     const Functions& functions,
                     const KeepSlotPlan& plan,
                     const Rule& rule,
                     bool& first) {
+    const auto& program = index.program();
     for (const auto& handler : rule.handlers) {
         std::set<std::string> reasons;
         std::string unit = "null";
@@ -630,7 +668,7 @@ void print_handlers(const DecoratedProgram& program,
                 reasons.insert("a lifecycle trigger");
             }
             if (reasons.empty()) {
-                exported = handler_body(program, functions, rule, handler, reasons);
+                exported = handler_body(index, functions, rule, handler, reasons);
             }
             unit = unit_of(program,
                            plan,
@@ -682,8 +720,9 @@ int main(int argc, char** argv) {
         }
     }
     const KeepSlotPlan plan(*linked.program);
+    const interp::ProgramIndex index(*linked.program);
     bool first = true;
     std::cout << "[";
-    each_rule(*linked.ast, [&](const auto& rule) { print_handlers(*linked.program, functions, plan, rule, first); });
+    each_rule(*linked.ast, [&](const auto& rule) { print_handlers(index, functions, plan, rule, first); });
     std::cout << "]\n";
 }

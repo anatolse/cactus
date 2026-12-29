@@ -221,6 +221,9 @@ private def own (f : String) : Place String String := .own s!"footprint.{f}"
 private def ofA (f : String) : Place String String := .named "footprint.A" s!"footprint.{f}"
 private def binary (name : String) (x y : Value) : Value := .call name (.pair x y)
 
+private def isColor (name : String) : Value :=
+  binary "==" (.read (own "Lamp.color")) (.input s!"footprint.Color.{name}")
+
 private def bodies : List (String × Code) :=
   let velocity := own "Motion.velocity"
   let request : Value := .read (own "Request.velocity")
@@ -242,10 +245,28 @@ private def bodies : List (String × Code) :=
       .set 0 (binary "*" (.read (own "Copy.push")) (.input "2.0")) <|
       .branch (binary ">" (.slot 0) (.input "1.0"))
         (.write (ofA "Log.level") (.slot 0) .done)
-        (.write (own "Log.level") (.read (own "Copy.follow")) .done) .done)]
+        (.write (own "Log.level") (.read (own "Copy.follow")) .done) .done),
+    ("Advance",
+      .branch (isColor "Red") (.write (own "Lamp.color") (.input "footprint.Color.Green") .done)
+        (.branch (isColor "Green") (.write (own "Lamp.level") (.read (own "Lamp.charge")) .done)
+          (.branch (isColor "Blue") (.write (own "Lamp.level") (.input "0.0") .done) .done .done) .done) .done),
+    ("Paint",
+      .branch (.read (own "Marked")) (.write (own "Tint.value") (.read (own "Marked.power")) .done)
+        (.branch (.read (own "Hot")) (.write (own "Tint.value") (.input "1.0") .done)
+          (.branch (.input "true") (.write (own "Tint.value") (.input "0.0") .done) .done .done) .done) .done),
+    ("Stamp", .branch (.read (own "Hot")) (.write (own "Badge.count") (.input "1") .done) .done .done),
+    ("Swing", .write (own "Wave.height") (.call "std.math.sin" (.read (own "Wave.angle"))) .done),
+    ("Roll",
+      .write (own "Dice.roll")
+        (binary "std.random.sample" (.read (own "Dice.seed")) (binary "std.random.uniform" (.input "0.0") (.input "1.0")))
+        .done),
+    ("Write",
+      .write (own "Caption.text")
+        (binary "std.text.format" (.input "\"{} left\"") (.read (own "Caption.amount"))) .done)]
 
 private def reasons : List (String × String) :=
-  [("Resize", "native call std.math.abs"), ("Enter", "native call std.input.set_cursor_captured"),
+  [("Scroll", "native call std.input.wheel_delta"), ("Look", "a match on the traits of another entity"),
+    ("Turn", "a state match"), ("Enter", "native call std.input.set_cursor_captured"),
     ("Remove", "commands"), ("Ambiguous", "one name for two traits")]
 
 private def ordered : List String := ["CopyFromA", "Report"]
@@ -399,7 +420,8 @@ private def checkReasons (probe : String) : IO Unit := do
       ("Base", .notCovered "a group of rules that write one field"),
       ("Mark", .notCovered "a group of rules that write one field"),
       ("Light", .notCovered "a read of a field that it writes"),
-      ("Show", .accepted), ("Own", .accepted), ("Weigh", .accepted), ("Follow", .accepted), ("Measure", .accepted)]
+      ("Show", .accepted), ("Own", .accepted), ("Weigh", .accepted), ("Follow", .accepted), ("Measure", .accepted),
+      ("Shelter", .accepted), ("Swing", .accepted)]
   unless handlers.map (·.name) == expected.map ("incremental." ++ ·.1) do
     fail "The exported handlers differ from incremental.cactus"
   for (h, _, answer) in handlers.zip expected do
@@ -415,6 +437,7 @@ private def checkReasons (probe : String) : IO Unit := do
       let changing := skipping { h with unit := some { u with lets := [] } }
       unless changing == .missing "incremental.Weight.grams" do fail s!"{h.name}: found{changing.text}"
       IO.println "  Weight not followed → rejected"
+    if h.name == "incremental.Shelter" then damageFollowed h
 
 -- Equal end values do not show which rows ran, so compare the visits too.
 private def checkNamedSteps (steps : List Activation) : IO Unit := do
@@ -429,13 +452,29 @@ private def checkNamedSteps (steps : List Activation) : IO Unit := do
   expect "the named field changes" "rows.Show" fun visited rows => visited == rows
   expect "a row changes behind a closed gate" "rows.Hold" fun visited _ => visited == 0
   expect "the gate opens" "rows.Hold" fun visited rows => 0 < visited && visited < rows
-  IO.println "  a named change runs every row, an opening gate only the changed ones"
+  expect "a tested trait leaves" "rows.Name" fun visited _ => visited == 1
+  expect "the tested trait returns" "rows.Name" fun visited _ => visited == 1
+  IO.println "  a named change runs every row, an opening gate only the changed ones, a lost trait only its row"
+
+-- The same step without the change of the trait cell must not explain the end values.
+private def checkTraitCell (handlers : List Handler) (entities : Entities) (steps : List Activation) : IO Unit := do
+  let some (before, a) := (steps.zip (steps.drop 1)).find? (·.2.step == "a tested trait leaves")
+    | fail "No step loses a tested trait"
+  let marks := before.finish.filter (·.1.2 == "rows.Marked")
+  let some (cell, _) := marks.find? fun (k, x) => a.start.lookup k != some x | fail s!"{a.step}: no trait cell changes"
+  let kept := fun (cells : List ((Nat × String) × Int)) => cells.map fun (k, x) => (k, (marks.lookup k).getD x)
+  let unchanged := { a with start := kept a.start, finish := kept a.finish }
+  let fault := activationFault unchanged (← IO.ofExcept (fullRuns handlers entities unchanged))
+  unless (fault.getD "").startsWith s!"{a.step}: rows.Label.value of row {cell.1} is" do
+    fail s!"unchanged trait cell: found {fault.getD "none"}"
+  IO.println s!"  the trait cell left unchanged → rejected, {fault.getD ""}"
 
 private def checkSteps (probe rowsProbe : String) : IO Unit := do
   checkReasons probe
   let handlers ← load probe "checks/rows.cactus"
   for (name, expected) in [("ApplyRequest", Skipping.accepted), ("Reader", .accepted),
-      ("Tell", .accepted), ("Show", .accepted), ("Hold", .accepted), ("Count", .none), ("CopyFromA", .none)] do
+      ("Tell", .accepted), ("Show", .accepted), ("Hold", .accepted), ("Name", .accepted), ("Count", .none),
+      ("CopyFromA", .none)] do
     let some h := handlers.find? (·.name == s!"rows.{name}") | fail s!"{name} is not exported"
     report h
     unless skipping h == expected do fail s!"{h.name}: unexpected answer"
@@ -459,6 +498,7 @@ private def checkSteps (probe rowsProbe : String) : IO Unit := do
   unless (fault.getD "").startsWith "first run: rows.Sign.value of row" do fail s!"one self: found {fault.getD "none"}"
   IO.println s!"  the self of A in every row → rejected, {fault.getD ""}"
   checkNamedSteps steps
+  checkTraitCell handlers entities steps
   for (mode, field) in [("--lost", "rows.Motion.velocity"), ("--lost-with-another", "rows.Motion.velocity"),
       ("--lost-named", "rows.Shown.most")] do
     let (entities, steps) ← activations rowsProbe mode

@@ -1,5 +1,6 @@
 module incremental
 use std.core
+use std.math as math
 
 # Rules that run by changes. The rules up to `Light` are outside the proof, each for its own reason.
 
@@ -42,6 +43,16 @@ trait Weight:
 trait Scale:
     var reading: int = 0
 
+trait Hot:
+    let warmth: int = 3
+
+trait Cover:
+    var shade: int = 0
+
+trait Wave:
+    let angle: float = 1.0
+    var height: float = 0.0
+
 entity Board:
     Limit
     Gate
@@ -57,6 +68,12 @@ entity Tile:
     Owned
     Lamp
     Dial
+    Cover
+    Wave
+
+entity Stove:
+    Hot
+    Cover
 
 rule Mirror:
     each:
@@ -132,3 +149,19 @@ rule Measure:
         Board[Gate].open
     on tick:
         dial.level = Board[Limit].most
+
+rule Shelter:
+    each:
+        Cover as cover
+    on tick:
+        match self:
+            Hot as hot =>
+                cover.shade = hot.warmth
+            _ =>
+                cover.shade = 0
+
+rule Swing:
+    each:
+        Wave as wave
+    on tick:
+        wave.height = math.sin(wave.angle)

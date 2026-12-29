@@ -693,13 +693,9 @@ under the same conditions as the plan check. To run it by hand, use these comman
 PowerShell from `formal/` after `lake build`.
 
 ```powershell
-clang++ -std=c++23 -O2 -DNDEBUG -D_DLL -D_MT -Xclang --dependent-lib=msvcrt `
-  -Wall -Wextra -Wpedantic -Werror -Wno-missing-field-initializers `
-  -I../src checks/footprint.cpp ../build-clang-o3-release/cactus_backend_cpp_entt.lib `
-  ../build-clang-o3-release/cactus_frontend.lib ../build-clang-o3-release/cactus_common.lib `
-  -o .lake/footprint.exe
+cmake --build ../build-clang-o3-release --target footprint_probe
 if ($LASTEXITCODE -ne 0) { throw 'Probe build failed' }
-lake env lean --run checks/CheckFootprints.lean .lake/footprint.exe
+lake env lean --run checks/CheckFootprints.lean ../build-clang-o3-release/tests/footprint_probe.exe
 ```
 
 To check another program, add its path and module directories to the last command. It prints a
@@ -716,6 +712,10 @@ of its read of A. The names below are in `Cactus.Schedule.Bodies`. The first thr
 | `reduction` | If the contract calls a write a sum, `max`, `min`, `or` or `and`, the final value is the old value followed by steps of that operation. The operands do not depend on the field. |
 | `covers` | The decision that the check evaluates and the last two theorems assume. |
 
+A `match` on a value or on the traits of `self` becomes nested conditions, one for each arm. Only
+the first matching arm runs, even if it writes the matched field. An arm that names a trait reads
+one more place, whether the row has the trait. A contract that reads the whole trait allows it.
+
 The check removes each access of the fixture from its contract and gives each write every wrong
 reduction. It rejects each copy and names the access.
 [BodyExamples](Cactus/BodyExamples.lean) proves the same kinds of damage for small bodies.
@@ -725,7 +725,9 @@ reduction. It rejects each copy and names the access.
 
 * the parser and name resolution;
 * the exported body, which the check compares with the source only for `footprint.cactus`;
-* functions that only compute a value, and `std.math.max` and `std.math.min`, as operations;
+* functions that only compute a value, as operations. For native ones this is an assumption about
+  `std.math` with its submodules, `std.random` and `std.text.format`: they keep no state and
+  touch no entity. No check would notice a change, so put a function with state in another module;
 * for `reduction`, an operation that is commutative, with `x or true` equal to `true` and
   `x and false` equal to `false`.
 
@@ -736,9 +738,9 @@ needs the assumption that its contract covers its body. The other handlers still
 **Unsupported handlers.** The check names every reason it finds and does not count the handler
 as covered. The reasons are
 
-* a call to any native function except `max` and `min`, directly or through a function;
-* commands, emitted events, projections, world queries, relation tests, loops and `match`
-  statements;
+* a call to any other native function;
+* commands, emitted events, projections, world queries, relation tests and loops;
+* a `match` on a state or on the traits of another entity;
 * pairs, relation rows, trait cells, links and states;
 * keep, drawing and external rules, `reduce:`, `limit:`, `order_by:` and `repeat:`, and
   `on added`, `on removed` and `on lost`;
@@ -841,9 +843,10 @@ outside change like a host edit. [IncrementalExamples](Cactus/IncrementalExample
 different world for each condition that is dropped.
 
 **What a rule follows.** For each rule that the compiler runs by changes, CheckFootprints lists
-the fields of the checked contract and the traits under `each:` and `without:`. The rule must
-follow each of them. A `let` field needs only its trait. A missing entry is an error. The check
-removes each entry of `ApplyRequest` in turn and expects a rejection that names it.
+the fields of the checked contract, the traits under `each:` and `without:`, and the traits that
+a `match self` tests. The rule must follow each of them. A `let` field needs only its trait. A
+missing entry is an error. The check removes each entry of `ApplyRequest` and `Shelter` in turn
+and expects a rejection that names it.
 
 **Named entities.** A read of a named entity can stand in two places, and the compiler treats
 them in different ways.
@@ -855,15 +858,17 @@ them in different ways.
   the record. A closed gate runs nothing and keeps the changed rows. An open one runs only them,
   so the level may be `delta`. The probe exports the gate apart from the body.
 
-**A real run.** The rows probe takes a world through 13 steps: the first run, no change, host
+**A real run.** The rows probe takes a world through 15 steps: the first run, no change, host
 edits of a read and of a written field, a spawn, a removal, and a row that leaves the selection,
 changes outside it and enters it. Then a field of A changes that `Show` reads, a row changes
-while the gate of `Hold` is closed, and the gate opens. `Tell` compares `self` with A. `Reader`
-runs after `ApplyRequest` and reads what it writes. After each step Lean compares the world with
-full runs of the five rules. It also checks the number of visited rows: the change at A runs all
-rows of `Show`, and the opening gate only the changed rows of `Hold`. It rejects a model in which
-every row has the `self` of A. In three more runs the probe changes a request or the field of A without
-reporting it. Lean must reject the run and name the row.
+while the gate of `Hold` is closed, and the gate opens. At the end a row loses and regains the
+trait that `Name` tests. `Tell` compares `self` with A. `Reader` runs after `ApplyRequest` and
+reads what it writes. After each step Lean compares the world with full runs of the six rules.
+It also checks the number of visited rows: the change at A runs all rows of `Show`, the opening
+gate only the changed rows of `Hold`, and the lost trait only one row of `Name`. It rejects the
+step of the lost trait if the model does not see the loss, and a model in which every row has the
+`self` of A. In three more runs the probe changes a request or the field of A without reporting
+it. Lean must reject the run and name the row.
 
 `ctest -L formal` runs both checks. To run them by hand, build the probes and then use these
 commands in PowerShell from `formal/` after `lake build`.
@@ -881,9 +886,9 @@ lake env lean --run checks/CheckFootprints.lean $tests/footprint_probe.exe --ste
   run can be harmless there, but that needs laws about the operations;
 * rules outside the [contract check](#check-contracts-against-handler-bodies).
 
-On 2026-12-27 the check ran on 349 programs: the examples, the test fixtures and the fixtures of
-`formal/checks`. Of the 217 distinct handlers that run by changes, 87 may skip rows by this
-proof, 16 of them in `formal/checks`. 101 are outside the contract check, 19 share a written
+On 2026-12-29 the check ran on 355 programs: the examples, the test fixtures and the fixtures of
+`formal/checks`. Of the 227 distinct handlers that run by changes, 114 may skip rows by this
+proof, 24 of them in `formal/checks`. 83 are outside the contract check, 20 share a written
 field, 5 read a fused projection and 5 read a field that they write. No handler missed an entry.
 
 **Limits.** The result needs the assumptions of the contract check. In addition

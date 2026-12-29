@@ -35,6 +35,11 @@ trait Shown:
 trait Held:
     var velocity: int = 0
 
+trait Marked
+
+trait Label:
+    var value: int = 0
+
 trait Frozen
 
 entity A:
@@ -48,6 +53,7 @@ entity A:
     Sign
     Shown
     Held
+    Label
     Limit
     Gate
 
@@ -62,6 +68,7 @@ entity Still:
     Sign
     Shown
     Held
+    Label
     Frozen
 
 template Mover(velocity: int):
@@ -77,6 +84,8 @@ template Mover(velocity: int):
     Sign
     Shown
     Held
+    Label
+    Marked
 
 pub extern event Arrive:
     velocity: int
@@ -155,6 +164,19 @@ rule Hold:
         A[Gate].level >= 1
     on tick:
         held.velocity = request.velocity
+
+# The loss of the tested trait changes the result.
+rule Name:
+    each:
+        Label as label
+    without:
+        Frozen
+    on tick:
+        match self:
+            Marked =>
+                label.value = 2
+            _ =>
+                label.value = 1
 
 # The change feed records only fields that some rule reads incrementally.
 rule Reader:

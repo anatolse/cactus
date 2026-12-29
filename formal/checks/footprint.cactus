@@ -2,6 +2,17 @@ module footprint
 use std.core
 use std.input as inp
 use std.math as math
+use std.random as random
+use std.text as text
+
+enum Color:
+    Red
+    Green
+    Blue
+
+state Door:
+    Open
+    Closed
 
 trait Request:
     var velocity: float = 0.0
@@ -25,6 +36,63 @@ trait Score:
 trait Log:
     var level: float = 0.0
 
+trait Lamp:
+    var color: Color = Color.Red
+    var level: float = 0.0
+    let charge: float = 1.0
+
+trait Marked:
+    let power: float = 2.0
+
+trait Hot
+
+trait Tint:
+    var value: float = 0.0
+
+trait Badge:
+    var count: int = 0
+
+trait Wave:
+    let angle: float = 1.0
+    var height: float = 0.0
+
+trait Dice:
+    var seed: random.Rng
+    var roll: float = 0.0
+
+trait Caption:
+    let amount: int = 3
+    var text: string = ""
+
+trait Watch:
+    var subject: entity_id
+    var hot: bool = false
+
+trait Handle:
+    var turned: bool = false
+
+entity Sign:
+    Lamp
+    Marked
+    Tint
+    Badge
+    Wave
+    Dice
+    Caption
+    Watch:
+        subject = Sign
+    Handle
+    Door
+
+entity Gate:
+    Handle
+    Door.Closed
+
+entity Stove:
+    Hot
+    Tint
+    Badge
+
 entity A:
     Request:
         velocity = 3.0
@@ -42,9 +110,6 @@ entity C:
 
 func accepted(requested: float, current: float) float:
     return if requested >= 0.0: requested else: current
-
-func size(level: float) float:
-    return math.abs(level)
 
 rule ApplyRequest:
     each:
@@ -101,15 +166,89 @@ rule Report:
         else:
             log.level = copy.follow
 
-rule Resize:
+# The first arm changes the field that the match reads.
+rule Advance:
+    each:
+        Lamp as lamp
+    on tick:
+        match lamp.color:
+            Color.Red =>
+                lamp.color = Color.Green
+            Color.Green =>
+                lamp.level = lamp.charge
+            Color.Blue =>
+                lamp.level = 0.0
+
+rule Paint:
+    each:
+        Tint as tint
+    on tick:
+        match self:
+            Marked as marked =>
+                tint.value = marked.power
+            Hot =>
+                tint.value = 1.0
+            _ =>
+                tint.value = 0.0
+
+rule Stamp:
+    each:
+        Badge as badge
+    on tick:
+        match self:
+            Hot =>
+                badge.count = 1
+
+rule Swing:
+    each:
+        Wave as wave
+    on tick:
+        wave.height = math.sin(wave.angle)
+
+rule Roll:
+    each:
+        Dice as dice
+    on tick:
+        dice.roll = random.sample(dice.seed, random.uniform(0.0, 1.0))
+
+rule Write:
+    each:
+        Caption as caption
+    on tick:
+        caption.text = text.format("{} left", caption.amount)
+
+rule Scroll:
     each:
         Log as log
     after:
         Report
     on tick:
-        log.level = size(log.level)
+        log.level = inp.wheel_delta()
+
+rule Look:
+    each:
+        Watch as watch
+    on tick:
+        match watch.subject:
+            Hot =>
+                watch.hot = true
+            _ =>
+                watch.hot = false
+
+rule Turn:
+    each:
+        Handle as handle
+        Door as door
+    on tick:
+        match door:
+            Door.Open =>
+                handle.turned = true
+            Door.Closed =>
+                handle.turned = false
 
 rule Enter:
+    after:
+        Scroll
     on tick:
         inp.set_cursor_captured(false)
 
@@ -124,6 +263,6 @@ rule Ambiguous:
         Copy as Log
         Log as log
     after:
-        Resize
+        Scroll
     on tick:
         log.level = 1.0

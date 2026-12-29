@@ -20,6 +20,7 @@ entity Red:
 
 trait Switch:
     var rooms: bool = true
+    var level: int = 1
 
 entity Panel:
     Switch
@@ -77,6 +78,9 @@ pub extern event Forget:
     mark: entity_id
 
 pub extern event ToggleRooms
+
+pub extern event SetLevel:
+    level: int
 
 pub extern event Brighten:
     lamp: entity_id
@@ -159,7 +163,7 @@ rule RoomColors:
     after: LitFlags, ShowKnown
     where: link.parent == room
     limit: 1 per marker
-    when: Panel[Switch].rooms
+    when: Panel[Switch].rooms and Panel[Switch].level >= 1
 
     on tick:
         mark.color = #405060FF
@@ -256,6 +260,8 @@ rule Forgetting:
 rule Toggling:
     on ToggleRooms:
         Panel[Switch].rooms = not Panel[Switch].rooms
+    on SetLevel:
+        Panel[Switch].level = SetLevel.level
 
 rule Lighting:
     on Light as change:

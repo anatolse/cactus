@@ -179,6 +179,26 @@ TEST_CASE("field folds: a closed gate drops its layer", "[field-folds]") {
     CHECK(twins.tick() == 0);
 }
 
+TEST_CASE("field folds: a comparison in a gate closes and opens its layer", "[field-folds]") {
+    Twins twins;
+    const auto set_level = [&](int level) {
+        return twins.step([=](World&) { inject(game::SetLevelEvent{.level = level}); });
+    };
+    const auto room_red = twins.incremental.mark(0).color.r;
+    // The same rows as for a gate that closes by its boolean field.
+    CHECK(set_level(0) == 21);
+    CHECK(twins.incremental.mark(0).color.r != room_red);
+    CHECK(twins.tick() == 0);
+    CHECK(set_level(1) > 0);
+    CHECK(twins.incremental.mark(0).color.r == room_red);
+    CHECK(twins.tick() == 0);
+}
+
+TEST_CASE("field folds: a gate that stays open runs no rule", "[field-folds]") {
+    Twins twins;
+    CHECK(twins.step([](World&) { inject(game::SetLevelEvent{.level = 5}); }) == 0);
+}
+
 TEST_CASE("field folds: a host write of the folded field is repaired", "[field-folds]") {
     Twins twins;
     const auto rows = twins.step([](World& world) {

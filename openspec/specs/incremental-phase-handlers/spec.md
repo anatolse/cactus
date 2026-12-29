@@ -184,3 +184,18 @@ After a fold's last member runs in an activation, the readers of a fold field SH
 #### Scenario: An overwrite that changes nothing
 - **WHEN** the fold runs for an owned marker whose tile changed kind, and the marker ends with the same owner color
 - **THEN** no reader of `ModelRenderer.color` learns that marker
+
+### Requirement: A fold member may have any gate
+A member of a field fold SHALL accept every `when:` condition that a rule outside a fold accepts. The fold SHALL compare the value of the whole condition with its value at the last run, and not the values that the condition reads. The result SHALL equal the result of running every member for its whole selection.
+
+#### Scenario: A comparison in a gate
+- **WHEN** one of two rules that write the same field has `when: A[Gate].level >= 1`
+- **THEN** the generated program compiles and applies the rule only while the level is at least 1
+
+#### Scenario: A compound gate closes
+- **WHEN** the gate of a member is `a and b >= 1`, it is open, and `b` becomes 0
+- **THEN** the next activation runs every open member for its whole selection, and the closed one for none
+
+#### Scenario: The condition keeps its value
+- **WHEN** a field that the gate reads changes and the condition stays true
+- **THEN** the next activation runs no member of the fold

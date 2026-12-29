@@ -560,11 +560,11 @@ field_folds.cactus fixtures field_folds.OwnerColors/on std.core.tick
     iteration_order: free
 field_folds.cactus fixtures field_folds.RoomColors/on std.core.tick
     reads: field_folds.Mark field_folds.Switch std.core.Parent
-    read_fields: field_folds.Mark{color,visible} field_folds.Switch{rooms} std.core.Parent{parent}
+    read_fields: field_folds.Mark{color,visible} field_folds.Switch{level,rooms} std.core.Parent{parent}
     write_fields: field_folds.Mark{color,visible}
     write_kinds: field_folds.Mark.color=0/0 field_folds.Mark.visible=2/2
     bound_reads: 0:field_folds.Mark 0:std.core.Parent
-    named_reads: [field_folds.Panel: field_folds.Switch{rooms}]
+    named_reads: [field_folds.Panel: field_folds.Switch{level,rooms}]
     named_writes:
     named_requirements: field_folds.Panel/field_folds.Switch
     iteration_order: free

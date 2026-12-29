@@ -7071,8 +7071,8 @@ static void emit_named_requirements(std::ostringstream& out,
     }
 }
 
-// The C++ test that the rule's `when:` gate is closed; none without a gate.
-static std::optional<std::string> when_rejects(const RuleNode& sys, const DecoratedProgram& program) {
+// The rule's `when:` gate as one C++ expression; none without a gate.
+static std::optional<std::string> when_condition(const RuleNode& sys, const DecoratedProgram& program) {
     if (!sys.when_clause.has_value() || sys.when_clause->predicates.empty()) {
         return std::nullopt;
     }
@@ -7080,22 +7080,21 @@ static std::optional<std::string> when_rejects(const RuleNode& sys, const Decora
     for (const auto& predicate : sys.when_clause->predicates) {
         predicates.push_back(predicate.get());
     }
-    return rejects(unbound_conjunction(predicates, program));
+    return unbound_conjunction(predicates, program);
 }
 
 // A fold member's gate is a value: collecting notes it, and a closed gate still lets the fold end.
 static void emit_when_value(std::ostringstream& out, const RuleNode& sys, const DecoratedProgram& program) {
-    const auto closed = when_rejects(sys, program);
-    out << "    [[maybe_unused]] const bool cactus_gate_open = "
-        << (closed.has_value() ? "!(" + *closed + ")" : std::string{"true"}) << ";\n";
+    out << "    [[maybe_unused]] const bool cactus_gate_open = " << when_condition(sys, program).value_or("true")
+        << ";\n";
 }
 
 static void emit_when_gate(std::ostringstream& out, const RuleNode& sys, const DecoratedProgram& program) {
-    const auto closed = when_rejects(sys, program);
-    if (!closed.has_value()) {
+    const auto condition = when_condition(sys, program);
+    if (!condition.has_value()) {
         return;
     }
-    out << "    if (" << *closed << ") {\n";
+    out << "    if (" << rejects(*condition) << ") {\n";
     out << "        return;\n";
     out << "    }\n";
 }

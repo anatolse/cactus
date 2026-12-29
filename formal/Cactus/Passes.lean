@@ -153,15 +153,15 @@ theorem passTwice (ok : quiet fixed c b) (input : String → V) {choose : Choice
   quietPass (w := w) (v := perform fixed choose b input w) ok input sees rfl fun _ _ _ => rfl
 
 omit [DecidableEq N] in
-private theorem sameInputs (still : varying fixed b = []) (choose : Choice M N E F V) (one two : String → V) :
-    perform fixed choose b one = perform fixed choose b two := by
-  funext w
+theorem sameInputs (still : varying fixed b = []) (one two : String → V) :
+    execute (E := E) (F := F) fixed one b = execute fixed two b := by
+  funext runs s
   have each := fun (s : Store (E × F) V) (r : Run N E V) =>
     sameRun r.entity { r.meaning with input := fun n => if n ∈ fixed then r.meaning.input n else two n }
       (fun n => if n ∈ fixed then r.meaning.input n else one n) r.row b ⟨r.slots, s, false⟩ fun name mem => by
         have : name ∈ fixed := by simpa using List.filter_eq_nil_iff.mp still name mem
         simp [this]
-  simp only [perform, execute, each]
+  simp only [execute, each]
 
 private theorem tracks (ok : quiet fixed c b) {choose : Choice M N E F V} (sees : choose.sees b)
     (events : List (Event M E F V)) (complete : ∀ e ∈ events, e.complete c) (w : Scene M E F V) (changed : Bool)
@@ -184,7 +184,7 @@ private theorem tracks (ok : quiet fixed c b) {choose : Choice M N E F V} (sees 
           simpa [quietPass ok input sees outside same] using ih later w false rest
         | true =>
           simpa using ih later (perform fixed choose b input w) false fun _ other =>
-            ⟨w, rfl, fun _ _ _ => by rw [sameInputs (parts ok).2.2 choose input other]⟩
+            ⟨w, rfl, fun _ _ _ => by simp only [perform, sameInputs (parts ok).2.2 input other]⟩
     | change next recorded =>
       refine ih later _ _ fun quiet input => ?_
       simp only [Bool.or_eq_false_iff] at quiet

@@ -55,6 +55,25 @@ trait Guard:
 trait Apple:
     let grams: int = 0
 
+trait Tint:
+    var value: int = 0
+
+trait Shade:
+    var base: int = 0
+    var accent: int = 0
+
+trait Rise:
+    var height: int = 0
+
+trait Bright
+
+trait Valve:
+    var open: bool = true
+
+trait Spill:
+    var depth: int = 0
+    var hue: int = 0
+
 entity Gatehouse:
     Post
 
@@ -67,6 +86,20 @@ template Helper(rank: int):
         rank = rank
     Apple:
         grams = rank
+
+template Slab(height: int):
+    Tint
+    Shade:
+        base = height
+        accent = height + 10
+    Rise:
+        height = height
+    Bright
+
+template Puddle(depth: int):
+    Spill:
+        depth = depth
+        hue = depth + 20
 
 entity A:
     Request:
@@ -82,6 +115,7 @@ entity A:
     Label
     Limit
     Gate
+    Valve
 
 entity Still:
     Request:
@@ -124,6 +158,20 @@ pub extern event Join:
 
 pub extern event Quit:
     rank: int
+
+pub extern event Lay:
+    height: int
+
+pub extern event Pour:
+    depth: int
+
+rule Pave:
+    on Lay:
+        spawn Slab(height = Lay.height)
+
+rule Rain:
+    on Pour:
+        spawn Puddle(depth = Pour.depth)
 
 rule Hire:
     on Join:
@@ -240,6 +288,40 @@ rule Collect:
         total = sum(a.grams)
     on tick:
         b.sum = total
+
+# Three layers write one field, and the last one that takes the slab wins.
+rule Plain:
+    each:
+        Tint as t
+        Shade as s
+    on tick:
+        t.value = s.base
+
+rule Bold:
+    each:
+        Tint as t
+        Shade as s
+        Bright
+    after:
+        Plain
+    when:
+        A[Valve].open
+    on tick:
+        t.value = s.accent
+
+rule Stain:
+    pairs:
+        slab:
+            Tint as t
+            Rise as r
+        spill: Spill as p
+    after:
+        Bold
+    where:
+        r.height >= p.depth
+    limit: 1 per slab
+    on tick:
+        t.value = p.hue
 
 # The change feed records only fields that some rule reads incrementally.
 rule Reader:

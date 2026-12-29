@@ -3259,7 +3259,7 @@ in the tree does it yet. A Code or Probe note says what else is known.
 | Decision: this rule gets that freedom | `IterationOrder::Free` | Checked by [the row order check](../formal/README.md#check-the-order-of-rows), which derives the freedom from the covered contract and rejects a free order without a reason. It accepts `ApplyRequest` and refuses the freedom to `CopyFromA`. For handlers it does not support, Tested on samples by `test_codegen_entt` "a self-only pass keeps unordered view iteration" and "a unary pass that observes its order iterates in creation order". |
 | Handler order: the plan runs each required handler once, in the required order | `ApplyRequest` before `Integrate` | Proved for the field model by `Plans.accept`, given the exported facts and contracts. Checked for the linked plan of `formal/checks/plan.cactus` by [the plan check](../formal/README.md#check-the-plan-of-a-linked-program), which `ctest` runs when Lean is installed. Other features are reported as unsupported. That the backend runs this order is Assumed. |
 | Candidate traversal: the view holds each row of `D` once | method `view` in `--explain-rule` | Checked for the recorded passes of `formal/checks/rows.cactus` in one world by [the row order check](../formal/README.md#check-the-order-of-rows). Tested on one fixture by `test_creation_order_iteration_headless_behavior` "a self-only pass still visits every row once". In general Assumed of EnTT and the emitted filter. |
-| Incremental traversal: only changed rows run | level `delta` in `--explain-rule` | Proved for a model of the body by `Bodies.everyRun`, and for a whole pass over pairs by `Bodies.allOrNothing`, given a covering contract, a body that settles and a complete record. What a rule follows is checked by [the skipped row check](../formal/README.md#check-skipped-rows), which also compares one recorded run of `formal/checks/rows.cactus` with full runs. Other rules are reported as not covered. Tested by `test_incremental_phase_handlers_headless_behavior` in check mode. That every write reaches the record is Assumed. |
+| Incremental traversal: only changed rows run | level `delta` in `--explain-rule` | Proved for a model of the body by `Bodies.everyRun`, for a whole pass over pairs by `Bodies.allOrNothing`, and for a group of rules that write one field by `Bodies.changedEqualsAll`, given a covering contract, a body that settles and a complete record. What a rule follows is checked by [the skipped row check](../formal/README.md#check-skipped-rows), which also compares one recorded run of `formal/checks/rows.cactus` with full runs. Other rules are reported as not covered. Tested by `test_incremental_phase_handlers_headless_behavior` in check mode. That every write reaches the record is Assumed. |
 | Execution: the generated body computes `f_e` | the emitted lambda and the C++ compiler | Assumed. Probe: `3 0 0`. The fixtures in §9 are Tested against the interpreter. This rule is not one of them. |
 
 **Skipped rows need another argument.** An incremental run is not a traversal of `D`,
@@ -3275,6 +3275,12 @@ nothing and must keep the record, and then an opening gate needs only the record
 A pass over pairs is skipped whole. `Bodies.allOrNothing` proves that this is safe if the
 choice of pairs and the body read only recorded places, no field that the pass writes and no
 input that varies. A member that enters or leaves a binding is a recorded change too.
+
+Rules that write one field in turn run as a group, for the entities that a change concerns.
+`Bodies.changedEqualsAll` proves that this is safe if each run writes one entity, no rule of the
+group reads a field that the group writes, and no input varies. A change that concerns one rule
+runs the whole group for this entity. Between two rules of the group another rule must not touch
+these fields on an entity of the group, and must not write what a later rule reads.
 
 **Composition (Model, conditional).** Suppose lowering preserves the observations, a
 check shows that the proposed and the reference traversal are equivalent for this lowered

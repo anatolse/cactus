@@ -105,6 +105,26 @@ trait Ground:
     let x: int = 0
     var level: int = 0
 
+trait Shaft:
+    let x: int = 0
+    var depth: int = 0
+
+trait Shut
+
+trait Roof:
+    var color: int = 0
+
+trait Coat:
+    var color: int = 0
+
+trait Wall:
+    var shade: int = 1
+
+trait Glossy
+
+trait Cloth:
+    var dye: int = 2
+
 entity Village:
     Room
     Crate
@@ -116,6 +136,20 @@ entity Village:
     Owner
     Column
     Ground
+    Roof
+
+entity Well:
+    Shaft
+    Shut
+
+entity Brick:
+    Coat
+    Wall
+    Glossy
+
+entity Rag:
+    Coat
+    Cloth
 
 entity Mast:
     Flag
@@ -320,3 +354,69 @@ rule Lift:
     limit: 1 per column
     on tick:
         c.height = g.level
+
+# A group with a layer that runs only the pairs of changed rows.
+rule Dig:
+    pairs:
+        shaft: Shaft as s
+        ground: Ground as g
+    where:
+        s.x == g.x
+    limit: 1 per shaft
+    on tick:
+        s.depth = g.level
+
+rule Close:
+    each:
+        Shaft as s
+        Shut
+    after:
+        Dig
+    on tick:
+        s.depth = 0
+
+# A group with a layer over relation rows, which the model does not read.
+rule Slate:
+    each:
+        Roof as r
+    on tick:
+        r.color = 0
+
+rule Match:
+    pairs:
+        house: Roof as r
+        row: Holds
+    after:
+        Slate
+    where:
+        row.from == house
+    limit: 1 per house
+    on tick:
+        r.color = 1
+
+# `Dye` runs between the two layers and writes their field, but on other entities.
+rule Prime:
+    each:
+        Coat as c
+        Wall as w
+    on tick:
+        c.color = w.shade
+
+rule Dye:
+    each:
+        Coat as c
+        Cloth as cloth
+    after:
+        Prime
+    on tick:
+        c.color = cloth.dye
+
+rule Varnish:
+    each:
+        Coat as c
+        Wall
+        Glossy
+    after:
+        Dye
+    on tick:
+        c.color = 9

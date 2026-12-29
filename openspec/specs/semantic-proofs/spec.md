@@ -621,7 +621,7 @@ The compiler's decision to run a rule by changes SHALL NOT be used as evidence. 
 
 #### Scenario: A rule outside the proof
 
-- **WHEN** a rule that runs by changes shares a written field with another such rule, reads a fused projection, reads a field that it writes, or uses an input that varies
+- **WHEN** a rule that runs by changes reads a fused projection, reads a field that it writes, or uses an input that varies
 - **THEN** the check reports it as not covered with that reason, and does not count it as accepted
 
 ### Requirement: A recorded incremental run matches full runs
@@ -872,7 +872,7 @@ The proofs SHALL establish that a pass which runs only after a recorded change g
 
 ### Requirement: Pair rules that run all or nothing are checked
 
-For each supported pair rule that the compiler runs in full or not at all, the check SHALL decide the condition from the checked contract. It SHALL require that the rule follows each field it reads or writes, each relation it tests, and each trait that a binding requires or excludes. A missing entry SHALL be an error that names it. A pair rule that runs only the pairs of changed rows, or that shares a written field with another such rule, SHALL be reported as not covered with that reason.
+For each supported pair rule that the compiler runs in full or not at all, the check SHALL decide the condition from the checked contract. It SHALL require that the rule follows each field it reads or writes, each relation it tests, and each trait that a binding requires or excludes. A missing entry SHALL be an error that names it. A pair rule that runs only the pairs of changed rows SHALL be reported as not covered with that reason.
 
 #### Scenario: A complete list
 
@@ -917,3 +917,112 @@ The recorded run SHALL include a pair rule with a limit and one with a reducer. 
 
 - **WHEN** the program changes this field without reporting it
 - **THEN** the check rejects the run and names the step, the row and the written field
+
+### Requirement: Running a group for changed entities has a proved condition
+
+The proofs SHALL establish that a group of rules that write the same fields gives the same worlds when it runs only for the entities that a change concerns. They SHALL hold for any number of layers and every meaning of the operations. The premises SHALL be:
+- Each run writes one entity only.
+- No layer reads a field that the group writes.
+- No input varies between activations.
+- Each change of what a layer reads or selects, or of a written field, is recorded.
+
+#### Scenario: The last layer wins
+
+- **WHEN** a base layer sets a color, a second layer sets another color for some entities, and an entity leaves the second layer
+- **THEN** the proof covers a run of both layers for this entity only
+
+#### Scenario: Mixed layers
+
+- **WHEN** a group holds a rule over single entities and a pair rule that runs whole after any change
+- **THEN** the proof covers the group
+
+#### Scenario: A record of one layer only
+
+- **WHEN** an entity leaves the second layer and the base layer does not run for it again
+- **THEN** an example shows that the result differs from a full run
+
+#### Scenario: A layer that reads a written field
+
+- **WHEN** a layer adds 1 to a field that the group writes
+- **THEN** the condition fails
+- **AND** an example shows that a left out entity gives a different world
+
+### Requirement: Rules between two layers have a proved condition
+
+The proofs SHALL cover other rules that run between two layers of a group. Such a rule SHALL NOT touch a written field on an entity that the group writes, and SHALL NOT write what a later layer reads.
+
+#### Scenario: A rule about other fields
+
+- **WHEN** a rule between two layers reads and writes only fields that no layer reads or writes
+- **THEN** the proof covers the group
+
+#### Scenario: A reader between two layers
+
+- **WHEN** a rule between two layers reads a field that both write
+- **THEN** the condition fails
+- **AND** an example shows that the reader sees another value for an entity that was left out
+
+#### Scenario: A late change of an input
+
+- **WHEN** a rule between two layers writes a field that the later layer reads
+- **THEN** the condition fails
+- **AND** an example shows that the later layer leaves out an entity that changed
+
+### Requirement: Groups of rules that write one field are checked
+
+For each group that the compiler runs for changed entities, the check SHALL decide the conditions from the checked contracts and the planned order. That the compiler formed the group SHALL NOT be evidence. The check SHALL accept or refuse a group as a whole. Each layer SHALL follow what it reads, writes and selects, and a missing entry SHALL be an error that names it.
+
+#### Scenario: A group of two layers
+
+- **WHEN** two rules write one color, the later one for fewer entities, and both follow all their entries
+- **THEN** the check accepts both rules
+
+#### Scenario: A lost entry
+
+- **WHEN** any one entry is removed from what a layer follows
+- **THEN** the check fails and names that entry
+
+#### Scenario: A layer outside the proof
+
+- **WHEN** one layer has a body outside the model, or runs only the pairs of changed rows
+- **THEN** every rule of the group is reported as not covered
+- **AND** the reason names that layer
+
+#### Scenario: A rule between the layers breaks a condition
+
+- **WHEN** a rule between two layers reads a written field, writes it, or writes what a later layer reads
+- **THEN** the group is reported as not covered, and the reason names the rule and the field
+
+### Requirement: Assumptions about rules between layers are visible
+
+A rule between two layers may touch a written field if the compiler proved that it shares no entity with a layer that writes the field. The report SHALL say when an answer uses this. The guide SHALL list it as an assumption, next to the planned order and the contracts of rules outside the model.
+
+#### Scenario: Disjoint entities
+
+- **WHEN** a rule between two layers writes the color of one kind of entity, and the layers write the same color field on another kind
+- **THEN** the check accepts the group and says that the answer uses disjoint entities
+
+#### Scenario: Without the fact
+
+- **WHEN** this fact is removed from the export
+- **THEN** the group is reported as not covered, and the reason names the rule and the field
+
+### Requirement: A recorded run covers a group
+
+The recorded run SHALL include a group with two rules over single entities and a pair rule. After each step its results SHALL equal those of full runs in the model.
+
+#### Scenario: Each kind of change
+
+- **WHEN** the steps change an input of each layer, take an entity out of the top layer, close and open a gate, and edit a written field from the host
+- **THEN** the check accepts the world after every step
+- **AND** at least one step runs the layers for fewer entities than they select
+
+#### Scenario: Nothing changed
+
+- **WHEN** a step changes nothing that concerns the group
+- **THEN** no layer runs for any entity
+
+#### Scenario: A lost change
+
+- **WHEN** the program changes an input of the lowest layer without reporting it
+- **THEN** the check rejects the run and names the step, the row and the field

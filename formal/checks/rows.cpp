@@ -75,6 +75,15 @@ std::vector<Value> values(const entt::registry& registry) {
         add("rows.Guard.reach", &rows::Guard::reach);
         add("rows.Guard.rank", &rows::Guard::rank);
         add("rows.Apple.grams", &rows::Apple::grams);
+        add("rows.Tint.value", &rows::Tint::value);
+        add("rows.Shade.base", &rows::Shade::base);
+        add("rows.Shade.accent", &rows::Shade::accent);
+        add("rows.Rise.height", &rows::Rise::height);
+        add("rows.Spill.depth", &rows::Spill::depth);
+        add("rows.Spill.hue", &rows::Spill::hue);
+        if (const auto* valve = registry.try_get<rows::Valve>(entity); valve != nullptr) {
+            found.push_back({row, "rows.Valve.open", valve->open ? 1 : 0});
+        }
         found.push_back({row, "rows.Marked", registry.all_of<rows::Marked>(entity) ? 1 : 0});
     }
     return found;
@@ -209,6 +218,17 @@ constexpr std::array kPasses{
     Pass{"rows.Collect",
          cactus_gen::detail::rows::collect_on,
          [](const entt::registry& registry) { return carriers<rows::Basket>(registry, true); }},
+    Pass{"rows.Plain",
+         cactus_gen::detail::rows::plain_on,
+         [](const entt::registry& registry) { return carriers<rows::Tint, rows::Shade>(registry, true); }},
+    Pass{"rows.Bold",
+         cactus_gen::detail::rows::bold_on,
+         [](const entt::registry& registry) {
+             return carriers<rows::Tint, rows::Shade, rows::Bright>(registry, true);
+         }},
+    Pass{"rows.Stain",
+         cactus_gen::detail::rows::stain_on,
+         [](const entt::registry& registry) { return carriers<rows::Tint, rows::Rise>(registry, true); }},
 };
 
 // A world whose changes are followed by one activation of the incremental rules.
@@ -222,6 +242,10 @@ public:
         for (const int rank : {5, 7}) {
             inject(registry_, rows::JoinEvent{.rank = rank});
         }
+        for (const int height : {1, 2, 3, 4}) {
+            inject(registry_, rows::LayEvent{.height = height});
+        }
+        inject(registry_, rows::PourEvent{.depth = 3});
         step("first run", [](auto&) {});
     }
 
@@ -265,6 +289,15 @@ public:
             }
         }
         throw std::runtime_error("No guard has rank " + std::to_string(rank));
+    }
+
+    [[nodiscard]] entt::entity slab(int height) const {
+        for (const auto [entity, rise] : registry_.view<rows::Rise>().each()) {
+            if (rise.height == height) {
+                return entity;
+            }
+        }
+        throw std::runtime_error("No slab has height " + std::to_string(height));
     }
 
 private:
@@ -324,6 +357,31 @@ void record_steps() {
             registry.patch<rows::Post>(post, [](auto& value) { value.watched = 90; });
         }
     });
+    const auto low = world.slab(1);
+    world.step("a slab leaves the middle layer", [=](entt::registry& registry) { registry.remove<rows::Bright>(low); });
+    world.step("an input of the base layer changes", [=](entt::registry& registry) {
+        registry.patch<rows::Shade>(low, [](auto& shade) { shade.base = 41; });
+    });
+    world.step("an input of the middle layer changes", [slab = world.slab(2)](entt::registry& registry) {
+        registry.patch<rows::Shade>(slab, [](auto& shade) { shade.accent = 42; });
+    });
+    world.step("an input of the pair layer changes", [](entt::registry& registry) {
+        for (const auto spill : registry.view<rows::Spill>()) {
+            registry.patch<rows::Spill>(spill, [](auto& value) { value.hue = 43; });
+        }
+    });
+    world.step("a slab leaves the pair layer", [slab = world.slab(3)](entt::registry& registry) {
+        registry.patch<rows::Rise>(slab, [](auto& rise) { rise.height = 0; });
+    });
+    const auto set_valve = [](entt::registry& registry, bool open) {
+        registry.patch<rows::Valve>(entity_a(), [=](auto& valve) { valve.open = open; });
+    };
+    world.step("the gate of a layer closes", [=](entt::registry& registry) { set_valve(registry, false); });
+    world.step("the gate of a layer opens", [=](entt::registry& registry) { set_valve(registry, true); });
+    world.step("host edit of a group result", [=](entt::registry& registry) {
+        registry.patch<rows::Tint>(low, [](auto& tint) { tint.value = 90; });
+    });
+    world.step("nothing changes for the group", request(kept, 81));
     std::cout << world.finish() << "\n";
 }
 
@@ -363,6 +421,19 @@ void record_lost_partner() {
     world.step("lost change", [=](entt::registry& registry) {
         registry.get<rows::Guard>(oldest).reach = 0;
         registry.patch<rows::Request>(reported, [](auto& value) { value.velocity = 60; });
+    });
+    std::cout << world.finish() << "\n";
+}
+
+// Changes an input of the lowest layer, behind the runtime's back.
+void record_lost_layer() {
+    Recording world;
+    const auto low      = world.slab(1);
+    const auto reported = world.slab(2);
+    world.step("reported change", [=](entt::registry& registry) { registry.remove<rows::Bright>(low); });
+    world.step("lost change", [=](entt::registry& registry) {
+        registry.get<rows::Shade>(low).base = 9;
+        registry.patch<rows::Shade>(reported, [](auto& shade) { shade.accent = 60; });
     });
     std::cout << world.finish() << "\n";
 }
@@ -448,6 +519,8 @@ int main(int argc, char** argv) {
             record_lost_named();
         } else if (mode == "--lost-partner") {
             record_lost_partner();
+        } else if (mode == "--lost-layer") {
+            record_lost_layer();
         } else {
             record();
         }

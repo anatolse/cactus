@@ -37,6 +37,7 @@ are in `Cactus.Schedule`.
 | A real pass in the same fragment gives one world for every order of its rows. | [`Bodies.anyOrder`](Cactus/Rows.lean) with `rowsCommute` and `acceptedVisit`. [CheckFootprints](checks/CheckFootprints.lean) decides `Contract.free`. | A covered contract and the [assumptions of the row order check](#check-the-order-of-rows). |
 | A run over the changed rows gives the world of a full run. | [`Bodies.everyRun`](Cactus/Incremental.lean) with `settled` and `narrowedPass`. [CheckFootprints](checks/CheckFootprints.lean) decides `settles`. | A complete record of changes and the [assumptions of the skipped row check](#check-skipped-rows). |
 | A pass over pairs may be skipped if nothing that it reads, writes or selects changed. | [`Bodies.allOrNothing`](Cactus/Passes.lean) with `samePasses`, `passTwice` and `quietPass`. [CheckFootprints](checks/CheckFootprints.lean) decides `quiet`. | A complete record of changes and the [assumptions of the skipped pass check](#skipped-passes-over-pairs). |
+| A group of rules that write one field may run only for the entities that a change concerns. | [`Bodies.changedEqualsAll`](Cactus/Folds.lean) with `rowSees`, `wholeSees` and `clearCalm`. [CheckFootprints](checks/CheckFootprints.lean) decides `layered` and `clear`. | A complete record of changes and the [assumptions of the group check](#groups-of-rules-that-write-one-field). |
 
 For the rows of a supported rule, use `anyOrder`. For another update, use `separateSchedules`
 with the entities of the pass as members, `before` always false, and cells keyed by entity and
@@ -867,11 +868,12 @@ them in different ways.
   the record. A closed gate runs nothing and keeps the changed rows. An open one runs only them,
   so the level may be `delta`. The probe exports the gate apart from the body.
 
-**A real run.** The rows probe takes a world through 19 steps: the first run, no change, host
+**A real run.** The rows probe takes a world through 28 steps: the first run, no change, host
 edits of a read and of a written field, a spawn, a removal, and a row that leaves the selection,
 changes outside it and enters it. Then a field of A changes that `Show` reads, a row changes
 while the gate of `Hold` is closed, and the gate opens. At the end a row loses and regains the
-trait that `Name` tests. Four more steps concern [pairs](#skipped-passes-over-pairs). `Tell`
+trait that `Name` tests. Four more steps concern
+[pairs](#skipped-passes-over-pairs), and nine a [group](#groups-of-rules-that-write-one-field). `Tell`
 compares `self` with A. `Reader` runs after `ApplyRequest` and reads what it writes. After each
 step Lean compares the world with full runs of the rules. It also checks the number of visited
 rows: the change at A runs all rows of `Show`, the opening gate only the changed rows of `Hold`,
@@ -915,9 +917,50 @@ passing `where:`, is spawned and is removed, and a host edits a result. Each pas
 exactly the steps that concern it. In one more run the reach of a guard changes without a
 report, and Lean must reject the run.
 
+#### Groups of rules that write one field
+
+Several rules may write one field in turn, and the last one that takes the entity wins. The
+compiler finds the entities that a change concerns for any of these rules, and runs every rule for
+these entities only. It calls such a group a field fold, and here each rule is a layer. The names
+below are in [Folds.lean](Cactus/Folds.lean). The first four are theorems.
+
+| Declaration | What it says |
+|---|---|
+| `changedEqualsAll` | With complete records, running the layers for the changed entities gives the world of running them for all. More entities than the record holds do no harm. |
+| `rowSees` | A rule over single entities can be a layer. A change of its own fields concerns the row, and a change of a named entity or of the gate concerns every row. |
+| `wholeSees` | A rule over pairs that runs whole can be a layer. Each change concerns every entity. |
+| `clearCalm` | A rule that keeps to its contract and passes `clear` may run between two layers. |
+| `layered` | The decision about the layers. Each contract covers its body, a run writes only its row or one binding of the pair, no layer reads a field that the group writes, and no input varies. |
+| `clear` | The decision about a rule between two layers. It touches no field of the group, except on entities outside the group, and writes nothing that a later layer reads. |
+
+The proof needs no laws about the operations. No layer reads what the group writes, so for one
+entity the layers are a fixed list of writes, and the same list gives the same result.
+[FoldExamples](Cactus/FoldExamples.lean) shows a different world for each condition that is dropped.
+
+The check accepts or refuses a group as a whole, and the reason names the layer or the rule in
+between. That the compiler formed the group is not evidence. The fields that the group writes are
+followed by the group, and everything else by the layer that needs it.
+
+In the recorded run `Plain`, `Bold` and `Stain` write the color of a slab. `Bold` has a gate, and
+`Stain` is a rule over pairs. The steps change an input of each layer, take a slab out of a layer,
+close and open the gate and edit the color from the host. After a change of one slab `Plain` must
+visit only this slab. In one more run an input of `Plain` changes without a report, and Lean must
+reject the run.
+
+This check has four more assumptions:
+
+* the generated code runs the handlers of a phase in the planned order;
+* the contract of a rule between two layers is right if its body is outside the model. Its commands
+  and events take effect after the phase. A rule with projections, native spawns, external effects
+  or an external body makes the group not covered;
+* two sets of entities are disjoint if the compiler's reachable trait sets say so. The report names the
+  rule in between when an answer uses this. On 2026-12-29 only a fixture of `formal/checks` did;
+* a sum that the runtime writes later reports its change when it is added. The recorded run has no
+  such sum in front of a group.
+
 **Not covered.** The check reports these rules with a reason and does not count them:
 
-* rules that write one field together and share one record;
+* groups with a layer that is itself in this list;
 * readers of a fused projection;
 * rules with pairs that run only the pairs of changed rows (level `delta`);
 * rules that read a field they write, also by `or`, `max` or a write to one component. A second
@@ -925,9 +968,10 @@ report, and Lean must reject the run.
 * rules outside the [contract check](#check-contracts-against-handler-bodies).
 
 On 2026-12-29 the check ran on 355 programs: the examples, the test fixtures and the fixtures of
-`formal/checks`. Of the 242 distinct handlers that run by changes, 153 may skip rows or whole
-passes by this proof, 34 of them in `formal/checks`. 37 are outside the contract check, 37 share a
-written field, 5 run only changed pairs, 5 read a fused projection and 5 read a field that they
+`formal/checks`. Of the 252 distinct handlers that run by changes, 179 may skip rows or whole
+passes by this proof, 44 of them in `formal/checks`. 38 are outside the contract check. 14 are in a
+group with a layer that runs only changed pairs, and 6 in a group with a layer outside the contract
+check. 5 more run only changed pairs, 5 read a fused projection and 5 read a field that they
 write. No handler missed an entry.
 
 **Limits.** The result needs the assumptions of the contract check. In addition

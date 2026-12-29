@@ -10,11 +10,13 @@
 #include "backends/interp/program_index.hpp"
 #include "program_facts.hpp"
 
+#include <functional>
 #include <iostream>
 #include <map>
 #include <optional>
 #include <ranges>
 #include <set>
+#include <span>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -724,6 +726,109 @@ std::string row_order(const HandlerContract* contract) {
     return contract->iteration_order == IterationOrder::Free ? "free" : "creation";
 }
 
+struct Domain {
+    std::string side;  // empty for the own row
+    std::span<const SymbolId> required;
+    std::span<const SymbolId> excluded;
+};
+
+std::vector<Domain> domains_of(const HandlerContract& contract) {
+    if (contract.domain_kind == HandlerDomainKind::Unary) {
+        return {{.side = "", .required = contract.selection, .excluded = contract.exclusion}};
+    }
+    std::vector<Domain> domains;
+    for (const auto& binding : contract.pair_bindings) {
+        domains.push_back({.side     = side(binding.name),
+                           .required = binding.required_traits,
+                           .excluded = binding.excluded_traits});
+    }
+    return domains;
+}
+
+// No reachable entity lies in both domains. A domain that no entity matches proves nothing.
+bool apart(const ReachabilityFacts& facts, const Domain& left, const Domain& right) {
+    const auto matches = [](const Domain& domain) {
+        return [&](const ReachableTraitSet& set) { return set.may_match(domain.required, domain.excluded); };
+    };
+    return facts.derived && std::ranges::any_of(facts.trait_sets, matches(left)) &&
+           std::ranges::any_of(facts.trait_sets, matches(right)) &&
+           std::ranges::none_of(facts.trait_sets | std::views::filter(matches(left)), matches(right));
+}
+
+// The fields whose write changes one of the slots.
+std::set<std::string> fields_in(const DecoratedProgram& program,
+                                const KeepSlotPlan& plan,
+                                const std::vector<std::uint32_t>& slots) {
+    const auto listed = [&](std::uint32_t slot) { return std::ranges::contains(slots, slot); };
+    std::set<std::string> fields;
+    for (const auto& [_, trait] : program.traits) {
+        for (const auto& field : trait.fields) {
+            if (trait.symbol_id.has_value() &&
+                std::ranges::any_of(plan.write_slots(*trait.symbol_id, field.name), listed)) {
+                fields.insert(make_canonical_id(*trait.symbol_id) + "." + field.name);
+            }
+        }
+    }
+    return fields;
+}
+
+std::string fold_of(const DecoratedProgram& program, const KeepSlotPlan& plan, const KeepSlotPlan::Handler& unit) {
+    if (!unit.fold.has_value()) {
+        return "null";
+    }
+    const auto& fold     = plan.folds().at(*unit.fold);
+    const auto& trigger  = fold.members.front().trigger;
+    const auto is_member = [&](const HandlerIdentity& handler) { return std::ranges::contains(fold.members, handler); };
+    std::vector<HandlerIdentity> order;
+    for (const auto& handler : program.execution_graph.stable_topological_order) {
+        if (handler.trigger == trigger) {
+            order.push_back(handler);
+        }
+    }
+    const auto first = std::ranges::find_if(order, is_member);
+    const auto last  = std::ranges::find_if(order | std::views::reverse, is_member).base();
+    order            = std::vector<HandlerIdentity>(first, last);
+
+    std::vector<std::string> disjoint;
+    for (const auto& handler : order) {
+        const auto* other = is_member(handler) ? nullptr : contract_of(program, handler.rule, trigger);
+        if (other == nullptr) {
+            continue;
+        }
+        for (const auto& member : fold.members) {
+            const auto targets = domains_of(*contract_of(program, member.rule, trigger));
+            for (const auto& domain : domains_of(*other)) {
+                for (const auto& target : targets) {
+                    if (apart(program.reachability, domain, target)) {
+                        disjoint.push_back("[[" + quoted(handler.rule) + "," + quoted(domain.side) + "],[" +
+                                           quoted(member.rule) + "," + quoted(target.side) + "]]");
+                    }
+                }
+            }
+        }
+    }
+    const auto follows = fields_in(program, plan, fold.field_slots);
+    const auto rule = [](const HandlerIdentity& handler) { return quoted(handler.rule); };
+    const auto name = [](const std::string& text) { return quoted(text); };
+    return "{\"members\":" + json_list(fold.members, rule) + ",\"order\":" + json_list(order, rule) +
+           ",\"apart\":" + json_list(disjoint, std::identity{}) + ",\"follows\":" + json_list(follows, name) + "}";
+}
+
+// What a handler may change besides the fields that its contract lists.
+std::set<std::string> hidden_parts(const HandlerContract& contract) {
+    std::set<std::string> parts;
+    if (!contract.projects.empty()) {
+        parts.insert("projections");
+    }
+    if (!contract.native_spawns.empty()) {
+        parts.insert("native spawns");
+    }
+    if (contract.effect_acts.contains("external")) {
+        parts.insert("external effects");
+    }
+    return parts;
+}
+
 // What a handler that runs by changes follows, by name, and the selection its rule declares.
 std::string unit_of(const DecoratedProgram& program,
                     const KeepSlotPlan& plan,
@@ -734,7 +839,7 @@ std::string unit_of(const DecoratedProgram& program,
         return "null";
     }
     const auto followed = [&](std::uint32_t slot) { return std::ranges::contains(unit->slots, slot); };
-    std::set<std::string> follows;
+    auto follows = fields_in(program, plan, unit->slots);
     std::set<std::string> lets;
     for (const auto& [_, trait] : program.traits) {
         if (!trait.symbol_id.has_value()) {
@@ -747,9 +852,6 @@ std::string unit_of(const DecoratedProgram& program,
         for (const auto& field : trait.fields) {
             if (field.is_let) {
                 lets.insert(name + "." + field.name);
-            }
-            if (std::ranges::any_of(plan.write_slots(*trait.symbol_id, field.name), followed)) {
-                follows.insert(name + "." + field.name);
             }
         }
     }
@@ -791,12 +893,11 @@ std::string unit_of(const DecoratedProgram& program,
             select(binding.exclude.entries, excluded);
         }
     }
-    const auto name    = [](const std::string& text) { return quoted(text); };
-    const auto members = unit->fold.has_value() ? plan.folds().at(*unit->fold).members.size() : 0;
+    const auto name = [](const std::string& text) { return quoted(text); };
     return std::string("{\"level\":") + (unit->evaluation.level == HandlerLevel::Delta ? "\"delta\"" : "\"full\"") +
            ",\"requires\":" + json_list(required, name) +
            ",\"excludes\":" + json_list(excluded, name) + ",\"follows\":" + json_list(follows, name) +
-           ",\"lets\":" + json_list(lets, name) + ",\"fold\":" + std::to_string(members) +
+           ",\"lets\":" + json_list(lets, name) + ",\"fold\":" + fold_of(program, plan, *unit) +
            ",\"fused\":" + std::to_string(fused_reads_of(program, identity).size()) + "}";
 }
 
@@ -809,6 +910,7 @@ void print_handlers(const interp::ProgramIndex& index,
     const auto& program = index.program();
     for (const auto& handler : rule.handlers) {
         std::set<std::string> reasons;
+        std::set<std::string> hidden;
         std::string unit = "null";
         bool over_pairs  = false;
         Exported exported;
@@ -827,6 +929,7 @@ void print_handlers(const interp::ProgramIndex& index,
                            {.rule = rule.resolved_rule_id.value(), .trigger = handler.resolved_trigger.value()});
         } else {
             reasons.insert("an external handler");
+            hidden.insert("an external body");
         }
         const auto& trigger  = handler.resolved_trigger.value();
         const auto& id       = rule.resolved_rule_id.value();
@@ -835,12 +938,16 @@ void print_handlers(const interp::ProgramIndex& index,
             reasons.insert("a handler without a contract");
         }
         const auto facts = contract == nullptr ? Facts{} : facts_of(program, *contract, reasons);
+        if (contract != nullptr) {
+            hidden.merge(hidden_parts(*contract));
+        }
         const auto name  = [](const std::string& text) { return quoted(text); };
         const auto entry = [](const auto& item) { return "[" + quoted(item.first) + "," + quoted(item.second) + "]"; };
         std::cout << (first ? "\n" : ",\n") << "{\"handler\":" << quoted(id)
                   << ",\"trigger\":" << quoted(trigger.debug_string()) << ",\"order\":" << quoted(row_order(contract))
                   << ",\"pairs\":" << (over_pairs ? "true" : "false")
                   << ",\n \"unsupported\":" << json_list(reasons, name)
+                  << ",\n \"hidden\":" << json_list(hidden, name)
                   << ",\n \"body\":" << (reasons.empty() ? exported.body : "[]")
                   << ",\n \"clauses\":" << (reasons.empty() ? exported.clauses : "[]")
                   << ",\n \"gate\":" << (reasons.empty() ? exported.gate : "[]")

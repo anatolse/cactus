@@ -551,9 +551,13 @@ void rule_reasons(const RuleNode& rule, std::set<std::string>& reasons) {
 }
 
 struct Exported {
-    std::string body = "[]";
-    std::string gate = "[]";
-    std::string clauses = "[]";  // what chooses the pairs and gives the reducers their values
+    std::string body    = "[]";
+    std::string gate    = "[]";
+    std::string where   = "[]";         // the conditions of a rule over pairs
+    std::string clauses = "[]";         // what else chooses the pairs, and what gives the reducers their values
+    std::string keys    = "[]";         // the equalities that the plan looks pairs up by, the indexed side first
+    std::string picks   = "\"other\"";  // `all` pairs, or the side that takes one
+    std::vector<std::string> bindings;
     std::set<std::string> constants;
 };
 
@@ -586,10 +590,24 @@ void add_pair_clauses(const RuleNode& rule,
     }
 }
 
+// Which pairs that pass `where:` a pass runs: all, or one for each entity of a side.
+std::string picks_of(const RuleNode& rule) {
+    if (rule.reduce.has_value() || !rule.order_by.empty() || rule.repeat.has_value()) {
+        return "other";
+    }
+    if (!rule.limit.has_value()) {
+        return "all";
+    }
+    const auto& parts = rule.limit->parts;
+    const bool one = parts.size() == 1 && parts.front().constant_count == 1 && !parts.front().from_endpoint.has_value();
+    return one ? side(parts.front().binding) : "other";
+}
+
 Exported handler_body(const interp::ProgramIndex& index,
                       const Functions& functions,
                       const RuleNode& rule,
                       const EventHandlerNode& handler,
+                      const HandlerContract* contract,
                       std::set<std::string>& reasons) {
     BodyExport body(index, functions, reasons);
     body.bind(rule.filter);
@@ -609,10 +627,24 @@ Exported handler_body(const interp::ProgramIndex& index,
         }
         return conditions;
     };
-    const auto gate       = conditions_of(rule.when_clause);
-    auto conditions       = conditions_of(rule.where_clause);
+    const auto gate = conditions_of(rule.when_clause);
+    auto conditions = conditions_of(rule.where_clause);
+    std::vector<std::string> clauses;
+    std::vector<std::string> keys;
+    std::vector<std::string> bindings;
     if (rule.pairs.has_value()) {
-        add_pair_clauses(rule, body, scope, conditions);
+        for (const auto& binding : rule.pairs->bindings) {
+            bindings.push_back(side(binding.name));
+        }
+        if (contract != nullptr && contract->equality_join.has_value()) {
+            for (const auto& key : contract->equality_join->keys) {
+                const auto& predicate = *rule.where_clause->predicates.at(key.predicate_index);
+                keys.push_back("[" + program_facts::quoted(bindings.at(key.binding)) + ",[" +
+                               body.expression(*resolve_expr_path(predicate, key.member), scope) + "," +
+                               body.expression(*resolve_expr_path(predicate, key.query), scope) + "]]");
+            }
+        }
+        add_pair_clauses(rule, body, scope, clauses);
     }
     auto text = body.statements(handler.body, scope);
     if (!rule.pairs.has_value()) {
@@ -622,7 +654,11 @@ Exported handler_body(const interp::ProgramIndex& index,
     }
     return {.body      = text,
             .gate      = json_list(gate, std::identity{}),
-            .clauses   = json_list(conditions, std::identity{}),
+            .where     = json_list(conditions, std::identity{}),
+            .clauses   = json_list(clauses, std::identity{}),
+            .keys      = json_list(keys, std::identity{}),
+            .picks     = quoted(picks_of(rule)),
+            .bindings  = bindings,
             .constants = body.constants()};
 }
 
@@ -909,6 +945,9 @@ void print_handlers(const interp::ProgramIndex& index,
                     bool& first) {
     const auto& program = index.program();
     for (const auto& handler : rule.handlers) {
+        const auto& trigger  = handler.resolved_trigger.value();
+        const auto& id       = rule.resolved_rule_id.value();
+        const auto* contract = contract_of(program, id, trigger);
         std::set<std::string> reasons;
         std::set<std::string> hidden;
         std::string unit = "null";
@@ -921,19 +960,13 @@ void print_handlers(const interp::ProgramIndex& index,
                 reasons.insert("a lifecycle trigger");
             }
             if (reasons.empty()) {
-                exported = handler_body(index, functions, rule, handler, reasons);
+                exported = handler_body(index, functions, rule, handler, contract, reasons);
             }
-            unit = unit_of(program,
-                           plan,
-                           rule,
-                           {.rule = rule.resolved_rule_id.value(), .trigger = handler.resolved_trigger.value()});
+            unit = unit_of(program, plan, rule, {.rule = id, .trigger = trigger});
         } else {
             reasons.insert("an external handler");
             hidden.insert("an external body");
         }
-        const auto& trigger  = handler.resolved_trigger.value();
-        const auto& id       = rule.resolved_rule_id.value();
-        const auto* contract = contract_of(program, id, trigger);
         if (contract == nullptr) {
             reasons.insert("a handler without a contract");
         }
@@ -949,7 +982,10 @@ void print_handlers(const interp::ProgramIndex& index,
                   << ",\n \"unsupported\":" << json_list(reasons, name)
                   << ",\n \"hidden\":" << json_list(hidden, name)
                   << ",\n \"body\":" << (reasons.empty() ? exported.body : "[]")
+                  << ",\n \"where\":" << (reasons.empty() ? exported.where : "[]")
                   << ",\n \"clauses\":" << (reasons.empty() ? exported.clauses : "[]")
+                  << ",\n \"keys\":" << (reasons.empty() ? exported.keys : "[]") << ",\n \"picks\":" << exported.picks
+                  << ",\n \"bindings\":" << json_list(exported.bindings, name)
                   << ",\n \"gate\":" << (reasons.empty() ? exported.gate : "[]")
                   << ",\n \"reads\":" << json_list(facts.reads, name)
                   << ",\n \"writes\":" << json_list(facts.writes, entry)

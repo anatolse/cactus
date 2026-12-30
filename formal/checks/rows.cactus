@@ -74,6 +74,35 @@ trait Spill:
     var depth: int = 0
     var hue: int = 0
 
+# A cord finds the forks of its lane, and a slab the rollers of its lane.
+trait Cord:
+    let lane: int = 0
+    var tone: int = 0
+
+trait Fork:
+    var lane: int = 0
+    var tone: int = 0
+    var loud: bool = true
+
+trait Slot:
+    let lane: int = 0
+
+trait Roller:
+    var lane: int = 0
+    var ink: int = 0
+
+trait Inlet:
+    var open: bool = true
+
+# A needle moves to another track, and the tracks stay.
+trait Needle:
+    var track: int = 0
+    var heard: int = 0
+
+trait Track:
+    let number: int = 0
+    var song: int = 0
+
 entity Gatehouse:
     Post
 
@@ -87,8 +116,33 @@ template Helper(rank: int):
     Apple:
         grams = rank
 
+template Lane(lane: int):
+    Cord:
+        lane = lane
+
+template Tuner(lane: int, tone: int):
+    Fork:
+        lane = lane
+        tone = tone
+
+template Press(lane: int, ink: int):
+    Roller:
+        lane = lane
+        ink = ink
+
+template Player(track: int):
+    Needle:
+        track = track
+
+template Record(number: int, song: int):
+    Track:
+        number = number
+        song = song
+
 template Slab(height: int):
     Tint
+    Slot:
+        lane = height
     Shade:
         base = height
         accent = height + 10
@@ -116,6 +170,7 @@ entity A:
     Limit
     Gate
     Valve
+    Inlet
 
 entity Still:
     Request:
@@ -164,6 +219,54 @@ pub extern event Lay:
 
 pub extern event Pour:
     depth: int
+
+pub extern event Stretch:
+    lane: int
+
+pub extern event Strike:
+    lane: int
+    tone: int
+
+pub extern event Silence:
+    tone: int
+
+pub extern event Load:
+    lane: int
+    ink: int
+
+pub extern event Play:
+    track: int
+
+pub extern event Cut:
+    number: int
+    song: int
+
+rule StretchCord:
+    on Stretch:
+        spawn Lane(lane = Stretch.lane)
+
+rule StrikeFork:
+    on Strike:
+        spawn Tuner(lane = Strike.lane, tone = Strike.tone)
+
+rule SilenceFork:
+    each:
+        Fork as fork
+    on Silence:
+        if fork.tone == Silence.tone:
+            destroy self
+
+rule LoadRoller:
+    on Load:
+        spawn Press(lane = Load.lane, ink = Load.ink)
+
+rule PlayTrack:
+    on Play:
+        spawn Player(track = Play.track)
+
+rule CutTrack:
+    on Cut:
+        spawn Record(number = Cut.number, song = Cut.song)
 
 rule Pave:
     on Lay:
@@ -322,6 +425,45 @@ rule Stain:
     limit: 1 per slab
     on tick:
         t.value = p.hue
+
+# A fourth layer, which finds its pairs by a key. The indexed side comes second.
+rule Print:
+    pairs:
+        roller: Roller as r
+        slab:
+            Tint as t
+            Slot as s
+    after:
+        Stain
+    where:
+        s.lane == r.lane
+    limit: 1 per slab
+    when:
+        A[Inlet].open
+    on tick:
+        t.value = r.ink
+
+# The oldest loud fork of the lane gives the tone.
+rule Tune:
+    pairs:
+        fork: Fork as f
+        cord: Cord as s
+    where:
+        s.lane == f.lane
+        f.loud
+    limit: 1 per cord
+    on tick:
+        s.tone = f.tone
+
+rule Hear:
+    pairs:
+        needle: Needle as n
+        track: Track as t
+    where:
+        t.number == n.track
+    limit: 1 per needle
+    on tick:
+        n.heard = t.song
 
 # The change feed records only fields that some rule reads incrementally.
 rule Reader:

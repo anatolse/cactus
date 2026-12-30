@@ -1,3 +1,4 @@
+import Cactus.LookupExamples
 import Cactus.FoldExamples
 import Cactus.PassExamples
 import Cactus.IncrementalExamples

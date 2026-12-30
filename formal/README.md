@@ -892,8 +892,9 @@ lake env lean --run checks/CheckFootprints.lean $tests/footprint_probe.exe --ste
 
 #### Skipped passes over pairs
 
-A rule with pairs has no rows of its own to skip. The compiler runs such a pass whole or not at
-all (level `full`), so the proof is about the whole pass. The names below are in
+A rule with pairs has no rows of its own to skip. Without a key that finds the pairs, the compiler
+runs such a pass whole or not at all (level `full`), so the proof is about the whole pass. Rules with a
+key are [below](#rules-that-run-only-changed-pairs). The names below are in
 [Passes.lean](Cactus/Passes.lean). The first four are theorems.
 
 | Declaration | What it says |
@@ -941,7 +942,7 @@ The check accepts or refuses a group as a whole, and the reason names the layer 
 between. That the compiler formed the group is not evidence. The fields that the group writes are
 followed by the group, and everything else by the layer that needs it.
 
-In the recorded run `Plain`, `Bold` and `Stain` write the color of a slab. `Bold` has a gate, and
+In the recorded run `Plain`, `Bold`, `Stain` and `Print` write the color of a slab. `Bold` has a gate, and
 `Stain` is a rule over pairs. The steps change an input of each layer, take a slab out of a layer,
 close and open the gate and edit the color from the host. After a change of one slab `Plain` must
 visit only this slab. In one more run an input of `Plain` changes without a report, and Lean must
@@ -954,25 +955,65 @@ This check has four more assumptions:
   and events take effect after the phase. A rule with projections, native spawns, external effects
   or an external body makes the group not covered;
 * two sets of entities are disjoint if the compiler's reachable trait sets say so. The report names the
-  rule in between when an answer uses this. On 2026-12-29 only a fixture of `formal/checks` did;
+  rule in between when an answer uses this. On 2026-12-30 two fixtures did, `Dye` here and `LitFlags` in the tests;
 * a sum that the runtime writes later reports its change when it is added. The recorded run has no
   such sum in front of a group.
+
+#### Rules that run only changed pairs
+
+If `where:` compares a key of one side with a key of the other, the compiler can find the partners
+of a target by the key (level `delta`). After a change it runs the changed targets, and the targets
+under the old and the new key of each changed partner. Such a rule runs alone or as a layer of a
+group. The names below are in [Lookups.lean](Cactus/Lookups.lean), except `comparedEqualsAll`, which is
+in [Folds.lean](Cactus/Folds.lean). The first seven are theorems.
+
+| Declaration | What it says |
+|---|---|
+| `oldAndNewKeys` | A target that is not found this way keeps its partners, their order and their values. |
+| `lookupSees` | A rule that finds pairs by a key can be a layer. |
+| `comparedEqualsAll` | It is enough to compare the starts of two activations. A partner that moves from key 1 to 2 and to 3 in between does not concern the targets of key 2. |
+| `changedPairs` | With complete records, running only the found targets gives the world of running all pairs. |
+| `keyHolds` | A pair that passes `where:` has equal keys, so the key loses no pair. |
+| `sideAlone` | One side of a key has the same value whatever the other entity is. |
+| `keyOnly` | The pairs under the key that pass `where:` are all pairs that pass, in the same order. |
+| `keyed` | The decision about a key. It is an `==` that `where:` demands, and each side reads one entity of the pair. |
+| `Layer.looks` | The decision about the reads. The body and its clauses read only the two entities. |
+
+The check does not trust the compiler's key. It looks for the same equality in the exported `where:`, also
+inside an `and`, but not inside an `or`. It accepts a rule without a limit or with one row for each
+written entity. A rule that reads a named entity or a relation is an error at this level, because
+no key leads from there to the targets.
+
+[LookupExamples](Cactus/LookupExamples.lean) shows a different world without the old key and without
+the new key. It also shows what goes wrong with a key that is not the test, with a limit for each partner
+and with a read of a third entity.
+
+In the recorded run a cord finds the forks of its lane (`Tune`), a needle its track (`Hear`), and the
+layer `Print` the rollers of a slab. Partners change their key once and twice, leave, come back as the
+younger one and are replaced. All of them change at once, also behind a closed gate, after which the
+compiler has to collect the keys again. The check compares the end values with full runs and
+the targets that wrote with a list made by hand. In one more run a fork changes its lane without a
+report, and Lean must reject the run.
+
+This check needs two laws about operations: if `==` gives true, its two sides are the same value, and if
+`and` gives true, so do both sides. The first holds because both sides of a key have one type and no key
+is a `float`. That the runtime's index holds the keys of the last run is an assumption, tested only by the
+recorded steps.
 
 **Not covered.** The check reports these rules with a reason and does not count them:
 
 * groups with a layer that is itself in this list;
 * readers of a fused projection;
-* rules with pairs that run only the pairs of changed rows (level `delta`);
+* rules that run only changed pairs and have another limit, a reducer, or no key that `where:` demands;
 * rules that read a field they write, also by `or`, `max` or a write to one component. A second
   run can be harmless there, but that needs laws about the operations;
 * rules outside the [contract check](#check-contracts-against-handler-bodies).
 
-On 2026-12-29 the check ran on 355 programs: the examples, the test fixtures and the fixtures of
-`formal/checks`. Of the 252 distinct handlers that run by changes, 179 may skip rows or whole
-passes by this proof, 44 of them in `formal/checks`. 38 are outside the contract check. 14 are in a
-group with a layer that runs only changed pairs, and 6 in a group with a layer outside the contract
-check. 5 more run only changed pairs, 5 read a fused projection and 5 read a field that they
-write. No handler missed an entry.
+On 2026-12-30 the check ran on 356 programs: the examples, the test fixtures and the fixtures of
+`formal/checks`. Of the 257 distinct handlers that run by changes, 203 may skip rows, pairs or whole
+passes by this proof, 51 of them in `formal/checks`. 38 are outside the contract check, and 6 are in a
+group with a layer outside it. 5 read a fused projection and 5 read a field that they write. No
+handler missed an entry.
 
 **Limits.** The result needs the assumptions of the contract check. In addition
 

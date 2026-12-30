@@ -402,6 +402,27 @@ private theorem settlesAll (ok : Good fixed group) {held : E × F → Prop} (inp
   · exact equal.trans ends.symm
   · exact kept
 
+-- An activation may leave out the entities that are at rest.
+private theorem sweepEqual (ok : Good fixed group) {held : E × F → Prop} (holds : Holds group held) (input : String → V)
+    {dirty : E → Bool} {phase : Phase M N E F V} (layers : phase.map (·.1) = group) (calm : phase.Calm group held)
+    (w : Scene M E F V) (rest : ∀ e, dirty e = false → Rest fixed group held w e) :
+    sweep fixed input dirty phase w = sweep fixed input (fun _ => true) phase w := by
+  have sub : ∀ p ∈ phase, p.1 ∈ group := fun p h => layers ▸ List.mem_map_of_mem h
+  obtain ⟨outside, off, on⟩ := sweepBoth ok holds input (dirty := dirty) sub calm (w := w) (v := w) rfl
+    (fun _ _ => rfl) fun _ _ _ => rfl
+  have cells : (sweep fixed input dirty phase w).cells = (sweep fixed input (fun _ => true) phase w).cells := by
+    funext ⟨e, f⟩
+    by_cases inside : held (e, f)
+    · cases hit : dirty e with
+      | true => exact on e hit f
+      | false =>
+        have full := sweepPlain ok input sub calm (w := w) (v := w) rfl (fun _ _ _ _ _ => rfl) inside rfl
+        rw [layers, rest e hit input f inside] at full
+        exact (sweepSkips ok input sub calm w hit inside).trans full.symm
+    · exact off _ inside
+  have whole := congr (congrArg Scene.mk outside) cells
+  exact whole
+
 private theorem follows (ok : Good fixed group) {held : E × F → Prop} (holds : Holds group held)
     (events : List (Moment M N E F V)) (fits : ∀ m ∈ events, m.Fits group held) (w : Scene M E F V) (changed : E → Bool)
     (rest : ∀ e, changed e = false → Rest fixed group held w e) :
@@ -414,24 +435,8 @@ private theorem follows (ok : Good fixed group) {held : E × F → Prop} (holds 
     | activate input more phase =>
       obtain ⟨layers, calm⟩ := fits (.activate input more phase) (by simp)
       have sub : ∀ p ∈ phase, p.1 ∈ group := fun p h => layers ▸ List.mem_map_of_mem h
-      let dirty := fun e => changed e || more e
-      have both := sweepBoth ok holds input (dirty := dirty) sub calm (w := w) (v := w) rfl (fun _ _ => rfl)
-        fun _ _ _ => rfl
-      have equal : sweep fixed input dirty phase w = sweep fixed input (fun _ => true) phase w := by
-        obtain ⟨outside, off, on⟩ := both
-        have cells : (sweep fixed input dirty phase w).cells = (sweep fixed input (fun _ => true) phase w).cells := by
-          funext ⟨e, f⟩
-          by_cases inside : held (e, f)
-          · cases hit : dirty e with
-            | true => exact on e hit f
-            | false =>
-              have quiet : changed e = false := by simp_all [dirty]
-              have full := sweepPlain ok input sub calm (w := w) (v := w) rfl (fun _ _ _ _ _ => rfl) inside rfl
-              rw [layers, rest e quiet input f inside] at full
-              exact (sweepSkips ok input sub calm w hit inside).trans full.symm
-          · exact off _ inside
-        have whole := congr (congrArg Scene.mk outside) cells
-        exact whole
+      have equal := sweepEqual ok holds input (dirty := fun e => changed e || more e) layers calm w
+        fun e quiet => rest e (by simp_all)
       simp only [changedEntities, everyEntity]
       rw [← equal]
       refine ih later _ _ fun e quiet => ?_
@@ -449,6 +454,45 @@ theorem changedEqualsAll (ok : layered fixed (group.map (·.toLayer))) (sees : �
     (fits : ∀ m ∈ events, m.Fits group held) (w : Scene M E F V) :
     (changedEntities fixed events (w, fun _ => true)).1 = everyEntity fixed events w :=
   follows (good ok sees) holds events fits w _ fun _ no => nomatch no
+
+-- One more activation: what changes before it, and the entities that it runs for.
+structure Turn (M N E F V : Type) where
+  change : Scene M E F V → Scene M E F V
+  dirty : E → Bool
+  input : String → V
+  phase : Phase M N E F V
+
+def turns (fixed : List String) (choose : Turn M N E F V → E → Bool) :
+    List (Turn M N E F V) → Scene M E F V → Scene M E F V
+  | [], w => w
+  | t :: rest, w => turns fixed choose rest (sweep fixed t.input (choose t) t.phase (t.change w))
+
+-- Compares the start of each activation with the start `w` and the end `v` of the one before.
+def Compared (fixed : List String) (group : List (Member M N E F V)) (held : E × F → Prop) :
+    List (Turn M N E F V) → Scene M E F V → Scene M E F V → Prop
+  | [], _, _ => True
+  | t :: rest, w, v =>
+    (∀ e, t.dirty e = false → (∀ l ∈ group, l.view (t.change v) e = l.view w e) ∧
+      ∀ f, held (e, f) → (t.change v).cells (e, f) = v.cells (e, f)) ∧
+    Compared fixed group held rest (t.change v) (sweep fixed t.input (fun _ => true) t.phase (t.change v))
+
+-- K3. A record that compares two activations is enough. Changes that cancel out need no record.
+theorem comparedEqualsAll (ok : layered fixed (group.map (·.toLayer))) (sees : ∀ l ∈ group, l.Sees)
+    {held : E × F → Prop} (holds : Holds group held) (input : String → V) {phase : Phase M N E F V}
+    (layers : phase.map (·.1) = group) (calm : phase.Calm group held) (later : List (Turn M N E F V))
+    (fits : ∀ t ∈ later, t.phase.map (·.1) = group ∧ t.phase.Calm group held) (w : Scene M E F V)
+    (compared : Compared fixed group held later w (sweep fixed input (fun _ => true) phase w)) :
+    turns fixed (·.dirty) later (sweep fixed input (fun _ => true) phase w) =
+      turns fixed (fun _ _ => true) later (sweep fixed input (fun _ => true) phase w) := by
+  induction later generalizing input phase w with
+  | nil => rfl
+  | cons t rest ih =>
+    obtain ⟨same, compared⟩ := compared
+    have next := fits t (by simp)
+    simp only [turns]
+    rw [sweepEqual (good ok sees) holds t.input next.1 next.2 _ fun e quiet =>
+      settlesAll (good ok sees) input layers calm w _ (same e quiet).1 (same e quiet).2]
+    exact ih t.input next.1 next.2 (fun q mem => fits q (List.mem_cons_of_mem _ mem)) _ compared
 
 -- A rule over single entities. A change of a named cell that it reads concerns every entity, as does its gate.
 def rowMember (l : Layer N F) (rows : M → List E) (gate : Scene M E F V → Bool) (I : E → Meaning V) (entity : N → E)

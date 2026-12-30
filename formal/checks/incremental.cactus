@@ -111,6 +111,23 @@ trait Shaft:
 
 trait Shut
 
+trait Berth:
+    let quay: entity_id
+    let place: int = 0
+    var depth: int = 0
+
+trait Quay:
+    let place: int = 0
+    var level: int = 0
+    var open: bool = true
+
+entity Pier:
+    Quay
+
+entity Dock:
+    Berth:
+        quay = Pier
+
 trait Roof:
     var color: int = 0
 
@@ -354,6 +371,18 @@ rule Lift:
     limit: 1 per column
     on tick:
         c.height = g.level
+
+# The key has two parts, one of them the entity itself. The last test is no key.
+rule Moor:
+    pairs:
+        berth: Berth as b
+        quay: Quay as q
+    where:
+        b.quay == quay and q.place == b.place
+        q.open
+    limit: 1 per berth
+    on tick:
+        b.depth = q.level
 
 # A group with a layer that runs only the pairs of changed rows.
 rule Dig:

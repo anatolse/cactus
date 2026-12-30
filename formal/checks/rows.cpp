@@ -81,9 +81,25 @@ std::vector<Value> values(const entt::registry& registry) {
         add("rows.Rise.height", &rows::Rise::height);
         add("rows.Spill.depth", &rows::Spill::depth);
         add("rows.Spill.hue", &rows::Spill::hue);
-        if (const auto* valve = registry.try_get<rows::Valve>(entity); valve != nullptr) {
-            found.push_back({row, "rows.Valve.open", valve->open ? 1 : 0});
-        }
+        add("rows.Cord.lane", &rows::Cord::lane);
+        add("rows.Cord.tone", &rows::Cord::tone);
+        add("rows.Fork.lane", &rows::Fork::lane);
+        add("rows.Fork.tone", &rows::Fork::tone);
+        add("rows.Slot.lane", &rows::Slot::lane);
+        add("rows.Roller.lane", &rows::Roller::lane);
+        add("rows.Roller.ink", &rows::Roller::ink);
+        add("rows.Needle.track", &rows::Needle::track);
+        add("rows.Needle.heard", &rows::Needle::heard);
+        add("rows.Track.number", &rows::Track::number);
+        add("rows.Track.song", &rows::Track::song);
+        const auto add_flag = [&]<typename Trait>(const char* field, bool Trait::* member) {
+            if (const auto* trait = registry.try_get<Trait>(entity); trait != nullptr) {
+                found.push_back({row, field, trait->*member ? 1 : 0});
+            }
+        };
+        add_flag("rows.Valve.open", &rows::Valve::open);
+        add_flag("rows.Inlet.open", &rows::Inlet::open);
+        add_flag("rows.Fork.loud", &rows::Fork::loud);
         found.push_back({row, "rows.Marked", registry.all_of<rows::Marked>(entity) ? 1 : 0});
     }
     return found;
@@ -185,10 +201,38 @@ void record() {
 
 // ── Incremental runs ─────────────────────────────────────────────────────
 
+// The rows that a pass wrote. A mark shows a write that keeps the value; no such pass reads that field.
+template <typename Trait, int Trait::* Field>
+Rows written_rows(entt::registry& registry, Handler run) {
+    constexpr int kMark = -123456;
+    std::vector<std::pair<entt::entity, int>> old;
+    for (const auto entity : registry.view<Trait>()) {
+        old.emplace_back(entity, std::exchange(registry.get<Trait>(entity).*Field, kMark));
+    }
+    run(registry, {}, std::nullopt);
+    Rows found;
+    for (const auto& [entity, value] : old) {
+        auto& field = registry.get<Trait>(entity).*Field;
+        if (field == kMark) {
+            field = value;
+        } else {
+            found.push_back(rt::creation_ordinal(registry, entity));
+        }
+    }
+    std::ranges::sort(found);
+    return found;
+}
+
+Rows unmarked(entt::registry& registry, Handler run) {
+    run(registry, {}, std::nullopt);
+    return {};
+}
+
 struct Pass {
     const char* name;
     Handler run;
     Rows (*selection)(const entt::registry&);
+    Rows (*written)(entt::registry&, Handler) = unmarked;
 };
 
 constexpr std::array kPasses{
@@ -220,7 +264,8 @@ constexpr std::array kPasses{
          [](const entt::registry& registry) { return carriers<rows::Basket>(registry, true); }},
     Pass{"rows.Plain",
          cactus_gen::detail::rows::plain_on,
-         [](const entt::registry& registry) { return carriers<rows::Tint, rows::Shade>(registry, true); }},
+         [](const entt::registry& registry) { return carriers<rows::Tint, rows::Shade>(registry, true); },
+         written_rows<rows::Tint, &rows::Tint::value>},
     Pass{"rows.Bold",
          cactus_gen::detail::rows::bold_on,
          [](const entt::registry& registry) {
@@ -229,6 +274,17 @@ constexpr std::array kPasses{
     Pass{"rows.Stain",
          cactus_gen::detail::rows::stain_on,
          [](const entt::registry& registry) { return carriers<rows::Tint, rows::Rise>(registry, true); }},
+    Pass{"rows.Print",
+         cactus_gen::detail::rows::print_on,
+         [](const entt::registry& registry) { return carriers<rows::Tint, rows::Slot>(registry, true); }},
+    Pass{"rows.Tune",
+         cactus_gen::detail::rows::tune_on,
+         [](const entt::registry& registry) { return carriers<rows::Cord>(registry, true); },
+         written_rows<rows::Cord, &rows::Cord::tone>},
+    Pass{"rows.Hear",
+         cactus_gen::detail::rows::hear_on,
+         [](const entt::registry& registry) { return carriers<rows::Needle>(registry, true); },
+         written_rows<rows::Needle, &rows::Needle::heard>},
 };
 
 // A world whose changes are followed by one activation of the incremental rules.
@@ -242,8 +298,22 @@ public:
         for (const int rank : {5, 7}) {
             inject(registry_, rows::JoinEvent{.rank = rank});
         }
-        for (const int height : {1, 2, 3, 4}) {
-            inject(registry_, rows::LayEvent{.height = height});
+        // A run stays narrow while at most a quarter of its targets run.
+        for (int number = 1; number <= 12; ++number) {
+            inject(registry_, rows::LayEvent{.height = number});
+            inject(registry_, rows::StretchEvent{.lane = number});
+        }
+        for (const auto& [lane, tone] : {std::pair{1, 101}, {1, 102}, {2, 201}, {3, 301}, {5, 501}, {5, 502}}) {
+            inject(registry_, rows::StrikeEvent{.lane = lane, .tone = tone});
+        }
+        for (const auto& [lane, ink] : {std::pair{9, 90}, {9, 91}, {10, 100}, {11, 110}}) {
+            inject(registry_, rows::LoadEvent{.lane = lane, .ink = ink});
+        }
+        for (const int track : {1, 1, 2, 3}) {
+            inject(registry_, rows::PlayEvent{.track = track});
+        }
+        for (const int number : {1, 2, 3}) {
+            inject(registry_, rows::CutEvent{.number = number, .song = number * 10});
         }
         inject(registry_, rows::PourEvent{.depth = 3});
         step("first run", [](auto&) {});
@@ -256,11 +326,11 @@ public:
         for (const auto& pass : kPasses) {
             const auto selection = pass.selection(registry_);
             const auto before    = visits();
-            pass.run(registry_, {}, std::nullopt);
-            const auto visited = visits() - before;
-            narrowed_          = narrowed_ || (visited > 0 && visited < selection.size());
-            passes.push_back("[" + quoted(std::string(pass.name)) + ",[" + json_list(selection, number) + "," +
-                             std::to_string(visited) + "]]");
+            const auto written   = pass.written(registry_, pass.run);
+            const auto visited   = visits() - before;
+            narrowed_            = narrowed_ || (visited > 0 && visited < selection.size());
+            passes.push_back("[" + quoted(std::string(pass.name)) + ",[" + json_list(selection, number) + ",[" +
+                             std::to_string(visited) + "," + json_list(written, number) + "]]]");
         }
         steps_.push_back("{\"step\":" + quoted(name) + ",\"passes\":" + json_list(passes, std::identity{}) +
                          ",\n \"start\":" + start + ",\n \"end\":" + json_list(values(registry_), entry) + "}");
@@ -273,34 +343,24 @@ public:
         return "{\"named\":" + named_rows(registry_) + ",\n \"steps\":" + json_list(steps_, std::identity{}) + "}";
     }
 
-    [[nodiscard]] entt::entity requester(int velocity) const {
-        for (const auto [entity, request] : registry_.view<rows::Request>().each()) {
-            if (request.velocity == velocity) {
-                return entity;
-            }
-        }
-        throw std::runtime_error("No row requests " + std::to_string(velocity));
-    }
-
-    [[nodiscard]] entt::entity guard(int rank) const {
-        for (const auto [entity, guard] : registry_.view<rows::Guard>().each()) {
-            if (guard.rank == rank) {
-                return entity;
-            }
-        }
-        throw std::runtime_error("No guard has rank " + std::to_string(rank));
-    }
-
-    [[nodiscard]] entt::entity slab(int height) const {
-        for (const auto [entity, rise] : registry_.view<rows::Rise>().each()) {
-            if (rise.height == height) {
-                return entity;
-            }
-        }
-        throw std::runtime_error("No slab has height " + std::to_string(height));
-    }
+    [[nodiscard]] entt::entity requester(int velocity) const { return find(&rows::Request::velocity, velocity); }
+    [[nodiscard]] entt::entity guard(int rank) const { return find(&rows::Guard::rank, rank); }
+    [[nodiscard]] entt::entity slab(int height) const { return find(&rows::Rise::height, height); }
+    [[nodiscard]] entt::entity fork(int tone) const { return find(&rows::Fork::tone, tone); }
+    [[nodiscard]] entt::entity roller(int ink) const { return find(&rows::Roller::ink, ink); }
+    [[nodiscard]] entt::entity needle(int track) const { return find(&rows::Needle::track, track); }
 
 private:
+    template <typename Trait>
+    [[nodiscard]] entt::entity find(int Trait::* field, int value) const {
+        for (const auto [entity, trait] : registry_.view<Trait>().each()) {
+            if (trait.*field == value) {
+                return entity;
+            }
+        }
+        throw std::runtime_error("No row holds " + std::to_string(value));
+    }
+
     // Rows of a pass over entities, or pairs that a pair pass looked at.
     static std::uint64_t visits() {
         return rt::perf_counters().domain_rows + rt::perf_counters().candidates;
@@ -310,6 +370,60 @@ private:
     std::vector<std::string> steps_;
     bool narrowed_ = false;
 };
+
+template <typename Trait, typename Value>
+auto edit(entt::entity entity, Value Trait::* field, Value value) {
+    return [=](entt::registry& registry) {
+        registry.patch<Trait>(entity, [=](auto& trait) { trait.*field = value; });
+    };
+}
+
+// Changes of the rules that find their pairs by a key.
+void record_key_steps(Recording& world) {
+    const auto fork      = world.fork(101);
+    const auto move_fork = [=](int lane) { return edit(fork, &rows::Fork::lane, lane); };
+    world.step("a fork changes its lane", move_fork(2));
+    world.step("a fork changes its lane twice", [=](entt::registry& registry) {
+        move_fork(3)(registry);
+        move_fork(4)(registry);
+    });
+    const auto first = world.fork(501);
+    world.step("the first of two forks falls silent", edit(first, &rows::Fork::loud, false));
+    world.step("the first of two forks sounds again", edit(first, &rows::Fork::loud, true));
+    world.step("the first of two forks is removed",
+               [](entt::registry& registry) { inject(registry, rows::SilenceEvent{.tone = 501}); });
+    world.step("a fork comes back as the younger one",
+               [](entt::registry& registry) { inject(registry, rows::StrikeEvent{.lane = 5, .tone = 501}); });
+    world.step("a fork is replaced by one in another lane", [](entt::registry& registry) {
+        inject(registry, rows::SilenceEvent{.tone = 502});
+        inject(registry, rows::StrikeEvent{.lane = 6, .tone = 601});
+    });
+    world.step("every fork changes", [](entt::registry& registry) {
+        for (const auto entity : registry.view<rows::Fork>()) {
+            registry.patch<rows::Fork>(entity, [](auto& value) { value.lane += 6; });
+        }
+    });
+    world.step("one fork moves after a whole run", move_fork(7));
+    world.step("one fork moves after the keys are known again", move_fork(12));
+    world.step("a needle changes its track", edit(world.needle(3), &rows::Needle::track, 2));
+    const auto roller      = world.roller(90);
+    const auto move_roller = [=](int lane) { return edit(roller, &rows::Roller::lane, lane); };
+    world.step("a roller changes its lane", move_roller(10));
+    world.step("a roller changes its lane twice", [=](entt::registry& registry) {
+        move_roller(11)(registry);
+        move_roller(12)(registry);
+    });
+    world.step("every roller changes behind a closed inlet", [=](entt::registry& registry) {
+        edit(entity_a(), &rows::Inlet::open, false)(registry);
+        for (const auto entity : registry.view<rows::Roller>()) {
+            registry.patch<rows::Roller>(entity, [](auto& value) { value.ink += 1000; });
+        }
+    });
+    world.step("a roller moves behind the closed inlet", move_roller(8));
+    world.step("the inlet opens", edit(entity_a(), &rows::Inlet::open, true));
+    world.step("a roller moves after the inlet opened", move_roller(7));
+    world.step("nothing changes for the keys", [](auto&) {});
+}
 
 void record_steps() {
     Recording world;
@@ -382,6 +496,7 @@ void record_steps() {
         registry.patch<rows::Tint>(low, [](auto& tint) { tint.value = 90; });
     });
     world.step("nothing changes for the group", request(kept, 81));
+    record_key_steps(world);
     std::cout << world.finish() << "\n";
 }
 
@@ -421,6 +536,19 @@ void record_lost_partner() {
     world.step("lost change", [=](entt::registry& registry) {
         registry.get<rows::Guard>(oldest).reach = 0;
         registry.patch<rows::Request>(reported, [](auto& value) { value.velocity = 60; });
+    });
+    std::cout << world.finish() << "\n";
+}
+
+// Changes the lane of a fork behind the runtime's back.
+void record_lost_key() {
+    Recording world;
+    const auto lost     = world.fork(101);
+    const auto reported = world.fork(201);
+    world.step("reported change", edit(reported, &rows::Fork::lane, 4));
+    world.step("lost change", [=](entt::registry& registry) {
+        registry.get<rows::Fork>(lost).lane = 7;
+        edit(reported, &rows::Fork::lane, 2)(registry);
     });
     std::cout << world.finish() << "\n";
 }
@@ -519,6 +647,8 @@ int main(int argc, char** argv) {
             record_lost_named();
         } else if (mode == "--lost-partner") {
             record_lost_partner();
+        } else if (mode == "--lost-key") {
+            record_lost_key();
         } else if (mode == "--lost-layer") {
             record_lost_layer();
         } else {

@@ -872,7 +872,7 @@ The proofs SHALL establish that a pass which runs only after a recorded change g
 
 ### Requirement: Pair rules that run all or nothing are checked
 
-For each supported pair rule that the compiler runs in full or not at all, the check SHALL decide the condition from the checked contract. It SHALL require that the rule follows each field it reads or writes, each relation it tests, and each trait that a binding requires or excludes. A missing entry SHALL be an error that names it. A pair rule that runs only the pairs of changed rows SHALL be reported as not covered with that reason.
+For each supported pair rule that the compiler runs in full or not at all, the check SHALL decide the condition from the checked contract. It SHALL require that the rule follows each field it reads or writes, each relation it tests, and each trait that a binding requires or excludes. A missing entry SHALL be an error that names it.
 
 #### Scenario: A complete list
 
@@ -897,7 +897,7 @@ For each supported pair rule that the compiler runs in full or not at all, the c
 #### Scenario: Only changed pairs
 
 - **WHEN** a pair rule runs only the pairs of changed rows
-- **THEN** the check reports it as not covered with that reason
+- **THEN** this condition does not accept it, and the check of its key decides
 
 ### Requirement: A recorded run covers pair rules
 
@@ -984,7 +984,7 @@ For each group that the compiler runs for changed entities, the check SHALL deci
 
 #### Scenario: A layer outside the proof
 
-- **WHEN** one layer has a body outside the model, or runs only the pairs of changed rows
+- **WHEN** one layer has a body outside the model, or has a key that the check does not find in its `where:` clause
 - **THEN** every rule of the group is reported as not covered
 - **AND** the reason names that layer
 
@@ -1025,4 +1025,111 @@ The recorded run SHALL include a group with two rules over single entities and a
 #### Scenario: A lost change
 
 - **WHEN** the program changes an input of the lowest layer without reporting it
+- **THEN** the check rejects the run and names the step, the row and the field
+
+### Requirement: Old and new keys find every target that a change concerns
+
+The proofs SHALL cover a pair rule that finds the partners of a target by an equal key. They SHALL establish that a target keeps its partners, their order and their values if neither the target nor a partner under its key changed. A changed partner SHALL count under the key that it had and under the key that it has. The result SHALL hold for every kind of key.
+
+#### Scenario: A partner moves
+
+- **WHEN** a partner changes its key from 1 to 2
+- **THEN** the proof covers a run for the targets with key 1 and with key 2 only
+
+#### Scenario: Without the old key
+
+- **WHEN** the first of two partners moves away and only its new key is looked up
+- **THEN** an example shows that the target keeps the value of the partner that left
+- **AND** a full run gives it the value of the other partner
+
+#### Scenario: Without the new key
+
+- **WHEN** a partner moves to a target that had none and only its old key is looked up
+- **THEN** an example shows that the target differs from a full run
+
+#### Scenario: A limit for each partner
+
+- **WHEN** a rule may run once for each partner and not once for each target
+- **THEN** an example shows that a change of one target can concern another one
+
+### Requirement: A record may compare two activations
+
+The proofs SHALL cover a record that compares the start of an activation with the start of the one before. For each entity that is left out, what the rules read and select for it SHALL be the same at both times, and the written cells SHALL still hold the results. Changes in between that cancel out SHALL NOT need a record.
+
+#### Scenario: Two moves between activations
+
+- **WHEN** a partner moves from key 1 to 2 and then to 3 before the next activation
+- **THEN** the proof covers a run for the targets with the keys 1 and 3 only
+
+#### Scenario: A written field was changed
+
+- **WHEN** a host changes a written field of an entity between two activations and the entity is left out
+- **THEN** the condition of the proof fails
+
+### Requirement: Rules that run only changed pairs are checked
+
+For each supported pair rule that runs only the pairs of changed rows, the check SHALL find its key in the exported `where:` clause. Each key SHALL be an equality that must hold for every pair, with one side for the target and the other for the partner. The rule SHALL read only the two bindings and SHALL run each target for all its partners or for the first one. That the compiler chose the key SHALL NOT be evidence.
+
+#### Scenario: A rule with a key
+
+- **WHEN** a pair rule has `where: c.x == g.x` and `limit: 1 per column`, writes the column, and follows all its entries
+- **THEN** the check accepts the rule
+
+#### Scenario: A layer with a key
+
+- **WHEN** a group has a layer that runs only the pairs of changed rows, and every layer meets its conditions
+- **THEN** the check accepts every rule of the group
+
+#### Scenario: A key that is not in the clause
+
+- **WHEN** the exported key is not an equality of `where:`, or is only in one branch of an `or`
+- **THEN** the rule is reported as not covered, and the reason names the key
+
+#### Scenario: A side that reads both entities
+
+- **WHEN** one side of the key reads the target and the partner
+- **THEN** the rule is reported as not covered, and the reason names the key
+
+#### Scenario: A lost entry
+
+- **WHEN** any one entry is removed from what the rule follows
+- **THEN** the check fails and names that entry
+
+#### Scenario: A read of another entity
+
+- **WHEN** a rule that runs only changed pairs reads a named entity or tests a relation
+- **THEN** the check fails and names that read
+
+### Requirement: Assumptions about keys are visible
+
+The guide SHALL list as assumptions that two values that `==` accepts are equal, that both sides of a true `and` are true, and that the stored keys are those of the last activation that looked for changes.
+
+#### Scenario: Reading the guide
+
+- **WHEN** a reader looks up what the check of changed pairs assumes
+- **THEN** the guide names these assumptions and the tests that support them
+
+### Requirement: A recorded run covers changed pairs
+
+The recorded run SHALL include a pair rule with a key alone and as a layer of a group. After each step the results SHALL equal those of full runs in the model, and the targets that ran SHALL be the expected ones.
+
+#### Scenario: Each kind of change
+
+- **WHEN** the steps move a partner, move it twice, remove the first of two partners, bring it back and change the key of a target
+- **THEN** the check accepts the world after every step
+- **AND** only the expected targets ran
+
+#### Scenario: After a whole run
+
+- **WHEN** many rows change, so the rule runs whole, and then one partner moves
+- **THEN** the targets under its old key and its new key run
+
+#### Scenario: Behind a closed gate
+
+- **WHEN** rows change while the gate of the layer is closed, and the gate opens later
+- **THEN** the check accepts the world after every step
+
+#### Scenario: A lost change of a key
+
+- **WHEN** the program changes the key of a partner without reporting it
 - **THEN** the check rejects the run and names the step, the row and the field

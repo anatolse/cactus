@@ -1,4 +1,4 @@
-import Cactus.Folds
+import Cactus.Lookups
 import Lean.Data.Json
 import Std.Data.HashMap
 
@@ -41,6 +41,12 @@ private structure Handler where
   -- The body without the `when:` gate, which is tested once before the rows.
   pass : Code
   gate : List Value
+  bindings : List String
+  conditions : List Value
+  -- The equalities that the compiler looks pairs up by, each with the binding of its first side.
+  keys : List (String × Value × Value)
+  -- `all` pairs that pass, or the binding that takes one.
+  picks : String
   contract : Facts
   constants : List String
   unit : Option Followed
@@ -85,13 +91,17 @@ private def parse (json : Lean.Json) : Except String Handler := do
     | some m => return (f, m)
     | none => throw s!"Unknown write kind {kind}"
   let clauses ← (← get (List Lean.Json) "clauses").mapM parseValue
-  let pass := guarded clauses (← parseBody (← json.getObjVal? "body"))
+  let conditions ← (← get (List Lean.Json) "where").mapM parseValue
+  let keys ← (← get (List (String × Lean.Json × Lean.Json)) "keys").mapM fun (side, x, y) =>
+    return (side, ← parseValue x, ← parseValue y)
+  let pass := guarded (conditions ++ clauses) (← parseBody (← json.getObjVal? "body"))
   let gate ← (← get (List Lean.Json) "gate").mapM parseValue
   return {
     name := ← get String "handler", trigger := ← get String "trigger", order := ← get String "order"
     pairs := ← get Bool "pairs"
     unsupported := ← get (List String) "unsupported", hidden := ← get (List String) "hidden"
     body := gate.foldr (fun c inner => .branch c inner .done .done) pass, pass, gate
+    bindings := ← get (List String) "bindings", conditions, keys, picks := ← get String "picks"
     contract := ⟨← get (List String) "reads", writes, ← get (List (String × String)) "namedReads",
       ← get (List (String × String)) "namedWrites"⟩
     constants := ← get (List String) "constants", unit := ← get (Option Followed) "unit" }
@@ -185,13 +195,41 @@ private def layerOf (h : Handler) : Layer String String where
   asks := (h.gate.flatMap Expr.reads).map Place.field
   binding := h.pass.writes.findSome? fun | .named n _ => some n | .own _ => none
 
+private partial def valueText : Value → String
+  | .input name => name
+  | .slot i => s!"slot {i}"
+  | .read p => placeText p
+  | .call name (.pair x y) => s!"{name}({valueText x}, {valueText y})"
+  | .pair x y => s!"{valueText x}, {valueText y}"
+  | .call name x => s!"{name}({valueText x})"
+  | .choose .. => "a choice"
+
+-- A read of another entity, in a rule that runs only changed rows or pairs.
+private def unseenRead (h : Handler) : Option (Place String String) :=
+  if h.unit.all (·.level == "full") then none else
+    (h.pass.reads ++ h.pass.writes).find? fun
+      | .own _ => h.pairs
+      | .named n _ => !h.bindings.contains n
+
+-- The compiler's keys only say where to look: each must be a condition of the rule.
+private def lookupFault (h : Handler) : Option String := Id.run do
+  let some target := (layerOf h).binding | return some "writes no side of its pairs"
+  let some partner := h.bindings.find? (· != target) | return some "has no second binding"
+  unless ["all", target].contains h.picks do return some "does not take all or the first partner of each target"
+  if h.keys.isEmpty then return some "has no key"
+  for (side, x, y) in h.keys do
+    let (x, y) := if side == target then (x, y) else (y, x)
+    unless keyed h.conditions (target, target) (partner, partner) (x, y) do
+      return some s!"has the key {valueText x} and {valueText y}, which its where: does not demand"
+  return none
+
 private def layerFault (written : List String) (h : Handler) : Option String := Id.run do
   let l := layerOf h
   let some u := h.unit | return some "does not run by changes"
   unless judge h == .covered do return some "is outside the body model"
   if h.order == "none" && !h.pairs then return some "has no selection of single entities"
   if u.fused > 0 then return some "reads a fused projection"
-  if h.pairs && u.level != "full" then return some "runs only the pairs of changed rows"
+  if h.pairs && u.level != "full" then if let some fault := lookupFault h then return some fault
   unless covers l.contract l.body do return some "has a contract that does not cover the pass"
   unless l.aims do return some "writes more than one entity"
   if let some f := l.reads.find? written.contains then return some s!"reads {f}, which the group writes"
@@ -216,6 +254,7 @@ private def groupAnswer (all : List Handler) (trigger : String) (g : Fold) : Ski
   let written := group.flatMap Layer.written
   for h in layers do
     if let some fault := layerFault written h then return .notCovered s!"layer {h.name} {fault}"
+    if let some read := unseenRead h then return .narrowed (placeText read)
   unless layered (layers.flatMap (·.constants)) group do return .notCovered "the group"
   unless g.order.filter g.members.contains == g.members do return .notCovered "the order of the layers"
   let mut trusted := none
@@ -240,8 +279,7 @@ private def groupAnswer (all : List Handler) (trigger : String) (g : Fold) : Ski
 
 -- The last test of a rule that may skip: its named reads and the changes that it follows.
 private def followed (h : Handler) (u : Followed) (follows : List String) (answer : Skipping) : Skipping := Id.run do
-  if let (n, f) :: _ := (h.contract.within h.pass).namedReads then
-    if u.level != "full" then return .narrowed (placeText (.named n f))
+  if let some read := unseenRead h then return .narrowed (placeText read)
   return ((needed h u).find? (!follows.contains ·)).elim answer .missing
 
 -- `all` holds the handlers of the program. Only a group needs them.
@@ -254,7 +292,10 @@ private def skipping (h : Handler) (all : List Handler := []) : Skipping := Id.r
   unless judge h == .covered do return .notCovered "outside the body model"
   if h.order == "none" && !h.pairs then return .notCovered "no selection of single entities"
   if u.fused > 0 then return .notCovered "a fused projection"
-  if h.pairs && u.level != "full" then return .notCovered "only the pairs of changed rows"
+  if h.pairs && u.level != "full" then
+    if let some fault := layerFault (layerOf h).written h then return .notCovered s!"a rule that {fault}"
+    unless layered h.constants [layerOf h] do return .notCovered "a rule that is no layer"
+    return followed h u u.follows .accepted
   let contract := h.contract.within h.pass
   unless covers contract h.pass do return .notCovered "a contract that does not cover the pass"
   unless (if h.pairs then quiet else settles) h.constants contract h.pass do
@@ -484,18 +525,29 @@ private def choices (e : Entities) (t : Table) : String → Option (List PairRun
       let deep := (carriers t "rows.Spill.depth").filter fun spill =>
         first t slab "rows.Rise.height" >= first t spill "rows.Spill.depth"
       (deep.take 1).map fun spill => pairRun e [("@slab", slab), ("@spill", spill)] []
+  | "rows.Print" => some <| byKey "slab" "roller" "rows.Slot.lane" "rows.Roller.lane" fun _ => true
+  | "rows.Tune" => some <| byKey "cord" "fork" "rows.Cord.lane" "rows.Fork.lane" fun fork =>
+      first t fork "rows.Fork.loud" == 1
+  | "rows.Hear" => some <| byKey "needle" "track" "rows.Needle.track" "rows.Track.number" fun _ => true
   | _ => none
+where
+  -- limit: 1 per target
+  byKey (target partner targetKey partnerKey : String) (test : Nat → Bool) : List PairRun :=
+    (carriers t targetKey).flatMap fun x =>
+      let found := (carriers t partnerKey).filter fun p => first t p partnerKey == first t x targetKey && test p
+      (found.take 1).map fun p => pairRun e [("@" ++ target, x), ("@" ++ partner, p)] []
 
 private structure Activation where
   step : String
-  passes : List (String × List Nat × Nat)
+  -- The name of a pass, its selection, the number of visits, and for some passes the rows that it wrote.
+  passes : List (String × List Nat × Nat × List Nat)
   start : List ((Nat × String) × Int)
   finish : List ((Nat × String) × Int)
 
 private def parseActivation (json : Lean.Json) : Except String Activation := do
   return {
     step := ← json.getObjValAs? String "step"
-    passes := ← json.getObjValAs? (List (String × List Nat × Nat)) "passes"
+    passes := ← json.getObjValAs? (List (String × List Nat × Nat × List Nat)) "passes"
     start := ← parseValues json "start", finish := ← parseValues json "end" }
 
 private def activations (rowsProbe mode : String) : IO (Entities × List Activation) := do
@@ -506,20 +558,21 @@ private def activations (rowsProbe mode : String) : IO (Entities × List Activat
     let steps ← (← json.getObjValAs? (List Lean.Json) "steps").mapM parseActivation
     return ({ named := ← json.getObjValAs? _ "named" }, steps)
 
--- Full runs of the same rules, from the recorded world before them. A table after each row keeps lookups cheap.
+-- Full runs of the same rules, from the recorded world before them. A table after each run keeps lookups cheap.
 private def fullRuns (handlers : List Handler) (entities : Entities) (a : Activation) : Except String Table := do
   let mut table : Table := Std.HashMap.ofList (a.start.map fun (k, x) => (k, [x]))
   for (name, rows, _) in a.passes do
     let some h := handlers.find? (·.name == name) | throw s!"{name} is not exported"
+    let fields := h.pass.writes.map Place.field
+    let written := (a.start.map (·.1)).filter fun k => fields.contains k.2
+    let after := fun (table : Table) (run : Store (Nat × String) (List Int) → Store (Nat × String) (List Int)) =>
+      let cells := run fun k => table.getD k []
+      written.foldl (fun next k => next.insert k (cells k)) table
     if let some runs := choices entities table name then
-      let before := table
-      let cells := execute h.constants (fun _ => []) h.pass runs (fun k => before.getD k [])
-      table := before.fold (init := ∅) fun next k _ => next.insert k (cells k)
-      continue
-    for row in rows do
-      let before := table
-      let cells := pass (integers entities) entities.number h.body (fun _ => []) [row] (fun k => before.getD k [])
-      table := before.fold (init := ∅) fun next k _ => next.insert k (cells k)
+      table := runs.foldl (fun table r => after table (execute h.constants (fun _ => []) h.body [r])) table
+    else
+      table := rows.foldl (fun table row =>
+        after table (pass (integers entities) entities.number h.body (fun _ => []) [row])) table
   return table
 
 private def inParallel {A B : Type} (f : A → B) (list : List A) : List (A × Task B) :=
@@ -553,6 +606,42 @@ private def damageNamed (h : Handler) : IO Unit := do
   expect { u with level := "delta" } (.narrowed "incremental.Limit.most of incremental.Board")
   for entry in ["incremental.Limit", "incremental.Limit.most"] do
     expect { u with follows := u.follows.filter (· != entry) } (.missing entry)
+
+-- `Moor` and the layer `Dig` find their pairs by a key. Each change here breaks one condition of a lookup.
+private def damageLookup (all : List Handler) (h : Handler) : IO Unit := do
+  let some u := h.unit | fail s!"{h.name} does not run by changes"
+  let some target := (layerOf h).binding | fail s!"{h.name} writes no side"
+  let some partner := h.bindings.find? (· != target) | fail s!"{h.name} has one side"
+  let some (side, x, y) := h.keys.head? | fail s!"{h.name} has no key"
+  let prefix_ := if u.fold.isSome then s!"layer {h.name} " else "a rule that "
+  let expect := fun (change : String) (damaged : Handler) (answer : Skipping) => do
+    let all := all.map fun other => if other.name == h.name then damaged else other
+    unless skipping damaged all == answer do
+      fail s!"{h.name}, {change}: expected{answer.text}, found{(skipping damaged all).text}"
+    IO.println s!"  {change}{answer.text}"
+  for entry in needed h u do
+    let without := fun (list : List String) => list.filter (· != entry)
+    let lost := { u with follows := without u.follows,
+                         fold := u.fold.map fun g => { g with follows := without g.follows } }
+    expect s!"{entry} not followed" { h with unit := some lost } (.missing entry)
+  let absent := fun (x y : Value) =>
+    let (x, y) := if side == target then (x, y) else (y, x)
+    Skipping.notCovered s!"{prefix_}has the key {valueText x} and {valueText y}, which its where: does not demand"
+  expect "a key that is no condition" { h with keys := [(side, x, .input "0")] } (absent x (.input "0"))
+  expect "a key in one branch of an or"
+    { h with conditions := h.conditions.map (binary "or" · (.input "true")) } (absent x y)
+  let both := binary "+" x y
+  expect "a key that reads both sides"
+    { h with keys := [(side, both, y)], conditions := binary "==" both y :: h.conditions } (absent both y)
+  expect "no key" { h with keys := [] } (.notCovered s!"{prefix_}has no key")
+  expect "one row for each partner" { h with picks := partner }
+    (.notCovered s!"{prefix_}does not take all or the first partner of each target")
+  for (n, f) in [("incremental.Board", "incremental.Limit.most"), ("relation", "incremental.Holds")] do
+    let reader := { h with
+      pass := .branch (.read (.named n f)) .done .done h.pass, body := .branch (.read (.named n f)) .done .done h.body
+      contract := { h.contract with
+        reads := f :: h.contract.reads, namedReads := (n, f) :: h.contract.namedReads } }
+    expect s!"a read of {placeText (.named n f)}" reader (.narrowed (placeText (.named n f)))
 
 -- `Base` and `Mark` write one color. Each change here breaks one condition of a group.
 private def damageGroup (all : List Handler) : IO Unit := do
@@ -619,9 +708,7 @@ private def checkReasons (probe : String) : IO Unit := do
       ("Shelter", .accepted), ("Swing", .accepted),
       ("Watch", .accepted), ("Explore", .accepted), ("Stack", .accepted), ("Collect", .accepted), ("Color", .accepted),
       ("Hoist", .accepted), ("Strike", .accepted),
-      ("Lift", .notCovered "only the pairs of changed rows"),
-      ("Dig", .notCovered "layer incremental.Dig runs only the pairs of changed rows"),
-      ("Close", .notCovered "layer incremental.Dig runs only the pairs of changed rows"),
+      ("Lift", .accepted), ("Moor", .accepted), ("Dig", .accepted), ("Close", .accepted),
       ("Slate", .notCovered "layer incremental.Match is outside the body model"),
       ("Match", .notCovered "layer incremental.Match is outside the body model"),
       ("Prime", .acceptedApart "incremental.Dye"), ("Dye", .accepted),
@@ -644,13 +731,14 @@ private def checkReasons (probe : String) : IO Unit := do
       IO.println "  Weight not followed → rejected"
     let followed := ["Shelter", "Watch", "Explore", "Stack", "Collect", "Color"].map ("incremental." ++ ·)
     if followed.contains h.name then damageFollowed h
+    if ["incremental.Moor", "incremental.Dig"].contains h.name then damageLookup handlers h
   damageGroup handlers
 
 -- Equal end values do not show which rows ran, so compare the visits too.
 private def checkNamedSteps (steps : List Activation) : IO Unit := do
   let visits := fun (step rule : String) => do
     let a ← steps.find? (·.step == step)
-    let (_, rows, visited) ← a.passes.find? (·.1 == rule)
+    let (_, rows, visited, _) ← a.passes.find? (·.1 == rule)
     return (visited, rows.length)
   let expect := fun (step rule : String) (test : Nat → Nat → Bool) => do
     let some (visited, rows) := visits step rule | fail s!"{step}: {rule} is not recorded"
@@ -668,23 +756,49 @@ private def checkPairSteps (steps : List Activation) : IO Unit := do
   let partners := ["first run", "a partner is spawned", "a partner is removed"]
   for (rule, active) in [("rows.Watch", partners ++ ["a partner leaves the choice", "host edit of a pair result"]),
       ("rows.Collect", partners)] do
-    let ran := steps.filter fun a => a.passes.any fun (name, _, visited) => name == rule && visited > 0
+    let ran := steps.filter fun a => a.passes.any fun (name, _, visited, _) => name == rule && visited > 0
     unless (ran.map (·.step)).isPerm active do fail s!"{rule} ran in {ran.map (·.step)}"
   IO.println "  a pair pass runs only after a change of its inputs, its results or its partners"
 
 -- Three layers write one field: only a changed slab runs, unless a change concerns every slab.
 private def checkGroupSteps (steps : List Activation) : IO Unit := do
   let whole := ["first run", "an input of the pair layer changes", "a slab leaves the pair layer",
-    "the gate of a layer closes", "the gate of a layer opens", "host edit of a group result"]
+    "the gate of a layer closes", "the gate of a layer opens", "host edit of a group result",
+    "every roller changes behind a closed inlet", "a roller moves behind the closed inlet", "the inlet opens"]
   let narrow := ["a slab leaves the middle layer", "an input of the base layer changes",
     "an input of the middle layer changes"]
+  let pairs := ["a roller changes its lane", "a roller changes its lane twice", "a roller moves after the inlet opened"]
   for a in steps do
-    let some (_, rows, visited) := a.passes.find? (·.1 == "rows.Plain") | fail s!"{a.step}: rows.Plain is not recorded"
-    let expected := if whole.contains a.step then rows.length else if narrow.contains a.step then 1 else 0
+    let some (_, rows, visited, _) := a.passes.find? (·.1 == "rows.Plain")
+      | fail s!"{a.step}: rows.Plain is not recorded"
+    let expected := if whole.contains a.step then rows.length else if narrow.contains a.step then 1
+      else if pairs.contains a.step then 2 else 0
     unless visited == expected do fail s!"{a.step}: rows.Plain visited {visited} of {rows.length} rows"
-    let others := a.passes.any fun (name, _, visited) => ["rows.Bold", "rows.Stain"].contains name && visited > 0
+    let others := a.passes.any fun (name, _, visited, _) =>
+      ["rows.Bold", "rows.Stain", "rows.Print"].contains name && visited > 0
     if expected == 0 && others then fail s!"{a.step}: a layer ran"
-  IO.println "  three layers run for one changed slab, for all slabs after a shared change, and else not at all"
+  IO.println "  four layers run for one changed slab, for all slabs after a shared change, and else not at all"
+
+-- The keys of the targets that wrote in each step. A target without a partner writes nothing.
+private def checkKeySteps (steps : List Activation) : IO Unit := do
+  let expected : List (String × String × List (String × List Int)) := [
+    ("rows.Tune", "rows.Cord.lane", [("first run", [1, 2, 3, 5]),
+      ("a fork changes its lane", [1, 2]), ("a fork changes its lane twice", [2, 4]),
+      ("the first of two forks falls silent", [5]), ("the first of two forks sounds again", [5]),
+      ("the first of two forks is removed", [5]), ("a fork comes back as the younger one", [5]),
+      ("a fork is replaced by one in another lane", [5, 6]),
+      ("every fork changes", [7, 8, 9, 10, 11, 12]), ("one fork moves after a whole run", [7, 8, 9, 11, 12]),
+      ("one fork moves after the keys are known again", [7, 12])]),
+    ("rows.Hear", "rows.Needle.track", [("first run", [1, 1, 2, 3]), ("a needle changes its track", [2])]),
+    ("rows.Plain", "rows.Slot.lane", [("a roller changes its lane", [9, 10]),
+      ("a roller changes its lane twice", [10, 12]), ("a roller moves after the inlet opened", [7, 8])])]
+  for (rule, key, wrote) in expected do
+    for a in steps do
+      let some (_, _, _, written) := a.passes.find? (·.1 == rule) | fail s!"{a.step}: {rule} is not recorded"
+      let keys := (written.filterMap fun row => a.start.lookup (row, key)).mergeSort
+      let some answer := wrote.lookup a.step <|> (if rule == "rows.Plain" then none else some []) | continue
+      unless keys == answer do fail s!"{a.step}: {rule} wrote the targets with the keys {keys}, expected {answer}"
+  IO.println "  a changed partner runs the targets of its old and its new key, and none of a key in between"
 
 -- The same step without the change of the trait cell must not explain the end values.
 private def checkTraitCell (handlers : List Handler) (entities : Entities) (steps : List Activation) : IO Unit := do
@@ -704,7 +818,8 @@ private def checkSteps (probe rowsProbe : String) : IO Unit := do
   let handlers ← load probe "checks/rows.cactus"
   for (name, expected) in [("ApplyRequest", Skipping.accepted), ("Reader", .accepted),
       ("Tell", .accepted), ("Show", .accepted), ("Hold", .accepted), ("Name", .accepted), ("Watch", .accepted),
-      ("Collect", .accepted), ("Plain", .accepted), ("Bold", .accepted), ("Stain", .accepted), ("Count", .none),
+      ("Collect", .accepted), ("Plain", .accepted), ("Bold", .accepted), ("Stain", .accepted), ("Print", .accepted),
+      ("Tune", .accepted), ("Hear", .accepted), ("Count", .none),
       ("CopyFromA", .none)] do
     let some h := handlers.find? (·.name == s!"rows.{name}") | fail s!"{name} is not exported"
     report handlers h
@@ -717,12 +832,12 @@ private def checkSteps (probe rowsProbe : String) : IO Unit := do
   for (a, model) in inParallel (fullRuns handlers entities) steps do
     let model ← IO.ofExcept model.get
     if let some fault := activationFault a model then fail fault
-    let runs := a.passes.map fun (name, rows, visited) =>
+    let runs := a.passes.map fun (name, rows, visited, _) =>
       if handlers.any fun h => h.name == name && h.pairs then s!"{name} {visited} pairs"
       else s!"{name} {visited} of {rows.length}"
     IO.println s!"  {a.step}: {", ".intercalate runs} rows, equal to full runs"
-    for i in List.range a.finish.length do
-      let damaged := { a with finish := a.finish.modify i fun (k, x) => (k, x + 1) }
+    for (k, x) in a.finish do
+      let damaged := { a with start := [(k, x)], finish := [(k, x + 1)] }
       if (activationFault damaged model).isNone then fail s!"{a.step}: a changed value is accepted"
   IO.println "  every changed end value → rejected"
   let oneSelf := { entities with self := fun _ => entities.number "rows.A" }
@@ -734,8 +849,10 @@ private def checkSteps (probe rowsProbe : String) : IO Unit := do
   checkTraitCell handlers entities steps
   checkPairSteps steps
   checkGroupSteps steps
+  checkKeySteps steps
   for (mode, field) in [("--lost", "rows.Motion.velocity"), ("--lost-with-another", "rows.Motion.velocity"),
       ("--lost-named", "rows.Shown.most"), ("--lost-partner", "rows.Post.watched"),
+      ("--lost-key", "rows.Cord.tone"),
       ("--lost-layer", "rows.Tint.value")] do
     let (entities, steps) ← activations rowsProbe mode
     let faults ← (inParallel (fullRuns handlers entities) steps).filterMapM fun (a, model) =>

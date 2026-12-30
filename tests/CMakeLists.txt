@@ -1374,6 +1374,12 @@ cactus_add_headless_behavior_test(test_grid_region_joins_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_grid_region_joins_headless_behavior.cpp
 )
 
+cactus_add_headless_behavior_test(test_mixed_number_pairs_headless_behavior
+    CACTUS_SOURCE tests/fixtures/mixed_number_pairs_runtime.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_mixed_number_pairs_headless_behavior.cpp
+)
+
 cactus_add_headless_behavior_test(test_relation_row_projection_headless_behavior
     CACTUS_SOURCE examples/relation_row_projection.cactus
     BACKEND cpp-entt

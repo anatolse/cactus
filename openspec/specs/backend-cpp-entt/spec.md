@@ -1958,3 +1958,41 @@ The cpp-entt backend SHALL choose the viewport camera helper of a program (2D, 3
 #### Scenario: Deterministic choice
 - **WHEN** the same program is generated repeatedly
 - **THEN** the generated camera calls are the same
+
+### Requirement: An equality key has one type
+An equality in `where:` SHALL be a join key only when both sides have the same type. An equality between an `int` and a `float` SHALL stay a predicate that is tested for each candidate pair, so it SHALL give the result that the `float` comparison gives.
+
+#### Scenario: Several ints equal one float
+- **WHEN** a pair rule has `where: i.slot == s.place`, `slot` is the `int` 16777217 and `place` is the `float` 16777216.0
+- **THEN** the pair runs, exactly as without an index
+
+#### Scenario: Only a mixed equality
+- **WHEN** the only equality of a pair rule compares an `int` with a `float`
+- **THEN** the pass has no equality plan, and the compiler warns that the pair rule is not accelerated
+
+#### Scenario: A mixed equality next to a key
+- **WHEN** a pair rule has `where: a.x == b.x and a.y == b.depth`, both `x` are `int`, `a.y` is an `int` and `b.depth` is a `float`
+- **THEN** the pass looks up pairs by `x` alone and tests the other equality for each candidate
+
+#### Scenario: A mixed branch
+- **WHEN** one branch of an `or` in `where:` has only an equality between an `int` and a `float`
+- **THEN** the `or` gives no equality plan
+
+### Requirement: Grid region bounds keep every accepted cell
+A grid region SHALL hold every cell that the `where:` clause accepts, for every value of the bounds. A bound that does not fit into an `int`, is infinite or is not a number SHALL NOT remove such a cell. A bound so large that `float` rounding can change the comparison SHALL widen the region by the possible error.
+
+#### Scenario: A bound means no limit
+- **WHEN** a pair rule has `where: c.x >= 0 and c.x <= r.reach`, `c.x` is a ranged `int` and `reach` is `1e20`
+- **THEN** the rule runs for every cell with `x >= 0`, exactly as without an index
+
+#### Scenario: A rounded bound
+- **WHEN** a cell has `x = 16777217` and the upper bound is the `float` 16777216.0
+- **THEN** the rule runs for that cell, exactly as without an index
+
+#### Scenario: A disk with an infinite radius
+- **WHEN** the squared radius of a distance bound is infinite
+- **THEN** the rule runs for every cell
+
+#### Scenario: Usual bounds stay exact
+- **WHEN** the bounds are smaller than one million
+- **THEN** the region is no larger than the slots between the bounds

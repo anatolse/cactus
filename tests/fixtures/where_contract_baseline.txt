@@ -1268,6 +1268,66 @@ minimap.cactus stdlib-fixtures minimap.HideOtherLayers/on std.core.tick
     named_writes:
     named_requirements:
     iteration_order: free
+mixed_number_pairs_runtime.cactus fixtures mixed_number_pairs_runtime.Copy/on std.core.tick
+    reads: mixed_number_pairs_runtime.Item mixed_number_pairs_runtime.Source
+    read_fields: mixed_number_pairs_runtime.Item{slot,value} mixed_number_pairs_runtime.Source{place,value}
+    write_fields: mixed_number_pairs_runtime.Item{value}
+    write_kinds: mixed_number_pairs_runtime.Item.value=0/0
+    bound_reads: 0:mixed_number_pairs_runtime.Source 1:mixed_number_pairs_runtime.Item
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+mixed_number_pairs_runtime.cactus fixtures mixed_number_pairs_runtime.DistantDisk/on std.core.tick
+    reads: mixed_number_pairs_runtime.Distant mixed_number_pairs_runtime.Reach
+    read_fields: mixed_number_pairs_runtime.Distant{seen,x} mixed_number_pairs_runtime.Reach{center}
+    write_fields: mixed_number_pairs_runtime.Distant{seen}
+    write_kinds: mixed_number_pairs_runtime.Distant.seen=1/0
+    bound_reads: 0:mixed_number_pairs_runtime.Reach 1:mixed_number_pairs_runtime.Distant
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+mixed_number_pairs_runtime.cactus fixtures mixed_number_pairs_runtime.EndlessDisk/on std.core.tick
+    reads: mixed_number_pairs_runtime.Near mixed_number_pairs_runtime.Reach
+    read_fields: mixed_number_pairs_runtime.Near{disk,x} mixed_number_pairs_runtime.Reach{huge,small}
+    write_fields: mixed_number_pairs_runtime.Near{disk}
+    write_kinds: mixed_number_pairs_runtime.Near.disk=1/0
+    bound_reads: 0:mixed_number_pairs_runtime.Reach 1:mixed_number_pairs_runtime.Near
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+mixed_number_pairs_runtime.cactus fixtures mixed_number_pairs_runtime.UpToEdge/on std.core.tick
+    reads: mixed_number_pairs_runtime.Far mixed_number_pairs_runtime.Reach
+    read_fields: mixed_number_pairs_runtime.Far{seen,x} mixed_number_pairs_runtime.Reach{edge}
+    write_fields: mixed_number_pairs_runtime.Far{seen}
+    write_kinds: mixed_number_pairs_runtime.Far.seen=1/0
+    bound_reads: 0:mixed_number_pairs_runtime.Reach 1:mixed_number_pairs_runtime.Far
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+mixed_number_pairs_runtime.cactus fixtures mixed_number_pairs_runtime.UpToHuge/on std.core.tick
+    reads: mixed_number_pairs_runtime.Near mixed_number_pairs_runtime.Reach
+    read_fields: mixed_number_pairs_runtime.Near{huge,x} mixed_number_pairs_runtime.Reach{huge}
+    write_fields: mixed_number_pairs_runtime.Near{huge}
+    write_kinds: mixed_number_pairs_runtime.Near.huge=1/0
+    bound_reads: 0:mixed_number_pairs_runtime.Reach 1:mixed_number_pairs_runtime.Near
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+mixed_number_pairs_runtime.cactus fixtures mixed_number_pairs_runtime.UpToSmall/on std.core.tick
+    reads: mixed_number_pairs_runtime.Near mixed_number_pairs_runtime.Reach
+    read_fields: mixed_number_pairs_runtime.Near{small,x} mixed_number_pairs_runtime.Reach{small}
+    write_fields: mixed_number_pairs_runtime.Near{small}
+    write_kinds: mixed_number_pairs_runtime.Near.small=1/0
+    bound_reads: 0:mixed_number_pairs_runtime.Reach 1:mixed_number_pairs_runtime.Near
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
 neighbor_joins.cactus examples neighbor_joins.CountAhead/on std.core.fixed_tick
     reads: neighbor_joins.Cell
     read_fields: neighbor_joins.Cell{ahead,reach,x,y}

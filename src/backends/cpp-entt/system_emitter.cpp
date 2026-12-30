@@ -8942,17 +8942,30 @@ static void emit_grid_index_sync(std::ostringstream& out,
     emit_shared_index(out, index_type, index, sync.str());
 }
 
+// The summed sizes of the values a bound adds up, which bound its rounding error.
+// NOLINTNEXTLINE(misc-no-recursion) -- a bound is an expression tree
+static std::string bound_scale(const ExprNode& bound, const std::function<std::string(const ExprNode&)>& value) {
+    const auto* binary = std::get_if<BinaryExpr>(&bound.expr);
+    if (binary != nullptr && (binary->op == "+" || binary->op == "-")) {
+        return bound_scale(*binary->left, value) + " + " + bound_scale(*binary->right, value);
+    }
+    return "std::abs(" + value(bound) + ")";
+}
+
 // Sets `cactus_lo`/`cactus_hi` to the slots the current left entity's bounds can reach.
 static void emit_grid_bounds(std::ostringstream& out,
                              const GridRegionPlan& plan,
                              const PairCodegenScope& scope,
                              const DecoratedProgram& program,
                              const std::string& indent) {
-    const auto value = [&](const std::shared_ptr<const ExprNode>& expr) {
-        return "static_cast<double>(" + rewrite_expr(*expr, {}, program, {}, {}, &scope) + ")";
+    const auto value = [&](const ExprNode& expr) {
+        return "static_cast<double>(" + rewrite_expr(expr, {}, program, {}, {}, &scope) + ")";
+    };
+    const auto limit = [](std::string_view end, const std::string& bound) {
+        return std::format("cactus::runtime::entt_backend::region_{}({})", end, bound);
     };
     if (plan.radius_sq != nullptr) {
-        out << indent << "const double cactus_reach = std::sqrt(std::max(0.0, " << value(plan.radius_sq) << "));\n";
+        out << indent << "const double cactus_reach = std::sqrt(std::max(0.0, " << value(*plan.radius_sq) << "));\n";
     }
     for (std::size_t index = 0; index < plan.axes.size(); ++index) {
         const auto& axis = plan.axes[index];
@@ -8960,14 +8973,19 @@ static void emit_grid_bounds(std::ostringstream& out,
         std::string lo   = "std::numeric_limits<std::int64_t>::min()";
         std::string hi   = "std::numeric_limits<std::int64_t>::max()";
         if (axis.center != nullptr && plan.radius_sq != nullptr) {
-            lo = "static_cast<std::int64_t>(std::floor(" + value(axis.center) + " - cactus_reach))";
-            hi = "static_cast<std::int64_t>(std::ceil(" + value(axis.center) + " + cactus_reach))";
+            const auto center = "cactus_center_" + slot;
+            const auto scale  = "cactus_scale_" + slot;
+            out << indent << "const double " << center << " = " << value(*axis.center) << ";\n";
+            out << indent << "const double " << scale << " = " << bound_scale(*axis.center, value)
+                << " + cactus_reach;\n";
+            lo = limit("first", center + " - cactus_reach, " + scale);
+            hi = limit("last", center + " + cactus_reach, " + scale);
         } else {
             if (axis.lo != nullptr) {
-                lo = "static_cast<std::int64_t>(std::floor(" + value(axis.lo) + "))";
+                lo = limit("first", value(*axis.lo));
             }
             if (axis.hi != nullptr) {
-                hi = "static_cast<std::int64_t>(std::ceil(" + value(axis.hi) + "))";
+                hi = limit("last", value(*axis.hi));
             }
         }
         out << indent << "cactus_lo[" << slot << "] = " << lo << ";\n";

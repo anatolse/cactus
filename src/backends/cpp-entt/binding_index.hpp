@@ -11,7 +11,6 @@
 #include <array>
 #include <bit>
 #include <cmath>
-#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -1123,21 +1122,6 @@ template <typename Enum>
 [[nodiscard]] std::uint64_t equality_key_part(Enum value) noexcept {
     return static_cast<std::uint64_t>(static_cast<std::underlying_type_t<Enum>>(value));
 }
-// The int a float compared with an int member stands for, when it is integral and fits.
-template <std::floating_point Float>
-[[nodiscard]] std::optional<int> int_valued(Float value) noexcept {
-    const bool integral = std::isfinite(value) && std::trunc(value) == value &&
-                          value >= static_cast<Float>(-2147483648.0) && value < static_cast<Float>(2147483648.0);
-    return integral ? std::optional<int>{static_cast<int>(value)} : std::nullopt;
-}
-
-// A float that is not int-valued gets a key no int, bool or entity part can have.
-template <std::floating_point Float>
-[[nodiscard]] std::uint64_t equality_key_part(Float value) noexcept {
-    constexpr std::uint64_t kNoIntKey = std::uint64_t{1} << 63U;
-    const std::optional<int> as_int   = int_valued(value);
-    return as_int.has_value() ? equality_key_part(*as_int) : kNoIntKey;
-}
 
 // A dense-key part for one value: ints as themselves, bools as 0 or 1, enums
 // by their underlying value.
@@ -1152,12 +1136,26 @@ template <typename Enum>
 [[nodiscard]] std::int64_t dense_key_part(Enum value) noexcept {
     return static_cast<std::int64_t>(static_cast<std::underlying_type_t<Enum>>(value));
 }
-// Lies outside every range, so a query with it finds no row.
-inline constexpr std::int64_t kNoDenseKey = std::numeric_limits<std::int64_t>::min();
-template <std::floating_point Float>
-[[nodiscard]] std::int64_t dense_key_part(Float value) noexcept {
-    const std::optional<int> as_int = int_valued(value);
-    return as_int.has_value() ? std::int64_t{*as_int} : kNoDenseKey;
+
+// `where:` compares in float, so a region is wider than its exact bounds by the rounding error of
+// values of size `scale`. An infinite or NaN bound limits nothing.
+inline constexpr double kRegionRounding = 0x1p-20;
+inline constexpr double kRegionLimit    = 0x1p32;
+[[nodiscard]] inline std::int64_t region_first(double bound, double scale) noexcept {
+    const double slot = std::floor(bound) - std::floor(scale * kRegionRounding);
+    return slot > -kRegionLimit ? static_cast<std::int64_t>(std::min(slot, kRegionLimit))
+                                : std::numeric_limits<std::int64_t>::min();
+}
+[[nodiscard]] inline std::int64_t region_last(double bound, double scale) noexcept {
+    const double slot = std::ceil(bound) + std::floor(scale * kRegionRounding);
+    return slot < kRegionLimit ? static_cast<std::int64_t>(std::max(slot, -kRegionLimit))
+                               : std::numeric_limits<std::int64_t>::max();
+}
+[[nodiscard]] inline std::int64_t region_first(double bound) noexcept {
+    return region_first(bound, std::abs(bound));
+}
+[[nodiscard]] inline std::int64_t region_last(double bound) noexcept {
+    return region_last(bound, std::abs(bound));
 }
 
 }  // namespace cactus::runtime::entt_backend

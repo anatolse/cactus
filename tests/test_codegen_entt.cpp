@@ -7289,7 +7289,7 @@ static std::string ranged_join_source(const std::string& container_key) {
            "    let kind: Kind\n"
            "trait Probe:\n"
            "    var volume: entity_id\n"
-           "    var x: float = 0.0\n"
+           "    var x: int = 0\n"
            "    var level: int = 0\n"
            "    var lit: bool = false\n"
            "    var kind: Kind = Kind.Stone\n"
@@ -10403,7 +10403,7 @@ TEST_CASE("Codegen EnTT: bounds on ranged cell fields visit a grid region", "[co
     const auto box = emit_named_rule(grid_rule("s.x >= p.lo and s.x <= p.hi and p.lo <= s.z"), "Sense");
     CHECK(box.contains("cactus::runtime::entt_backend::DenseKeyIndex<2>"));
     CHECK(box.contains(".find_region(registry, cactus_lo, cactus_hi, cactus_region);"));
-    CHECK(box.contains("cactus_lo[0] = static_cast<std::int64_t>(std::floor("));
+    CHECK(box.contains("cactus_lo[0] = cactus::runtime::entt_backend::region_first("));
     CHECK(box.contains("cactus_hi[1] = std::numeric_limits<std::int64_t>::max();"));
     CHECK(box.contains(".block = cactus_cell.board"));
     CHECK_FALSE(box.contains("        for (auto probe : probe_snapshot) {\n            for (auto spot : spot_snapshot) {"));
@@ -10411,8 +10411,8 @@ TEST_CASE("Codegen EnTT: bounds on ranged cell fields visit a grid region", "[co
     const auto disk = emit_named_rule(
         grid_rule("(p.x - s.x) * (p.x - s.x) + (s.z - p.z) * (s.z - p.z) < 9.0"), "Sense");
     CHECK(disk.contains("const double cactus_reach = std::sqrt(std::max(0.0, "));
-    CHECK(disk.contains(" - cactus_reach))"));
-    CHECK(disk.contains(" + cactus_reach))"));
+    CHECK(disk.contains(" - cactus_reach, "));
+    CHECK(disk.contains(" + cactus_reach, "));
     CHECK(disk.contains(".find_region("));
 
     const auto unindexed = emit_named_rule(grid_rule("s.x >= p.lo"), "Sense", false);

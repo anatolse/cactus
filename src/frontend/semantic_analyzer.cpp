@@ -12110,6 +12110,10 @@ std::optional<EqualityJoinKey> SemanticAnalyzer::equality_key(const BinaryExpr& 
                                                               std::size_t indexed_binding,
                                                               const std::string& indexed_name,
                                                               const PairScope& pair_scope) const {
+    // Several ints equal one float after rounding, so no key of the exact int finds them all.
+    if (equality.operands == ArithmeticOperands::IntFloat || equality.operands == ArithmeticOperands::FloatInt) {
+        return std::nullopt;
+    }
     for (std::uint8_t side = 0; side < 2; ++side) {
         const auto& member = side == 0 ? *equality.left : *equality.right;
         const auto& query  = side == 0 ? *equality.right : *equality.left;

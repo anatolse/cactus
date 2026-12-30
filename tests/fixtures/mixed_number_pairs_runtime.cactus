@@ -1,0 +1,142 @@
+module mixed_number_pairs_runtime
+
+use std.core as core
+
+# Pairs that compare an int with a float. Each rule must select what `where:` accepts,
+# also where several ints round to one float.
+
+trait Item:
+    let slot: int = 0
+    var value: int = 0
+
+trait Source:
+    let place: float = 0.0
+    var value: int = 0
+
+entity LargeItem:
+    Item:
+        slot = 16777217
+
+entity SmallItem:
+    Item:
+        slot = 3
+
+entity OtherItem:
+    Item:
+        slot = 1
+
+entity LargeSource:
+    Source:
+        place = 16777216.0
+        value = 5
+
+entity SmallSource:
+    Source:
+        place = 3.0
+        value = 7
+
+entity HalfSource:
+    Source:
+        place = 1.5
+        value = 9
+
+rule Copy:
+    pairs:
+        source: Source as s
+        item: Item as i
+    where: i.slot == s.place
+    limit: 1 per item
+    on core.tick:
+        i.value = s.value
+
+trait Near:
+    let x: int in range(0, 8) = 0
+    var small: int = 0
+    var huge: int = 0
+    var disk: int = 0
+
+trait Far:
+    let x: int in range(16777210, 16777220) = 16777210
+    var seen: int = 0
+
+trait Distant:
+    let x: int in range(1073741800, 1073741900) = 1073741800
+    var seen: int = 0
+
+trait Reach:
+    let small: float = 3.0
+    let huge: float = 100000000000000000000.0
+    let edge: float = 16777216.0
+    let center: float = 1073741824.0
+
+entity Scout:
+    Reach
+
+entity NearTwo:
+    Near:
+        x = 2
+
+entity NearSix:
+    Near:
+        x = 6
+
+entity FarCell:
+    Far:
+        x = 16777217
+
+entity FarNext:
+    Far:
+        x = 16777219
+
+entity DistantCell:
+    Distant:
+        x = 1073741864
+
+entity DistantNext:
+    Distant:
+        x = 1073741899
+
+rule UpToSmall:
+    pairs:
+        reach: Reach as r
+        cell: Near as c
+    where: c.x >= 0 and c.x <= r.small
+    limit: 1 per cell
+    on core.tick:
+        c.small += 1
+
+rule UpToHuge:
+    pairs:
+        reach: Reach as r
+        cell: Near as c
+    where: c.x >= 0 and c.x <= r.huge
+    limit: 1 per cell
+    on core.tick:
+        c.huge += 1
+
+rule EndlessDisk:
+    pairs:
+        reach: Reach as r
+        cell: Near as c
+    where: (c.x - r.small) * (c.x - r.small) <= r.huge * r.huge
+    limit: 1 per cell
+    on core.tick:
+        c.disk += 1
+
+rule UpToEdge:
+    pairs:
+        reach: Reach as r
+        cell: Far as c
+    where: c.x >= 16777210 and c.x <= r.edge
+    limit: 1 per cell
+    on core.tick:
+        c.seen += 1
+
+rule DistantDisk:
+    pairs:
+        reach: Reach as r
+        cell: Distant as c
+    where: (c.x - r.center) * (c.x - r.center) <= 0.25
+    limit: 1 per cell
+    on core.tick:
+        c.seen += 1

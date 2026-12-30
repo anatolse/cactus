@@ -295,13 +295,40 @@ TEST_CASE("key parts map values to addressable integers", "[runtime][binding-ind
     CHECK(dense_key_part(true) == 1);
     CHECK(dense_key_part(false) == 0);
     CHECK(dense_key_part(Shade::Light) == 1);
-    CHECK(dense_key_part(4.0F) == 4);
-    CHECK(dense_key_part(-2.0) == -2);
-    for (const double value : {3.5, 2147483648.0, std::numeric_limits<double>::infinity(),
-                               std::numeric_limits<double>::quiet_NaN()}) {
-        CHECK(dense_key_part(value) == kNoDenseKey);
+}
+
+TEST_CASE("region limits keep every int a rounded comparison accepts", "[runtime][binding-index]") {
+    constexpr auto kLowest  = std::numeric_limits<std::int64_t>::min();
+    constexpr auto kHighest = std::numeric_limits<std::int64_t>::max();
+    constexpr double kInf   = std::numeric_limits<double>::infinity();
+    constexpr double kNaN   = std::numeric_limits<double>::quiet_NaN();
+    CHECK(region_first(2.5) == 2);
+    CHECK(region_last(2.5) == 3);
+    CHECK(region_first(-3.0) == -3);
+    CHECK(region_last(1000000.0) == 1000000);
+    CHECK(region_first(0.0, 0x1p24) == -16);
+    CHECK(region_last(0.0, 0x1p24) == 16);
+
+    CHECK(region_first(1e20) > std::numeric_limits<int>::max());
+    CHECK(region_last(1e20) >= std::numeric_limits<int>::max());
+    CHECK(region_first(-1e20) <= std::numeric_limits<int>::min());
+    CHECK(region_last(-1e20) < std::numeric_limits<int>::min());
+    for (const double bound : {kInf, -kInf, kNaN}) {
+        CAPTURE(bound);
+        CHECK(region_first(bound) == kLowest);
+        CHECK(region_last(bound) == kHighest);
     }
-    CHECK(dense_key_part(-2147483647 - 1) != kNoDenseKey);
+
+    for (const int middle : {1 << 20, 1 << 24, 1 << 27, 1 << 30, -(1 << 24), -(1 << 30)}) {
+        const auto bound = static_cast<float>(middle);
+        const auto first = region_first(bound);
+        const auto last  = region_last(bound);
+        for (int value = middle - 300; value <= middle + 300; ++value) {
+            CAPTURE(middle, value);
+            CHECK((static_cast<float>(value) < bound || value >= first));
+            CHECK((static_cast<float>(value) > bound || value <= last));
+        }
+    }
 }
 
 TEST_CASE("a dense index finds each key's members oldest first within its block", "[runtime][binding-index]") {
@@ -319,10 +346,10 @@ TEST_CASE("a dense index finds each key's members oldest first within its block"
     CHECK(dense_find(registry, index, grid, 1, 2, 2) == std::vector{lit});
     CHECK(dense_find(registry, index, grid, 3, 3).empty());
 
-    // Out of range, a non-integral float, and the wrong block find nothing.
+    // Out of range, the lowest slot, and the wrong block find nothing.
     CHECK(dense_find(registry, index, grid, 4, 0).empty());
     CHECK(dense_find(registry, index, grid, -1, 0).empty());
-    CHECK(dense_find(registry, index, grid, kNoDenseKey, 2).empty());
+    CHECK(dense_find(registry, index, grid, std::numeric_limits<std::int64_t>::min(), 2).empty());
     CHECK(dense_find(registry, index, entt::entity{999}, 1, 2).empty());
     CHECK(dense_find(registry, index, a, 1, 2).empty());
     std::vector<entt::entity> unblocked{entt::null};
@@ -559,19 +586,6 @@ TEST_CASE("dense and flat indexes find what a full scan finds", "[runtime][bindi
                       found);
             CHECK(found == expected);
         }
-    }
-}
-
-TEST_CASE("a float query key finds exactly the int members it equals", "[runtime][binding-index]") {
-    CHECK(equality_key_part(3.0F) == equality_key_part(3));
-    CHECK(equality_key_part(-2.0) == equality_key_part(-2));
-    CHECK(equality_key_part(-2147483648.0F) == equality_key_part(-2147483647 - 1));
-    for (const double value : {3.5, 2147483648.0, std::numeric_limits<double>::infinity(),
-                               std::numeric_limits<double>::quiet_NaN()}) {
-        const auto key = equality_key_part(value);
-        CHECK(key != equality_key_part(static_cast<int>(std::trunc(std::isfinite(value) ? value / 2.0 : 0.0))));
-        CHECK(key != equality_key_part(-1));
-        CHECK(key != equality_key_part(true));
     }
 }
 

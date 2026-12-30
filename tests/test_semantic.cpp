@@ -4123,6 +4123,7 @@ static std::string grid_pair_rule(const std::string& predicates, const std::stri
            "    let z: int in range(0, 8)\n"
            "    let volume: entity_id\n"
            "    let depth: int\n"
+           "    let height: float\n"
            "    var open: bool = false\n"
            "    var seen: int = 0\n"
            "trait Linked\n"
@@ -4180,6 +4181,29 @@ TEST_CASE("Semantic: a shifted equality keys the member field with the shifted v
     CHECK(plan->keys[0].trait->local_name == "Cell");
     CHECK(plan->keys[0].member == ExprPath{0});
     CHECK(plan->keys[0].query == ExprPath{1});
+}
+
+TEST_CASE("Semantic: an equality of an int and a float is no join key",
+          "[semantic][where-clause][equality-join][diagnostics]") {
+    const std::vector<std::pair<std::string, std::string>> cases{
+        {"int field first", "        b[Cell].x == a[Cell].height\n"},
+        {"float first", "        a[Cell].height == b[Cell].x\n"},
+        {"float arithmetic", "        b[Cell].x == a[Cell].x + 1.0\n"},
+        {"mixed branch", "        (b[Cell].x == a[Cell].x) or (b[Cell].x == a[Cell].height)\n"},
+    };
+    for (const auto& [name, predicate] : cases) {
+        INFO(name);
+        auto [result, diagnostics] = analyze_with_diagnostics(grid_pair_rule(predicate, kGridTick));
+        CHECK_FALSE(result.handler_contracts.at(0).equality_join.has_value());
+        CHECK(has_warning_containing(diagnostics, unaccelerated_pair_warning("Join", "a", "b")));
+    }
+
+    auto [mixed, mixed_diagnostics] = analyze_with_diagnostics(
+        grid_pair_rule("        b[Cell].x == a[Cell].x and b[Cell].y == a[Cell].height\n", kGridTick));
+    const auto& plan = mixed.handler_contracts.at(0).equality_join;
+    REQUIRE(plan.has_value());
+    REQUIRE(plan->keys.size() == 1);
+    CHECK(plan->keys[0].field == "x");
 }
 
 TEST_CASE("Semantic: an or of equality chains is a disjunctive equality join",

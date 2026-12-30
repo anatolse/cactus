@@ -67,7 +67,6 @@ trait Bell:
 trait Maker:
     let early: bool = true
     var made: entity_id
-    var cost: float = 0.0
 
 event Hit:
     power: float
@@ -101,10 +100,6 @@ entity Yard:
     Bell
     Maker:
         made = Yard
-
-func fresh(cost: float) float:
-    let made = spawn Spark
-    return cost
 
 rule Strike:
     each:
@@ -258,14 +253,6 @@ rule MaybeMake:
         Remove
     on tick:
         maker.made = if maker.early: spawn Spark else: self
-
-rule HiddenMake:
-    each:
-        Maker as maker
-    after:
-        MaybeMake
-    on tick:
-        maker.cost = fresh(maker.cost)
 
 rule Reload:
     on Cheer:

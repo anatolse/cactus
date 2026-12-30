@@ -6,6 +6,7 @@
 #include "frontend/semantic_analyzer.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 
@@ -183,6 +184,36 @@ TEST_CASE("Function loops: emit nested in a loop and conditional is rejected", "
     const auto* diagnostic = analysis.find("func 'f' cannot use 'emit'");
     REQUIRE(diagnostic != nullptr);
     CHECK(diagnostic->location.line == kPreludeLines + 4);
+}
+
+TEST_CASE("Function purity: a spawn in any expression is rejected once", "[semantic][function-purity]") {
+    const auto* const body = GENERATE("    let made = spawn Blob\n    return made\n",
+                                      "    var made = e\n    made = spawn Blob\n    return made\n",
+                                      "    return spawn Blob\n",
+                                      "    return same(spawn Blob)\n",
+                                      "    return if e == e: spawn Blob else: e\n");
+    const std::string head = "func same(e: entity_id) entity_id:\n    return e\nfunc f(e: entity_id) entity_id:\n";
+    const auto source      = head + body;
+    const auto analysis    = analyze(source);
+    INFO(source << analysis.describe());
+
+    const std::string message = "func 'f' cannot use 'spawn' (funcs must be pure)";
+    REQUIRE(std::ranges::count(analysis.diagnostics, message, &Diagnostic::message) == 1);
+    const auto at       = source.find("spawn");
+    const auto lines    = std::ranges::count(source.substr(0, at), '\n');
+    const auto location = analysis.find(message)->location;
+    CHECK(location.line == kPreludeLines + lines + 1);
+    CHECK(static_cast<std::size_t>(location.column) == at - source.rfind('\n', at));
+}
+
+TEST_CASE("Function purity: a rule may spawn in an expression", "[semantic][function-purity]") {
+    const auto analysis = analyze(
+        "rule Make:\n"
+        "    on tick:\n"
+        "        let made = spawn Blob\n"
+        "        add Hp to made\n");
+    INFO(analysis.describe());
+    CHECK(analysis.clean());
 }
 
 TEST_CASE("Function loops: structural commands in a loop are rejected", "[semantic][function-loops]") {

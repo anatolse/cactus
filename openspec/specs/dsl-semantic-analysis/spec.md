@@ -87,6 +87,21 @@ The semantic analyzer SHALL verify that user-defined `func` declarations (those 
 - **WHEN** `pub extern func play_sfx(id: sound_id)` is declared (which may have side effects in C++)
 - **THEN** the analyzer does NOT report a purity violation for it
 
+### Requirement: Functions do not spawn
+The semantic analyzer SHALL reject a `spawn` anywhere in an expression of a `func` body. The error SHALL point at the `spawn`, name the function and say that funcs must be pure.
+
+#### Scenario: Func with a spawn expression
+- **WHEN** a `func` contains `let x = spawn T`
+- **THEN** the compiler reports one error at the `spawn` that names the function
+
+#### Scenario: Spawn nested in an expression
+- **WHEN** a `spawn` stands in a returned value, a call argument or one branch of an `if` expression of a `func`
+- **THEN** the compiler reports one error at that `spawn`
+
+#### Scenario: Spawn in a rule
+- **WHEN** a rule handler contains `let x = spawn T`
+- **THEN** the analyzer reports no purity error
+
 ### Requirement: No recursion in func
 The semantic analyzer SHALL detect recursive calls in non-extern `func` declarations (direct and indirect) and report them as errors. `extern func` declarations SHALL be excluded from the call graph — calling an extern func from a user func does not create a call-graph edge for the extern func itself.
 

@@ -766,9 +766,7 @@ it, or whether two handlers conflict. In addition
   state change can start;
 * the export says which input holds which entity. For an entity that the body spawned, the check
   compares the template, but no theorem covers it, and no decision of the scheduler uses it;
-* `load` is in no contract. No program uses it now;
-* the compiler accepts `let x = spawn T` in a function, although functions must be pure. The
-  contract of the caller then lacks the command. The check reports such a handler as unsupported.
+* `load` is in no contract. No program uses it now.
 
 #### Damaged contracts
 
@@ -797,7 +795,7 @@ as covered. The reasons are
 
 * a call to any other native function;
 * projections, world queries and loops;
-* `load`, a `spawn` in a part of an expression that may not run, and a `spawn` in a function;
+* `load` and a `spawn` in a part of an expression that may not run;
 * a `match` on a state or on the traits of another entity;
 * a binding over the rows of a relation, trait cells, links and states;
 * keep, drawing and external rules, `repeat:`, `limit:` and `order by:` without pairs, and

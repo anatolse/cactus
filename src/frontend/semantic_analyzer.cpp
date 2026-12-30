@@ -2711,7 +2711,10 @@ void SemanticAnalyzer::check_func_purity_expr(const ExprNode& expr, const std::s
                 }
             }
         },
-        /*on_spawn=*/[](const SpawnExpr&) {},
+        /*on_spawn=*/
+        [this, &func_name](const SpawnExpr& e) {
+            errors_.error(e.location, "func '" + func_name + "' cannot use 'spawn' (funcs must be pure)");
+        },
         /*on_query=*/
         [this](const QueryCallExpr& e) {
             errors_.error(e.location, "query expressions require world access; only allowed inside rule event handlers");

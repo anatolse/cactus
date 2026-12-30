@@ -545,7 +545,7 @@ private def issueBodies : List (String × Code) :=
 
 private def issueReasons : List (String × String) :=
   [("HearAlarm", "a lifecycle trigger"), ("HearMood", "a lifecycle trigger"), ("MaybeMake", "a spawn that may not run"),
-    ("HiddenMake", "commands in a function"), ("Reload", "load, which no contract lists")]
+    ("Reload", "load, which no contract lists")]
 
 -- What the check answers if the compiler calls the order free. The others are free.
 private def seenOrders : List (String × String) :=

@@ -25,12 +25,29 @@ inductive Expr (N F : Type) where
   | choose (condition yes no : Expr N F)
   deriving DecidableEq, Repr
 
+inductive Kind where
+  | spawn | destroy | add | remove | set | emit
+  deriving DecidableEq, Repr
+
+-- A command or an event. It takes effect after the pass, so the body sees no change.
+structure Issue (N F : Type) where
+  kind : Kind
+  target : String
+  -- What it changes of its target.
+  fields : List String
+  entities : List (Expr N F)
+  -- The trait that each end of a relation row must carry.
+  ends : List String
+  data : Expr N F
+  deriving DecidableEq, Repr
+
 inductive Body (N F : Type) where
   | done
   | stop
   | set (index : Nat) (value : Expr N F) (next : Body N F)
   | write (place : Place N F) (value : Expr N F) (next : Body N F)
   | branch (condition : Expr N F) (yes no next : Body N F)
+  | issue (item : Issue N F) (next : Body N F)
   deriving DecidableEq, Repr
 
 structure Meaning (V : Type) where
@@ -76,6 +93,7 @@ def run : Body N F → State E F V → State E F V
   | .branch c yes no next, s =>
     let t := if I.truth (eval I row entity c s) then run yes s else run no s
     if t.stopped then t else run next t
+  | .issue _ next, s => run next s
 
 end Run
 
@@ -86,16 +104,20 @@ def Expr.reads : Expr N F → List (Place N F)
   | .call _ x => x.reads
   | .choose c x y => c.reads ++ x.reads ++ y.reads
 
+def Issue.reads (o : Issue N F) : List (Place N F) := o.entities.flatMap Expr.reads ++ o.data.reads
+
 def Body.reads : Body N F → List (Place N F)
   | .done | .stop => []
   | .set _ x next | .write _ x next => x.reads ++ next.reads
   | .branch c yes no next => c.reads ++ yes.reads ++ no.reads ++ next.reads
+  | .issue o next => o.reads ++ next.reads
 
 def Body.writes : Body N F → List (Place N F)
   | .done | .stop => []
   | .set _ _ next => next.writes
   | .write p _ next => p :: next.writes
   | .branch _ yes no next => yes.writes ++ no.writes ++ next.writes
+  | .issue _ next => next.writes
 
 -- A named access also appears in the field lists. A write also counts as a read.
 structure Contract (N F : Type) where
@@ -140,6 +162,7 @@ def Body.reduces (m : Mode) (f : F) : Body N F → Bool
     else !x.observes f) && next.reduces m f
   | .branch c yes no next =>
     !c.observes f && yes.reduces m f && no.reduces m f && next.reduces m f
+  | .issue o next => !o.reads.any (·.field == f) && next.reduces m f
 
 def Contract.allowsRead (c : Contract N F) : Place N F → Bool
   | .own f => c.reads.contains f
@@ -178,14 +201,14 @@ section Proofs
 
 variable (I : Meaning V) (row : E) (entity : N → E)
 
-private structure Agree (P : E × F → Prop) (s t : State E F V) : Prop where
+structure Agree (P : E × F → Prop) (s t : State E F V) : Prop where
   slots : s.slots = t.slots
   stopped : s.stopped = t.stopped
   cells : ∀ k, P k → s.cells k = t.cells k
 
 variable {P : E × F → Prop} {s t : State E F V}
 
-private theorem sameValue (x : Expr N F) (agree : Agree P s t)
+theorem sameValue (x : Expr N F) (agree : Agree P s t)
     (seen : ∀ p ∈ x.reads, P (cell row entity p)) : eval I row entity x s = eval I row entity x t := by
   induction x with
   | input => rfl
@@ -210,7 +233,7 @@ private theorem Agree.store (agree : Agree P s t) (k : E × F) (v : V) :
     Agree P (store s k v) (store t k v) :=
   ⟨agree.slots, agree.stopped, fun j h => by simp only [Bodies.store, agree.cells j h]⟩
 
-private theorem lockstep (b : Body N F) (seen : ∀ p ∈ b.reads, P (cell row entity p))
+theorem lockstep (b : Body N F) (seen : ∀ p ∈ b.reads, P (cell row entity p))
     (agree : Agree P s t) : Agree P (run I row entity b s) (run I row entity b t) := by
   induction b generalizing s t with
   | done => exact agree
@@ -240,6 +263,9 @@ private theorem lockstep (b : Body N F) (seen : ∀ p ∈ b.reads, P (cell row e
     split
     · exact after
     · exact ih (fun p h => seen p (.inr h)) after
+  | issue o next ih =>
+    simp only [Body.reads, List.mem_append] at seen
+    exact ih (fun p h => seen p (.inr h)) agree
 
 private theorem frame (b : Body N F) (k : E × F) (idle : ∀ p ∈ b.writes, cell row entity p ≠ k)
     (s : State E F V) : (run I row entity b s).cells k = s.cells k := by
@@ -263,6 +289,7 @@ private theorem frame (b : Body N F) (k : E × F) (idle : ∀ p ∈ b.writes, ce
     split
     · exact after
     · rw [ih fun p h => idle p (.inr h), after]
+  | issue o next ih => exact ih idle _
 
 -- Two runs that read the same values write the same cells with the same values.
 private theorem sameWrites (b : Body N F) (seen : ∀ p ∈ b.reads, P (cell row entity p)) (agree : Agree P s t)
@@ -303,6 +330,9 @@ private theorem sameWrites (b : Body N F) (seen : ∀ p ∈ b.reads, P (cell row
       split
       · exact cells
       · exact ih (fun p h => seen p (.inr h)) after cells
+  | issue o next ih =>
+    simp only [Body.reads, List.mem_append] at seen
+    exact ih (fun p h => seen p (.inr h)) agree h
 
 -- A body that reads no cell it writes changes nothing when it runs again.
 theorem rerun (b : Body N F)
@@ -349,7 +379,7 @@ theorem footprint (b : Body N F) (slots : Nat → V) :
 
 variable [DecidableEq N] {c : Contract N F} {b : Body N F}
 
-private theorem parts (ok : covers c b) :
+theorem coverParts (ok : covers c b) :
     (∀ p ∈ b.reads ++ b.writes, c.allowsRead p) ∧ (∀ p ∈ b.writes, c.allowsWrite p) ∧
     (∀ f m, (f, m) ∈ c.writes → m.reduces → b.reduces m f) ∧ c.readsWrites := by
   simp only [covers, Bool.and_eq_true, List.isEmpty_iff] at ok
@@ -375,12 +405,12 @@ omit [DecidableEq E] in
 theorem writtenRead (ok : covers c b) (row : E) (entity : N → E) (k : E × F)
     (w : (c.access row entity).writes k) : (c.access row entity).reads k :=
   let ⟨p, h, eq⟩ := w
-  ⟨p, writeListed (parts ok).2.2.2 p h, eq⟩
+  ⟨p, writeListed (coverParts ok).2.2.2 p h, eq⟩
 
 -- T2. A covering contract bounds the body in the same way.
 theorem coverage (ok : covers c b) (slots : Nat → V) :
     Respects (c.access row entity) (fun s => (run I row entity b ⟨slots, s, false⟩).cells) := by
-  obtain ⟨reads, writes, -, listed⟩ := parts ok
+  obtain ⟨reads, writes, -, listed⟩ := coverParts ok
   exact respects I row entity b (c.access row entity) (fun p h => ⟨p, reads p (List.mem_append_left _ h), rfl⟩)
     (fun p h => ⟨p, writes p h, rfl⟩) (fun _ ⟨p, h, eq⟩ => ⟨p, writeListed listed p h, eq⟩) slots
 
@@ -403,6 +433,7 @@ def operands (m : Mode) (k : E × F) : Body N F → State E F V → List V
     let t := if I.truth (eval I row entity c s) then run I row entity yes s else run I row entity no s
     (if I.truth (eval I row entity c s) then operands m k yes s else operands m k no s) ++
       if t.stopped then [] else operands m k next t
+  | .issue _ next, s => operands m k next s
 
 omit [DecidableEq E] in
 private theorem stepValue {m : Mode} (laws : Laws I m) {p : Place N F} {x y : Expr N F}
@@ -470,6 +501,9 @@ private theorem foldsBody {m : Mode} (laws : Laws I m) (k : E × F) (b : Body N 
     · split
       · simpa using hn ok.1.2 s
       · rw [ih ok.2, hn ok.1.2]
+  | issue o next ih =>
+    simp only [Body.reduces, Bool.and_eq_true] at ok
+    exact ih ok.2 _
 
 private def Off (f : F) (k : E × F) : Prop := k.2 ≠ f
 
@@ -518,6 +552,9 @@ private theorem offStep {f : F} {m : Mode} (b : Body N F) (ok : b.reduces m f)
     split
     · exact after
     · exact ih ok.2 after
+  | issue o next ih =>
+    simp only [Body.reduces, Bool.and_eq_true] at ok
+    exact ih ok.2 agree
 
 private theorem sameOperands {m : Mode} (k : E × F) (b : Body N F) (ok : b.reduces m k.2)
     (agree : Agree (Off k.2) s t) :
@@ -557,6 +594,9 @@ private theorem sameOperands {m : Mode} (k : E × F) (b : Body N F) (ok : b.redu
     split
     · rw [hy ok.1.1.2 agree, yesEnd.stopped, ih ok.2 yesEnd]
     · rw [hn ok.1.2 agree, noEnd.stopped, ih ok.2 noEnd]
+  | issue o next ih =>
+    simp only [Body.reduces, Bool.and_eq_true] at ok
+    exact ih ok.2 agree
 
 -- T3. A write with a reduction kind is a chain of steps whose operands never see the field.
 theorem reduction (ok : covers c b) {f : F} {m : Mode} (kind : (f, m) ∈ c.writes) (red : m.reduces)
@@ -566,7 +606,7 @@ theorem reduction (ok : covers c b) {f : F} {m : Mode} (kind : (f, m) ∈ c.writ
     ∀ s t, (∀ k, k.2 ≠ f → s k = t k) →
       operands I row entity m (e, f) b ⟨slots, s, false⟩ =
       operands I row entity m (e, f) b ⟨slots, t, false⟩ := by
-  have reduces := (parts ok).2.2.1 f m kind red
+  have reduces := (coverParts ok).2.2.1 f m kind red
   exact ⟨fun s => foldsBody I row entity laws (e, f) b reduces _,
     fun s t agree => sameOperands I row entity (e, f) b reduces ⟨rfl, rfl, agree⟩⟩
 

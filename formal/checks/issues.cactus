@@ -1,0 +1,272 @@
+module issues
+use std.core
+
+state Door:
+    Open
+    Closed
+
+state Mood:
+    Calm
+    Angry
+
+trait Torch:
+    var victim: entity_id
+    let heat: float = 1.0
+    let angry: bool = true
+
+trait Burning:
+    var heat: float = 0.0
+    var time: float = 0.0
+
+trait Lit
+
+trait Total:
+    var sum: float = 0.0
+    var last: float = 0.0
+
+trait Smith:
+    let skill: float = 1.0
+    var other: entity_id
+
+trait Tower
+
+trait Foe
+
+trait Plot:
+    var friend: entity_id
+    let years: int = 3
+
+trait Farmer
+
+relation Owns:
+    from: Plot
+    to: Farmer
+    let years: int = 0
+
+trait Guard
+
+trait Plain
+
+trait Warm
+
+trait Watched
+
+trait Alarm
+
+single trait Chosen
+
+trait Pick
+
+trait Moody
+
+trait Child
+
+trait Bell:
+    let volume: float = 1.0
+
+trait Maker:
+    let early: bool = true
+    var made: entity_id
+    var cost: float = 0.0
+
+event Hit:
+    power: float
+
+event Cheer
+
+template Spark:
+    Burning
+
+entity Board:
+    Total
+
+entity Yard:
+    Torch:
+        victim = Yard
+    Smith:
+        other = Yard
+    Tower
+    Foe
+    Plot:
+        friend = Yard
+    Farmer
+    Guard
+    Door
+    Plain
+    Watched
+    Pick
+    Moody
+    Mood
+    Child
+    Bell
+    Maker:
+        made = Yard
+
+func fresh(cost: float) float:
+    let made = spawn Spark
+    return cost
+
+rule Strike:
+    each:
+        Torch as torch
+    on tick:
+        if torch.angry:
+            emit Hit to torch.victim:
+                power = torch.heat
+        else:
+            emit Cheer
+        set Total on Board:
+            sum = 1.0
+
+rule Ignite:
+    each:
+        Torch as torch
+    after:
+        Strike
+    on tick:
+        add Burning to torch.victim:
+            heat = torch.heat
+
+rule Forge:
+    each:
+        Smith as smith
+    after:
+        Ignite
+    on tick:
+        let spark = spawn Spark:
+            Burning:
+                heat = smith.skill
+        add Lit to spark
+        var held = spawn Spark
+        held = smith.other
+        remove Lit from held
+
+rule Meet:
+    pairs:
+        tower: Tower
+        foe: Foe
+    after:
+        Forge
+    where:
+        tower != foe
+    on tick:
+        add Warm to foe
+        destroy tower
+
+rule Marry:
+    each:
+        Plot as plot
+    after:
+        Meet
+    on tick:
+        add Owns(self, plot.friend):
+            years = plot.years
+
+rule Leave:
+    each:
+        Plot
+    after:
+        Marry
+    on tick:
+        remove Owns(self, _)
+
+rule Shut:
+    each:
+        Guard
+    on tick:
+        add Door.Closed
+
+rule Adopt:
+    each:
+        Tower
+    after:
+        Leave
+    on tick:
+        spawn Spark:
+            Parent:
+                parent = self
+
+rule Remove:
+    each:
+        Burning
+    after:
+        Adopt
+    on tick:
+        destroy self
+
+# These change only their own row, so only a reader of the order needs creation order.
+rule MarkPlain:
+    each:
+        Plain
+    on tick:
+        remove Plain
+
+rule MarkWatched:
+    each:
+        Watched
+    on tick:
+        add Alarm
+
+rule MarkMood:
+    each:
+        Moody
+    on tick:
+        add Mood.Angry
+
+rule MarkSingle:
+    each:
+        Pick
+    on tick:
+        add Chosen
+
+rule MarkChild:
+    each:
+        Child
+    after:
+        Remove
+    on tick:
+        add Parent:
+            parent = Board
+
+rule Ring:
+    each:
+        Bell as bell
+    on tick:
+        emit Hit:
+            power = bell.volume
+
+rule Clear:
+    without:
+        Torch
+    on unload:
+        destroy
+
+rule HearAlarm:
+    on added Alarm:
+        remove Alarm
+
+rule HearMood:
+    each:
+        Moody
+    on added Mood.Angry:
+        remove Moody
+
+rule MaybeMake:
+    each:
+        Maker as maker
+    after:
+        Remove
+    on tick:
+        maker.made = if maker.early: spawn Spark else: self
+
+rule HiddenMake:
+    each:
+        Maker as maker
+    after:
+        MaybeMake
+    on tick:
+        maker.cost = fresh(maker.cost)
+
+rule Reload:
+    on Cheer:
+        load std.core

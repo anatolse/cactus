@@ -15,6 +15,7 @@ def Body.inputs : Body N F → List String
   | .done | .stop => []
   | .set _ x next | .write _ x next => x.inputs ++ next.inputs
   | .branch c yes no next => c.inputs ++ yes.inputs ++ no.inputs ++ next.inputs
+  | .issue o next => o.entities.flatMap Expr.inputs ++ o.data.inputs ++ next.inputs
 
 section Check
 
@@ -113,6 +114,9 @@ theorem sameRun (I : Meaning V) (input : String → V) (row : E) (b : Body N F) 
     simp only [run, sameEval entity I input row c s fun n h => same n (.inl (.inl (.inl h))),
       hy _ fun n h => same n (.inl (.inl (.inr h))), hn _ fun n h => same n (.inl (.inr h)),
       ih _ fun n h => same n (.inr h)]
+  | issue o next ih =>
+    simp only [Body.inputs, List.mem_append] at same
+    exact ih _ fun n h => same n (.inr h)
 
 variable [DecidableEq N] {c : Contract N F} {b : Body N F} {fixed : List String}
 

@@ -40,7 +40,7 @@ theorem noNamedWrite (ok : covers c b) (free : c.free) (n : N) (f : F) : c.allow
   exact steady free n f (by simpa using ok.2.2 _ written.2) written.1
 
 omit [DecidableEq E] in
-private theorem apart (ok : covers c b) (free : c.free) {r q : E} (ne : r ≠ q) (k : E × F)
+theorem apart (ok : covers c b) (free : c.free) {r q : E} (ne : r ≠ q) (k : E × F)
     (w : (c.access r entity).writes k) : ¬ (c.access q entity).reads k := by
   obtain ⟨p, written, rfl⟩ := w
   rintro ⟨p', read, same⟩

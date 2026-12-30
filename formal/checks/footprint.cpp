@@ -68,6 +68,43 @@ std::string side(const std::string& binding) {
     return "@" + binding;
 }
 
+// How the exports name the entity that an input or a command stands for.
+std::string own_target() {
+    return node("own", {});
+}
+std::string named_target(const std::string& entity) {
+    return node("named", {quoted(entity)});
+}
+std::string fresh_target(const std::string& spawned) {
+    return node("fresh", {quoted(spawned)});
+}
+
+// Marks beside the field names of a command: what else it changes.
+constexpr const char* kParent = "std.core.Parent";
+
+std::string state_mark(const std::string& state) {
+    return "state " + state;
+}
+
+std::optional<std::string> state_of(const SymbolId& trait) {
+    const auto state = state_of_variant_trait(trait);
+    return state.has_value() ? std::optional(make_canonical_id(*state)) : std::nullopt;
+}
+
+template <typename Fields>
+std::vector<std::string> field_names(const Fields& fields) {
+    std::vector<std::string> names;
+    for (const auto& field : fields) {
+        names.push_back(field.name);
+    }
+    return names;
+}
+
+template <typename Names>
+std::string quoted_names(const Names& names) {
+    return json_list(names, [](const std::string& name) { return quoted(name); });
+}
+
 // Copies a resolved body. It takes accesses from names and resolved ids, never from the marks
 // that contract inference leaves in the tree.
 class BodyExport {
@@ -81,7 +118,9 @@ public:
         , functions_(&functions)
         , reasons_(&reasons) {}
 
-    void bind(const FilterClause& clause) {
+    // A rule with only a `without:` has a row too.
+    void bind(const FilterClause& clause, bool excludes) {
+        has_row_ = excludes || !clause.entries.empty();
         for (const auto& entry : clause.entries) {
             if (!entry.resolved_trait_id.has_value()) {
                 reject("an unresolved trait");
@@ -111,6 +150,11 @@ public:
         scope.insert_or_assign(name, next_slot_++);
     }
 
+    // The inputs that hold an entity, with the entity.
+    [[nodiscard]] const std::map<std::string, std::string>& handles() const {
+        return handles_;
+    }
+
     std::string statements(const Statements& body, Scope scope) {
         return json_list(body, [&](const auto& statement) { return this->statement(*statement, scope); });
     }
@@ -128,6 +172,11 @@ private:
     std::string constant(const std::string& name) {
         constants_.insert(name);
         return input(name);
+    }
+
+    std::string entity(const std::string& name, const std::string& target) {
+        handles_.emplace(name, target);
+        return constant(name);
     }
 
     std::string reject(const std::string& reason) {
@@ -181,8 +230,8 @@ private:
             !access.resolved_trait_id.has_value() || (!bound && !access.resolved_entity_id.has_value())) {
             return reject("an access through a link or a cell");
         }
-        const auto owner = bound ? side(bindings_.at(*access.pair_binding_index))
-                                 : make_canonical_id(*access.resolved_entity_id);
+        const auto owner =
+            bound ? side(bindings_.at(*access.pair_binding_index)) : make_canonical_id(*access.resolved_entity_id);
         return place(owner, *access.resolved_trait_id, field);
     }
 
@@ -191,7 +240,7 @@ private:
     }
 
     std::string value(const SelfExpr& /*self*/, const Scope& /*scope*/) {
-        return constant("self");
+        return entity("self", own_target());
     }
 
     std::string value(const IdentExpr& ident, const Scope& scope) {
@@ -202,16 +251,19 @@ private:
             return constant(make_canonical_id(*ident.resolved_const_id));
         }
         if (ident.resolved_entity_id.has_value()) {
-            return constant(make_canonical_id(*ident.resolved_entity_id));
+            const auto name = make_canonical_id(*ident.resolved_entity_id);
+            return entity(name, named_target(name));
         }
         if (std::ranges::contains(bindings_, ident.name)) {
-            return constant(side(ident.name));
+            return entity(side(ident.name), named_target(side(ident.name)));
         }
         return aliases_.contains(ident.name) ? reject("a whole trait as a value") : bare_field(ident.name);
     }
 
     std::string value(const BinaryExpr& binary, const Scope& scope) {
-        return call(binary.op, pair(expression(*binary.left, scope), expression(*binary.right, scope)));
+        const auto left  = expression(*binary.left, scope);
+        const bool skips = binary.op == "and" || binary.op == "or";
+        return call(binary.op, pair(left, skips ? maybe(*binary.right, scope) : expression(*binary.right, scope)));
     }
 
     std::string value(const UnaryExpr& unary, const Scope& scope) {
@@ -219,10 +271,17 @@ private:
     }
 
     std::string value(const IfExpr& choice, const Scope& scope) {
-        return node("choose",
-                    {expression(*choice.condition, scope),
-                     expression(*choice.then_expr, scope),
-                     expression(*choice.else_expr, scope)});
+        return node(
+            "choose",
+            {expression(*choice.condition, scope), maybe(*choice.then_expr, scope), maybe(*choice.else_expr, scope)});
+    }
+
+    // An expression that a run may leave out.
+    std::string maybe(const ExprNode& expr, const Scope& scope) {
+        const bool before = std::exchange(may_skip_, true);
+        auto text         = expression(expr, scope);
+        may_skip_         = before;
+        return text;
     }
 
     std::string value(const ListExpr& list, const Scope& scope) {
@@ -234,7 +293,11 @@ private:
             return constant(make_canonical_id(member.resolved_enum_member->enum_id) + "." +
                             member.resolved_enum_member->member);
         }
-        for (const auto& symbol : {member.resolved_const_id, member.resolved_entity_id, member.resolved_asset_id}) {
+        if (member.resolved_entity_id.has_value()) {
+            const auto name = make_canonical_id(*member.resolved_entity_id);
+            return entity(name, named_target(name));
+        }
+        for (const auto& symbol : {member.resolved_const_id, member.resolved_asset_id}) {
             if (symbol.has_value()) {
                 return constant(make_canonical_id(*symbol));
             }
@@ -282,16 +345,25 @@ private:
         const auto subject = expression(*match.subject, scope);
         auto result        = constant("no match");
         for (auto arm = match.arms.rbegin(); arm != match.arms.rend(); ++arm) {
-            const auto body = expression(*arm->body, scope);
+            const auto body = maybe(*arm->body, scope);
             result = is_wildcard_pattern(*arm->pattern)
                          ? body
-                         : node("choose", {call("==", pair(subject, expression(*arm->pattern, scope))), body, result});
+                         : node("choose", {call("==", pair(subject, maybe(*arm->pattern, scope))), body, result});
         }
         return result;
     }
 
-    std::string value(const SpawnExpr& /*spawn*/, const Scope& /*scope*/) {
-        return reject("commands");
+    std::string value(const SpawnExpr& spawn, const Scope& scope) {
+        if (in_function_) {
+            return reject("commands in a function");
+        }
+        if (may_skip_) {
+            return reject("a spawn that may not run");
+        }
+        before_.push_back(spawned(spawn, scope));
+        const auto name = "spawned " + std::to_string(handles_.size());
+        handles_.emplace(name, fresh_target(make_canonical_id(*spawn.resolved_template_id)));
+        return input(name);
     }
     std::string value(const QueryCallExpr& /*query*/, const Scope& /*scope*/) {
         return reject("a world query");
@@ -316,7 +388,7 @@ private:
 
     // The name of a call that only computes a value. Any other function adds a reason.
     std::string operation(const SymbolId& callee) {
-        const auto name = make_canonical_id(callee);
+        const auto name    = make_canonical_id(callee);
         const auto& module = callee.module.name;
         if (module == "std.math" && (callee.local_name == "max" || callee.local_name == "min")) {
             return callee.local_name;
@@ -363,8 +435,119 @@ private:
         checked_ = std::move(body.checked_);
     }
 
+    // A spawn inside an expression becomes a step before the statement.
     std::string statement(const StmtNode& statement, Scope& scope) {
-        return std::visit([&](const auto& item) { return step(item, scope); }, statement.stmt);
+        auto outer       = std::exchange(before_, {});
+        const bool skips = std::exchange(may_skip_, false);
+        auto text        = std::visit([&](const auto& item) { return step(item, scope); }, statement.stmt);
+        may_skip_        = skips;
+        std::string first;
+        for (const auto& item : std::exchange(before_, std::move(outer))) {
+            first += item + ",";
+        }
+        return first + text;
+    }
+
+    std::string issue(const std::string& kind,
+                      const std::string& target,
+                      const std::vector<std::string>& fields,
+                      const std::vector<std::string>& entities,
+                      const std::vector<std::string>& data,
+                      const std::vector<std::string>& ends = {}) {
+        return node("issue",
+                    {quoted(kind),
+                     quoted(target),
+                     quoted_names(fields),
+                     json_list(entities, std::identity{}),
+                     quoted_names(ends),
+                     data.empty() ? input("()") : call("data", data)});
+    }
+
+    std::vector<std::string> values(const std::vector<FieldAssignment>& assignments, const Scope& scope) {
+        std::vector<std::string> data;
+        for (const auto& assignment : assignments) {
+            data.push_back(expression(*assignment.value, scope));
+        }
+        return data;
+    }
+
+    // Without a target a command acts on the own row, if there is one.
+    std::string target_entity(const std::optional<std::unique_ptr<ExprNode>>& target, const Scope& scope) {
+        if (target.has_value()) {
+            return expression(**target, scope);
+        }
+        return has_row_ ? entity("self", own_target()) : input("no entity");
+    }
+
+    // Adds what the traits and the children name to `data`. True if one of them is linked to a parent.
+    bool overrides(const std::vector<ArchetypeTraitEntry>& traits,
+                   const std::vector<ChildOverrideNode>& children,
+                   const Scope& scope,
+                   std::vector<std::string>& data) {
+        bool linked = false;
+        for (const auto& trait : traits) {
+            linked = linked ||
+                     (trait.resolved_trait_id.has_value() && make_canonical_id(*trait.resolved_trait_id) == kParent);
+            for (auto& value : values(trait.assignments, scope)) {
+                data.push_back(std::move(value));
+            }
+        }
+        for (const auto& child : children) {
+            linked |= overrides(child.traits, child.children, scope, data);
+        }
+        return linked;
+    }
+
+    template <typename Spawn>
+    std::string spawned(const Spawn& spawn, const Scope& scope) {
+        if (!spawn.resolved_template_id.has_value()) {
+            return reject("an unresolved template");
+        }
+        auto data         = values(spawn.arguments.values, scope);
+        const bool linked = overrides(spawn.overrides, spawn.child_overrides, scope, data);
+        return issue("spawn",
+                     make_canonical_id(*spawn.resolved_template_id),
+                     linked ? std::vector<std::string>{kParent} : std::vector<std::string>{},
+                     {},
+                     data);
+    }
+
+    // A change of a trait. A variant changes its whole state as well.
+    std::string change(const char* kind,
+                       const std::optional<SymbolId>& trait,
+                       std::vector<std::string> fields,
+                       const std::string& entity,
+                       const std::vector<std::string>& data) {
+        if (!trait.has_value()) {
+            return reject("an unresolved trait");
+        }
+        if (const auto state = state_of(*trait); state.has_value()) {
+            fields.push_back(state_mark(*state));
+        }
+        return issue(kind, make_canonical_id(*trait), fields, {entity}, data);
+    }
+
+    std::string row_change(const char* kind,
+                           const std::optional<SymbolId>& relation,
+                           const ExprNode& from,
+                           const ExprNode& to,
+                           const std::vector<FieldAssignment>* args,
+                           const Scope& scope) {
+        const auto* record = relation.has_value() ? EnttCodegenUtils::find_relation(*program_, *relation) : nullptr;
+        if (record == nullptr) {
+            return reject("an unresolved relation");
+        }
+        const auto end = [&](const ExprNode& expr) {
+            return is_wildcard_pattern(expr) ? input("_") : expression(expr, scope);
+        };
+        const auto fields = args == nullptr ? std::vector<std::string>{} : field_names(record->fields);
+        const std::vector<std::string> entities{end(from), end(to)};
+        return issue(kind,
+                     make_canonical_id(*relation),
+                     fields,
+                     entities,
+                     args == nullptr ? std::vector<std::string>{} : values(*args, scope),
+                     {make_canonical_id(record->from.trait), make_canonical_id(record->to.trait)});
     }
 
     std::string set(std::size_t slot, const std::string& value) {
@@ -392,7 +575,7 @@ private:
     std::string step(const IfStmt& branch, Scope& scope) {
         auto otherwise = statements(branch.else_body, scope);
         for (auto next = branch.else_if_branches.rbegin(); next != branch.else_if_branches.rend(); ++next) {
-            const auto condition = expression(*next->condition, scope);
+            const auto condition = maybe(*next->condition, scope);
             otherwise            = "[" + node("branch", {condition, statements(next->body, scope), otherwise}) + "]";
         }
         return node("branch", {expression(*branch.condition, scope), statements(branch.then_body, scope), otherwise});
@@ -484,7 +667,7 @@ private:
             if (arm.is_wildcard()) {
                 return constant("true");
             }
-            return own_traits ? trait_test(arm) : call("==", pair(subject, expression(*arm.pattern, scope)));
+            return own_traits ? trait_test(arm) : call("==", pair(subject, maybe(*arm.pattern, scope)));
         };
         std::string chain;
         for (const auto& arm : match.arms | std::views::reverse) {
@@ -504,20 +687,62 @@ private:
         return node("own", {quoted(make_canonical_id(*arm.resolved_trait_id))});
     }
 
-    std::string step(const EmitStmt& /*emit*/, Scope& /*scope*/) {
-        return reject("emitted events");
+    std::string step(const EmitStmt& emit, Scope& scope) {
+        if (!emit.resolved_event_id.has_value()) {
+            return reject("an unresolved event");
+        }
+        std::vector<std::string> entities;
+        if (emit.target.has_value()) {
+            entities.push_back(expression(**emit.target, scope));
+        }
+        return issue("emit", make_canonical_id(*emit.resolved_event_id), {}, entities, values(emit.payload, scope));
     }
     std::string step(const ProjectTraitStmt& /*project*/, Scope& /*scope*/) {
         return reject("projections");
     }
 
-    template <typename Command>
-        requires std::is_same_v<Command, SpawnStmt> || std::is_same_v<Command, DestroyStmt> ||
-                 std::is_same_v<Command, LoadStmt> || std::is_same_v<Command, AddTraitStmt> ||
-                 std::is_same_v<Command, RemoveTraitStmt> || std::is_same_v<Command, SetTraitStmt> ||
-                 std::is_same_v<Command, AddRelationStmt> || std::is_same_v<Command, RemoveRelationStmt>
-    std::string step(const Command& /*command*/, Scope& /*scope*/) {
-        return reject("commands");
+    std::string step(const LoadStmt& /*load*/, Scope& /*scope*/) {
+        return reject("load, which no contract lists");
+    }
+
+    std::string step(const SpawnStmt& spawn, Scope& scope) {
+        return spawned(spawn, scope);
+    }
+
+    std::string step(const DestroyStmt& destroy, Scope& scope) {
+        return issue("destroy", "", {}, {target_entity(destroy.target_expr, scope)}, {});
+    }
+
+    // An added trait gets a value for each field.
+    std::string step(const AddTraitStmt& add, Scope& scope) {
+        const auto* record = add.resolved_trait_id.has_value()
+                                 ? find_program_trait(*program_, make_canonical_id(*add.resolved_trait_id))
+                                 : nullptr;
+        if (record == nullptr) {
+            return reject("an unresolved trait");
+        }
+        const auto entity = target_entity(add.target_expr, scope);
+        return change("add", add.resolved_trait_id, field_names(record->fields), entity, values(add.args, scope));
+    }
+
+    std::string step(const RemoveTraitStmt& remove, Scope& scope) {
+        return change("remove", remove.resolved_trait_id, {}, target_entity(remove.target_expr, scope), {});
+    }
+
+    std::string step(const SetTraitStmt& set, Scope& scope) {
+        return change("set",
+                      set.resolved_trait_id,
+                      field_names(set.args),
+                      expression(*set.target_expr, scope),
+                      values(set.args, scope));
+    }
+
+    std::string step(const AddRelationStmt& add, Scope& scope) {
+        return row_change("add", add.resolved_relation_id, *add.from, *add.to, &add.args, scope);
+    }
+
+    std::string step(const RemoveRelationStmt& remove, Scope& scope) {
+        return row_change("remove", remove.resolved_relation_id, *remove.from, *remove.to, nullptr, scope);
     }
 
     const interp::ProgramIndex* index_;
@@ -528,9 +753,13 @@ private:
     std::vector<SymbolId> row_traits_;
     std::map<std::string, Alias> aliases_;
     std::vector<std::string> bindings_;
+    std::map<std::string, std::string> handles_;
+    std::vector<std::string> before_;
     std::set<std::string> checked_;
     std::size_t next_slot_ = 0;
     bool in_function_      = false;
+    bool has_row_          = false;
+    bool may_skip_         = false;
 };
 
 void rule_reasons(const RuleNode& rule, std::set<std::string>& reasons) {
@@ -559,6 +788,7 @@ struct Exported {
     std::string picks   = "\"other\"";  // `all` pairs, or the side that takes one
     std::vector<std::string> bindings;
     std::set<std::string> constants;
+    std::map<std::string, std::string> handles;
 };
 
 void add_pair_clauses(const RuleNode& rule,
@@ -610,7 +840,7 @@ Exported handler_body(const interp::ProgramIndex& index,
                       const HandlerContract* contract,
                       std::set<std::string>& reasons) {
     BodyExport body(index, functions, reasons);
-    body.bind(rule.filter);
+    body.bind(rule.filter, !rule.exclude.entries.empty());
     if (rule.pairs.has_value()) {
         body.bind(*rule.pairs);
     }
@@ -659,7 +889,8 @@ Exported handler_body(const interp::ProgramIndex& index,
             .keys      = json_list(keys, std::identity{}),
             .picks     = quoted(picks_of(rule)),
             .bindings  = bindings,
-            .constants = body.constants()};
+            .constants = body.constants(),
+            .handles   = body.handles()};
 }
 
 struct Facts {
@@ -744,6 +975,126 @@ Facts facts_of(const DecoratedProgram& program, const HandlerContract& contract,
     return facts;
 }
 
+std::string target_text(const HandlerContract& contract, const EntityTarget& target) {
+    switch (target.kind) {
+        case EntityTargetKind::Self:
+            return own_target();
+        case EntityTargetKind::PairBinding:
+            return named_target(side(contract.pair_bindings.at(target.binding_index).name));
+        case EntityTargetKind::Named:
+            return named_target(make_canonical_id(target.symbol.value()));
+        case EntityTargetKind::Spawned:
+            return fresh_target(make_canonical_id(target.symbol.value()));
+        case EntityTargetKind::Unknown:
+            return "null";
+    }
+    std::unreachable();
+}
+
+std::set<std::string> assigned_fields(const DecoratedProgram& program, const InferredHandlerCommand& command) {
+    std::set<std::string> fields;
+    const auto add = [&](const auto* record) {
+        for (const auto& field : record->fields) {
+            if (command.patched->covers(field.name)) {
+                fields.insert(field.name);
+            }
+        }
+    };
+    if (!command.patched.has_value() || !command.target.has_value()) {
+        return fields;
+    }
+    if (command.target->kind == SymbolKind::Relation) {
+        if (const auto* relation = EnttCodegenUtils::find_relation(program, *command.target); relation != nullptr) {
+            add(relation);
+        }
+    } else if (const auto* trait = find_program_trait(program, make_canonical_id(*command.target)); trait != nullptr) {
+        add(trait);
+    }
+    return fields;
+}
+
+// The commands and events of the contract. Each entry stands for all sites with its kind and target.
+std::vector<std::string> entries_of(const DecoratedProgram& program, const HandlerContract& contract) {
+    const auto entry = [&](const std::string& kind,
+                           const std::string& target,
+                           const std::set<std::string>& fields,
+                           const std::string& targets,
+                           const std::string& sure) {
+        return "[" + quoted(kind) + "," + quoted(target) + "," + quoted_names(fields) + "," + targets + "," + sure +
+               "]";
+    };
+    std::vector<std::string> entries;
+    for (const auto& command : contract.commands) {
+        auto fields = assigned_fields(program, command);
+        if (command.attaches) {
+            fields.insert(kParent);
+        }
+        if (command.target.has_value()) {
+            const auto state = state_of_variant_trait(*command.target);
+            if (state.has_value() && contract.storage_writes.contains(state_slot_trait(*state))) {
+                fields.insert(state_mark(make_canonical_id(*state)));
+            }
+        }
+        const bool row  = command.target.has_value() && command.target->kind == SymbolKind::Relation;
+        const auto flag = [](bool sure) { return std::string(sure ? "true" : "false"); };
+        entries.push_back(entry(
+            handler_command_kind_name(command.kind),
+            command.target.has_value() ? make_canonical_id(*command.target) : "",
+            fields,
+            json_list(command.entities, [&](const EntityTarget& target) { return target_text(contract, target); }),
+            row ? "[" + flag(command.sure_ends.from) + "," + flag(command.sure_ends.to) + "]" : "[]"));
+    }
+    std::set<std::string> events;
+    for (const auto& event : contract.emits) {
+        events.insert(make_canonical_id(event));
+    }
+    for (const auto& event : events) {
+        entries.push_back(entry("emit", event, {}, "[]", "[]"));
+    }
+    return entries;
+}
+
+// The traits that the source of a rule requires of its row or its bindings.
+std::vector<std::string> carried(const RuleNode& rule) {
+    std::vector<std::string> carries;
+    const auto add = [&](const std::string& target, const std::vector<FilterEntry>& entries) {
+        for (const auto& entry : entries) {
+            if (entry.resolved_trait_id.has_value()) {
+                carries.push_back("[" + target + "," + quoted(*entry.resolved_trait_id) + "]");
+            }
+        }
+    };
+    add(own_target(), rule.filter.entries);
+    if (rule.pairs.has_value()) {
+        for (const auto& binding : rule.pairs->bindings) {
+            add(named_target(side(binding.name)), binding.traits);
+        }
+    }
+    return carries;
+}
+
+// The traits and states of which something can see the order of changes: a handler that runs on each
+// change, the fault of a second `single` carrier, or the list of children.
+std::set<std::string> ordered_changes(const DecoratedProgram& program, const ProgramNode& ast) {
+    std::set<std::string> names{kParent};
+    each_rule(ast, [&](const auto& rule) {
+        for (const auto& handler : rule.handlers) {
+            if (handler.resolved_trigger.has_value() && handler.resolved_trigger->is_lifecycle()) {
+                const auto& symbol = handler.resolved_trigger->symbol;
+                const auto name    = make_canonical_id(symbol);
+                names.insert(name);
+                names.insert(state_mark(state_of(symbol).value_or(name)));
+            }
+        }
+    });
+    for (const auto& [_, trait] : program.traits) {
+        if (trait.is_single && trait.symbol_id.has_value()) {
+            names.insert(make_canonical_id(*trait.symbol_id));
+        }
+    }
+    return names;
+}
+
 const HandlerContract* contract_of(const DecoratedProgram& program,
                                    const SymbolId& rule,
                                    const ResolvedHandlerTrigger& trigger) {
@@ -774,9 +1125,8 @@ std::vector<Domain> domains_of(const HandlerContract& contract) {
     }
     std::vector<Domain> domains;
     for (const auto& binding : contract.pair_bindings) {
-        domains.push_back({.side     = side(binding.name),
-                           .required = binding.required_traits,
-                           .excluded = binding.excluded_traits});
+        domains.push_back(
+            {.side = side(binding.name), .required = binding.required_traits, .excluded = binding.excluded_traits});
     }
     return domains;
 }
@@ -844,8 +1194,8 @@ std::string fold_of(const DecoratedProgram& program, const KeepSlotPlan& plan, c
         }
     }
     const auto follows = fields_in(program, plan, fold.field_slots);
-    const auto rule = [](const HandlerIdentity& handler) { return quoted(handler.rule); };
-    const auto name = [](const std::string& text) { return quoted(text); };
+    const auto rule    = [](const HandlerIdentity& handler) { return quoted(handler.rule); };
+    const auto name    = [](const std::string& text) { return quoted(text); };
     return "{\"members\":" + json_list(fold.members, rule) + ",\"order\":" + json_list(order, rule) +
            ",\"apart\":" + json_list(disjoint, std::identity{}) + ",\"follows\":" + json_list(follows, name) + "}";
 }
@@ -875,7 +1225,7 @@ std::string unit_of(const DecoratedProgram& program,
         return "null";
     }
     const auto followed = [&](std::uint32_t slot) { return std::ranges::contains(unit->slots, slot); };
-    auto follows = fields_in(program, plan, unit->slots);
+    auto follows        = fields_in(program, plan, unit->slots);
     std::set<std::string> lets;
     for (const auto& [_, trait] : program.traits) {
         if (!trait.symbol_id.has_value()) {
@@ -931,9 +1281,9 @@ std::string unit_of(const DecoratedProgram& program,
     }
     const auto name = [](const std::string& text) { return quoted(text); };
     return std::string("{\"level\":") + (unit->evaluation.level == HandlerLevel::Delta ? "\"delta\"" : "\"full\"") +
-           ",\"requires\":" + json_list(required, name) +
-           ",\"excludes\":" + json_list(excluded, name) + ",\"follows\":" + json_list(follows, name) +
-           ",\"lets\":" + json_list(lets, name) + ",\"fold\":" + fold_of(program, plan, *unit) +
+           ",\"requires\":" + json_list(required, name) + ",\"excludes\":" + json_list(excluded, name) +
+           ",\"follows\":" + json_list(follows, name) + ",\"lets\":" + json_list(lets, name) +
+           ",\"fold\":" + fold_of(program, plan, *unit) +
            ",\"fused\":" + std::to_string(fused_reads_of(program, identity).size()) + "}";
 }
 
@@ -941,6 +1291,7 @@ template <typename Rule>
 void print_handlers(const interp::ProgramIndex& index,
                     const Functions& functions,
                     const KeepSlotPlan& plan,
+                    const std::set<std::string>& visible,
                     const Rule& rule,
                     bool& first) {
     const auto& program = index.program();
@@ -951,11 +1302,13 @@ void print_handlers(const interp::ProgramIndex& index,
         std::set<std::string> reasons;
         std::set<std::string> hidden;
         std::string unit = "null";
-        bool over_pairs  = false;
+        std::vector<std::string> carries;
+        bool over_pairs = false;
         Exported exported;
         if constexpr (std::is_same_v<Rule, RuleNode>) {
             rule_reasons(rule, reasons);
             over_pairs = rule.pairs.has_value();
+            carries    = carried(rule);
             if (handler.has_lifecycle_trigger()) {
                 reasons.insert("a lifecycle trigger");
             }
@@ -970,17 +1323,18 @@ void print_handlers(const interp::ProgramIndex& index,
         if (contract == nullptr) {
             reasons.insert("a handler without a contract");
         }
-        const auto facts = contract == nullptr ? Facts{} : facts_of(program, *contract, reasons);
+        const auto facts   = contract == nullptr ? Facts{} : facts_of(program, *contract, reasons);
+        const auto entries = contract == nullptr ? std::vector<std::string>{} : entries_of(program, *contract);
         if (contract != nullptr) {
             hidden.merge(hidden_parts(*contract));
         }
-        const auto name  = [](const std::string& text) { return quoted(text); };
-        const auto entry = [](const auto& item) { return "[" + quoted(item.first) + "," + quoted(item.second) + "]"; };
+        const auto name   = [](const std::string& text) { return quoted(text); };
+        const auto entry  = [](const auto& item) { return "[" + quoted(item.first) + "," + quoted(item.second) + "]"; };
+        const auto handle = [](const auto& item) { return "[" + quoted(item.first) + "," + item.second + "]"; };
         std::cout << (first ? "\n" : ",\n") << "{\"handler\":" << quoted(id)
                   << ",\"trigger\":" << quoted(trigger.debug_string()) << ",\"order\":" << quoted(row_order(contract))
                   << ",\"pairs\":" << (over_pairs ? "true" : "false")
-                  << ",\n \"unsupported\":" << json_list(reasons, name)
-                  << ",\n \"hidden\":" << json_list(hidden, name)
+                  << ",\n \"unsupported\":" << json_list(reasons, name) << ",\n \"hidden\":" << json_list(hidden, name)
                   << ",\n \"body\":" << (reasons.empty() ? exported.body : "[]")
                   << ",\n \"where\":" << (reasons.empty() ? exported.where : "[]")
                   << ",\n \"clauses\":" << (reasons.empty() ? exported.clauses : "[]")
@@ -991,6 +1345,10 @@ void print_handlers(const interp::ProgramIndex& index,
                   << ",\n \"writes\":" << json_list(facts.writes, entry)
                   << ",\n \"namedReads\":" << json_list(facts.named_reads, entry)
                   << ",\n \"namedWrites\":" << json_list(facts.named_writes, entry)
+                  << ",\n \"entries\":" << json_list(entries, std::identity{})
+                  << ",\n \"handles\":" << json_list(exported.handles, handle)
+                  << ",\n \"carries\":" << json_list(carries, std::identity{})
+                  << ",\n \"visible\":" << json_list(visible, name)
                   << ",\n \"constants\":" << json_list(exported.constants, name) << ",\n \"unit\":" << unit << "}";
         first = false;
     }
@@ -1017,8 +1375,9 @@ int main(int argc, char** argv) {
     }
     const KeepSlotPlan plan(*linked.program);
     const interp::ProgramIndex index(*linked.program);
-    bool first = true;
+    const auto visible = ordered_changes(*linked.program, *linked.ast);
+    bool first         = true;
     std::cout << "[";
-    each_rule(*linked.ast, [&](const auto& rule) { print_handlers(index, functions, plan, rule, first); });
+    each_rule(*linked.ast, [&](const auto& rule) { print_handlers(index, functions, plan, visible, rule, first); });
     std::cout << "]\n";
 }

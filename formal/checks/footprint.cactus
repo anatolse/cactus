@@ -354,12 +354,6 @@ rule Enter:
     on tick:
         inp.set_cursor_captured(false)
 
-rule Remove:
-    each:
-        Frozen
-    on tick:
-        destroy self
-
 rule Ambiguous:
     each:
         Copy as Log

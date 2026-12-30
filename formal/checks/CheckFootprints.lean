@@ -1,3 +1,4 @@
+import Cactus.Issues
 import Cactus.Lookups
 import Lean.Data.Json
 import Std.Data.HashMap
@@ -48,6 +49,9 @@ private structure Handler where
   -- `all` pairs that pass, or the binding that takes one.
   picks : String
   contract : Facts
+  declared : Declared String
+  -- The traits and states of which something can see the order of changes.
+  visible : List String
   constants : List String
   unit : Option Followed
 
@@ -75,6 +79,28 @@ private partial def parseValue (json : Lean.Json) : Except String Value := do
   | ("choose", [c, x, y]) => return .choose (← parseValue c) (← parseValue x) (← parseValue y)
   | _ => return .read (← parsePlace json)
 
+private def parseTarget (json : Lean.Json) : Except String (Target String) := do
+  match ← parts json with
+  | ("own", []) => return .own
+  | ("named", [n]) => return .named (← n.getStr?)
+  | ("fresh", [t]) => return .fresh (← t.getStr?)
+  | (kind, _) => throw s!"Unknown target {kind}"
+
+private def issueKinds : List (String × Kind) :=
+  [("spawn", .spawn), ("destroy", .destroy), ("add", .add), ("remove", .remove), ("set", .set), ("emit", .emit)]
+
+private def parseKind (json : Lean.Json) : Except String Kind := do
+  let name ← json.getStr?
+  let some kind := issueKinds.lookup name | throw s!"Unknown command {name}"
+  return kind
+
+private def parseEntry (json : Lean.Json) : Except String (Entry String) := do
+  let [kind, target, fields, targets, sure] := (← json.getArr?).toList | throw "A malformed entry"
+  return {
+    kind := ← parseKind kind, target := ← target.getStr?, fields := ← Lean.fromJson? fields
+    targets := ← (← targets.getArr?).toList.mapM fun t => if t.isNull then return none else some <$> parseTarget t
+    sure := ← Lean.fromJson? sure }
+
 private partial def parseBody (json : Lean.Json) : Except String Code := do
   (← json.getArr?).foldrM (init := .done) fun item next => do
     match ← parts item with
@@ -82,6 +108,12 @@ private partial def parseBody (json : Lean.Json) : Except String Code := do
     | ("set", [i, x]) => return .set (← i.getNat?) (← parseValue x) next
     | ("write", [p, x]) => return .write (← parsePlace p) (← parseValue x) next
     | ("branch", [c, yes, no]) => return .branch (← parseValue c) (← parseBody yes) (← parseBody no) next
+    | ("issue", [kind, target, fields, entities, ends, data]) =>
+      let item : Issue String String := {
+        kind := ← parseKind kind, target := ← target.getStr?, fields := ← Lean.fromJson? fields
+        entities := ← (← entities.getArr?).toList.mapM parseValue, ends := ← Lean.fromJson? ends
+        data := ← parseValue data }
+      return .issue item next
     | (kind, _) => throw s!"Unknown statement {kind}"
 
 private def parse (json : Lean.Json) : Except String Handler := do
@@ -94,6 +126,9 @@ private def parse (json : Lean.Json) : Except String Handler := do
   let conditions ← (← get (List Lean.Json) "where").mapM parseValue
   let keys ← (← get (List (String × Lean.Json × Lean.Json)) "keys").mapM fun (side, x, y) =>
     return (side, ← parseValue x, ← parseValue y)
+  let entries ← (← get (List Lean.Json) "entries").mapM parseEntry
+  let handles ← (← get (List (String × Lean.Json)) "handles").mapM fun (x, t) => return (x, ← parseTarget t)
+  let carries ← (← get (List (Lean.Json × String)) "carries").mapM fun (t, trait) => return (← parseTarget t, trait)
   let pass := guarded (conditions ++ clauses) (← parseBody (← json.getObjVal? "body"))
   let gate ← (← get (List Lean.Json) "gate").mapM parseValue
   return {
@@ -104,6 +139,7 @@ private def parse (json : Lean.Json) : Except String Handler := do
     bindings := ← get (List String) "bindings", conditions, keys, picks := ← get String "picks"
     contract := ⟨← get (List String) "reads", writes, ← get (List (String × String)) "namedReads",
       ← get (List (String × String)) "namedWrites"⟩
+    declared := { entries, handles, carries }, visible := ← get (List String) "visible"
     constants := ← get (List String) "constants", unit := ← get (Option Followed) "unit" }
 
 private inductive Verdict where
@@ -127,14 +163,30 @@ private def kindText (m : Mode) : String := ((kinds.find? (·.2 == m)).map (·.1
 private def writesComponent (f : String) : Code → Bool
   | .done | .stop => false
   | .set _ _ next => writesComponent f next
+  | .issue _ next => writesComponent f next
   | .write p x next => (p.field == f && match x with
       | .call name _ => name.startsWith "with "
       | _ => false) || writesComponent f next
   | .branch _ yes no next => writesComponent f yes || writesComponent f no || writesComponent f next
 
+private def nameOf (kind : Kind) (target : String) : String :=
+  let verb := ((issueKinds.find? (·.2 == kind)).map (·.1)).getD "?"
+  if target.isEmpty then verb else s!"{verb} {target}"
+
+private def issueFault (h : Handler) (o : Issue String String) : Option String := Id.run do
+  let d := h.declared
+  if d.entries.any (·.allows d h.body o) then return none
+  let what := nameOf o.kind o.target
+  let some e := d.entries.find? (·.names o) | return some s!"missing {what}"
+  if let f :: _ := e.lacks o then return some s!"missing {f} of {what}"
+  unless e.reaches d h.body o do return some s!"{what} can act on another entity"
+  return some s!"{what} has an end that is not sure"
+
 private def judge (h : Handler) : Verdict := Id.run do
   unless h.unsupported.isEmpty do return .unsupported (", ".intercalate h.unsupported)
-  if covers h.contract h.body then return .covered
+  if covers h.contract h.body then
+    if declares h.declared h.body then return .covered
+    return .rejected ((h.body.issues.findSome? (issueFault h)).getD "?")
   if let p :: _ := missingReads h.contract h.body then return .rejected s!"missing read of {placeText p}"
   if let p :: _ := missingWrites h.contract h.body then return .rejected s!"missing write of {placeText p}"
   if let (f, m) :: _ := wrongKinds h.contract h.body then
@@ -158,8 +210,13 @@ private def RowOrder.text : RowOrder → String
 -- The order follows from the covered contract. The compiler's answer is only compared.
 private def rowOrder (h : Handler) : RowOrder := Id.run do
   unless h.order != "none" && judge h == .covered do return .none
-  if h.contract.free then return if h.order == "free" then .free else .missed
+  let seen := h.declared.entries.find? fun e =>
+    !e.ownChange || (e.target :: e.fields.filter (·.startsWith "state ")).any h.visible.contains
+  if h.contract.free && seen.isNone then return if h.order == "free" then .free else .missed
   if h.order != "free" then return .creation
+  if let some e := seen then
+    let what := nameOf e.kind e.target
+    return .unjustified (if e.ownChange then s!"the order of {what} can be seen" else s!"the pass has {what}")
   if let (n, f) :: _ := h.contract.namedWrites then return .unjustified s!"the pass writes {f} of {n}"
   if let (n, f) :: _ := h.contract.exposed then return .unjustified s!"the pass writes {f} and reads it from {n}"
   return .unjustified "unknown"
@@ -227,6 +284,7 @@ private def layerFault (written : List String) (h : Handler) : Option String := 
   let l := layerOf h
   let some u := h.unit | return some "does not run by changes"
   unless judge h == .covered do return some "is outside the body model"
+  unless h.pass.issues.isEmpty do return some "issues commands or events"
   if h.order == "none" && !h.pairs then return some "has no selection of single entities"
   if u.fused > 0 then return some "reads a fused projection"
   if h.pairs && u.level != "full" then if let some fault := lookupFault h then return some fault
@@ -290,6 +348,7 @@ private def skipping (h : Handler) (all : List Handler := []) : Skipping := Id.r
     unless answer matches .accepted | .acceptedApart _ do return answer
     return followed h u (u.follows ++ g.follows) answer
   unless judge h == .covered do return .notCovered "outside the body model"
+  unless h.pass.issues.isEmpty do return .notCovered "commands or events"
   if h.order == "none" && !h.pairs then return .notCovered "no selection of single entities"
   if u.fused > 0 then return .notCovered "a fused projection"
   if h.pairs && u.level != "full" then
@@ -412,7 +471,7 @@ private def reasons : List (String × String) :=
   [("Walk", "relation rows"), ("Scroll", "native call std.input.wheel_delta"),
     ("Look", "a match on the traits of another entity"),
     ("Turn", "a state match"), ("Enter", "native call std.input.set_cursor_captured"),
-    ("Remove", "commands"), ("Ambiguous", "one name for two traits")]
+    ("Ambiguous", "one name for two traits")]
 
 private def ordered : List String := ["CopyFromA", "Report"]
 
@@ -443,6 +502,123 @@ private def checkFixture (probe : String) : IO Unit := do
       if pairRules.contains name then
         unless rowOrder h == .none do fail s!"{h.name}: a pass over pairs has no row order"
       else damageOrder h (if ordered.contains name then .creation else .free)
+
+private def torch (f : String) : Value := .read (.own s!"issues.Torch.{f}")
+
+private def issueBodies : List (String × Code) :=
+  let field := fun (f : String) => (.read (.own s!"issues.{f}") : Value)
+  let me : Value := .input "self"
+  let nothing : Value := .input "()"
+  let door := "state issues.Door"
+  let parent := "std.core.Parent"
+  let data := fun (x : Value) => Expr.call "data" x
+  let act := fun (kind : Kind) (target : String) (entities : List Value) (fields : List String) (x : Value) =>
+    (⟨kind, target, fields, entities, [], x⟩ : Issue String String)
+  let owns := ["issues.Plot", "issues.Farmer"]
+  [("Strike",
+      .branch (torch "angry") (.issue (act .emit "issues.Hit" [torch "victim"] [] (data (torch "heat"))) .done)
+        (.issue (act .emit "issues.Cheer" [] [] nothing) .done) <|
+      .issue (act .set "issues.Total" [.input "issues.Board"] ["sum"] (data (.input "1.0"))) .done),
+    ("Ignite", .issue (act .add "issues.Burning" [torch "victim"] ["heat", "time"] (data (torch "heat"))) .done),
+    ("Forge",
+      .issue (act .spawn "issues.Spark" [] [] (data (field "Smith.skill"))) <| .set 0 (.input "spawned 0") <|
+      .issue (act .add "issues.Lit" [.slot 0] [] nothing) <|
+      .issue (act .spawn "issues.Spark" [] [] nothing) <| .set 1 (.input "spawned 1") <|
+      .set 1 (field "Smith.other") <| .issue (act .remove "issues.Lit" [.slot 1] [] nothing) .done),
+    ("Meet",
+      guarded [binary "!=" (.input "@tower") (.input "@foe")] <|
+      .issue (act .add "issues.Warm" [.input "@foe"] [] nothing) <|
+      .issue (act .destroy "" [.input "@tower"] [] nothing) .done),
+    ("Marry",
+      .issue ⟨.add, "issues.Owns", ["years"], [me, field "Plot.friend"], owns, data (field "Plot.years")⟩ .done),
+    ("Leave", .issue ⟨.remove, "issues.Owns", [], [me, .input "_"], owns, nothing⟩ .done),
+    ("Shut", .issue (act .add "issues.Door.Closed" [me] [door] nothing) .done),
+    ("Adopt", .issue (act .spawn "issues.Spark" [] [parent] (data me)) .done),
+    ("Remove", .issue (act .destroy "" [me] [] nothing) .done),
+    ("MarkPlain", .issue (act .remove "issues.Plain" [me] [] nothing) .done),
+    ("MarkWatched", .issue (act .add "issues.Alarm" [me] [] nothing) .done),
+    ("MarkMood", .issue (act .add "issues.Mood.Angry" [me] ["state issues.Mood"] nothing) .done),
+    ("MarkSingle", .issue (act .add "issues.Chosen" [me] [] nothing) .done),
+    ("MarkChild", .issue (act .add parent [me] ["parent"] (data (.input "issues.Board"))) .done),
+    ("Ring", .issue (act .emit "issues.Hit" [] [] (data (field "Bell.volume"))) .done),
+    ("Clear", .issue (act .destroy "" [me] [] nothing) .done)]
+
+private def issueReasons : List (String × String) :=
+  [("HearAlarm", "a lifecycle trigger"), ("HearMood", "a lifecycle trigger"), ("MaybeMake", "a spawn that may not run"),
+    ("HiddenMake", "commands in a function"), ("Reload", "load, which no contract lists")]
+
+-- What the check answers if the compiler calls the order free. The others are free.
+private def seenOrders : List (String × String) :=
+  [("Strike", "the pass has "), ("Ignite", "the pass has add issues.Burning"), ("Forge", "the pass has "),
+    ("Marry", "the pass has add issues.Owns"), ("Leave", "the pass has remove issues.Owns"),
+    ("Adopt", "the pass has spawn issues.Spark"), ("Remove", "the pass has destroy"),
+    ("MarkWatched", "the order of add issues.Alarm can be seen"),
+    ("MarkMood", "the order of add issues.Mood.Angry can be seen"),
+    ("MarkSingle", "the order of add issues.Chosen can be seen"),
+    ("MarkChild", "the order of add std.core.Parent can be seen"), ("Ring", "the pass has emit issues.Hit"),
+    ("Clear", "the pass has destroy")]
+
+private def targetText : Target String → String
+  | .own => "the own row"
+  | .named n => n
+  | .fresh t => s!"a spawned {t}"
+
+-- The answer to each damaged entry must name what is lost.
+private def damageEntries (h : Handler) : IO Unit := do
+  let d := h.declared
+  let expect := fun (change : String) (entries : List (Entry String)) (reason : String) => do
+    let found := judge { h with declared := { d with entries } }
+    unless found == .rejected reason do
+      fail s!"{h.name}, {change}: expected a rejection, {reason}, found {found.text}"
+    IO.println s!"  {change} → rejected, {reason}"
+  let swap := fun (e other : Entry String) => d.entries.map fun x => if x == e then other else x
+  for e in d.entries do
+    let what := nameOf e.kind e.target
+    let sites := h.body.issues.filter e.names
+    if sites.isEmpty then fail s!"{h.name}: no site of {what}"
+    expect s!"lost {what}" (d.entries.filter (· != e)) s!"missing {what}"
+    for f in e.fields do
+      expect s!"lost {f} of {what}" (swap e { e with fields := e.fields.filter (· != f) }) s!"missing {f} of {what}"
+    for t in [.own, .named "elsewhere", .fresh "elsewhere"] do
+      unless e.targets.isEmpty || e.targets.contains (some t) do
+        expect s!"{what} only on {targetText t}" (swap e { e with targets := [some t] })
+          s!"{what} can act on another entity"
+    for i in List.range e.sure.length do
+      let sure := e.sure.set i true
+      unless sites.all fun o => { e with sure }.sureOf d h.body o do
+        expect s!"end {i} of {what} called sure" (swap e { e with sure }) s!"{what} has an end that is not sure"
+    let vague := { e with targets := e.targets.map fun _ => none, sure := e.sure.map fun _ => false }
+    unless judge { h with declared := { d with entries := swap e vague } } == .covered do
+      fail s!"{h.name}: a vague entry for {what} was not accepted"
+
+private def checkIssues (probe : String) : IO Unit := do
+  let handlers := (← load probe "checks/issues.cactus").filter (·.name.startsWith "issues.")
+  unless handlers.map (·.name) == (issueBodies.map (·.1) ++ issueReasons.map (·.1)).map ("issues." ++ ·) do
+    fail "The exported handlers differ from issues.cactus"
+  for h in handlers do
+    report handlers h
+    let name := (h.name.drop "issues.".length).toString
+    if let some reason := issueReasons.lookup name then
+      unless judge h == .unsupported reason do fail s!"{h.name}: expected unsupported, {reason}"
+      continue
+    unless issueBodies.lookup name == some h.body do
+      fail s!"{h.name}: the exported body differs from the source, {repr h.body}"
+    unless judge h == .covered do fail s!"{h.name}: expected covered"
+    -- The contract of a state change also lists the whole state, which the body does not touch.
+    unless ["Shut", "MarkMood"].contains name do damageEach h
+    damageEntries h
+    let flipped := rowOrder { h with order := if h.order == "free" then "creation" else "free" }
+    match h.pairs, seenOrders.lookup name with
+    | true, _ => unless rowOrder h == .none do fail s!"{h.name}: a pass over pairs has no row order"
+    | _, none => unless rowOrder h == .free && flipped == .missed do fail s!"{h.name}: expected a free order"
+    | _, some reason =>
+      unless rowOrder h == .creation do fail s!"{h.name}: expected creation order, found{(rowOrder h).text}"
+      let .unjustified found := flipped | fail s!"{h.name}: a free order has no reason to fail"
+      unless found.startsWith reason do fail s!"{h.name}: expected {reason}, found {found}"
+    -- Such a rule issues again whenever it runs, so no change may skip it.
+    let unit : Followed := ⟨"full", [], [], h.contract.reads, [], none, 0⟩
+    unless skipping { h with unit := some unit } == .notCovered "commands or events" do
+      fail s!"{h.name}: a rule with commands or events may not skip rows"
 
 private structure Visit where
   handler : String
@@ -908,7 +1084,9 @@ private def checkVisits (probe rowsProbe : String) : IO Unit := do
 
 def main (args : List String) : IO Unit := do
   match args with
-  | [probe] => checkFixture probe
+  | [probe] =>
+    checkFixture probe
+    checkIssues probe
   | [probe, "--rows", rowsProbe] => checkVisits probe rowsProbe
   | [probe, "--steps", rowsProbe] => checkSteps probe rowsProbe
   | probe :: program :: search =>

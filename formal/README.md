@@ -34,6 +34,7 @@ are in `Cactus.Schedule`.
 | A modeled plan with downstream work has one result. | [`Determinism.Plan.verified`](Cactus/Determinism.lean) | Complete members, graph, layers and accesses. |
 | A contract covers each access of a modeled body. | [`Contracts.certified`, `Contracts.sound`](Cactus/Contracts.lean) | A `Program` that describes the real body, natives included, and an exhaustive list of values. |
 | A contract covers each access of a real body in a small fragment. | [`Bodies.covers`](Cactus/Bodies.lean) with `footprint`, `coverage` and `reduction`. [CheckFootprints](checks/CheckFootprints.lean) evaluates `covers` on exported bodies. | The [assumptions of the contract check](#check-contracts-against-handler-bodies). |
+| A contract names each command and event that a real body issues, and what they act on. | [`Bodies.declares`](Cactus/Issues.lean) with `issuesDepend`, `declared`, `promised` and `sureEnd`. [CheckFootprints](checks/CheckFootprints.lean) evaluates `declares` on exported bodies. | A covered contract and the [assumptions about commands](#commands-and-events). |
 | A real pass in the same fragment gives one world for every order of its rows. | [`Bodies.anyOrder`](Cactus/Rows.lean) with `rowsCommute` and `acceptedVisit`. [CheckFootprints](checks/CheckFootprints.lean) decides `Contract.free`. | A covered contract and the [assumptions of the row order check](#check-the-order-of-rows). |
 | A run over the changed rows gives the world of a full run. | [`Bodies.everyRun`](Cactus/Incremental.lean) with `settled` and `narrowedPass`. [CheckFootprints](checks/CheckFootprints.lean) decides `settles`. | A complete record of changes and the [assumptions of the skipped row check](#check-skipped-rows). |
 | A pass over pairs may be skipped if nothing that it reads, writes or selects changed. | [`Bodies.allOrNothing`](Cactus/Passes.lean) with `samePasses`, `passTwice` and `quietPass`. [CheckFootprints](checks/CheckFootprints.lean) decides `quiet`. | A complete record of changes and the [assumptions of the skipped pass check](#skipped-passes-over-pairs). |
@@ -77,7 +78,7 @@ the resolved body was enough. The other stages are proposed. The names are possi
 |---|---|---|
 | 1. `define-verified-semantic-core` | The model, the trust boundary, the comparison of two forms and the worked cases in §11. | A reader can say which premise fails in each case of §11.4. |
 | 2. `verify-linked-execution-plans` | Check one real linked schedule against independently listed work and required order. Supplied contracts stay explicit assumptions. A test adapter exports the linked data, and its format is private. | For `ApplyRequest` before `Integrate`, accept the linked order. Reject the plan without `Integrate` and the plan with the edge reversed. |
-| 3. `verify-handler-footprints` | Derive coverage from the resolved body for handlers without pairs, commands or events. | Accept `CopyFromA` with its read of `A[Motion].velocity`. Reject the same contract without that read. Report a call to an unknown native as unsupported. |
+| 3. `verify-handler-footprints` | Derive coverage from the resolved body. The first change left out pairs, commands and events, and later ones added them. | Accept `CopyFromA` with its read of `A[Motion].velocity`. Reject the same contract without that read. Report a call to an unknown native as unsupported. |
 | 4. `verify-free-row-iteration` | Connect a real rule to a checked freedom to omit sorting. Measure the cost. Parallel rows need separate evidence. | Accept `ApplyRequest` in storage order and compare it with creation order. Refuse that freedom to `CopyFromA`. Reject a traversal changed to repeat or drop a row. |
 | 5. One transformation at a time | Keep, fusion, index completeness, storage representation. Reuse existing laws and state each new obligation. | Fusion: when the source of a fused projection changes, its reader runs again. Reject a plan whose reader does not follow the source ([F11](../spec/activation_semantics.md#f11-an-incremental-reader-of-a-fused-projection-missed-changes-of-its-source)). Keep: reject a run that skips a recipient whose input changed. Skipped rows (`verify-incremental-rows`, done for simple rules): reject a rule that does not follow a field it reads. Index: reject an index that misses a matching row. Storage: reject a layout that loses a field value when a row moves. |
 
@@ -726,6 +727,51 @@ is one place for all its rows, in rules without pairs too. The contract of the c
 the check gives a field to each binding that requires its trait. It finds a field that the
 contract lost. It can't find a contract that means the other binding.
 
+#### Commands and events
+
+A command or an event takes effect after the pass, so the running handler sees no change. In the
+tree it is a step that adds an entry to a list, the outbox. The names below are in
+[Issues.lean](Cactus/Issues.lean). The first seven are theorems and hold for any meaning of the
+operations.
+
+| Declaration | What it says |
+|---|---|
+| `erased` | The body without these steps gives the same fields. So all results about fields stay true. |
+| `issuesDepend` | What a covered body issues, with its entities, its data and its order, depends only on what the contract lets it read. |
+| `declared` | Every issued command and event has an entry in the contract with its kind, its target and the fields it assigns. |
+| `promised` | If the entry says that the command acts only on the own row, on one binding or on one named entity, it does. |
+| `sureEnd` | An end of an added relation row that the contract calls sure is an entity of which the rule requires the end trait. |
+| `outboxOrder` | In a pass with a free order of fields, each row issues the same in every order of the rows. |
+| `ownAnyOrder` | If each command adds or removes a trait of the own row, all orders of the rows give the same traits and values. |
+| `declares` | The decision that the check evaluates and the theorems assume. |
+
+Lean finds in the tree which entity a command acts on: `self`, a binding, a named entity or an
+entity that the body spawned. Anything else, such as an entity read from a field, is open. The
+contract may leave the entity open too, but it may not promise more than the body keeps. The
+scheduler relies on these promises when it leaves two handlers unordered.
+
+A state change also changes the whole state, and a `spawn` that names a `Parent` also changes
+the hierarchy. The check treats both as one more assigned field.
+
+The check damages each entry of [issues.cactus](checks/issues.cactus): it removes the entry and
+each of its fields, narrows it to another entity, and calls each open end sure. It rejects each
+copy and names the loss. [IssueExamples](Cactus/IssueExamples.lean) shows what goes wrong without
+each condition.
+
+**Limits.** The result covers what a handler issues. It does not cover what the commit does with
+it, or whether two handlers conflict. In addition
+
+* the contract names an event only by its type, so the check finds a lost event but not a lost
+  recipient. It does not check the shape of what one run can deliver, or from which variants a
+  state change can start;
+* the export says which input holds which entity. For an entity that the body spawned, the check
+  compares the template, but no theorem covers it, and no decision of the scheduler uses it;
+* `load` is in no contract. No program uses it now;
+* the compiler accepts `let x = spawn T` in a function, although functions must be pure. The
+  contract of the caller then lacks the command. The check reports such a handler as unsupported.
+
+#### Damaged contracts
+
 The check removes each access of the fixture from its contract and gives each write every wrong
 reduction. It rejects each copy and names the access.
 [BodyExamples](Cactus/BodyExamples.lean) proves the same kinds of damage for small bodies.
@@ -734,7 +780,8 @@ reduction. It rejects each copy and names the access.
 **Assumptions.** A covered contract is conditional on
 
 * the parser and name resolution;
-* the exported body, which the check compares with the source only for `footprint.cactus`;
+* the exported body, which the check compares with the source only for `footprint.cactus` and
+  `issues.cactus`;
 * functions that only compute a value, as operations. For native ones this is an assumption about
   `std.math` with its submodules, `std.random` and `std.text.format`: they keep no state and
   touch no entity. No check would notice a change, so put a function with state in another module;
@@ -749,7 +796,8 @@ needs the assumption that its contract covers its body. The other handlers still
 as covered. The reasons are
 
 * a call to any other native function;
-* commands, emitted events, projections, world queries and loops;
+* projections, world queries and loops;
+* `load`, a `spawn` in a part of an expression that may not run, and a `spawn` in a function;
 * a `match` on a state or on the traits of another entity;
 * a binding over the rows of a relation, trait cells, links and states;
 * keep, drawing and external rules, `repeat:`, `limit:` and `order by:` without pairs, and
@@ -757,14 +805,28 @@ as covered. The reasons are
 * a trait passed to a function or used as a whole, and a name that the probe cannot resolve;
 * a reduction on one component of a value.
 
+On 2026-12-30 the check ran on 349 programs, the examples and the test fixtures. Of their 2,188
+distinct handlers, 1,198 have a covered contract. No contract was rejected, and every row order
+that the check decided was the compiler's. The most common reasons for the others are keep rules,
+native calls, lifecycle triggers and loops. A bare name of an asset, as in `texture = Yellow`, is
+one of the names that the probe cannot resolve.
+
 ### Check the order of rows
 
 The compiler lets some rules visit their rows in any order. The others run in creation order.
 CheckFootprints decides this again for each covered handler with an `each:` selection. The
-order is free if the contract names no read by entity of a field that the pass writes. The
-check compares its answer with the compiler's and never uses the compiler's answer as evidence.
-A free order without this reason is an error. An order that the contract does not need is only
-reported.
+order is free if the contract names no read by entity of a field that the pass writes, and if
+the order of its commands and events cannot be seen. The check compares its answer with the
+compiler's and never uses the compiler's answer as evidence. A free order without this reason is
+an error. An order that the contract does not need is only reported.
+
+**Rules with commands.** A rule that only adds or removes traits of its own row can be free, by
+`ownAnyOrder`. The traits and values are then the same, but the order itself can still be seen: a
+handler `on added` or `on removed` runs in the order of the commands, a second `single` carrier
+faults in that order, and `Parent` keeps the children in the order of attachment. So the check
+also requires that no lifecycle handler watches the trait or its state, and that the trait is
+neither `single` nor `Parent`. The probe reads these facts from the source. A rule that emits an
+event or issues any other command needs creation order.
 
 `ApplyRequest` is free. `CopyFromA` is not: it writes `Motion.velocity` and reads it from A.
 A write to a named entity is never free, because a covering contract also lists it as a read.
@@ -800,7 +862,10 @@ lake env lean --run checks/CheckFootprints.lean $tests/footprint_probe.exe --row
 
 **Limits.** The result needs the assumptions of the contract check. In addition
 
-* the rows of the pass do not change while it runs. This holds for bodies that only write fields;
+* the rows of the pass do not change while it runs. This holds because commands wait until after
+  the pass;
+* a run with commands does not fault. Which fault comes first, such as a value out of its range,
+  can depend on the order of the rows;
 * the visit check covers the recorded runs, not every world. EnTT views stay an assumption;
 * the feed lists writes, so every visited row of the fixture changes a value;
 * a run that visits only changed rows needs [another argument](#check-skipped-rows);
@@ -851,6 +916,10 @@ The names below are in `Cactus.Schedule.Bodies`. The first five are theorems.
 The theorems hold for any meaning of the operations, so also for `float`. Another rule is an
 outside change like a host edit. [IncrementalExamples](Cactus/IncrementalExamples.lean) shows a
 different world for each condition that is dropped.
+
+**Commands and events.** A rule that issues them is never accepted here. A second run changes no
+field, but it issues them again (`settledRowStillEmits`). A body without them issues nothing
+(`silent`), so the fields are all that a skipped row could miss.
 
 **What a rule follows.** For each rule that the compiler runs by changes, CheckFootprints lists
 the fields of the checked contract, the traits under `each:` and `without:`, and the traits that

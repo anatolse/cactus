@@ -444,7 +444,17 @@ The check SHALL report a handler as unsupported when its rule or body needs anyt
 
 #### Scenario: A handler issues commands
 
-- **WHEN** a handler destroys an entity
+- **WHEN** a handler destroys an entity and uses nothing outside the body model
+- **THEN** the handler is supported, and the check decides its contract
+
+#### Scenario: A handler loads a module
+
+- **WHEN** a handler uses `load`, which its contract does not list
+- **THEN** the handler is reported as unsupported with that reason
+
+#### Scenario: A spawn that may not run
+
+- **WHEN** a `spawn` stands in a part of an expression that is not always evaluated
 - **THEN** the handler is reported as unsupported with that reason
 
 #### Scenario: A pure function
@@ -464,7 +474,7 @@ The proofs SHALL establish, for every meaning of the operations, that a body cov
 
 ### Requirement: Free row order has a proved condition
 
-The proofs SHALL establish, for every meaning of the operations, that all orders of the same rows give the same final world when the contract covers the body and names no read by entity of a field that the pass writes. They SHALL establish that such a pass writes no named entity. The program-specific decision SHALL use the same definitions as the theorem.
+The proofs SHALL establish, for every meaning of the operations, that all orders of the same rows give the same fields when the contract covers the body and names no read by entity of a field that the pass writes. They SHALL establish that such a pass writes no named entity, and that each row issues the same commands and events in every order. The program-specific decision SHALL use the same definitions as the theorem.
 
 #### Scenario: Each row changes only itself
 
@@ -1133,3 +1143,98 @@ The recorded run SHALL include a pair rule with a key alone and as a layer of a 
 
 - **WHEN** the program changes the key of a partner without reporting it
 - **THEN** the check rejects the run and names the step, the row and the field
+
+### Requirement: Issued commands and events are checked
+
+The contract check SHALL read `spawn`, `destroy`, `add`, `remove`, `set`, commands on relation rows and `emit` as steps that change no field of the running handler. It SHALL accept a contract only if the contract names each command of the body with its kind, its trait, relation or template and the fields it assigns, and each emitted event type.
+
+#### Scenario: Declared commands and events
+
+- **WHEN** a rule spawns a template, adds a trait to a named entity and emits an event, and its contract is the one the linked program holds
+- **THEN** the check accepts the contract
+
+#### Scenario: A lost command
+
+- **WHEN** one command is removed from that contract
+- **THEN** the check rejects the contract and names the kind and the target of the command
+
+#### Scenario: A lost event
+
+- **WHEN** the event is removed from that contract
+- **THEN** the check rejects the contract and names the event
+
+#### Scenario: A lost field of a command
+
+- **WHEN** a rule sets two fields of a trait by command, and its contract names only one of them
+- **THEN** the check rejects the contract and names the missing field
+
+#### Scenario: A command in one branch
+
+- **WHEN** a command stands in only one branch of a condition, and the contract omits it
+- **THEN** the check rejects the contract
+
+### Requirement: The data of commands and events counts as reads
+
+What decides the entity and the data of a command or an event SHALL count as reads of the handler. The guide SHALL state that the check finds a lost event type but not a lost recipient.
+
+#### Scenario: A read in the data
+
+- **WHEN** a field is read only in the data of an event, and the contract omits the read
+- **THEN** the check rejects the contract and names the missing read
+
+### Requirement: Promises about the entity of a command are checked
+
+The check SHALL decide from the body which entity a command acts on. It SHALL reject a contract that says that a command acts only on the own row, on one binding or on one named entity if the body has a command of that kind and target that can act on another entity. It SHALL reject a contract that calls an end of an added relation row sure to carry the end trait if the rule does not require that trait of the end. A contract that leaves the entity open SHALL be accepted.
+
+#### Scenario: A false promise of the own row
+
+- **WHEN** a rule adds a trait to an entity that it reads from a field, and its contract says that the command acts only on the own row
+- **THEN** the check rejects the contract
+
+#### Scenario: A false promise about a row end
+
+- **WHEN** a rule adds a relation row whose end is an entity read from a field, and its contract calls that end sure
+- **THEN** the check rejects the contract
+
+#### Scenario: An open entity
+
+- **WHEN** a rule adds a trait to its own row, and its contract says that the entity is unknown
+- **THEN** the check accepts the contract
+
+### Requirement: Declared commands and events have a proved consequence
+
+The proofs SHALL establish, for every meaning of the operations, that commands and events of a body change no field while the handler runs, that a covered contract names each of those that any run issues, and that their entities, their data and their order depend only on what the contract lets the handler read. The program-specific decision SHALL use the same definitions as the theorems.
+
+#### Scenario: The claim ends before the commit
+
+- **WHEN** a contributor reads the entry for commands and events in the guide
+- **THEN** it says that the result covers what a handler issues, and not what the commit does or whether two handlers conflict
+
+### Requirement: Free row order with own-row commands has a proved condition
+
+The proofs SHALL establish that all orders of the same distinct rows give the same traits and values when the condition for fields holds and each command adds or removes a trait of its own row. The row order check SHALL also require that the order of these commands cannot be seen: no lifecycle handler watches the trait, and the trait is neither `single` nor `Parent`. A rule that emits an event or issues any other command SHALL count as needing creation order.
+
+#### Scenario: A marker on the own row
+
+- **WHEN** a rule adds an ordinary trait to its own row, and no handler runs when that trait is added
+- **THEN** the check reports a free order
+
+#### Scenario: A watched trait
+
+- **WHEN** another rule runs when that trait is added
+- **THEN** the check reports creation order
+- **AND** the check fails if the compiler's decision is changed to a free order
+
+#### Scenario: A rule that emits
+
+- **WHEN** a rule emits an event for each row, and the compiler's decision is changed to a free order
+- **THEN** the check fails and names the event
+
+### Requirement: Rules with commands or events are not skipped by proof
+
+The check SHALL NOT accept that a rule that issues a command or an event runs only its changed rows. It SHALL report such a rule as not covered, with that reason.
+
+#### Scenario: A rule that writes nothing but emits
+
+- **WHEN** a rule that emits an event is given to the check as a rule that runs only changed rows
+- **THEN** the check does not accept it and names the reason

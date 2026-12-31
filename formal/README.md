@@ -283,9 +283,19 @@ lake env lean --run checks/CheckSpawn.lean
 lake env lean --run checks/CheckOrders.lean spawn_query
 ```
 
-The [comparison](checks/CheckSpawn.lean) isolates six readers with three
-order choices each. All 18 decisions agree. The [headless probe](checks/spawn_query.cpp)
+The [comparison](checks/CheckSpawn.lean) isolates 18 readers with three
+order choices each. All 54 decisions agree. The [headless probe](checks/spawn_query.cpp)
 runs both queries together and checks both entity counts and results.
+
+Twelve of the readers are pairs, global counts and kept rows (F25). `pairs` lists the
+rows of a pass over two bindings, left binding first.
+
+| Declaration | Statement |
+|---|---|
+| `limitLeft`, `limitRight` | `limit: n per a` chooses the same rows for every order of `a`. |
+| `fixedRight` | If the left binding fixes the right one, the whole row list does not depend on the order of the right one. |
+| `fixedLeft` | If the right binding fixes the left one, the choice per right row does not depend on the order of the left one. |
+| `Examples.Partners.leftUnits` | Two units with one bar each. Units on the left give two different row lists, so `fixedLeft` does not extend to the whole pass. |
 
 `Spawn.Examples.Repeated` covers one spawning handler that two senders reach (F22).
 `counterexample` gives a different oldest coin in each order, and `orderedSenders`

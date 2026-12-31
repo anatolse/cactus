@@ -11,6 +11,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <map>
 #include <set>
 
@@ -7172,13 +7173,17 @@ static const std::string& iteration_order_prelude() {
     return value;
 }
 
-static IterationOrder iteration_order_of(const std::string& rule_source) {
+static HandlerContract contract_of_rule(const std::string& rule_source) {
     const auto program = analyze(iteration_order_prelude() + rule_source);
     const auto node    = std::ranges::find_if(program.execution_graph.handlers, [](const HandlerNode& candidate) {
         return candidate.identity.rule.local_name == "R";
     });
     REQUIRE(node != program.execution_graph.handlers.end());
-    return node->contract.iteration_order;
+    return node->contract;
+}
+
+static IterationOrder iteration_order_of(const std::string& rule_source) {
+    return contract_of_rule(rule_source).iteration_order;
 }
 
 TEST_CASE("Semantic: a unary pass that can observe its row order iterates in creation order",
@@ -7253,6 +7258,60 @@ TEST_CASE("Semantic: passes that cannot observe their row order stay free",
                                  "    on tick:\n"
                                  "        emit Ping:\n"
                                  "            v = a[Pos].x\n") == IterationOrder::Free);
+    }
+}
+
+TEST_CASE("Semantic: a global reduction hides row order unless its folds round",
+          "[semantic][rule-order-by][handler-contracts]") {
+    const auto global = [](const std::string& reducer) {
+        return iteration_order_of("rule R:\n    each:\n        Pos as p\n    reduce:\n        n = " + reducer +
+                                  "\n    on tick:\n        if n > " + (reducer == "count()" ? "0" : "0.0") +
+                                  ":\n            Game[Score].value = 1.0\n");
+    };
+    CHECK(global("count()") == IterationOrder::Free);
+    CHECK(global("sum(p.x)") == IterationOrder::Free);
+    CHECK(global("product(p.x)") == IterationOrder::Creation);
+}
+
+TEST_CASE("Semantic: a pair pass records which bindings show their order",
+          "[semantic][rule-order-by][handler-contracts]") {
+    using Flags      = std::array<bool, 2>;
+    const auto order = [](const std::string& clauses, const std::string& body) {
+        return contract_of_rule("rule R:\n    pairs:\n        a: Pos\n        b: Mover\n" + clauses + "    on tick:\n" +
+                                body)
+            .binding_order;
+    };
+    const std::string ping    = "        emit Ping:\n            v = 1.0\n";
+    const std::string write_a = "        a[Pos].x = b[Mover].speed\n";
+    const std::string write_b = "        b[Mover].speed = a[Pos].x\n";
+
+    CHECK(order("", ping).seen == Flags{true, true});
+    CHECK(order("    limit: 1 per a\n", write_a).seen == Flags{false, true});
+    CHECK(order("    limit: 1 per b\n", write_b).seen == Flags{true, false});
+    CHECK(order("    order by:\n        b[Mover].speed asc\n    limit: 1 per a\n", write_a).seen ==
+          Flags{false, false});
+
+    SECTION("a unique right partner is hidden from the whole pass") {
+        CHECK(order("    where: b == a\n", ping).seen == Flags{true, false});
+        CHECK(order("    where: b == a\n    limit: 1 per a\n", write_a).seen == Flags{false, false});
+    }
+    SECTION("a unique left partner is hidden only from the limit") {
+        const std::string by_b =
+            "rule R:\n    pairs:\n        a: Pos\n        b: Target as t\n    where: a == t.target\n";
+        const std::string trait = "trait Target:\n    var target: entity_id\n";
+        CHECK(contract_of_rule(trait + by_b + "    on tick:\n" + ping).binding_order.seen == Flags{true, true});
+        CHECK(contract_of_rule(trait + by_b + "    limit: 1 per b\n    on tick:\n        t.target = a\n")
+                  .binding_order.seen == Flags{false, false});
+        const std::string fold =
+            "    reduce:\n        n = product(t.weight)\n    on tick:\n        if n > 0.0:\n"
+            "            Game[Score].value = n\n";
+        CHECK(contract_of_rule(trait + "    let weight: float = 1.0\n" + by_b + fold).binding_order.seen ==
+              Flags{true, true});
+    }
+    SECTION("a trait change waits for the linked program") {
+        const auto pending = order("    limit: 1 per a\n", "        remove Pos from a\n");
+        CHECK(pending.seen == Flags{false, true});
+        CHECK(pending.by_commands == Flags{true, true});
     }
 }
 

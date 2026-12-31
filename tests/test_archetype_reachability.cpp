@@ -6,6 +6,7 @@
 #include "frontend/module_artifact.hpp"
 #include "frontend/parser.hpp"
 #include "frontend/program_linker.hpp"
+#include "frontend/self_command_order.hpp"
 #include "frontend/semantic_analyzer.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -159,6 +160,7 @@ Analysis analyze(const std::string& body, const std::string& module = "game", co
     analysis.program = analyzer.analyze(*analysis.ast);
     INFO((errors.diagnostics().empty() ? std::string{} : errors.diagnostics().front().message));
     REQUIRE_FALSE(errors.has_errors());
+    resolve_self_command_order(analysis.program);
     derive_archetype_reachability(analysis.program, errors, options);
     analysis.diagnostics = errors.diagnostics();
     return analysis;
@@ -1221,6 +1223,150 @@ TEST_CASE("Reachability: spawners in different phases compile", "[archetype-reac
                                   kLimitReader);
     INFO(analysis.describe());
     CHECK(analysis.error_count() == 0);
+}
+
+namespace {
+
+// Readers of `Pickup` that also need a log, a bar or a kept relation.
+const std::string kPairWorld =
+    "trait Log:\n"
+    "    var n: int = 0\n"
+    "trait Bar:\n"
+    "    let owner: entity_id\n"
+    "trait Mark\n"
+    "event Seen\n"
+    "entity Book:\n"
+    "    Log\n"
+    "    Bar:\n"
+    "        owner = Book\n"
+    "relation Near:\n"
+    "    from: Pickup\n"
+    "    to: Log\n"
+    "relation Close:\n"
+    "    from: Pickup\n"
+    "    to: Log\n";
+
+Analysis read_pickups(const std::string& reader, const std::string& gem_extra = "") {
+    return analyze(kPickups + kPairWorld + spawners(gem_extra) + reader);
+}
+
+std::string pair_rule(const std::string& left, const std::string& right, const std::string& rest) {
+    return "rule Read:\n    pairs:\n        " + left + "\n        " + right + "\n" + rest;
+}
+
+const std::string kLog  = "log: Log";
+const std::string kItem = "item: Pickup";
+const std::string kBar  = "bar: Bar";
+
+void check_observed(const std::string& reader) {
+    const auto analysis = read_pickups(reader);
+    INFO(analysis.describe());
+    CHECK(analysis.error_count() == 1);
+    CHECK(analysis.has("is observable by 'game.Read/on game.tick'"));
+    const auto ordered = read_pickups(reader, "    after:\n        SpawnCoins\n");
+    INFO(ordered.describe());
+    CHECK(ordered.error_count() == 0);
+}
+
+void check_hidden(const std::string& reader) {
+    const auto analysis = read_pickups(reader);
+    INFO(analysis.describe());
+    CHECK(analysis.error_count() == 0);
+}
+
+const std::string kKeepNear =
+    "group links:\n"
+    "    phase: tick\n"
+    "rule KeepNear:\n"
+    "    pairs:\n"
+    "        item: Pickup\n"
+    "        log: Log\n"
+    "    group: links\n"
+    "    keep Near(item, log)\n";
+
+}  // namespace
+
+TEST_CASE("Reachability: a pair limit observes the order of the other binding",
+          "[archetype-reachability][spawn-order]") {
+    check_observed(
+        pair_rule(kLog, kItem, "    limit: 1 per log\n    on tick:\n        log[Log].n = item[Pickup].value\n"));
+    check_observed(
+        pair_rule(kItem, kLog, "    limit: 1 per log\n    on tick:\n        log[Log].n = item[Pickup].value\n"));
+    check_observed(pair_rule(kLog, kItem, "    limit: 1\n    on tick:\n        emit Seen\n"));
+    check_hidden(pair_rule(kItem, kLog, "    limit: 1 per item\n    on tick:\n        item[Pickup].value = 1\n"));
+}
+
+TEST_CASE("Reachability: a pair pass that acts for each row observes both bindings",
+          "[archetype-reachability][spawn-order]") {
+    check_observed(pair_rule(kLog, kItem, "    on tick:\n        emit Seen to log\n"));
+    check_observed(pair_rule(kItem, kLog, "    on tick:\n        emit Seen to log\n"));
+    check_observed(pair_rule(kLog, kItem, "    on tick:\n        Book[Log].n = item[Pickup].value\n"));
+}
+
+TEST_CASE("Reachability: reductions hide the order of the rows they fold", "[archetype-reachability][spawn-order]") {
+    const std::string count = "        n = count()\n    on tick:\n";
+    check_hidden(
+        pair_rule(kLog, kItem, "    reduce per log:\n" + count + "        if n > 0:\n            emit Seen to log\n"));
+    check_hidden(pair_rule(kLog, kItem, "    reduce:\n" + count + "        Book[Log].n = n\n"));
+    check_observed(pair_rule(
+        kLog, kItem, "    reduce per item:\n" + count + "        if n > 0:\n            emit Seen to item\n"));
+    check_hidden("rule Read:\n    each: Pickup\n    reduce:\n" + count + "        Book[Log].n = n\n");
+}
+
+TEST_CASE("Reachability: a rounding product observes the order of its rows", "[archetype-reachability][spawn-order]") {
+    const auto product = [](const std::string& factor) {
+        return "        p = product(" + factor + ")\n    on tick:\n        if p > " +
+               (factor.contains("1.") ? "0.0" : "0") + ":\n            Book[Log].n = 1\n";
+    };
+    check_observed(pair_rule(kLog, "item: Pickup as p", "    reduce per log:\n" + product("p.value * 1.5")));
+    check_hidden(pair_rule(kLog, "item: Pickup as p", "    reduce per log:\n" + product("p.value")));
+    check_observed("rule Read:\n    each: Pickup as p\n    reduce:\n" + product("p.value * 1.5"));
+    check_hidden("rule Read:\n    each: Pickup as p\n    reduce:\n" + product("p.value"));
+}
+
+TEST_CASE("Reachability: a partner fixed by the other binding hides its order",
+          "[archetype-reachability][spawn-order]") {
+    const std::string joined = "    where: bar[Bar].owner == item\n";
+    const std::string first =
+        joined + "    limit: 1 per bar\n    on tick:\n        bar[Mark2].n = item[Pickup].value\n";
+    const std::string bar = "bar:\n            Bar\n            Mark2";
+    const std::string world =
+        "trait Mark2:\n    var n: int = 0\nentity Tab:\n    Mark2\n    Bar:\n        owner = Book\n";
+    check_hidden(world + pair_rule(bar, kItem, first));
+    check_hidden(world + pair_rule(kItem, bar, first));
+    check_hidden(pair_rule(kBar, kItem, joined + "    on tick:\n        emit Seen to bar\n"));
+    check_observed(pair_rule(kItem, kBar, joined + "    on tick:\n        emit Seen to bar\n"));
+}
+
+TEST_CASE("Reachability: adding a trait to a binding counts only when its order can be seen",
+          "[archetype-reachability][spawn-order]") {
+    const auto resolved = [](const std::string& extra) {
+        auto analysis = read_pickups(
+            "rule Read:\n    pairs:\n        log: Log\n        item: Pickup\n"
+            "    limit: 1 per item\n    on tick:\n        add Mark to item\n" +
+            extra);
+        return analysis.error_count();
+    };
+    CHECK(resolved("rule Use:\n    each: Mark\n    after: Read\n    on tick:\n        remove Mark\n") == 0);
+    CHECK(resolved("rule Use:\n    each: Pickup as p\n    on added Mark:\n        p.value += 1\n") == 1);
+}
+
+TEST_CASE("Reachability: kept relation rows carry spawn order", "[archetype-reachability][spawn-order]") {
+    const std::string limited =
+        "    after: links\n    limit: 1\n    on tick:\n        Book[Log].n = r.from[Pickup].value\n";
+    check_observed(kKeepNear + "rule Read:\n    each: Near as r\n" + limited);
+    check_observed(kKeepNear + pair_rule(kLog,
+                                         "r: Near",
+                                         "    after: links\n    where: r.to == log\n    limit: 1 per log\n"
+                                         "    on tick:\n        log[Log].n = r.from[Pickup].value\n"));
+    check_observed(kKeepNear +
+                   "rule KeepClose:\n    each: Near as r\n    group: links\n    keep Close(r.from, r.to)\n"
+                   "rule Read:\n    each: Close as r\n" +
+                   limited);
+    check_hidden(kKeepNear + pair_rule(kItem,
+                                       kLog,
+                                       "    after: links\n    where: Near(item, log)\n    limit: 1 per item\n"
+                                       "    on tick:\n        item[Pickup].value = 1\n"));
 }
 
 TEST_CASE("Delayed cycle report: link order does not change the report", "[archetype-reachability][delivery-cycles]") {

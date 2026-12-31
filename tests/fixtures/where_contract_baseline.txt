@@ -207,7 +207,7 @@ concise_rule_notation.cactus examples concise_rule_notation.BlockGlobalEmpty/on 
     named_reads: [concise_rule_notation.BlockSettings: concise_rule_notation.BlockControl{empty}]
     named_writes: [concise_rule_notation.BlockSettings: concise_rule_notation.BlockControl{empty}]
     named_requirements: concise_rule_notation.BlockSettings/concise_rule_notation.BlockControl
-    iteration_order: creation
+    iteration_order: free
 concise_rule_notation.cactus examples concise_rule_notation.BlockKeep/on std.core.fixed_tick
     reads: concise_rule_notation.BlockBody concise_rule_notation.BlockZone
     read_fields: concise_rule_notation.BlockBody{x} concise_rule_notation.BlockZone{x}
@@ -257,7 +257,7 @@ concise_rule_notation.cactus examples concise_rule_notation.CompactGlobalEmpty/o
     named_reads: [concise_rule_notation.CompactSettings: concise_rule_notation.CompactControl{empty}]
     named_writes: [concise_rule_notation.CompactSettings: concise_rule_notation.CompactControl{empty}]
     named_requirements: concise_rule_notation.CompactSettings/concise_rule_notation.CompactControl
-    iteration_order: creation
+    iteration_order: free
 concise_rule_notation.cactus examples concise_rule_notation.CompactKeep/on std.core.fixed_tick
     reads: concise_rule_notation.CompactBody concise_rule_notation.CompactZone
     read_fields: concise_rule_notation.CompactBody{x} concise_rule_notation.CompactZone{x}

@@ -4,6 +4,7 @@
 #include "frontend/single_traits.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <iterator>
@@ -520,23 +521,45 @@ public:
         return reaches;
     }
 
-    [[nodiscard]] static std::vector<const Domain*> row_domains(const HandlerModel& handler) {
-        switch (handler.node->contract.domain_kind) {
-            case HandlerDomainKind::Selectionless:
-            case HandlerDomainKind::Rows:
-                return {};
-            case HandlerDomainKind::Unary:
-                return {&handler.unary};
-            case HandlerDomainKind::Pair: {
-                std::vector<const Domain*> domains;
-                domains.reserve(handler.bindings.size());
-                for (const auto& binding : handler.bindings) {
-                    domains.push_back(&binding);
+    // The entity domains whose creation order the handler's result shows, also through rows kept in that order.
+    [[nodiscard]] std::vector<const Domain*> ordered_domains(const HandlerModel& reader) const {
+        std::vector<const Domain*> domains;
+        if (reader.node->contract.domain_kind == HandlerDomainKind::Unary &&
+            reader.node->contract.iteration_order != IterationOrder::Free) {
+            domains.push_back(&reader.unary);
+        }
+        std::ranges::transform(
+            reader.queries, std::back_inserter(domains), [](const Domain& domain) { return &domain; });
+        std::vector<std::string> relations;
+        const auto visit = [&](const HandlerModel& handler, const std::array<bool, 2>& visible) {
+            const auto& bindings = handler.node->contract.pair_bindings;
+            for (std::size_t index = 0; index < bindings.size(); ++index) {
+                if (!visible[index]) {
+                    continue;
                 }
-                return domains;
+                if (!bindings[index].relation.has_value()) {
+                    domains.push_back(&handler.bindings[index]);
+                    continue;
+                }
+                auto relation = make_canonical_id(*bindings[index].relation);
+                if (!std::ranges::contains(relations, relation)) {
+                    relations.push_back(std::move(relation));
+                }
+            }
+        };
+        const auto& order = reader.node->contract.binding_order;
+        visit(reader, {order.seen[0] || order.by_commands[0], order.seen[1] || order.by_commands[1]});
+        for (std::size_t next = 0; next < relations.size(); ++next) {
+            const auto relation = relations[next];
+            for (std::size_t index = 0; index < handlers_.size(); ++index) {
+                const auto& keeper = handlers_[index];
+                if (reachable_[index] && keeper.node->kept.has_value() &&
+                    make_canonical_id(*keeper.node->kept) == relation) {
+                    visit(keeper, keeper.node->contract.binding_order.kept_rows);
+                }
             }
         }
-        std::unreachable();
+        return domains;
     }
 
     [[nodiscard]] bool domain_meets(const Domain& domain, const std::vector<std::uint32_t>& origins) const {
@@ -552,11 +575,7 @@ public:
             if (!reachable_[index]) {
                 continue;
             }
-            auto domains = reader.node->contract.iteration_order == IterationOrder::Free ? std::vector<const Domain*>{}
-                                                                                         : row_domains(reader);
-            std::ranges::transform(
-                reader.queries, std::back_inserter(domains), [](const Domain& domain) { return &domain; });
-            if (std::ranges::any_of(domains, [&](const Domain* domain) {
+            if (std::ranges::any_of(ordered_domains(reader), [&](const Domain* domain) {
                     return domain_meets(*domain, handlers_[first].spawned_origins) &&
                            domain_meets(*domain, handlers_[second].spawned_origins);
                 })) {

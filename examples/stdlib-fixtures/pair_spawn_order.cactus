@@ -1,0 +1,88 @@
+module pair_spawn_order
+
+use std.core
+
+# A pair limit, an event for each pair and kept relation rows see the order of spawns.
+
+trait Pickup:
+    let kind: int = 0
+
+trait Log:
+    var limited: int = 0
+    var emitted: int = 0
+    var kept: int = 0
+
+relation Near:
+    from: Pickup
+    to: Log
+
+event Seen:
+    kind: int
+
+template Coin:
+    Pickup:
+        kind = 1
+
+template Gem:
+    Pickup:
+        kind = 2
+
+entity Book:
+    Log
+
+pub extern event CoinFirst
+pub extern event GemFirst
+
+group links:
+    phase: tick
+
+rule SpawnCoin:
+    on CoinFirst:
+        spawn Coin()
+
+rule SpawnGem:
+    after: SpawnCoin
+    on CoinFirst:
+        spawn Gem()
+
+rule SpawnGemEarly:
+    on GemFirst:
+        spawn Gem()
+
+rule SpawnCoinLate:
+    after: SpawnGemEarly
+    on GemFirst:
+        spawn Coin()
+
+rule KeepNear:
+    pairs:
+        item: Pickup
+        log: Log
+    group: links
+    keep Near(item, log)
+
+rule Limited:
+    pairs:
+        log: Log
+        item: Pickup
+    limit: 1 per log
+    on tick:
+        log[Log].limited = item[Pickup].kind
+
+rule Emitting:
+    pairs:
+        log: Log
+        item: Pickup
+    on tick:
+        emit Seen:
+            kind = item[Pickup].kind
+
+rule KeepLast:
+    on Seen as seen:
+        Book[Log].emitted = seen.kind
+
+rule ReadKept:
+    each: Near as r
+    limit: 1
+    on late_tick:
+        Book[Log].kept = r.from[Pickup].kind

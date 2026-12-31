@@ -146,6 +146,97 @@ theorem commutingReader (agree : Same readers xs ys) (step : S → A → S)
   | swap => simp only [List.foldl_cons, commute]
   | trans _ _ left right => exact (left s).trans (right s)
 
+section Pairs
+
+variable {B : Type} [DecidableEq A] [DecidableEq B]
+
+-- The rows of a pass over two bindings, left binding first.
+def pairs (keep : A → B → Bool) (as : List A) (bs : List B) : List (A × B) :=
+  as.flatMap fun a => (bs.filter (keep a)).map (a, ·)
+
+variable {keep : A → B → Bool} {as as' : List A} {bs bs' : List B}
+
+omit [DecidableEq A] in
+theorem onePartner {p : A → Bool} (perm : xs.Perm ys) (unique : xs.Nodup)
+    (one : ∀ a ∈ xs, ∀ b ∈ xs, p a → p b → a = b) : xs.filter p = ys.filter p := by
+  have same := perm.filter p
+  have only := unique.filter p
+  match h : xs.filter p with
+  | [] => rw [h] at same; exact same.nil_eq
+  | [a] => rw [h] at same; exact List.singleton_perm.mp same
+  | a :: b :: tail =>
+    have mem (c : A) (hc : c ∈ a :: b :: tail) := List.mem_filter.mp (h ▸ hc)
+    have eq := one a (mem a (by simp)).1 b (mem b (by simp)).1 (mem a (by simp)).2 (mem b (by simp)).2
+    simp [h, eq] at only
+
+omit [DecidableEq B] in
+theorem leftGroup (unique : as.Nodup) (a : A) :
+    (pairs keep as bs).filter (·.1 = a) = if a ∈ as then (bs.filter (keep a)).map (a, ·) else [] := by
+  induction as with
+  | nil => rfl
+  | cons x tail ih =>
+    obtain ⟨fresh, rest⟩ := List.nodup_cons.mp unique
+    unfold pairs at *
+    rw [List.flatMap_cons, List.filter_append, ih rest]
+    by_cases h : x = a
+    · subst h
+      simp [fresh, List.filter_map, Function.comp_def]
+    · simp [h, Ne.symm h, List.filter_map, Function.comp_def]
+
+omit [DecidableEq A] in
+theorem rightGroup (unique : bs.Nodup) (b : B) :
+    (pairs keep as bs).filter (·.2 = b) =
+      if b ∈ bs then (as.filter (keep · b)).map (·, b) else [] := by
+  have row (a : A) : ((bs.filter (keep a)).map (a, ·)).filter (·.2 = b) =
+      if b ∈ bs ∧ keep a b then [(a, b)] else [] := by
+    induction bs with
+    | nil => rfl
+    | cons y tail ih =>
+      obtain ⟨fresh, rest⟩ := List.nodup_cons.mp unique
+      have tail := ih rest
+      by_cases h : y = b
+      · subst h
+        cases k : keep a y <;> simp_all <;> exact fun _ _ _ hx _ _ e f => fresh (e.trans f ▸ hx)
+      · cases k : keep a y <;> simp_all [Ne.symm h]
+  induction as with
+  | nil => simp [pairs]
+  | cons a tail ih =>
+    unfold pairs at *
+    rw [List.flatMap_cons, List.filter_append, ih, row]
+    by_cases h : b ∈ bs <;> cases k : keep a b <;> simp [h, k]
+
+omit [DecidableEq B] in
+-- The rows that `limit: n per left` chooses from do not show the order of the left binding.
+theorem limitLeft (n : Nat) (perm : as.Perm as') (unique : as.Nodup) (a : A) :
+    ((pairs keep as bs).filter (·.1 = a)).take n = ((pairs keep as' bs).filter (·.1 = a)).take n := by
+  rw [leftGroup unique, leftGroup (perm.nodup_iff.mp unique)]
+  simp only [perm.mem_iff]
+
+omit [DecidableEq A] in
+theorem limitRight (n : Nat) (perm : bs.Perm bs') (unique : bs.Nodup) (b : B) :
+    ((pairs keep as bs).filter (·.2 = b)).take n = ((pairs keep as bs').filter (·.2 = b)).take n := by
+  rw [rightGroup unique, rightGroup (perm.nodup_iff.mp unique)]
+  simp only [perm.mem_iff]
+
+omit [DecidableEq A] [DecidableEq B] in
+-- A right binding that the left one fixes is hidden from the whole pass.
+theorem fixedRight (partner : A → B) (fixed : ∀ a b, keep a b → b = partner a)
+    (perm : bs.Perm bs') (unique : bs.Nodup) : pairs keep as bs = pairs keep as bs' := by
+  unfold pairs
+  congr 1
+  funext a
+  rw [onePartner perm unique fun x _ y _ hx hy => (fixed a x hx).trans (fixed a y hy).symm]
+
+omit [DecidableEq A] in
+-- A left binding that the right one fixes is hidden only from the choice per right row.
+theorem fixedLeft (partner : B → A) (fixed : ∀ a b, keep a b → a = partner b)
+    (perm : as.Perm as') (unique : as.Nodup) (names : bs.Nodup) (b : B) :
+    (pairs keep as bs).filter (·.2 = b) = (pairs keep as' bs).filter (·.2 = b) := by
+  rw [rightGroup names, rightGroup names,
+    onePartner perm unique fun x _ y _ hx hy => (fixed x b hx).trans (fixed y b hy).symm]
+
+end Pairs
+
 section Allocation
 
 variable [DecidableEq A]

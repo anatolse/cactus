@@ -1703,6 +1703,12 @@ cactus_add_headless_behavior_test(test_spawn_query_order_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_spawn_query_order_headless_behavior.cpp
 )
 
+cactus_add_headless_behavior_test(test_pair_spawn_order_headless_behavior
+    CACTUS_SOURCE examples/stdlib-fixtures/pair_spawn_order.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_pair_spawn_order_headless_behavior.cpp
+)
+
 cactus_add_headless_behavior_test(test_hierarchy_links_headless_behavior
     CACTUS_SOURCE examples/stdlib-fixtures/hierarchy_links.cactus
     BACKEND cpp-entt

@@ -2392,6 +2392,7 @@ resolved F4 and F5. `flush-accumulation-per-cell` resolved F3.
 `add-render-stack-to-reference-model` found F10, and found and resolved F11.
 `make-projection-conflicts-field-precise` resolved F10. `check-ranged-keep-values` resolved F13.
 `clamp-kept-values` resolved F14. `add-singles-to-reference-model` found and resolved F23 and F24.
+`observe-spawn-order-in-pairs` resolved F25.
 
 ### F1. One net lifecycle change from two producers takes the first producer's route
 
@@ -3085,6 +3086,23 @@ check for a second carrier, and its `remove` did not count as a departure. All t
 meet the check of R8, and so do host edits. Tested:
 `test_singleton_extern_headless_behavior`.
 
+### F25. The spawn check missed pairs and kept rows
+
+**Resolved, determinacy (C2).** Two unordered handlers spawn `Coin` and `Gem`, both with
+`Pickup`. A rule over `log: Log` and `item: Pickup` with `limit: 1 per log` takes the oldest
+pickup, so the order of the spawns decides which. The check looked at the rows of `each:`
+rules and at queries only, so it accepted this rule. It accepted a pair rule that emits
+for each row, and a `limit:` over the rows of a kept relation. It also rejected
+an `each:` rule with a global `count()`, whose result has no order.
+
+The compiler now infers which bindings show their order. `limit: n per a` hides `a`
+(`Spawn.limitLeft`, `limitRight`). A right binding that the left one fixes is hidden from
+the whole pass (`fixedRight`), and a left one fixed by the right only from the limit
+(`fixedLeft`, with the counterexample `Spawn.Examples.Partners.leftUnits`). Rows of a
+kept relation show the bindings of its keep rule. Tests cover both explicit orders in
+[pair_spawn_order](../examples/stdlib-fixtures/pair_spawn_order.cactus). Ties in
+`order by:`, `best` and `first_hit` are still not checked.
+
 **Evidence for F15–F20 and F22.** Each of these cases above has a model witness and a compiled
 headless reproduction. [CheckOrders](../formal/checks/CheckOrders.lean)
 checks rejection and both explicit orders for each of them except F17. The pair of F17 has
@@ -3099,7 +3117,7 @@ that may break a correctness property, once found, is listed until a change clos
 F1, F2 and F6 were such classes (determinacy). All are resolved, and that requirement
 lists no row for any of them. F10 (determinacy) and
 F13 (totality) were such classes too, as was F14, and their rows are gone.
-F15–F24 are resolved.
+F15–F25 are resolved.
 
 ## 11. One rule from source to execution
 

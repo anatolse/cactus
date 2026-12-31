@@ -553,6 +553,15 @@ struct ReductionPlan {
     friend bool operator==(const ReductionPlan&, const ReductionPlan&) = default;
 };
 
+// Which bindings of a pair or row domain show their order in the rule's result.
+struct BindingOrder {
+    std::array<bool, 2> seen{};
+    std::array<bool, 2> by_commands{};  // only through trait changes; resolved on the linked program
+    std::array<bool, 2> kept_rows{};    // through the order of the relation rows the rule keeps
+
+    friend bool operator==(const BindingOrder&, const BindingOrder&) = default;
+};
+
 // The earliest point of a pass at which a clause expression's value is fixed.
 // Serialized by numeric value: append new stages, never reorder.
 enum class ClauseStage : std::uint8_t { Row, Activation, BindingLeft, BindingRight };
@@ -797,6 +806,7 @@ struct HandlerContract {
     std::unordered_set<std::string> effects;
     std::unordered_set<std::string> effect_acts;  // the domains in `effects` it acts on, not only observes
     IterationOrder iteration_order = IterationOrder::Free;
+    BindingOrder binding_order;
     std::vector<WorldScan> world_scans;  // source order
     std::vector<OrderedQuery> ordered_queries;  // source order, no duplicates
     std::vector<KeyLookup> key_lookups;
@@ -2297,6 +2307,11 @@ private:
     // A pair rule's equality join, when its `where:` has one.
     [[nodiscard]] std::optional<EqualityJoinPlan> recognize_equality_join(const RuleNode& rule,
                                                                           const PairScope& pair_scope) const;
+    // Whether a top-level `==` of `where:` fixes the entity of `binding` by the other binding.
+    [[nodiscard]] bool fixed_by_partner(const RuleNode& rule, const PairScope& pair_scope, std::size_t binding) const;
+    [[nodiscard]] BindingOrder derive_binding_order(const RuleNode& rule,
+                                                    const PairScope& pair_scope,
+                                                    const HandlerContract& contract) const;
     // The one plan a pair pass enumerates its tuples by. A product may still be
     // bounded once the whole program is linked (finalize_pair_plans).
     [[nodiscard]] PairPlan plan_pair_pass(const RuleNode& rule,

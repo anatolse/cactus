@@ -397,6 +397,22 @@ TEST_CASE("first_hit: the result is a SweepHit", "[semantic][rule-reduce][stdlib
     CHECK(plan->reducers == std::vector<ReducerKind>{ReducerKind::FirstHit});
 }
 
+TEST_CASE("first_hit: a global fold keeps creation order for ties", "[semantic][rule-reduce][rule-order-by]") {
+    const auto analysis = analyze(
+        "trait Touch:\n"
+        "    var hit: physics.SweepHit\n"
+        "rule Nearest:\n"
+        "    each: Touch as touch\n"
+        "    reduce:\n"
+        "        first = first_hit(touch.hit)\n"
+        "    on fixed_tick:\n"
+        "        if first.hit:\n"
+        "            emit Hit\n");
+    INFO(describe(analysis));
+    REQUIRE(analysis.clean());
+    CHECK(analysis.contract("Nearest").iteration_order == IterationOrder::Creation);
+}
+
 TEST_CASE("first_hit: the input must be a SweepHit", "[semantic][rule-reduce][stdlib-physics]") {
     const auto analysis = analyze(bullet_rule(
         "    reduce per bullet:\n"

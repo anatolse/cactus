@@ -600,6 +600,31 @@ TEST_CASE("Cell rules: reduce folds every row, reduce per self folds a carrier's
                 "        let g = gas\n");
 }
 
+TEST_CASE("Cell rules: only a global reduction hides the order of the carriers",
+          "[semantic][trait-dimensions][cell-rules]") {
+    const auto order = [](const std::string& reduce) {
+        const auto analysis = analyze(kStock + kEntities + kRoom +
+                                      "event Counted:\n"
+                                      "    total: int\n"
+                                      "rule Total:\n"
+                                      "    each: s in Stock\n"
+                                      "    " +
+                                      reduce +
+                                      ":\n"
+                                      "        total = sum(s.count)\n"
+                                      "    on tick:\n"
+                                      "        emit Counted:\n"
+                                      "            total = total\n");
+        INFO(describe(analysis));
+        REQUIRE(analysis.clean());
+        const auto& handlers = analysis.program.execution_graph.handlers;
+        REQUIRE(handlers.size() == 1);
+        return handlers.front().contract.iteration_order;
+    };
+    CHECK(order("reduce per self") == IterationOrder::Creation);
+    CHECK(order("reduce") == IterationOrder::Free);
+}
+
 TEST_CASE("Cell rules: forms a rule over cells can't take", "[semantic][trait-dimensions][cell-rules]") {
     check_error_at(heat_rule("    each: h in Heat, r in Room\n", "        h.value += 1.0\n") + kRoom,
                    "`each:` can hold one cell binding",

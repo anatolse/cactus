@@ -9340,6 +9340,19 @@ void SemanticAnalyzer::collect_drawing_rule_dependency(const RuleNode& rule, std
     result_.execution_graph.handlers.push_back(std::move(node));
 }
 
+// A `product` of ints wraps, so only the others depend on the order of their rows.
+static bool rounds_each_step(const ReduceClause& reduce) {
+    return std::ranges::any_of(reduce.reducers, [](const ReducerDecl& reducer) {
+        return reducer.kind == ReducerKind::Product && reducer.result_type.kind != TypeKind::Int;
+    });
+}
+
+// The iteration order of an `each:` rule whose handler runs once, over the folds of all its rows.
+static IterationOrder global_fold_order(const ReduceClause& reduce) {
+    const bool ties = std::ranges::contains(reduce.reducers, ReducerKind::FirstHit, &ReducerDecl::kind);
+    return ties || rounds_each_step(reduce) ? IterationOrder::Creation : IterationOrder::Free;
+}
+
 void SemanticAnalyzer::collect_rule_dependency(const RuleNode& rule, std::size_t declaration_index) {
     RuleDependency dep;
     dep.rule_name = rule.name;  // simple name (task 5.4 will migrate to canonical)
@@ -9378,8 +9391,12 @@ void SemanticAnalyzer::collect_rule_dependency(const RuleNode& rule, std::size_t
             reject_repeating_effects(rule, handler, inferred);
             finalize_write_kinds(inferred);
             finalize_own_row_traits(inferred);
+            const bool one_run = rule.reduce.has_value() && !rule.reduce->per_binding.has_value() &&
+                                 inferred.domain_kind == HandlerDomainKind::Unary;
             inferred.iteration_order =
-                derive_iteration_order(inferred, rule.limit.has_value() && rule.order_by.empty());
+                one_run ? global_fold_order(*rule.reduce)
+                        : derive_iteration_order(inferred, rule.limit.has_value() && rule.order_by.empty());
+            inferred.binding_order = derive_binding_order(rule, pair_scope, inferred);
             stage_rule_clauses(rule, pair_scope, inferred);
             record_key_lookups(rule, inferred);
             if (rule.pairs.has_value()) {
@@ -9728,10 +9745,8 @@ static bool effects_show_row_order(const HandlerContract& contract) {
            std::ranges::any_of(contract.effects, [](const std::string& domain) { return domain != "input"; });
 }
 
-IterationOrder derive_iteration_order(const HandlerContract& contract, bool unordered_limit) {
-    if (contract.domain_kind != HandlerDomainKind::Unary) {
-        return IterationOrder::Free;
-    }
+// Whether the rows of a pass leave their order in events, effects or named entities.
+static bool rows_show_order(const HandlerContract& contract) {
     // The named entity may itself be a row, so reading a field the pass writes sees earlier rows' writes.
     const auto reads_own_write = std::ranges::any_of(contract.named_reads, [&](const auto& entity_entry) {
         return std::ranges::any_of(entity_entry.second, [&](const auto& trait_entry) {
@@ -9740,9 +9755,15 @@ IterationOrder derive_iteration_order(const HandlerContract& contract, bool unor
                        .has_value();
         });
     });
-    const bool observes = unordered_limit || !contract.emits.empty() || effects_show_row_order(contract) ||
-                          !contract.named_writes.empty() || reads_own_write || contract.observes_own_projection();
-    if (observes) {
+    return !contract.emits.empty() || effects_show_row_order(contract) || !contract.named_writes.empty() ||
+           reads_own_write || contract.observes_own_projection();
+}
+
+IterationOrder derive_iteration_order(const HandlerContract& contract, bool unordered_limit) {
+    if (contract.domain_kind != HandlerDomainKind::Unary) {
+        return IterationOrder::Free;
+    }
+    if (unordered_limit || rows_show_order(contract)) {
         return IterationOrder::Creation;
     }
     if (contract.commands.empty()) {
@@ -9758,11 +9779,14 @@ bool own_row_command(const InferredHandlerCommand& command) {
     });
 }
 
+static bool changes_trait(const InferredHandlerCommand& command) {
+    return (command.kind == HandlerCommandKind::Add || command.kind == HandlerCommandKind::Remove) &&
+           command.target.has_value() &&
+           (command.target->kind == SymbolKind::Trait || command.target->kind == SymbolKind::State);
+}
+
 bool changes_own_row_trait(const InferredHandlerCommand& command) {
-    const bool trait_change = (command.kind == HandlerCommandKind::Add || command.kind == HandlerCommandKind::Remove) &&
-                              command.target.has_value() &&
-                              (command.target->kind == SymbolKind::Trait || command.target->kind == SymbolKind::State);
-    return trait_change && own_row_command(command);
+    return changes_trait(command) && own_row_command(command);
 }
 
 namespace {
@@ -12182,6 +12206,112 @@ std::optional<EqualityJoinPlan> SemanticAnalyzer::recognize_equality_join(const 
         return std::nullopt;
     }
     return plan;
+}
+
+bool SemanticAnalyzer::fixed_by_partner(const RuleNode& rule, const PairScope& pair_scope, std::size_t binding) const {
+    if (!rule.pairs.has_value() || !rule.where_clause.has_value()) {
+        return false;
+    }
+    const auto& name       = rule.pairs->bindings[binding].name;
+    const auto& predicates = rule.where_clause->predicates;
+    for (std::size_t index = 0; index < predicates.size(); ++index) {
+        for (const auto& conjunct : chain_paths(*predicates[index], {}, "and")) {
+            const auto* equality = binary_at(*predicates[index], conjunct, "==");
+            if (equality == nullptr) {
+                continue;
+            }
+            const auto key = equality_key(*equality, conjunct, index, binding, name, pair_scope);
+            if (key.has_value() && !key->trait.has_value()) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+namespace {
+
+using BindingFlags = std::array<bool, 2>;
+
+void merge_flags(BindingFlags& into, const BindingFlags& flags) {
+    into[0] = into[0] || flags[0];
+    into[1] = into[1] || flags[1];
+}
+
+// Whether every trait change and projection of a pair handler gives one result per target in any row order.
+bool changes_commute(const HandlerContract& contract, const BindingFlags& one_row_each) {
+    const auto once = [&](const EntityTarget& entity) {
+        return entity.kind == EntityTargetKind::PairBinding && one_row_each[entity.binding_index];
+    };
+    const auto bound     = [](const EntityTarget& entity) { return entity.kind == EntityTargetKind::PairBinding; };
+    const auto no_fields = [](const FieldAccess& fields) { return !fields.all && fields.fields.empty(); };
+    const bool marks_only =
+        contract.commands.size() == 1 && no_fields(contract.commands.front().patched.value_or(FieldAccess{}));
+    const bool projections_agree = std::ranges::all_of(contract.projections, [&](const InferredProjection& projection) {
+        return no_fields(projection.fields) || std::ranges::all_of(projection.entities, once);
+    });
+    return projections_agree && std::ranges::all_of(contract.commands, [&](const InferredHandlerCommand& command) {
+               return changes_trait(command) && !command.entities.empty() &&
+                      std::ranges::all_of(command.entities, bound) &&
+                      (marks_only || std::ranges::all_of(command.entities, once));
+           });
+}
+
+}  // namespace
+
+BindingOrder SemanticAnalyzer::derive_binding_order(const RuleNode& rule,
+                                                    const PairScope& pair_scope,
+                                                    const HandlerContract& contract) const {
+    BindingOrder order;
+    if (contract.pair_bindings.empty()) {
+        return order;
+    }
+    const bool pair          = contract.pair_bindings.size() == 2;
+    const BindingFlags fixed = {pair && fixed_by_partner(rule, pair_scope, 0),
+                                pair && fixed_by_partner(rule, pair_scope, 1)};
+    const auto& reduction    = contract.reduction;
+
+    // The rows run left binding first, so only a right binding disappears from their order.
+    BindingFlags rows         = {true, pair && !fixed[1]};
+    BindingFlags one_row_each = {fixed[1], fixed[0]};
+    if (reduction.has_value()) {
+        const auto group = reduction->group_binding;
+        rows             = {group == 0U, group == 1U};
+        one_row_each     = rows;
+        if (rounds_each_step(*rule.reduce)) {
+            const bool right_groups = group == 1U;
+            merge_flags(order.seen, {group != 0U && !(right_groups && fixed[0]), pair && !right_groups && !fixed[1]});
+        }
+    }
+    if (rule.limit.has_value()) {
+        const bool unordered = rule.order_by.empty();
+        if (unordered && (rule.limit->count != nullptr || reduction.has_value())) {
+            merge_flags(order.seen, rows);
+        }
+        for (const auto& part : rule.limit->parts) {
+            const auto binding = part.resolved_key.has_value() ? part.resolved_key->binding_index : std::size_t{0};
+            if (part.from_endpoint.has_value()) {
+                merge_flags(order.seen, {unordered, unordered && pair});
+                continue;
+            }
+            const auto other      = 1 - binding;
+            order.seen[other]     = order.seen[other] || (unordered && pair && !reduction.has_value() && !fixed[other]);
+            one_row_each[binding] = one_row_each[binding] || part.provably_one;
+        }
+    }
+    if (rule.keep.has_value()) {
+        const auto& kept = rule.keep->resolved_target;
+        if (kept.has_value() && kept->kind == SymbolKind::Relation) {
+            order.kept_rows = rows;
+        }
+        return order;
+    }
+    if (rows_show_order(contract) || !changes_commute(contract, one_row_each)) {
+        merge_flags(order.seen, rows);
+    } else if (!contract.commands.empty()) {
+        order.by_commands = rows;
+    }
+    return order;
 }
 
 std::optional<std::vector<std::vector<EqualityJoinKey>>> SemanticAnalyzer::branch_keys(const ExprNode& predicate,

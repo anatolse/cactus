@@ -10,6 +10,16 @@ trait Winner:
     var kind: int = 0
     var last_kind: int = 0
 
+trait Bar:
+    let owner: entity_id
+    var kind: int = 0
+
+relation Near:
+    from: Pickup
+    to: Winner
+
+event Seen
+
 template Coin:
     KeepOnLoad
     Pickup:
@@ -22,6 +32,8 @@ template Gem:
 
 entity Board:
     Winner
+    Bar:
+        owner = Board
 
 rule SpawnCoins:
     on load:

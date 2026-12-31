@@ -101,6 +101,18 @@ theorem orderedSenders (xs : List Bool) (legal : Legal (senders true) xs) :
 
 end Repeated
 
+namespace Partners
+
+-- Unit n owns bar n.
+def owns (unit bar : Nat) : Bool := bar == unit
+
+-- Units on the left stay visible although each bar has only one.
+theorem leftUnits : pairs owns [1, 2] [1, 2] ≠ pairs owns [2, 1] [1, 2] := by decide
+theorem rightUnits : pairs (fun bar unit => owns unit bar) [1, 2] [1, 2] =
+    pairs (fun bar unit => owns unit bar) [1, 2] [2, 1] := by decide
+
+end Partners
+
 section Combined
 
 open Determinism.Examples Job

@@ -2,7 +2,9 @@
 
 ## Purpose
 TBD - created by archiving change rename-system-to-rule. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: Iteration without `order by:` is creation order where observable
 A unary rule pass without `order by:` SHALL iterate its entities in stable creation order whenever the pass's result can observe the order. Where it cannot, the iteration order SHALL be unobservable, and a backend MAY iterate in any order. Pair passes already iterate left-binding-major in creation order (`dsl-pair-relations`), and reductions already fold in creation order (`dsl-rule-reduce`); this requirement does not change them.
 
@@ -184,3 +186,14 @@ Sorting SHALL use a total order on keys, so it is defined for every key value. `
 #### Scenario: Ties follow creation order without limit
 - **WHEN** a rule with `order by:` and no `limit:` emits one event per entity, and two entities have equal keys
 - **THEN** the earlier-created entity's event is emitted first
+
+### Requirement: A global reduction does not observe row order
+A unary pass with `reduce:` and no `per` SHALL NOT observe the order of its rows, whatever its handler writes, emits or commands, because the handler runs once. A pass with a `float` or `color` `product` or a `first_hit` SHALL still fold in creation order.
+
+#### Scenario: A count that writes a named entity
+- **WHEN** a rule `each: Pickup` with `reduce:` and `n = count()` assigns `Book[Log].n = n`
+- **THEN** its result is the same for every iteration order, and the backend may visit the rows in any order
+
+#### Scenario: A product keeps creation order
+- **WHEN** a rule `each: Factor as f` with `reduce:` and `p = product(f.value)` over a `float` writes `p` to a named entity
+- **THEN** the rows fold in creation order

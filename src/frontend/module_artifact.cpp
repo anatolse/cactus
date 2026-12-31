@@ -762,6 +762,11 @@ void ModuleArtifact::write_contract(std::ostream& out, const HandlerContract& co
     write_string_set(out, contract.effects);
     write_string_set(out, contract.effect_acts);
     write_u8(out, static_cast<uint8_t>(contract.iteration_order));
+    for (const auto& flags :
+         {contract.binding_order.seen, contract.binding_order.by_commands, contract.binding_order.kept_rows}) {
+        write_bool(out, flags[0]);
+        write_bool(out, flags[1]);
+    }
     write_u32(out, static_cast<uint32_t>(contract.world_scans.size()));
     for (const auto& scan : contract.world_scans) {
         write_symbol_id(out, scan.callee);
@@ -1699,6 +1704,11 @@ HandlerContract ModuleArtifact::read_contract(std::istream& in) {
     contract.effects         = read_string_set(in);
     contract.effect_acts     = read_string_set(in);
     contract.iteration_order = static_cast<IterationOrder>(read_u8(in));
+    for (auto* flags :
+         {&contract.binding_order.seen, &contract.binding_order.by_commands, &contract.binding_order.kept_rows}) {
+        (*flags)[0] = read_bool(in);
+        (*flags)[1] = read_bool(in);
+    }
     const auto scan_count = read_u32(in);
     for (uint32_t i = 0; i < scan_count && in.good(); ++i) {
         WorldScan scan;

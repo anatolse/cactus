@@ -1,6 +1,8 @@
 #include "frontend/self_command_order.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <string>
 #include <unordered_set>
 
@@ -49,14 +51,22 @@ private:
 void resolve_self_command_order(DecoratedProgram& program) {
     const CommandOrderObservers observers(program);
     for (auto& handler : program.execution_graph.handlers) {
-        auto& order = handler.contract.iteration_order;
-        if (order != IterationOrder::SelfCommands) {
+        auto& order    = handler.contract.iteration_order;
+        auto& bindings = handler.contract.binding_order;
+        const bool own = order == IterationOrder::SelfCommands;
+        if (!own && bindings.by_commands == std::array{false, false}) {
             continue;
         }
         const bool seen = std::ranges::any_of(handler.contract.commands, [&](const InferredHandlerCommand& command) {
             return observers.sees_order_of(command);
         });
-        order = seen ? IterationOrder::Creation : IterationOrder::Free;
+        if (own) {
+            order = seen ? IterationOrder::Creation : IterationOrder::Free;
+        }
+        for (std::size_t binding = 0; binding < bindings.seen.size(); ++binding) {
+            bindings.seen[binding] = bindings.seen[binding] || (seen && bindings.by_commands[binding]);
+        }
+        bindings.by_commands = {};
     }
 }
 

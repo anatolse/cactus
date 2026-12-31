@@ -1298,3 +1298,17 @@ The proofs SHALL establish that, in an accepted plan, every legal order of the r
 - **WHEN** a contributor reads the entry for an accepted plan with commands
 - **THEN** it lists as assumptions correct contracts, the exported traits of templates and the events that the runtime consumes
 - **AND** it excludes the order of new entities, relation rows, range checks and `single` traits from the claim
+
+### Requirement: Visibility of pair bindings has a proved condition
+The proofs SHALL establish, for a pass over two bindings in left-major order, that the choice of `limit: n per a` does not depend on the order of `a`, that a unique partner hides its order for a limit, and that it hides it for the whole pass when it is the right binding. They SHALL give a counterexample with the unique partner on the left.
+
+#### Scenario: The left partner is a counterexample
+- **WHEN** a contributor reads the entry for unique partners
+- **THEN** it shows two orders of two parents, each with one child, that give different row lists
+
+### Requirement: The spawn reader check covers pairs and kept rows
+The check that compares the compiler with the model on spawn readers SHALL include a pair rule with a limit per each binding, a pair rule that emits, a grouped and a global count, both sides of a unique partner, and a reader of kept rows. It SHALL fail when the compiler and the model disagree.
+
+#### Scenario: The compiler misses a pair reader
+- **WHEN** the compiler accepts two unordered spawners whose entities a pair rule with `limit: 1 per log` can tell apart
+- **THEN** the check fails and names that reader

@@ -172,3 +172,63 @@ The linked program SHALL record, for every reachable trait set, the traits that 
 #### Scenario: Matching uses the set's own free traits
 - **WHEN** a rule requires `{Tile, Marker}`, `Tile` is free only in the cell origin, and only the `Marker` template carries `Marker`
 - **THEN** no reachable trait set matches the rule, and the rule is reported as unreached
+
+### Requirement: Pair rules observe spawn order through each binding
+The spawn-order check SHALL decide for each binding of a pair rule whether the rule's result can depend on the creation order of the entities it matches. It SHALL treat the filter of such a binding as the domain of an observer. A tie between equal `order by:` or `best` keys SHALL NOT count.
+
+#### Scenario: A limit per one binding sees the other
+- **WHEN** two unordered handlers spawn `Coin` and `Gem`, both carrying `Pickup`, and a rule over `log: Log` and `item: Pickup` has `limit: 1 per log` and no `order by:`
+- **THEN** compilation fails naming both spawners and that rule
+
+#### Scenario: A limit does not see its own binding
+- **WHEN** the same handlers spawn entities, and the only reader is a rule over `item: Pickup` and `log: Log` that has `limit: 1 per item` and writes only a field of `item`
+- **THEN** the program compiles
+
+#### Scenario: Emitting for each pair sees both bindings
+- **WHEN** a rule over `log: Log` and `item: Pickup` without `reduce:` emits an event for each pair
+- **THEN** compilation fails naming both spawners and that rule
+
+#### Scenario: Ordering the spawners fixes the program
+- **WHEN** a rejected program adds `after:` from one spawner to the other
+- **THEN** it compiles
+
+### Requirement: Reductions hide the order of the rows they fold
+For a rule with `reduce per b:`, only `b` SHALL be able to observe spawn order. For a rule with `reduce:` and no `per`, no binding SHALL. A `float` or `color` `product` is the exception: the rows it folds SHALL count as observed, because it rounds after each step.
+
+#### Scenario: Counting partners hides their order
+- **WHEN** the only reader of two unordered spawners is a rule with `reduce per log:` and `n = count()` that emits an event to `log`
+- **THEN** the program compiles
+
+#### Scenario: Groups are seen in order
+- **WHEN** both spawners create `item` entities, and a rule with `reduce per item:` emits an event for each group
+- **THEN** compilation fails naming both spawners and that rule
+
+#### Scenario: A global count of an each rule hides the order
+- **WHEN** the only reader is a rule `each: Pickup` with `reduce:` and `n = count()` that writes `Book[Log].n`
+- **THEN** the program compiles
+
+#### Scenario: A float product sees the order
+- **WHEN** the only reader is a rule with `reduce per log:` and a `float` `product` over the spawned entities
+- **THEN** compilation fails naming both spawners and that rule
+
+### Requirement: A binding fixed by the other binding hides its order
+When a top-level conjunct of `where:` equates a binding `b` itself with an expression that does not read `b`, each entity of the other binding `a` has at most one partner. A `limit:` per `a` SHALL then not observe the order of `b`. If `a` is the left binding, the rule SHALL NOT observe the order of `b` in any way.
+
+#### Scenario: A child joined with its parent
+- **WHEN** both spawners create units, and a rule over `bar: Bar` and `unit: Unit` has `where: link.parent == unit` and `limit: 1 per bar`, where `link` is the `Parent` of `bar`
+- **THEN** the units do not make that rule an observer
+
+#### Scenario: The fixed binding on the left stays visible
+- **WHEN** both spawners create units, and a rule over `unit: Unit` and `bar: Bar` with `where: link.parent == unit` emits an event for each pair
+- **THEN** compilation fails naming both spawners and that rule
+
+### Requirement: Kept relation rows carry spawn order
+When a rule can observe the order of the rows of a relation, and a rule keeps that relation from pairs of entities, the check SHALL treat the bindings of the keep rule as domains of the observing rule. This SHALL hold through any chain of relations kept from other relations.
+
+#### Scenario: A limit over kept rows
+- **WHEN** a rule keeps `Near(item, log)` for the items of two unordered spawners, and another rule `each: Near as r` has `limit: 1` and no `order by:`
+- **THEN** compilation fails naming both spawners and the rule with the `limit:`
+
+#### Scenario: Kept rows that are only tested
+- **WHEN** the only use of `Near` is the test `Near(item, log)` in the `where:` of a rule that writes only fields of `item` with `limit: 1 per item`
+- **THEN** the program compiles

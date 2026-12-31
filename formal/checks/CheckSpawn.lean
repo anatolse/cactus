@@ -31,10 +31,34 @@ def main : IO Unit := do
   let narrow := limit.replace "    each: Pickup as p" "    each:\n        Pickup as p\n        OnlyCoin"
   let grow := "    each: Pickup as p\n    on tick:\n        p.kind += 1\n"
   let count := "    on tick:\n        Board[Winner].kind = query.count[Pickup]()\n"
+  let pair := fun left right clauses body =>
+    s!"    pairs:\n        {left}\n        {right}\n{clauses}    on tick:\n{body}"
+  let (board, item, bar) := ("board: Winner", "item: Pickup", "bar: Bar")
+  let write := "        board[Winner].kind = item[Pickup].kind\n"
+  let emit := fun target => s!"        emit Seen to {target}\n"
+  let n := "        n = count()\n"
+  let counted := fun target => s!"        if n > 0:\n            emit Seen to {target}\n"
+  let owned := "    where: bar[Bar].owner == item\n"
+  let keepNear := "group links:\n    phase: tick\n\nrule KeepNear:\n    pairs:\n        item: Pickup\n" ++
+    "        board: Winner\n    group: links\n    keep Near(item, board)\n"
   let cases : List (String × String × Readers Site) :=
     [("first", query, [pickup]), ("all", last, [pickup]),
      ("limit", limit, [pickup]), ("single", narrow, [coins]),
-     ("grow", grow, []), ("count", count, [])]
+     ("grow", grow, []), ("count", count, []),
+     ("pairLimit", pair board item "    limit: 1 per board\n" write, [pickup]),
+     ("pairLimitRight", pair item board "    limit: 1 per board\n" write, [pickup]),
+     ("pairLimitOwn", pair item board "    limit: 1 per item\n" "        item[Pickup].kind = 1\n", []),
+     ("pairEmit", pair board item "" (emit "board"), [pickup]),
+     ("pairCount", pair board item ("    reduce per board:\n" ++ n) (counted "board"), []),
+     ("pairGroups", pair board item ("    reduce per item:\n" ++ n) (counted "item"), [pickup]),
+     ("pairCountAll", pair board item ("    reduce:\n" ++ n) "        Board[Winner].kind = n\n", []),
+     ("rowCountAll", "    each: Pickup\n    reduce:\n" ++ n ++ "    on tick:\n        Board[Winner].kind = n\n", []),
+     ("fixedRight", pair bar item owned (emit "bar"), []),
+     ("fixedLeft", pair item bar owned (emit "bar"), [pickup]),
+     ("fixedLeftLimit", pair item bar (owned ++ "    limit: 1 per bar\n")
+       "        bar[Bar].kind = item[Pickup].kind\n", []),
+     ("keptRows", "    each: Near as r\n    after: links\n    limit: 1\n    on tick:\n" ++
+       "        Board[Winner].kind = r.from[Pickup].kind\n" ++ keepNear, [pickup])]
   for (name, reader, domains) in cases do
     let template := if name == "single" then common else base
     for order in [none, some true, some false] do

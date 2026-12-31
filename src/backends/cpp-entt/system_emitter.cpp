@@ -2028,27 +2028,38 @@ static std::string emit_spawn_range_guard(const std::string& precheck,
     return precheck + ind + "if (!" + ok_name + ") { " + on_fail + " }\n";
 }
 
-// Skips the command unless `receiver` may get every one of `singles`, then records the gifts.
-static std::string emit_single_guard(const std::vector<const ResolvedTrait*>& singles,
-                                     const std::string& receiver,
-                                     bool fresh,
-                                     const std::string& ind,
-                                     const DecoratedProgram& program) {
-    if (singles.empty()) {
-        return {};
+static const FieldAssignment* find_parent_value(const std::vector<FieldAssignment>& assignments) {
+    const auto parent = std::ranges::find(assignments, "parent", &FieldAssignment::name);
+    return parent == assignments.end() ? nullptr : &*parent;
+}
+
+static const FieldAssignment* find_parent_value(const std::vector<ArchetypeTraitEntry>& traits) {
+    const auto entry = std::ranges::find_if(traits, [](const ArchetypeTraitEntry& trait) {
+        return trait.resolved_trait_id.has_value() && is_hierarchy_trait(*trait.resolved_trait_id);
+    });
+    return entry == traits.end() ? nullptr : find_parent_value(entry->assignments);
+}
+
+// The owner comes from the override, or from the template, whose parameters the spawn has bound to slots.
+// A spawn that a check may refuse tells nothing: the round then counts the carrier as staying.
+static std::string spawn_effect(const DecoratedProgram& program,
+                                const SymbolId& template_id,
+                                const std::vector<ArchetypeTraitEntry>& overrides,
+                                const std::string& spawned,
+                                const std::vector<std::string>& trait_names,
+                                bool range_checked) {
+    if (range_checked || !EnttCodegenUtils::single_traits_of(program, template_id).empty()) {
+        return "";
     }
-    EnttCodegenUtils::require_round_tracked(program, singles);
-    std::vector<std::string> admits;
-    std::string gives;
-    for (const auto* trait : singles) {
-        const auto cpp = EnttCodegenUtils::trait_cpp_name(*trait->symbol_id);
-        admits.push_back(std::format(
-            "cactus::runtime::entt_backend::admits_single<{}>({}, {}, \"{}\")", cpp, receiver, fresh, trait->name));
-        gives += std::format(
-            "{}cactus::runtime::entt_backend::give_single<{}>({}, {});\n", ind, cpp, receiver, fresh);
+    std::string owner = "entt::null";
+    if (const auto* given = find_parent_value(overrides); given != nullptr) {
+        owner = deferred_field_value_name(*given);
+    } else if (const auto* node = find_template_definition(program, template_id); node != nullptr) {
+        if (const auto* fixed = find_parent_value(node->traits); fixed != nullptr) {
+            owner = rewrite_expr(*fixed->value, trait_names, program, {}, {}, nullptr);
+        }
     }
-    const auto admitted = admits.size() == 1 ? admits.front() : "(" + join_strings(admits, " && ") + ")";
-    return ind + "if (!" + admitted + ") { return; }\n" + gives;
+    return EnttCodegenUtils::command_effect(program, std::format(".subject = {}, .parent = {}", spawned, owner));
 }
 
 static const ResolvedTrait* find_single_trait(const DecoratedProgram& program,
@@ -2056,13 +2067,6 @@ static const ResolvedTrait* find_single_trait(const DecoratedProgram& program,
                                               const std::string& spelling) {
     const auto* trait = EnttCodegenUtils::find_trait(program, resolved, spelling);
     return trait != nullptr && trait->is_single ? trait : nullptr;
-}
-
-static std::string emit_single_spawn_guard(const SymbolId& template_id,
-                                           const std::string& receiver,
-                                           const std::string& ind,
-                                           const DecoratedProgram& program) {
-    return emit_single_guard(EnttCodegenUtils::single_traits_of(program, template_id), receiver, true, ind, program);
 }
 
 // For a change that applies at once: one check per trait that `receiver` may get it.
@@ -2246,6 +2250,7 @@ static std::string emit_hierarchical_spawn_expansion(const SymbolId& template_id
                                          spawn_override_value(graph_runtime, trait_names, program, pointer_aliases, pair_scope),
                                          program);
     };
+    const std::string checks = precheck(graph_runtime ? "            " : "    ");
     if (graph_runtime) {
         emit_deferred_override_values(
             out, "    ", root_overrides, child_overrides, trait_names, program, pointer_aliases, pair_scope);
@@ -2253,14 +2258,14 @@ static std::string emit_hierarchical_spawn_expansion(const SymbolId& template_id
         out << "    cactus::runtime::entt_backend::generated_queue_structural_command(\n";
         out << "        cactus::runtime::entt_backend::StructuralCommand::Kind::Spawn,\n";
         out << "        [=](entt::registry& registry) mutable {\n";
-        out << emit_spawn_range_guard(precheck("            "), ranges_ok, "            ", "return;");
-        out << emit_single_spawn_guard(template_id, spawned_name, "            ", program);
+        out << emit_spawn_range_guard(checks, ranges_ok, "            ", "return;");
+        out << EnttCodegenUtils::emit_single_spawn_guard(program, template_id, spawned_name, "            ");
         out << "            auto " << committed_name << " = "
             << archetype_node_create_at_function_name(tmpl_module, tmpl_local, role_path).ref() << "(registry, "
             << spawned_name << arguments << ");\n";
         out << overrides(committed_name, 3);
     } else {
-        out << emit_spawn_range_guard(precheck("    "), ranges_ok, "    ", "return entt::entity{entt::null};");
+        out << emit_spawn_range_guard(checks, ranges_ok, "    ", "return entt::entity{entt::null};");
         out << emit_single_spawn_now_guard(template_id, "    ", "return entt::entity{entt::null};", program);
         out << "    auto " << spawned_name << " = "
             << archetype_node_create_function_name(tmpl_module, tmpl_local, role_path).ref() << "(registry" << arguments
@@ -2283,7 +2288,8 @@ static std::string emit_hierarchical_spawn_expansion(const SymbolId& template_id
                                arguments,
                                graph_runtime);
     if (graph_runtime) {
-        out << "        });\n";
+        out << "        }"
+            << spawn_effect(program, template_id, root_overrides, spawned_name, trait_names, !checks.empty()) << ");\n";
     }
     out << "    return " << spawned_name << ";\n";
     out << "})()";
@@ -2375,12 +2381,14 @@ static std::string emit_spawn_expression(const SpawnExpr& spawn,
         out << "    cactus::runtime::entt_backend::generated_queue_structural_command(\n";
         out << "        cactus::runtime::entt_backend::StructuralCommand::Kind::Spawn,\n";
         out << "        [=](entt::registry& registry) mutable {\n";
-        out << emit_spawn_range_guard(precheck("            "), ranges_ok, "            ", "return;");
-        out << emit_single_spawn_guard(tmpl_id, spawned_name, "            ", program);
+        const auto checks = precheck("            ");
+        out << emit_spawn_range_guard(checks, ranges_ok, "            ", "return;");
+        out << EnttCodegenUtils::emit_single_spawn_guard(program, tmpl_id, spawned_name, "            ");
         out << "            " << template_create_at_ref(tmpl_id, program) << "(registry, " << spawned_name << arguments
             << ");\n";
         out << overrides(3);
-        out << "        });\n";
+        out << "        }"
+            << spawn_effect(program, tmpl_id, spawn.overrides, spawned_name, trait_names, !checks.empty()) << ");\n";
     } else {
         out << emit_spawn_range_guard(precheck("    "), ranges_ok, "    ", "return entt::entity{entt::null};");
         out << emit_single_spawn_now_guard(tmpl_id, "    ", "return entt::entity{entt::null};", program);
@@ -3714,12 +3722,14 @@ static std::string emit_spawn_stmt(const SpawnStmt& s,
         result << ind << "    cactus::runtime::entt_backend::generated_queue_structural_command(\n";
         result << ind << "        cactus::runtime::entt_backend::StructuralCommand::Kind::Spawn,\n";
         result << ind << "        [=](entt::registry& registry) mutable {\n";
-        result << emit_spawn_range_guard(precheck(ind + "            "), ranges_ok, ind + "            ", "return;");
-        result << emit_single_spawn_guard(tmpl_id, spawned_name, ind + "            ", program);
+        const auto checks = precheck(ind + "            ");
+        result << emit_spawn_range_guard(checks, ranges_ok, ind + "            ", "return;");
+        result << EnttCodegenUtils::emit_single_spawn_guard(program, tmpl_id, spawned_name, ind + "            ");
         result << ind << "            " << template_create_at_ref(tmpl_id, program) << "(registry, " << spawned_name
                << arguments << ");\n";
         result << overrides(indent + 3);
-        result << ind << "        });\n";
+        result << ind << "        }"
+               << spawn_effect(program, tmpl_id, s.overrides, spawned_name, trait_names, !checks.empty()) << ");\n";
     } else {
         const auto check = precheck(ind + "    ");
         result << check;
@@ -3764,8 +3774,19 @@ static const FieldAssignment* reparent_value(const AddTraitStmt& add, const Deco
         !EnttCodegenUtils::checks_reparent(program)) {
         return nullptr;
     }
-    const auto parent = std::ranges::find(add.args, "parent", &FieldAssignment::name);
-    return parent == add.args.end() ? nullptr : &*parent;
+    return find_parent_value(add.args);
+}
+
+static std::string add_effect(const AddTraitStmt& add, const std::string& target, const DecoratedProgram& program) {
+    if (!add.resolved_trait_id.has_value() || !is_hierarchy_trait(*add.resolved_trait_id)) {
+        return "";
+    }
+    const auto* parent = find_parent_value(add.args);
+    return EnttCodegenUtils::command_effect(
+        program,
+        std::format(".subject = {}, .parent = {}, .changes_parent = true",
+                    target,
+                    parent != nullptr ? deferred_field_value_name(*parent) : "entt::null"));
 }
 
 // `<value>`: a default `cpp` with `args` written over it.
@@ -3801,7 +3822,7 @@ static std::string emit_deferred_add_write(const AddTraitStmt& s,
         result << emit_range_check_statement(*ranged, value.empty() ? cpp + "{}" : value, "return;", ind);
     }
     if (single != nullptr) {
-        result << emit_single_guard({single}, target_name, false, ind, program);
+        result << EnttCodegenUtils::emit_single_add_guard(program, *single, target_name, ind);
     }
     result << ind << emit_trait_write(cpp, variant, target_name, value);
     return result.str();
@@ -3893,7 +3914,7 @@ static std::string emit_add_trait_body(const AddTraitStmt& s,
         result << emit_deferred_add_write(
             s, cpp, variant, ranged, find_single_trait(program, s.resolved_trait_id, s.trait_name), target_name, ind + "            ", program);
         result << retain_line(target_name, ind + "            ");
-        result << ind << "        });\n";
+        result << ind << "        }" << add_effect(s, target_name, program) << ");\n";
         result << ind << "}\n";
         return result.str();
     }
@@ -4002,9 +4023,14 @@ static std::string emit_remove_trait_stmt(const RemoveTraitStmt& s,
     }
     if (!program.execution_graph.phases.empty()) {
         const std::string target_name = gen_temp_name("target", s.location);
-        const std::string removed_single = trait != nullptr && trait->is_single
-                                               ? std::format(", {}, entt::type_hash<{}>::value()", target_name, cpp)
-                                               : std::string{};
+        std::string effect;
+        if (trait != nullptr && trait->is_single) {
+            effect = EnttCodegenUtils::command_effect(
+                program, std::format(".subject = {}, .removed = entt::type_hash<{}>::value()", target_name, cpp));
+        } else if (s.resolved_trait_id.has_value() && is_hierarchy_trait(*s.resolved_trait_id)) {
+            effect = EnttCodegenUtils::command_effect(
+                program, std::format(".subject = {}, .changes_parent = true", target_name));
+        }
         return ind + "{\n" + ind + "    const auto " + target_name + " = " + target + ";\n" + ind +
                "    cactus::runtime::entt_backend::generated_queue_structural_command(\n" + ind +
                "        cactus::runtime::entt_backend::StructuralCommand::Kind::Remove,\n" + ind +
@@ -4012,7 +4038,7 @@ static std::string emit_remove_trait_stmt(const RemoveTraitStmt& s,
                ")) { return; }\n" + ind + "            if (registry.all_of<" + cpp + ">(" + target_name + ")) {\n" +
                ind + "                registry.remove<" + cpp + ">(" + target_name + ");\n" +
                discard_line(target_name, ind + "                ") + ind + "            }\n" + ind + "        }" +
-               removed_single + ");\n" + ind + "}\n";
+               effect + ");\n" + ind + "}\n";
     }
     if (s.target_expr.has_value()) {
         return ind + "if (registry.valid(" + target + ")) {\n" + ind + "    if (registry.all_of<" + cpp + ">(" + target + ")) {\n" + ind +
@@ -4556,8 +4582,8 @@ static std::string rewrite_stmt(const StmtNode& stmt,
                            target_name + ")) {\n" + ind +
                            "                ::cactus_gen::detail::cactus_destroy_entity_recursive(registry, " +
                            target_name + ");\n" + ind + "            }\n" + ind + "        }" +
-                           (EnttCodegenUtils::round_single_traits(program).empty() ? "" : ", " + target_name) + ");\n" +
-                           ind + "}\n";
+                           EnttCodegenUtils::command_effect(program, ".subject = " + target_name) + ");\n" + ind +
+                           "}\n";
                 }
                 if (s.target_expr.has_value()) {
                     std::string target = rewrite_expr(

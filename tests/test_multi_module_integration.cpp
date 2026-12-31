@@ -914,7 +914,7 @@ TEST_CASE("integration: commit rounds skip a single trait no command can give",
     const auto code = CppEnttCodegen::generate(*merged);
 
     CHECK(!code.contains("track_single_round<"));
-    CHECK(!std::regex_search(code, std::regex(R"(\}, cactus_gen_target_\w+\);)")));
+    CHECK(!code.contains("{.subject = "));
 
     const auto* pace = EnttCodegenUtils::find_trait(*merged, "Pace");
     REQUIRE(pace != nullptr);
@@ -956,7 +956,7 @@ TEST_CASE("integration: commit rounds track only the single trait a spawn gives"
 
     CHECK(code.contains("track_single_round<::cactus_gen::tracked_single::Terrain>"));
     CHECK(!code.contains("track_single_round<::cactus_gen::stdlib::core::Pace>"));
-    CHECK(std::regex_search(code, std::regex(R"(\}, cactus_gen_target_\w+\);)")));
+    CHECK(std::regex_search(code, std::regex(R"(\}, \{\.subject = cactus_gen_target_\w+\}\);)")));
 
     fs::remove_all(build_dir, ec);
 }

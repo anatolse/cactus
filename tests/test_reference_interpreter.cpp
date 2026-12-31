@@ -269,12 +269,11 @@ TEST_CASE("Programs outside the fragment are rejected with their locations", "[i
     const auto run = load_file(fixture_dir() / "outside_fragment.cactus");
     INFO(run.diagnostics);
     CHECK(run.interpreter == nullptr);
-    for (const auto* expected : {"outside_fragment.cactus:62: `first_hit` is not supported",
-                                 "outside_fragment.cactus:68: `text.format` of an entity or asset handle is not supported",
-                                 "outside_fragment.cactus:74: an accumulation into a clamped field is not supported",
-                                 "outside_fragment.cactus:101: an `extern rule` is not supported",
-                                 "outside_fragment.cactus:115: `extern func std.input.axis` is not supported",
-                                 "outside_fragment.cactus:154: a spawn or `add` of a single trait is not supported"}) {
+    for (const auto* expected :
+         {"outside_fragment.cactus:62: `first_hit` is not supported",
+          "outside_fragment.cactus:68: `text.format` of an entity or asset handle is not supported",
+          "outside_fragment.cactus:101: an `extern rule` is not supported",
+          "outside_fragment.cactus:115: `extern func std.input.wheel_delta` is not supported"}) {
         CHECK(run.diagnostics.contains(expected));
     }
 }
@@ -1823,6 +1822,87 @@ TEST_CASE("A keep run projects clamped fields and skips crossed bounds", "[inter
     CHECK(as_int(run->field("Solo", "Level", "value")) == 0);
     CHECK(band("lo") == 0);
     CHECK(band("value") == 5);
+}
+
+TEST_CASE("Sums into a clamped field are projected once, and a read changes nothing", "[interp][clamped]") {
+    auto run = load("sums_and_places");
+    run->start();
+    run->activate("tick");
+    CHECK(as_float(run->field("Boiler", "Seen", "heat")) == 10.0F);
+    CHECK(as_float(run->field("Boiler", "Tank", "heat")) == 9.0F);
+    CHECK(as_int(run->field("Boiler", "Seen", "count")) == 10);
+    CHECK(as_int(run->field("Boiler", "Tank", "count")) == 9);
+    CHECK(run->field("Boiler", "Seen", "left").as<cactus::Duration>() == cactus::duration_from_seconds(10.0F));
+    CHECK(run->field("Boiler", "Tank", "left").as<cactus::Duration>() == cactus::duration_from_seconds(9.0F));
+    CHECK(as_int(run->field("Boiler", "Seen", "full")) == 5);
+    CHECK(as_int(run->field("Boiler", "Tank", "full")) == 5);  // no minimum
+    CHECK(as_int(run->field("Rewritten", "Reset", "seen")) == 5);
+    CHECK(as_int(run->field("Rewritten", "Tank", "count")) == 5);
+}
+
+TEST_CASE("Positions, conversions and the pointer are read from the world and the host", "[interp][input]") {
+    auto run = load("sums_and_places");
+    run->start();
+    run->set_mouse_position(Vector2{30.0F, 40.0F});
+    run->activate("tick");
+    const auto place = [&](std::string_view field) { return run->field("Board", "Places", field); };
+    CHECK(place("flat").as<Vector2>().y == 4.0F);
+    CHECK(place("volume").as<Vector3>().z == 6.0F);
+    CHECK(place("none").as<Vector2>().x == 0.0F);
+    CHECK(as_float(place("length")) == 7.0F);
+    CHECK(place("mouse").as<Vector2>().x == 30.0F);
+    CHECK(place("mouse").as<Vector2>().y == 40.0F);
+    CHECK(as_float(place("steer")) == 0.0F);
+    CHECK(as_float(place("ratio")) == 1.5F);
+    CHECK(place("wait").as<cactus::Duration>() == cactus::duration_from_seconds(1.5F));
+}
+
+TEST_CASE("A single trait keeps one carrier", "[interp][single]") {
+    auto run         = load_existing("singleton_departure.cactus");
+    const auto frame = [&](std::string_view carrier) {
+        run->activate("tick");
+        CHECK(run->carriers("Terrain") == std::vector{run->entity(carrier)});
+    };
+    run->start();
+    frame("Plot");  // detached before its owner goes
+    frame("Other");
+    frame("Other");
+    frame("Third");
+    frame("Heir");
+    CHECK_FALSE(is_alive(run, run->entity("Third")));
+    run->activate("tick");
+    REQUIRE(run->carriers("Terrain").size() == 1);
+    CHECK(as_int(run->field(run->carriers("Terrain").front(), "Terrain", "size")) == 9);
+
+    // The host's `add` meets the same check.
+    const auto carrier = run->carriers("Terrain").front();
+    run->submit(HostEdit{add_trait(rank_of(run, "Recorder"), "Terrain", {})});
+    run->drain_host();
+    CHECK(run->carriers("Terrain") == std::vector{carrier});
+}
+
+TEST_CASE("A refused spawn makes nothing, and the first accepted one wins", "[interp][single]") {
+    auto run = load_file(std::filesystem::path(CACTUS_TEST_SOURCE_DIR) / "examples" / "singleton_traits.cactus");
+    INFO(run.diagnostics);
+    REQUIRE(run.interpreter != nullptr);
+    run->start();
+    const auto made = [&](std::string_view entity, std::string_view trait, std::string_view field) {
+        return run->field(entity, trait, field).as<cactus::interp::EntityValue>().issue;
+    };
+    run->activate("tick");
+    CHECK_FALSE(is_alive(run, made("Recorder", "Log", "second")));
+    for (int step = 2; step <= 8; ++step) {
+        run->activate("tick");
+        CHECK(run->carriers("Terrain").size() == 1);
+    }
+    const auto holder = made("Recorder", "Log", "holder");
+    CHECK(is_alive(run, holder));
+    CHECK_FALSE(run->has(holder, "Terrain"));  // its child carries it
+    for (int step = 9; step <= 11; ++step) {
+        run->activate("tick");
+    }
+    CHECK(run->carriers("Terrain") == std::vector{made("SeedA", "Seed", "made")});
+    CHECK_FALSE(is_alive(run, made("SeedB", "Seed", "made")));
 }
 
 TEST_CASE("A handler that names a destroyed or stripped entity does not run", "[interp][named-entity]") {

@@ -399,6 +399,28 @@ bool ProgramIndex::watched(TraitIndex trait) const {
     return watched_.at(trait);
 }
 
+std::optional<SymbolId> ProgramIndex::callee(const CallExpr& call) const {
+    if (call.resolved_callee_id.has_value() || call.resolved_struct_id.has_value() || program_->ast == nullptr) {
+        return call.resolved_callee_id;
+    }
+    const auto* member    = std::get_if<MemberExpr>(&call.callee->expr);
+    const auto* qualifier = member == nullptr ? nullptr : std::get_if<IdentExpr>(&member->object->expr);
+    if (qualifier == nullptr) {
+        return std::nullopt;
+    }
+    for (const auto& declaration : program_->ast->declarations) {
+        const auto* use = std::get_if<UseNode>(&declaration);
+        if (use == nullptr || use->alias != qualifier->name) {
+            continue;
+        }
+        auto symbol = make_symbol_id(SymbolKind::Func, ModuleId{.name = use->module_name}, member->member);
+        if (func(symbol) != nullptr) {
+            return symbol;
+        }
+    }
+    return std::nullopt;
+}
+
 bool ProgramIndex::is_text_format(const CallExpr& call) const {
     if (call.resolved_callee_id.has_value() || call.resolved_struct_id.has_value() || program_->ast == nullptr) {
         return false;

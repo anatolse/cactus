@@ -2,7 +2,9 @@
 
 ## Purpose
 Check the native backend against the reference interpreter on the existing headless fixtures, so that any difference between the two implementations of the activation semantics is found by the normal test suite and explained by a recorded finding.
+
 ## Requirements
+
 ### Requirement: Every headless fixture is compared with the reference interpreter
 Each headless-behavior test executable, except one built with the linearization harness, SHALL contain one comparison test case for its fixture, with no further C++ build than the one the headless test already makes. The comparison SHALL run the fixture natively and in the reference interpreter with the same scenario and compare the two observations after each step.
 
@@ -150,3 +152,10 @@ Host edits SHALL include transitions of the states and adds of the ranged traits
 #### Scenario: A failing range is compared
 - **WHEN** a host edit adds a ranged trait with a value outside its range
 - **THEN** both sides leave the entity as it was, and the comparison continues
+
+### Requirement: Both sides see the same mouse position
+The harness SHALL set the mouse to a position other than the origin before the first frame and move it once during the run, on both sides at the same step.
+
+#### Scenario: A mouse reader is compared after a move
+- **WHEN** a fixture stores `input.mouse_position()` in a field each frame
+- **THEN** the field changes during the run, and the worlds are equal after every step

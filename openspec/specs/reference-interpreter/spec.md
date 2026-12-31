@@ -519,3 +519,36 @@ When load, `spawn`, `add`, `project` or a keep run makes the value of a trait, t
 #### Scenario: Native and interpreter agree on clamped keeps
 - **WHEN** the same program keeps a trait with clamped fields in both, with host edits
 - **THEN** the worlds are equal after every step
+
+### Requirement: A single trait keeps one carrier
+In a commit round the interpreter SHALL refuse a `spawn` or `add` that would give a `single` trait to an entity while its carrier stays, or after the round already gave it to another entity. A refused command SHALL change nothing and start no lifecycle trigger. A carrier that the round destroys, alone or with an owner, or whose trait it removes SHALL count as gone wherever that command falls. After every round at most one live entity SHALL carry the trait.
+
+#### Scenario: Move in either order
+- **WHEN** one round removes `Terrain` from its carrier and adds it to another entity, in either command order
+- **THEN** only the other entity carries `Terrain`
+
+#### Scenario: A second spawn does nothing
+- **WHEN** an entity carries `Terrain` and a handler spawns a template whose child carries `Terrain`
+- **THEN** no entity of that tree exists after the commit
+
+#### Scenario: A detached carrier stays
+- **WHEN** one round detaches the carrier from its owner, then destroys the owner, and gives `Terrain` to another entity
+- **THEN** the old carrier is the only one, and the last command does nothing
+
+### Requirement: Sums into clamped fields are projected once
+`+=` and `-=` into a clamped field SHALL be summed exactly until the field is written or the cascade ends, and moved into the bounds once. A read SHALL give the value that the sum so far has inside the bounds, and SHALL NOT change the result.
+
+#### Scenario: Overshoot is not lost
+- **WHEN** a field clamped to at most 10 holds 9, and one cascade adds 5, reads the field and subtracts 5
+- **THEN** the read gives 10, and the field holds 9 after the cascade
+
+### Requirement: Position, conversion and pointer functions are in the fragment
+The interpreter SHALL answer `world_position` of `std.transform.flat` and `std.transform.volume` as the native backend does, also for an entity without a world transform. It SHALL run the conversions `float` and `duration`, and answer `std.input.axis` and `std.input.mouse_position` from host input state. A call that names a function through a module alias SHALL reach the same function as in the native backend.
+
+#### Scenario: The mouse position is the host's
+- **WHEN** the host sets the mouse to `(30, 40)` before a frame
+- **THEN** every call of `input.mouse_position()` in that frame gives `(30, 40)`
+
+#### Scenario: A call through an alias
+- **WHEN** a program has `use std.math.vec3 as v3m` and calls `v3m.length(v)` in a `where:`
+- **THEN** the program loads and the call gives the length of `v`

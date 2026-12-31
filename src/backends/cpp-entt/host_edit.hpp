@@ -112,11 +112,13 @@ void queue_host_trait_command(const EntityRanks& ranks, const HostCommand& comma
             return;
         }
         case HostCommand::Kind::Remove:
-            queue(StructuralCommand::Kind::Remove, [target](entt::registry& registry) {
-                if (registry.valid(target) && registry.all_of<T>(target)) {
-                    registry.remove<T>(target);
-                }
-            });
+            queue(StructuralCommand::Kind::Remove,
+                  [target](entt::registry& registry) {
+                      if (registry.valid(target) && registry.all_of<T>(target)) {
+                          registry.remove<T>(target);
+                      }
+                  },
+                  {.subject = target, .removed = entt::type_hash<T>::value()});
             return;
         case HostCommand::Kind::AddRow:
         case HostCommand::Kind::RemoveRow:

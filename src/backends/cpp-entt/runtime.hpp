@@ -1901,6 +1901,15 @@ enum class DeliveryRoute : std::uint8_t { All, ImmediateOnly, DelayedOnly };
 }
 
 // ── Activation/event-scheduler machinery (extract-codegen-runtime-scaffolding)
+
+// What a command does to a single trait's carrier or its owners.
+struct CommandEffect {
+    entt::entity subject{entt::null};
+    entt::id_type removed{};          // the single trait a Remove takes
+    entt::entity parent{entt::null};  // the owner an Add or a Spawn gives `subject`
+    bool changes_parent = false;      // an Add or a Remove of the hierarchy trait
+};
+
 // Structural command queued during an activation (entity spawn/destroy,
 // trait add/remove) and applied once the activation commits. Has no
 // dependency on the program's EventOccurrence type, so it stays a plain,
@@ -1908,19 +1917,35 @@ enum class DeliveryRoute : std::uint8_t { All, ImmediateOnly, DelayedOnly };
 struct StructuralCommand {
     enum class Kind : std::uint8_t { Spawn, Destroy, Add, Remove, Set };
     Kind kind{};
+    bool changes_parent{};
     std::uint32_t component = kNoComponent;  // the delivery cycle of the handler that queued it
     std::function<void(entt::registry&)> apply;
-    // Set only where a single trait can depart: a Destroy's entity, or a Remove's entity and trait.
     entt::entity subject{entt::null};
-    entt::id_type removed{};
+    // `removed` of a Remove, else `parent`: a round moves thousands of commands, so they stay small.
+    std::uint32_t removed_or_parent{};
+
+    void set_effect(const CommandEffect& effect) {
+        changes_parent    = effect.changes_parent;
+        subject           = effect.subject;
+        removed_or_parent = kind == Kind::Remove ? effect.removed : entt::to_integral(effect.parent);
+    }
+
+    [[nodiscard]] CommandEffect effect() const {
+        const bool removes = kind == Kind::Remove;
+        return {.subject        = subject,
+                .removed        = removes ? removed_or_parent : entt::id_type{},
+                .parent         = removes ? entt::entity{entt::null} : entt::entity{removed_or_parent},
+                .changes_parent = changes_parent};
+    }
 };
 
-// Called with each commit round's commands before they apply, and with null after.
-using CommitRoundHook = void (*)(entt::registry&, const std::vector<StructuralCommand>*);
+// Called with each commit round's commands before they apply, and with null after. The flag tells
+// whether one of them has `changes_parent`.
+using CommitRoundHook = void (*)(entt::registry&, const std::vector<StructuralCommand>*, bool);
 
 class HierarchyIndex;
 
-// A `single` trait's commit round; a departure counts wherever it falls, so the check ignores command order.
+// A `single` trait's commit round; a departure counts wherever it falls.
 struct SingleRound {
     entt::id_type trait{};
     entt::entity carrier{entt::null};
@@ -1928,7 +1953,7 @@ struct SingleRound {
     const std::vector<StructuralCommand>* commands = nullptr;
     std::optional<bool> departs;
     entt::entity given{entt::null};
-    bool given_fresh = false;  // `given` is a spawned entity
+    bool given_on_child = false;  // `given` is the root of a spawned tree whose child got the trait
 };
 
 template <typename T>
@@ -1937,13 +1962,18 @@ SingleRound& single_round() noexcept {
     return round;
 }
 
-[[nodiscard]] std::vector<entt::entity> owners_of(const HierarchyIndex* hierarchy, entt::entity entity);
+// Fills in the owners of `round.carrier`, and whether it departs when a command changes an owner.
+void start_single_round(SingleRound& round,
+                        const entt::registry& registry,
+                        const HierarchyIndex* hierarchy,
+                        bool changes_parent);
 
 // Starts T's round over `commands`, or ends it when `commands` is null.
 template <typename T>
 void track_single_round(entt::registry& registry,
                         const std::vector<StructuralCommand>* commands,
-                        const HierarchyIndex* hierarchy) {
+                        const HierarchyIndex* hierarchy,
+                        bool changes_parent) {
     auto& round = single_round<T>();
     if (commands == nullptr) {
         round = {};
@@ -1952,26 +1982,24 @@ void track_single_round(entt::registry& registry,
     count_carrier_lookup();
     const auto view    = registry.view<T>();
     const auto carrier = view.empty() ? entt::entity{entt::null} : *view.begin();
-    round              = SingleRound{.trait    = entt::type_hash<T>::value(),
-                                     .carrier  = carrier,
-                                     .owners   = owners_of(hierarchy, carrier),
-                                     .commands = commands};
+    round              = SingleRound{.trait = entt::type_hash<T>::value(), .carrier = carrier, .commands = commands};
+    start_single_round(round, registry, hierarchy, changes_parent);
 }
 
 // Whether `receiver` may get the trait in this round; reports a fault naming
-// `trait` when not. A `fresh` receiver is an entity the command spawns.
-[[nodiscard]] bool admits_single(SingleRound& round, entt::entity receiver, bool fresh, std::string_view trait);
+// `trait` when not. `on_child`: `receiver` is the root of a spawned tree whose child gets the trait.
+[[nodiscard]] bool admits_single(SingleRound& round, entt::entity receiver, bool on_child, std::string_view trait);
 // Records that `receiver` got the trait.
-void give_single(SingleRound& round, entt::entity receiver, bool fresh);
+void give_single(SingleRound& round, entt::entity receiver, bool on_child);
 
 template <typename T>
-[[nodiscard]] bool admits_single(entt::entity receiver, bool fresh, std::string_view trait) {
-    return admits_single(single_round<T>(), receiver, fresh, trait);
+[[nodiscard]] bool admits_single(entt::entity receiver, bool on_child, std::string_view trait) {
+    return admits_single(single_round<T>(), receiver, on_child, trait);
 }
 
 template <typename T>
-void give_single(entt::entity receiver, bool fresh) {
-    give_single(single_round<T>(), receiver, fresh);
+void give_single(entt::entity receiver, bool on_child) {
+    give_single(single_round<T>(), receiver, on_child);
 }
 
 // The table of a `single` dimensioned trait, or null while no entity carries it.
@@ -2116,6 +2144,7 @@ struct ActivationRuntime {
     std::deque<QueuedEvent<Occurrence>> root_event_queue;
     std::deque<QueuedEvent<Occurrence>> event_queue;
     std::vector<StructuralCommand> commands;
+    bool changes_parent{};  // one of `commands` does
     DelayedQueue<Occurrence>* current_delayed = nullptr;
     // The delivery cycle of the handler running now; set only by programs with a cycle.
     std::uint32_t current_component = kNoComponent;
@@ -2134,15 +2163,14 @@ template <typename Occurrence>
 void queue_structural_command(ActivationRuntime<Occurrence>& activation,
                               StructuralCommand::Kind kind,
                               std::function<void(entt::registry&)> apply,
-                              entt::entity subject  = entt::null,
-                              entt::id_type removed = {}) {
+                              CommandEffect effect = {}) {
     if (!activation.active) {
         throw std::runtime_error("cactus structural command queued outside an activation");
     }
     auto& command     = activation.commands.emplace_back(StructuralCommand{.kind = kind, .apply = std::move(apply)});
     command.component = activation.current_component;
-    command.subject   = subject;
-    command.removed   = removed;
+    command.set_effect(effect);
+    activation.changes_parent |= effect.changes_parent;
 }
 
 // Applies one commit round's commands in queue order.
@@ -2154,13 +2182,13 @@ void apply_commit_round(ActivationRuntime<Occurrence>& activation,
     count_commands(commands.size());
     const bool tracked = activation.commit_round != nullptr && !commands.empty();
     if (tracked) {
-        activation.commit_round(registry, &commands);
+        activation.commit_round(registry, &commands, std::exchange(activation.changes_parent, false));
     }
     for (auto& command : commands) {
         apply(command);
     }
     if (tracked) {
-        activation.commit_round(registry, nullptr);
+        activation.commit_round(registry, nullptr, false);
     }
 }
 
@@ -2316,6 +2344,7 @@ void merge_task_outputs(ActivationRuntime<Occurrence>& main, std::array<TaskOutp
         main.commands.insert(main.commands.end(),
                              std::make_move_iterator(task.activation.commands.begin()),
                              std::make_move_iterator(task.activation.commands.end()));
+        main.changes_parent |= std::exchange(task.activation.changes_parent, false);
         for (const auto& fault : task.faults) {
             report_range_fault(fault);
         }

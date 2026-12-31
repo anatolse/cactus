@@ -1240,6 +1240,12 @@ cactus_add_headless_behavior_test(test_host_edit_states_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_host_edit_states_headless_behavior.cpp
 )
 
+cactus_add_headless_behavior_test(test_sums_and_places_headless_behavior
+    CACTUS_SOURCE tests/fixtures/interp/sums_and_places.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_sums_and_places_headless_behavior.cpp
+)
+
 cactus_add_headless_behavior_test(test_state_churn_headless_behavior
     CACTUS_SOURCE tests/fixtures/interp/state_churn.cactus
     BACKEND cpp-entt
@@ -2137,6 +2143,18 @@ cactus_add_headless_behavior_test(test_singleton_traits_headless_behavior
     CACTUS_SOURCE examples/singleton_traits.cactus
     BACKEND cpp-entt
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_singleton_traits_headless_behavior.cpp
+)
+
+cactus_add_headless_behavior_test(test_singleton_departure_headless_behavior
+    CACTUS_SOURCE tests/fixtures/singleton_departure.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_singleton_departure_headless_behavior.cpp
+)
+
+cactus_add_headless_behavior_test(test_singleton_extern_headless_behavior
+    CACTUS_SOURCE tests/fixtures/singleton_extern.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_singleton_extern_headless_behavior.cpp
 )
 
 cactus_add_headless_behavior_test(test_singleton_traits_immediate_headless_behavior

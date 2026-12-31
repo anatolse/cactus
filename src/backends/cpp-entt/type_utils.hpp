@@ -109,6 +109,18 @@ public:
     static std::vector<const ResolvedTrait*> round_single_traits(const DecoratedProgram& program);
     // Throws when a commit-round guard would read a trait the round does not track.
     static void require_round_tracked(const DecoratedProgram& program, const std::vector<const ResolvedTrait*>& singles);
+    // Skips an `add` of the single trait that `receiver` may not get, else records the gift.
+    static std::string emit_single_add_guard(const DecoratedProgram& program,
+                                             const ResolvedTrait& single,
+                                             const std::string& receiver,
+                                             const std::string& ind);
+    // The same for a spawn, all or nothing over the single traits of the template's tree.
+    static std::string emit_single_spawn_guard(const DecoratedProgram& program,
+                                               const SymbolId& archetype,
+                                               const std::string& receiver,
+                                               const std::string& ind);
+    // The argument telling a single trait's round what the command does to the carrier and its owners.
+    static std::string command_effect(const DecoratedProgram& program, const std::string& fields);
     static std::string trait_cpp_name(const SymbolId& symbol);
     static std::string struct_cpp_name(const SymbolId& symbol);
     static std::string enum_cpp_name(const SymbolId& symbol);

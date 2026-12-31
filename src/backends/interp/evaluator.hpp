@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -62,6 +63,17 @@ struct Command {
     bool any_to            = false;
     Record row;  // AddRow: the row's values
     const HandlerEntry* producer = nullptr;
+};
+
+// A child of the tree a command spawns: no command of the round can name it.
+inline constexpr std::uint64_t kSpawnedChild = std::numeric_limits<std::uint64_t>::max();
+
+// One `single` trait in a commit round.
+struct SingleRound {
+    TraitIndex trait      = 0;
+    std::uint64_t carrier = 0;      // when the round starts; 0 for none
+    bool stays            = false;  // the round neither destroys the carrier nor removes the trait from it
+    std::uint64_t given   = 0;      // who got the trait in this round, or kSpawnedChild
 };
 
 // A request of `R`: a host event, or a host edit's commands.
@@ -166,6 +178,9 @@ public:
     void set_screen_size(Vector2 size) {
         screen_ = size;
     }
+    void set_mouse_position(Vector2 position) {
+        mouse_ = position;
+    }
     // A field of the phase's last payload; none before its first activation.
     [[nodiscard]] Value phase_field(const SymbolId& phase, const std::string& field) const;
 
@@ -237,6 +252,12 @@ private:
     [[nodiscard]] bool deliverable(const QueueEntry& entry) const;
     void commit_round(const SymbolId* phase, std::uint32_t round, const Occurrence* occurrence);
     void apply(const Command& command, std::size_t index, Touches& touches);
+    [[nodiscard]] std::vector<SingleRound> single_rounds(const std::vector<Command>& commands) const;
+    [[nodiscard]] bool carrier_stays(const std::vector<Command>& commands,
+                                     std::uint64_t carrier,
+                                     TraitIndex trait) const;
+    // Whether every `single` trait the command gives may go to its receiver; then records who got them.
+    [[nodiscard]] bool admits_singles(const Command& command);
     void remove(const Command& command, std::size_t index, Touches& touches);
     void destroy(const Command& command, std::size_t index, Touches& touches);
     void add(const Command& command, std::size_t index, Touches& touches);
@@ -280,6 +301,8 @@ private:
     [[nodiscard]] std::size_t field_index(TraitIndex trait, const std::string& field) const;
     void flush(std::uint64_t entity, TraitIndex trait, std::size_t field);
     void flush_all();
+    // A clamped field's value with its pending deltas; it changes nothing.
+    [[nodiscard]] Value clamped_total(std::uint64_t entity, TraitIndex trait, std::size_t field, const Record& record);
     [[nodiscard]] Value read_place(const FieldPlace& place);
     void write_place(const FieldPlace& place, const std::vector<std::string>& lanes, Value value);
     void accumulate(const FieldPlace& place, const std::vector<std::string>& lanes, const Value& delta, bool subtract);
@@ -352,7 +375,7 @@ private:
     [[nodiscard]] Value identifier(Frame& frame, const ExprNode& expr, const IdentExpr& ident);
     [[nodiscard]] Value member(Frame& frame, const ExprNode& expr, const MemberExpr& member);
     [[nodiscard]] Value call(Frame& frame, const CallExpr& call);
-    [[nodiscard]] NativeContext native_context() const;
+    [[nodiscard]] NativeContext native_context();
     [[nodiscard]] Value call_function(Frame& caller, const SymbolId& func, const CallExpr& call);
     [[nodiscard]] Value construct(Frame& frame, const CallExpr& call, const SymbolId& type);
     [[nodiscard]] Value builtin(Frame& frame, const std::string& name, const CallExpr& call);
@@ -371,6 +394,7 @@ private:
     std::vector<HostRequest> host_requests_;                 // R
     std::map<std::string, ButtonState> buttons_;             // by input canonical id
     Vector2 screen_{};
+    Vector2 mouse_{};
     std::map<std::string, Value> phase_payloads_;            // the last payload of each phase
     std::map<std::string, std::uint64_t> named_;             // declared entity canonical id -> identity
     std::map<std::string, Value> constants_;
@@ -381,10 +405,12 @@ private:
     bool active_ = false;
     std::string clock_;
     std::vector<Command> commands_;
+    std::vector<SingleRound> singles_;  // of the running commit round
     std::deque<QueueEntry> queue_;
     const HandlerEntry* producer_ = nullptr;
-    // A: the exact deltas of each float lane of a field.
+    // A: the exact deltas of each float lane of a field, and of each clamped `int` or `duration` field.
     std::map<std::tuple<std::uint64_t, TraitIndex, std::size_t, std::size_t>, runtime::reduce::Sum<float>> deltas_;
+    std::map<std::tuple<std::uint64_t, TraitIndex, std::size_t>, runtime::WideSum> wide_deltas_;
 };
 
 }  // namespace cactus::interp

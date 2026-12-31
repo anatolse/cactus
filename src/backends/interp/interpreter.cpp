@@ -444,7 +444,7 @@ void Machine::split(Occurrence occurrence,
 void Machine::apply(const Command& command, std::size_t index, Touches& touches) {
     switch (command.kind) {
         case CommandKind::Spawn:
-            if (!in_range(command.traits, command.children)) {
+            if (!in_range(command.traits, command.children) || !admits_singles(command)) {
                 return;
             }
             for (const auto trait : command.traits | std::views::keys) {
@@ -568,7 +568,7 @@ void Machine::add(const Command& command, std::size_t index, Touches& touches) {
     }
     const auto slot = index_.trait_at(command.trait).slot;
     if (!world_.is_live(command.target) || (slot.has_value() && is_final(command.target, *slot)) ||
-        !in_range(command.trait, command.traits.front().second)) {
+        !in_range(command.trait, command.traits.front().second) || !admits_singles(command)) {
         return;
     }
     const auto left = slot.and_then([&](TraitIndex state) { return variant_trait(command.target, state); });
@@ -577,6 +577,132 @@ void Machine::add(const Command& command, std::size_t index, Touches& touches) {
     if (left.has_value() && *left != command.trait) {
         take(command.target, *left, true, command.producer, index, touches);
     }
+}
+
+namespace {
+
+// Where a spawned tree carries the trait: at its root, at a child, or nowhere.
+enum class Place : std::uint8_t { None, Root, Child };
+
+bool carries(const TraitRecords& traits, TraitIndex trait) {
+    return std::ranges::contains(traits, trait, &TraitRecords::value_type::first);
+}
+
+bool carries(const std::vector<SpawnNode>& nodes, TraitIndex trait) {
+    return std::ranges::any_of(
+        nodes, [&](const SpawnNode& node) { return carries(node.traits, trait) || carries(node.children, trait); });
+}
+
+Place place_of(const Command& command, TraitIndex trait) {
+    if (carries(command.traits, trait)) {
+        return Place::Root;
+    }
+    return carries(command.children, trait) ? Place::Child : Place::None;
+}
+
+}  // namespace
+
+std::vector<SingleRound> Machine::single_rounds(const std::vector<Command>& commands) const {
+    std::vector<SingleRound> rounds;
+    const auto live = world_.live_entities();
+    for (TraitIndex trait = 0; trait < world_.schemas().size(); ++trait) {
+        if (!index_.trait_at(trait).resolved->is_single) {
+            continue;
+        }
+        const auto carrier =
+            std::ranges::find_if(live, [&](std::uint64_t entity) { return world_.has(entity, trait); });
+        SingleRound round{.trait = trait};
+        if (carrier != live.end()) {
+            round.carrier = *carrier;
+            round.stays   = carrier_stays(commands, *carrier, trait);
+        }
+        rounds.push_back(round);
+    }
+    return rounds;
+}
+
+// Follows the commands in order on a copy of the hierarchy, where 0 is the parent of a root.
+bool Machine::carrier_stays(const std::vector<Command>& commands, std::uint64_t carrier, TraitIndex trait) const {
+    const auto* hierarchy = index_.find_trait("std.core.Parent");
+    std::map<std::uint64_t, std::uint64_t> parents;
+    for (const auto entity : world_.live_entities()) {
+        parents[entity] = parent_of(entity).value_or(0);
+    }
+    const auto owns = [&](std::uint64_t ancestor, std::uint64_t entity) {
+        while (entity != 0 && entity != ancestor) {
+            entity = parents.at(entity);
+        }
+        return entity == ancestor;
+    };
+    const auto attach = [&](std::uint64_t entity, const Record& record) {
+        const auto parent = record.at(field_index(hierarchy->index, "parent")).as<EntityValue>().issue;
+        const auto known  = parents.contains(parent) ? parent : 0;
+        if (known == 0 || !owns(entity, known)) {
+            parents[entity] = known;
+        }
+    };
+    const auto may_be_refused = [&](const Command& spawn) {
+        for (TraitIndex made = 0; made < world_.schemas().size(); ++made) {
+            const auto& entry = index_.trait_at(made);
+            if ((entry.ranged || entry.resolved->is_single) && place_of(spawn, made) != Place::None) {
+                return true;
+            }
+        }
+        return false;
+    };
+    for (const auto& command : commands) {
+        const bool known = parents.contains(command.target);
+        if (command.kind == CommandKind::Spawn && !may_be_refused(command)) {
+            parents[command.target] = 0;
+            for (const auto& [made, record] : command.traits) {
+                if (hierarchy != nullptr && made == hierarchy->index) {
+                    attach(command.target, record);
+                }
+            }
+        } else if (command.kind == CommandKind::Destroy && known) {
+            if (owns(command.target, carrier)) {
+                return false;
+            }
+            std::vector<std::uint64_t> doomed;
+            for (const auto entity : parents | std::views::keys) {
+                if (owns(command.target, entity)) {
+                    doomed.push_back(entity);
+                }
+            }
+            for (const auto entity : doomed) {
+                parents.erase(entity);
+            }
+        } else if (command.kind == CommandKind::Remove && command.target == carrier && command.trait == trait) {
+            return false;
+        } else if (known && hierarchy != nullptr && command.trait == hierarchy->index) {
+            if (command.kind == CommandKind::Add) {
+                attach(command.target, command.traits.front().second);
+            } else if (command.kind == CommandKind::Remove) {
+                parents[command.target] = 0;
+            }
+        }
+    }
+    return true;
+}
+
+bool Machine::admits_singles(const Command& command) {
+    std::vector<std::pair<SingleRound*, std::uint64_t>> gifts;
+    for (auto& round : singles_) {
+        const auto place = place_of(command, round.trait);
+        if (place == Place::None || (round.stays && round.carrier == command.target)) {
+            continue;
+        }
+        const auto receiver = place == Place::Root ? command.target : kSpawnedChild;
+        const bool given    = round.given != 0 && (receiver == kSpawnedChild || round.given != receiver);
+        if (round.stays || given) {
+            return false;
+        }
+        gifts.emplace_back(&round, receiver);
+    }
+    for (const auto& [round, receiver] : gifts) {
+        round->given = receiver;
+    }
+    return true;
 }
 
 std::optional<std::uint64_t> Machine::parent_of(std::uint64_t entity) const {
@@ -630,6 +756,7 @@ void Machine::set(const Command& command) {
 
 void Machine::commit_round(const SymbolId* phase, std::uint32_t round, const Occurrence* occurrence) {
     const auto commands = std::exchange(commands_, {});
+    singles_            = commands.empty() ? std::vector<SingleRound>{} : single_rounds(commands);
     Touches touches;
     for (std::size_t index = 0; index < commands.size(); ++index) {
         apply(commands[index], index, touches);
@@ -823,6 +950,10 @@ void Interpreter::set_button(std::string_view input, bool pressed, bool down, bo
 
 void Interpreter::set_screen_size(Vector2 size) {
     machine_->set_screen_size(size);
+}
+
+void Interpreter::set_mouse_position(Vector2 position) {
+    machine_->set_mouse_position(position);
 }
 
 std::uint64_t Interpreter::entity(std::string_view name) const {

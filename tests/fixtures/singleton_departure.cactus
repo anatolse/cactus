@@ -1,0 +1,81 @@
+module singleton_departure
+
+use std.core
+
+# Whether a carrier leaves in a round depends on its owner when the destroy applies.
+
+single trait Terrain:
+    var size: int = 1
+
+trait Tag
+
+trait Log:
+    var step: int = 0
+
+entity Recorder:
+    Log
+
+entity OldOwner:
+    Tag
+
+entity NewOwner:
+    Tag
+
+entity LastOwner:
+    Tag
+
+entity FifthOwner:
+    Tag
+
+entity Heir:
+    Tag
+
+template Follower(owner: entity_id):
+    Parent:
+        parent = owner
+
+template Ground():
+    Terrain
+
+entity Plot:
+    Terrain
+    Parent:
+        parent = OldOwner
+
+entity Other:
+    Tag
+
+entity Third:
+    Tag
+
+rule Advance:
+    each: Log as log
+    on tick:
+        log.step += 1
+        if log.step == 1:
+            add Terrain to Other
+            remove Parent from Plot
+            destroy OldOwner
+        if log.step == 2:
+            add Terrain to Other
+            add Parent to Plot:
+                parent = NewOwner
+            destroy NewOwner
+        if log.step == 3:
+            add Parent to Other:
+                parent = LastOwner
+        if log.step == 4:
+            destroy LastOwner
+            remove Parent from Other
+            add Terrain to Third
+        if log.step == 5:
+            add Terrain to Heir
+            let middle = spawn Follower(owner = FifthOwner)
+            add Parent to Third:
+                parent = middle
+            destroy FifthOwner
+        if log.step == 6:
+            destroy Heir
+            let ground = spawn Ground
+            add Terrain to ground:
+                size = 9

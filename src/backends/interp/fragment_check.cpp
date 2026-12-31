@@ -16,6 +16,8 @@ constexpr std::array kBuiltinCalls{std::string_view{"vec2"},
                                    std::string_view{"quat"},
                                    std::string_view{"color"},
                                    std::string_view{"exists"},
+                                   std::string_view{"float"},
+                                   std::string_view{"duration"},
                                    std::string_view{"range"}};
 
 class FragmentCheck {
@@ -228,28 +230,11 @@ private:
         }
     }
 
-    void single_carrier(const std::optional<SymbolId>& symbol, const SourceLocation& location) {
-        const auto* trait = symbol.has_value() ? index_->trait(*symbol) : nullptr;
-        if (trait != nullptr && trait->resolved->is_single) {
-            reject(location, "a spawn or `add` of a single trait");
-        }
-    }
-
-    void single_carriers(const std::vector<ArchetypeTraitEntry>& traits, const std::vector<ChildArchetypeNode>& nodes) {
-        for (const auto& trait : traits) {
-            single_carrier(trait.resolved_trait_id, trait.location);
-        }
-        for (const auto& node : nodes) {
-            single_carriers(node.traits, node.children);
-        }
-    }
-
     template <typename Spawn>
     void spawn(const Spawn& spawn) {
         initializers(spawn.arguments.bindings);
         archetype_traits(spawn.overrides);
         child_overrides(spawn.child_overrides);
-        single_carriers(spawn.overrides, {});
         const auto* node =
             spawn.resolved_template_id.has_value() ? index_->template_node(*spawn.resolved_template_id) : nullptr;
         if (node == nullptr) {
@@ -261,7 +246,6 @@ private:
         }
         archetype_traits(node->traits);
         children(node->children);
-        single_carriers(node->traits, node->children);
     }
 
     void statements(const std::vector<std::unique_ptr<StmtNode>>& body) {
@@ -284,29 +268,15 @@ private:
                     reject(node.location, "a scene `load`");
                 } else if constexpr (std::is_same_v<Node, ProjectTraitStmt>) {
                     trait_use(node.resolved_trait_id, node.location);
-                } else if constexpr (std::is_same_v<Node, VarAssign>) {
-                    accumulation(node);
                 } else if constexpr (std::is_same_v<Node, SpawnStmt>) {
                     spawn(node);
                 } else if constexpr (std::is_same_v<Node, AddTraitStmt>) {
                     trait_use(node.resolved_trait_id, node.location);
-                    single_carrier(node.resolved_trait_id, node.location);
                 } else if constexpr (std::is_same_v<Node, RemoveTraitStmt> || std::is_same_v<Node, SetTraitStmt>) {
                     trait_use(node.resolved_trait_id, node.location);
                 }
             },
             statement.stmt);
-    }
-
-    void accumulation(const VarAssign& assign) {
-        if (!assign.accumulation.has_value()) {
-            return;
-        }
-        const auto* trait = index_->trait(assign.accumulation->trait);
-        const auto* field = trait == nullptr ? nullptr : find_field(trait->resolved->fields, assign.accumulation->field);
-        if (field != nullptr && field->clamp.has_value()) {
-            reject(assign.location, "an accumulation into a clamped field");
-        }
     }
 
     void expression(const ExprNode& root) {
@@ -349,8 +319,8 @@ private:
         if (call.resolved_struct_id.has_value()) {
             return;
         }
-        if (call.resolved_callee_id.has_value()) {
-            function(*call.resolved_callee_id, call.location);
+        if (const auto callee = index_->callee(call); callee.has_value()) {
+            function(*callee, call.location);
             return;
         }
         const auto* name = std::get_if<IdentExpr>(&call.callee->expr);

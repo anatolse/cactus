@@ -1,10 +1,10 @@
 #include "backends/cpp-entt/type_utils.hpp"
+
 #include "common/ast_expressions.hpp"
 #include "common/codegen_error.hpp"
 #include "common/color_channels.hpp"
 #include "common/duration.hpp"
 #include "common/joined.hpp"
-
 #include "frontend/archetype_reachability.hpp"
 #include "frontend/keep_inputs.hpp"
 #include "frontend/projection_fusion.hpp"
@@ -17,6 +17,7 @@
 #include <cctype>
 #include <charconv>
 #include <cstdint>
+#include <format>
 #include <numbers>
 #include <ranges>
 #include <sstream>
@@ -920,6 +921,63 @@ void EnttCodegenUtils::require_round_tracked(const DecoratedProgram& program,
                                    "' that no commit round tracks");
         }
     }
+}
+
+namespace {
+
+struct SingleGift {
+    const ResolvedTrait* trait = nullptr;
+    bool on_child              = false;
+};
+
+std::string emit_single_guard(const std::vector<SingleGift>& gifts,
+                              const std::string& receiver,
+                              const std::string& ind) {
+    std::vector<std::string> admits;
+    std::string gives;
+    for (const auto& [trait, on_child] : gifts) {
+        const auto cpp = EnttCodegenUtils::trait_cpp_name(*trait->symbol_id);
+        admits.push_back(std::format(
+            "cactus::runtime::entt_backend::admits_single<{}>({}, {}, \"{}\")", cpp, receiver, on_child, trait->name));
+        gives +=
+            std::format("{}cactus::runtime::entt_backend::give_single<{}>({}, {});\n", ind, cpp, receiver, on_child);
+    }
+    const auto admitted = admits.size() == 1 ? admits.front() : "(" + join_strings(admits, " && ") + ")";
+    return ind + "if (!" + admitted + ") { return; }\n" + gives;
+}
+
+}  // namespace
+
+std::string EnttCodegenUtils::emit_single_add_guard(const DecoratedProgram& program,
+                                                    const ResolvedTrait& single,
+                                                    const std::string& receiver,
+                                                    const std::string& ind) {
+    require_round_tracked(program, {&single});
+    return emit_single_guard({{.trait = &single}}, receiver, ind);
+}
+
+std::string EnttCodegenUtils::emit_single_spawn_guard(const DecoratedProgram& program,
+                                                      const SymbolId& archetype,
+                                                      const std::string& receiver,
+                                                      const std::string& ind) {
+    const auto singles = single_traits_of(program, archetype);
+    if (singles.empty()) {
+        return {};
+    }
+    require_round_tracked(program, singles);
+    std::vector<SingleGift> gifts;
+    for (const auto* trait : singles) {
+        const bool on_root = std::ranges::any_of(program.persistence.archetypes, [&](const auto& node) {
+            return node.node.archetype == archetype && node.node.role_path.empty() &&
+                   std::ranges::contains(node.baseline_traits, *trait->symbol_id, &PersistenceBaselineTrait::trait);
+        });
+        gifts.push_back({.trait = trait, .on_child = !on_root});
+    }
+    return emit_single_guard(gifts, receiver, ind);
+}
+
+std::string EnttCodegenUtils::command_effect(const DecoratedProgram& program, const std::string& fields) {
+    return round_single_traits(program).empty() ? "" : ", {" + fields + "}";
 }
 
 std::string EnttCodegenUtils::hierarchy_strategy_cpp(const DecoratedProgram& program) {

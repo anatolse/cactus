@@ -565,7 +565,37 @@ bool Machine::in_range(const TraitRecords& traits, const std::vector<SpawnNode>&
            std::ranges::all_of(children, [&](const SpawnNode& child) { return in_range(child.traits, child.children); });
 }
 
+Value Machine::clamped_total(std::uint64_t entity, TraitIndex trait, std::size_t field, const Record& record) {
+    const auto& stored = record.at(field);
+    if (const auto pending = deltas_.find({entity, trait, field, 0}); pending != deltas_.end()) {
+        auto sum = pending->second;
+        sum.add(stored.as<float>());
+        return clamp_value(trait, field, record, Value{sum.value()});
+    }
+    const auto pending = wide_deltas_.find({entity, trait, field});
+    if (pending == wide_deltas_.end()) {
+        return stored;
+    }
+    return with_clamp_bounds(trait, field, record, stored, [&]<typename T>(T held, T lo, T hi) -> Value {
+        if constexpr (std::is_same_v<T, float>) {
+            std::unreachable();
+        } else {
+            auto sum = pending->second;
+            sum.add(runtime::clamp_units(held));
+            return Value{runtime::from_clamp_units<T>(sum.clamp(runtime::clamp_units(lo), runtime::clamp_units(hi)))};
+        }
+    });
+}
+
 void Machine::flush(std::uint64_t entity, TraitIndex trait, std::size_t field) {
+    if (field_decl(trait, field).clamp.has_value()) {
+        if (auto* record = world_.record(entity, trait); record != nullptr) {
+            (*record)[field] = clamped_total(entity, trait, field, *record);
+        }
+        deltas_.erase({entity, trait, field, 0});
+        wide_deltas_.erase({entity, trait, field});
+        return;
+    }
     const auto in_field = [&](const auto& entry) {
         const auto& key = entry.first;
         return std::get<0>(key) == entity && std::get<1>(key) == trait && std::get<2>(key) == field;
@@ -591,19 +621,26 @@ void Machine::flush_all() {
         const auto [entity, trait, field, lane] = deltas_.begin()->first;
         flush(entity, trait, field);
     }
+    while (!wide_deltas_.empty()) {
+        const auto [entity, trait, field] = wide_deltas_.begin()->first;
+        flush(entity, trait, field);
+    }
 }
 
 Value Machine::read_place(const FieldPlace& place) {
     if (place.snapshot != nullptr) {
         return place.snapshot->at(place.field);
     }
-    flush(place.entity, place.trait, place.field);
+    const bool clamped = field_decl(place.trait, place.field).clamp.has_value();
+    if (!clamped) {
+        flush(place.entity, place.trait, place.field);
+    }
     const auto* record = world_.record(place.entity, place.trait);
     if (record == nullptr) {
         throw std::runtime_error("a read of " + index_.trait_at(place.trait).resolved->canonical_id +
                                  " on an entity that does not carry it");
     }
-    return record->at(place.field);
+    return clamped ? clamped_total(place.entity, place.trait, place.field, *record) : record->at(place.field);
 }
 
 void Machine::write_place(const FieldPlace& place, const std::vector<std::string>& lanes, Value value) {
@@ -623,7 +660,14 @@ void Machine::accumulate(const FieldPlace& place,
                          const std::vector<std::string>& lanes,
                          const Value& delta,
                          bool subtract) {
-    const auto& type = field_decl(place.trait, place.field).type;
+    const auto& declared = field_decl(place.trait, place.field);
+    const auto& type     = declared.type;
+    if (declared.clamp.has_value() && type.kind != TypeKind::Float) {
+        const auto units =
+            delta.is<Duration>() ? runtime::clamp_units(delta.as<Duration>()) : runtime::clamp_units(delta.as<int>());
+        wide_deltas_[{place.entity, place.trait, place.field}].accumulate(units, subtract);
+        return;
+    }
     if (type.kind == TypeKind::Int || type.kind == TypeKind::Duration) {
         auto* record = world_.record(place.entity, place.trait);
         auto& stored = record->at(place.field);
@@ -1248,6 +1292,9 @@ Value Machine::builtin(Frame& frame, const std::string& name, const CallExpr& ca
     for (const auto& arg : call.args) {
         args.push_back(evaluate(frame, *arg));
     }
+    if (name == "float") {
+        return Value{float_arg(args.at(0))};
+    }
     if (name == "exists") {
         return Value{world_.is_live(handle_of(args.at(0)))};
     }
@@ -1277,13 +1324,23 @@ Value Machine::builtin(Frame& frame, const std::string& name, const CallExpr& ca
     fail(call.location, "`" + name + "` with " + std::to_string(args.size()) + " arguments");
 }
 
-NativeContext Machine::native_context() const {
-    return NativeContext{.button =
-                             [this](const SymbolId& input) {
-                                 const auto found = buttons_.find(make_canonical_id(input));
-                                 return found == buttons_.end() ? ButtonState{} : found->second;
-                             },
-                         .screen = screen_};
+NativeContext Machine::native_context() {
+    return NativeContext{
+        .button =
+            [this](const SymbolId& input) {
+                const auto found = buttons_.find(make_canonical_id(input));
+                return found == buttons_.end() ? ButtonState{} : found->second;
+            },
+        .field =
+            [this](std::uint64_t entity, const std::string& name, const std::string& field) {
+                const auto* trait = index_.find_trait(name);
+                return trait != nullptr && world_.has(entity, trait->index)
+                           ? std::optional{read_place(
+                                 {.entity = entity, .trait = trait->index, .field = field_index(trait->index, field)})}
+                           : std::nullopt;
+            },
+        .screen = screen_,
+        .mouse  = mouse_};
 }
 
 Value Machine::call_function(Frame& caller, const SymbolId& func, const CallExpr& call) {
@@ -1333,8 +1390,8 @@ Value Machine::call(Frame& frame, const CallExpr& call) {
     if (call.resolved_struct_id.has_value()) {
         return construct(frame, call, *call.resolved_struct_id);
     }
-    if (call.resolved_callee_id.has_value()) {
-        return call_function(frame, *call.resolved_callee_id, call);
+    if (const auto callee = index_.callee(call); callee.has_value()) {
+        return call_function(frame, *callee, call);
     }
     const auto* ident = std::get_if<IdentExpr>(&call.callee->expr);
     if (ident == nullptr) {

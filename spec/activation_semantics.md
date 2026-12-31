@@ -84,7 +84,14 @@ Excluding a construct restricts the propositions, not the language.
 - Expressions: literals, locals, field reads through aliases, through entity names and
   through pair bindings (`b[T].f`), arithmetic, comparison, logic, `exists`, calls to
   user `func`s, calls to `extern func`s (as effect calls, §3.4), and `std.text.format`
-  over `int`, `float`, `bool` and `string` values (`stdlib-text`).
+  over `int`, `float`, `bool` and `string` values (`stdlib-text`); the conversions
+  `float` and `duration`; `world_position` of `std.transform.flat` and
+  `std.transform.volume`, a field read that gives zero for an entity without the trait
+  (`stdlib-hierarchical-transforms`); `std.input.axis` and `std.input.mouse_position`,
+  which read host state (DSL spec §8).
+- `single` traits (`dsl-singleton-traits`: "A second carrier is a fault"), and `+=` and
+  `-=` into clamped fields (`dsl-clamped-fields`: "Accumulation is projected once per
+  activation").
 - Archetypes: entity and template bodies with template uses (`dsl-templates`), template
   parameters and `children:` nodes; the compiler composes them into one archetype per
   node before the rules here apply. The `Parent` trait of `std.core`, whose `parent`
@@ -133,8 +140,7 @@ traits; hierarchy queries and other world queries; the scene `load`
 statement; persistence save and restore; every other `extern rule` handler, such as
 `std.physics.volume.FollowBodies` and `std.render.models.ModelAnimation`; `extern func`s
 with no reference implementation; cell bindings and required links; `std.text.format` of an `entity_id` or an asset handle, whose text is a raw
-backend handle that `π` (§3.6) never relates; a `spawn` or `add` of a `single` trait,
-whose second carrier is a fault the model does not define.
+backend handle that `π` (§3.6) never relates.
 
 An excluded `extern rule` handler could be added as a step whose effect is any
 terminating function that respects its declared contract. That needs the assumption that
@@ -700,6 +706,23 @@ entity is guarded the same way in creation order; one that fails, with its child
 becomes live, and its handle is stale (`dsl-ranged-let-fields`: "A ranged value is checked
 when its trait value is made"). The runtime also reports the fault, which `≈` does not
 compare.
+
+**Single traits.** For a `single` trait `T` let `c` be its carrier in `w⁻`, or `⊥`. `stays`
+holds when `c ≠ ⊥` and the round neither destroys `c` nor removes `T` from it. Let `g` be
+the entity an earlier command of the round gave `T`, or `⊥`. A `spawn` or `add` that gives
+`T` to `r`, after its `ok` guard:
+
+- when `stays` and `r = c`, acts as in the table;
+- else, when `stays`, or `g ≠ ⊥` and `g ≠ r`, is the identity;
+- else acts as in the table, and `g := r`.
+
+A `spawn` gives `T` to the node of its tree that carries `T`; when one of its `single`
+traits is refused, the whole tree is. `stays` looks at the whole round, but a `destroy t`
+takes `c` only when `c ∈ {t} ∪ desc(t)` in the world that command acts on, so the
+`Parent` changes of the round count in order. A `spawn` that a range or a `single` check
+may refuse counts as refused here, which can only keep `c`. Without a `single` trait this
+rule says nothing. The runtime also reports a refused command as a fault, which `≈` does
+not compare.
 
 **Clamped values.** Every value `ν` of a trait with clamped fields that load, `spawn`,
 `add`, `project` or a keep run makes is stored as `p(ν)`: `ν` with each clamped field moved
@@ -1536,6 +1559,21 @@ With bounds 0 and 4 the guard passes for 7, and 7 is stored (`rawEscapes`). *Wha
 bound reads another entity.* A skipped run would miss a change of the bound;
 `dsl-clamped-fields` forbids such bounds.
 
+**Single traits.** *Claim (Model).* When at most one live entity carries `T` before a round,
+at most one does after it. *Proof.* After the round the carriers are among `c` and the
+entities the round gave `T`. When `stays`, only `c` can be given `T`. Otherwise `c` lost
+`T` or its life, so it carries `T` only when the round gave it back. Every accepted
+receiver equals `g`: the first one sets it, and a later one is accepted only when it is
+`g`. ∎ The order of the departure and the gift does not matter, since `stays` reads the
+whole round. *What fails when `stays` is too small.* If `c` counts as gone but keeps `T`,
+both `c` and `g` carry it (F23).
+
+**Sums into clamped cells.** *Claim (Model).* After a cascade a clamped cell depends on its
+last write and on the multiset of the later deltas, not on their order nor on any read.
+*Proof.* A read leaves `(V(x), A(x))` as it is, a write sets it, and multiset union is
+commutative. ∎ *What fails when a read flushes.* From 9 with maximum 10, `+5` and `−5` give
+9, and 5 when a read in between projects early.
+
 **Degenerate cases.** With `Fin(S) = ∅`, `G_S` without `id` is the right-zero band: the
 last command wins. A plain trait `T` is a state with one variant that is not final, so
 `add T` and `remove T` are `a(T, ν)` and `r`. With no ranged field `ok_T` is always true.
@@ -2305,10 +2343,10 @@ projections and the render stack `projection_patches`, `propagation_reparent`,
 `drawn_picture_volume`, `transform_hierarchy`, `camera_view` and `flat_renderers`; and
 for states, `match` and ranged fields `exclusive_states`, `state_transitions`,
 `ranged_fields`, `trait_lifecycle`, `host_edit_states` and the four churn fixtures
-`state_churn`, `range_churn`, `range_keeps` and `clamped_keeps`. 75 headless fixtures are skipped as outside the
+`state_churn`, `range_churn`, `range_keeps` and `clamped_keeps`. 172 of 235 attached programs are compared. 63 are skipped as outside the
 interpreter's fragment. A skip names every reason; the most common are extern rules with
-no definition (31 fixtures), extern functions with no reference (30), world queries (21),
-native calls (16), `on lost` (16) and `first_hit` (13).
+no definition (30 programs), world queries (25), `on lost` (17), the size functions of
+`std.ui` (14) and `first_hit` (8).
 Fixtures built with the linearization harness, and
 the 4 headless tests that do not use the shared fixture function, are not attached. No difference is listed in
 `tests/reference_diff_known.txt`. The first run found five kinds of difference. All
@@ -2353,7 +2391,7 @@ resolved F4 and F5. `flush-accumulation-per-cell` resolved F3.
 `add-relations-and-keep-to-reference-model` found and resolved F9.
 `add-render-stack-to-reference-model` found F10, and found and resolved F11.
 `make-projection-conflicts-field-precise` resolved F10. `check-ranged-keep-values` resolved F13.
-`clamp-kept-values` resolved F14.
+`clamp-kept-values` resolved F14. `add-singles-to-reference-model` found and resolved F23 and F24.
 
 ### F1. One net lifecycle change from two producers takes the first producer's route
 
@@ -3029,6 +3067,24 @@ entities now never commute, so First and Second need an order. One sender needs 
 See `Spawn.Examples.Repeated.counterexample` and `orderedSenders`. Tests cover both explicit
 orders in [commit_order](../examples/stdlib-fixtures/commit_order.cactus).
 
+### F23. A single trait's round ignored owner changes
+
+**Resolved, meaning.** The backend took the carrier's owners once, when the round
+started. In one round, `remove Parent from c`, `destroy o` and `add T to r`, with `c` below
+`o`, left `c` alive with `T`, but the round counted it as gone and `r` got `T` too: two
+carriers. The opposite round, which attaches `c` to `o` and destroys `o`, refused `r`
+although `c` went. When a round changes `Parent`, the backend now follows its commands in
+order, as R8 states; other rounds take the old path. A `spawn` whose root carries `T`,
+followed by `add T` to that root, was refused as a second carrier and is now accepted.
+Tested: `test_singleton_departure_headless_behavior`, also against the interpreter.
+
+### F24. Extern rules could give a single trait twice
+
+**Resolved, meaning.** The `add` and `spawn` of an extern rule's capabilities had no
+check for a second carrier, and its `remove` did not count as a departure. All three now
+meet the check of R8, and so do host edits. Tested:
+`test_singleton_extern_headless_behavior`.
+
 **Evidence for F15–F20 and F22.** Each of these cases above has a model witness and a compiled
 headless reproduction. [CheckOrders](../formal/checks/CheckOrders.lean)
 checks rejection and both explicit orders for each of them except F17. The pair of F17 has
@@ -3043,7 +3099,7 @@ that may break a correctness property, once found, is listed until a change clos
 F1, F2 and F6 were such classes (determinacy). All are resolved, and that requirement
 lists no row for any of them. F10 (determinacy) and
 F13 (totality) were such classes too, as was F14, and their rows are gone.
-F15–F22 are resolved.
+F15–F24 are resolved.
 
 ## 11. One rule from source to execution
 

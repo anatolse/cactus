@@ -2867,20 +2867,99 @@ void run_parallel_batch(std::span<const std::function<void()>> worker_tasks, con
     worker_pool().run(worker_tasks, main_work);
 }
 
-std::vector<entt::entity> owners_of(const HierarchyIndex* hierarchy, entt::entity entity) {
-    std::vector<entt::entity> owners;
-    if (hierarchy == nullptr || entity == entt::null) {
-        return owners;
+namespace {
+
+// The hierarchy as the commands of a round change it, on top of the state before the round.
+class RoundHierarchy {
+public:
+    RoundHierarchy(const entt::registry& registry, const HierarchyIndex& hierarchy)
+        : registry_(&registry)
+        , hierarchy_(&hierarchy) {}
+
+    // Whether `ancestor` is `entity` or one of its owners.
+    [[nodiscard]] bool owns(entt::entity ancestor, entt::entity entity) const {
+        return any_owner(entity, [&](entt::entity owner) { return owner == ancestor; });
     }
-    // The bound only matters for a host-made cycle.
-    for (auto owner = hierarchy->parent_of(entity); owner != entt::null && owners.size() <= hierarchy->node_count();
-         owner      = hierarchy->parent_of(owner)) {
-        owners.push_back(owner);
+
+    [[nodiscard]] bool alive(entt::entity entity) const {
+        return entity != entt::null && (registry_->valid(entity) || spawned_.contains(entity)) &&
+               !any_owner(entity, [&](entt::entity owner) { return destroyed_.contains(owner); });
     }
-    return owners;
+
+    void spawn(entt::entity entity, entt::entity parent) {
+        spawned_.insert(entity);
+        attach(entity, parent);
+    }
+
+    void attach(entt::entity entity, entt::entity parent) {
+        if (alive(entity) && !owns(entity, parent)) {
+            parents_[entity] = alive(parent) ? parent : entt::entity{entt::null};
+        }
+    }
+
+    void destroy(entt::entity entity) {
+        destroyed_.insert(entity);
+    }
+
+private:
+    template <typename Test>
+    [[nodiscard]] bool any_owner(entt::entity entity, Test test) const {
+        // The bound only matters for a host-made cycle.
+        const auto bound = hierarchy_->node_count() + parents_.size();
+        for (std::size_t steps = 0; entity != entt::null && steps <= bound; ++steps) {
+            if (test(entity)) {
+                return true;
+            }
+            const auto changed = parents_.find(entity);
+            entity             = changed != parents_.end() ? changed->second : hierarchy_->parent_of(entity);
+        }
+        return false;
+    }
+
+    const entt::registry* registry_;
+    const HierarchyIndex* hierarchy_;
+    std::unordered_map<entt::entity, entt::entity> parents_;
+    std::unordered_set<entt::entity> spawned_;
+    std::unordered_set<entt::entity> destroyed_;
+};
+
+bool removes_from_carrier(const SingleRound& round, const CommandEffect& effect) {
+    return effect.subject == round.carrier && effect.removed == round.trait;
 }
 
-namespace {
+// Follows the commands in order: a destroy takes the carrier only if it owns the carrier at that point.
+bool departs_in_order(const SingleRound& round, RoundHierarchy hierarchy) {
+    for (const auto& command : *round.commands) {
+        const auto effect = command.effect();
+        switch (command.kind) {
+            case StructuralCommand::Kind::Destroy:
+                if (!hierarchy.alive(effect.subject)) {
+                    break;
+                }
+                if (hierarchy.owns(effect.subject, round.carrier)) {
+                    return true;
+                }
+                hierarchy.destroy(effect.subject);
+                break;
+            case StructuralCommand::Kind::Remove:
+                if (removes_from_carrier(round, effect)) {
+                    return true;
+                }
+                [[fallthrough]];
+            case StructuralCommand::Kind::Add:
+                if (effect.changes_parent) {
+                    hierarchy.attach(effect.subject, effect.parent);
+                }
+                break;
+            case StructuralCommand::Kind::Spawn:
+                hierarchy.spawn(effect.subject, effect.parent);
+                break;
+            case StructuralCommand::Kind::Set:
+                break;
+        }
+    }
+    return false;
+}
 
 bool carrier_departs(SingleRound& round) {
     if (round.departs.has_value()) {
@@ -2891,7 +2970,7 @@ bool carrier_departs(SingleRound& round) {
             case StructuralCommand::Kind::Destroy:
                 return command.subject == round.carrier || std::ranges::contains(round.owners, command.subject);
             case StructuralCommand::Kind::Remove:
-                return command.subject == round.carrier && command.removed == round.trait;
+                return removes_from_carrier(round, command.effect());
             case StructuralCommand::Kind::Spawn:
             case StructuralCommand::Kind::Add:
             case StructuralCommand::Kind::Set:
@@ -2905,17 +2984,36 @@ bool carrier_departs(SingleRound& round) {
 }
 
 // Re-adding to a carrier that stays changes nothing about who carries the trait.
-bool readds_staying_carrier(SingleRound& round, entt::entity receiver, bool fresh) {
-    return !fresh && receiver == round.carrier && !carrier_departs(round);
+bool readds_staying_carrier(SingleRound& round, entt::entity receiver, bool on_child) {
+    return !on_child && receiver == round.carrier && !carrier_departs(round);
 }
 
 }  // namespace
 
-bool admits_single(SingleRound& round, entt::entity receiver, bool fresh, std::string_view trait) {
-    if (readds_staying_carrier(round, receiver, fresh)) {
+void start_single_round(SingleRound& round,
+                        const entt::registry& registry,
+                        const HierarchyIndex* hierarchy,
+                        bool changes_parent) {
+    if (hierarchy == nullptr || round.carrier == entt::null) {
+        return;
+    }
+    if (changes_parent) {
+        round.departs = departs_in_order(round, RoundHierarchy{registry, *hierarchy});
+        return;
+    }
+    // The bound only matters for a host-made cycle.
+    for (auto owner = hierarchy->parent_of(round.carrier);
+         registry.valid(owner) && round.owners.size() <= hierarchy->node_count();
+         owner = hierarchy->parent_of(owner)) {
+        round.owners.push_back(owner);
+    }
+}
+
+bool admits_single(SingleRound& round, entt::entity receiver, bool on_child, std::string_view trait) {
+    if (readds_staying_carrier(round, receiver, on_child)) {
         return true;
     }
-    const bool given = round.given != entt::null && (fresh || round.given_fresh || round.given != receiver);
+    const bool given = round.given != entt::null && (on_child || round.given_on_child || round.given != receiver);
     const bool held  = round.carrier != entt::null && receiver != round.carrier && !carrier_departs(round);
     if (!given && !held) {
         return true;
@@ -2924,12 +3022,12 @@ bool admits_single(SingleRound& round, entt::entity receiver, bool fresh, std::s
     return false;
 }
 
-void give_single(SingleRound& round, entt::entity receiver, bool fresh) {
-    if (readds_staying_carrier(round, receiver, fresh)) {
+void give_single(SingleRound& round, entt::entity receiver, bool on_child) {
+    if (readds_staying_carrier(round, receiver, on_child)) {
         return;
     }
     round.given       = receiver;
-    round.given_fresh = fresh;
+    round.given_on_child = on_child;
 }
 
 bool passes_range_check(const std::optional<RangeFault>& fault) {

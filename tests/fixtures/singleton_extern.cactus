@@ -1,0 +1,48 @@
+module singleton_extern
+
+use std.core
+
+# An extern rule's commands meet the same check for a second carrier.
+
+single trait Terrain:
+    var size: int = 1
+
+trait Log:
+    var step: int = 0
+
+trait Tag
+
+entity Recorder:
+    Log
+
+entity Owner:
+    Tag
+
+entity First:
+    Terrain
+    Parent:
+        parent = Owner
+
+entity Other:
+    Tag
+
+template Ground():
+    Terrain
+
+template Crate():
+    Tag
+
+extern rule Native:
+    each:
+        Log
+    on tick:
+        writes:
+            Log
+        commands:
+            add Terrain
+            add Parent
+            remove Terrain
+            remove Parent
+            spawn Ground
+            spawn Crate
+            destroy

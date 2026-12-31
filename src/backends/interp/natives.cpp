@@ -58,6 +58,12 @@ ButtonState button(Args a, const NativeContext& context) {
     return context.button(a[0].as<InputValue>().input);
 }
 
+template <typename Vector>
+Value world_position(Args a, const NativeContext& context, const std::string& module) {
+    return context.field(a[0].as<EntityValue>().issue, module + ".WorldTransform", "position")
+        .value_or(Value{Vector{}});
+}
+
 const std::map<std::string, Native>& natives() {
     static const std::map<std::string, Native> table{
         {"std.math.lerp", +[](Args a, const NativeContext&) { return Value{math::lerp(f(a[0]), f(a[1]), f(a[2]))}; }},
@@ -76,7 +82,8 @@ const std::map<std::string, Native>& natives() {
         {"std.math.round", +[](Args a, const NativeContext&) { return Value{math::round(f(a[0]))}; }},
         {"std.math.pow", +[](Args a, const NativeContext&) { return Value{math::pow(f(a[0]), f(a[1]))}; }},
         {"std.math.vec2.length", +[](Args a, const NativeContext&) { return Value{math::vec2::length(v2(a[0]))}; }},
-        {"std.math.vec2.normalize", +[](Args a, const NativeContext&) { return Value{math::vec2::normalize(v2(a[0]))}; }},
+        {"std.math.vec2.normalize",
+         +[](Args a, const NativeContext&) { return Value{math::vec2::normalize(v2(a[0]))}; }},
         {"std.math.vec2.dot", +[](Args a, const NativeContext&) { return Value{math::vec2::dot(v2(a[0]), v2(a[1]))}; }},
         {"std.math.vec2.lerp",
          +[](Args a, const NativeContext&) { return Value{math::vec2::lerp(v2(a[0]), v2(a[1]), f(a[2]))}; }},
@@ -88,9 +95,11 @@ const std::map<std::string, Native>& natives() {
         {"std.math.vec2.rotate",
          +[](Args a, const NativeContext&) { return Value{math::vec2::rotate(v2(a[0]), f(a[1]))}; }},
         {"std.math.vec3.length", +[](Args a, const NativeContext&) { return Value{math::vec3::length(v3(a[0]))}; }},
-        {"std.math.vec3.normalize", +[](Args a, const NativeContext&) { return Value{math::vec3::normalize(v3(a[0]))}; }},
+        {"std.math.vec3.normalize",
+         +[](Args a, const NativeContext&) { return Value{math::vec3::normalize(v3(a[0]))}; }},
         {"std.math.vec3.dot", +[](Args a, const NativeContext&) { return Value{math::vec3::dot(v3(a[0]), v3(a[1]))}; }},
-        {"std.math.vec3.cross", +[](Args a, const NativeContext&) { return Value{math::vec3::cross(v3(a[0]), v3(a[1]))}; }},
+        {"std.math.vec3.cross",
+         +[](Args a, const NativeContext&) { return Value{math::vec3::cross(v3(a[0]), v3(a[1]))}; }},
         {"std.math.vec3.lerp",
          +[](Args a, const NativeContext&) { return Value{math::vec3::lerp(v3(a[0]), v3(a[1]), f(a[2]))}; }},
         {"std.math.vec3.distance",
@@ -109,13 +118,15 @@ const std::map<std::string, Native>& natives() {
         {"std.math.quat.forward", +[](Args a, const NativeContext&) { return Value{math::quat::forward(q(a[0]))}; }},
         {"std.math.quat.right", +[](Args a, const NativeContext&) { return Value{math::quat::right(q(a[0]))}; }},
         {"std.math.quat.up", +[](Args a, const NativeContext&) { return Value{math::quat::up(q(a[0]))}; }},
-        {"std.math.quat.rotate", +[](Args a, const NativeContext&) { return Value{math::quat::rotate(q(a[0]), v3(a[1]))}; }},
+        {"std.math.quat.rotate",
+         +[](Args a, const NativeContext&) { return Value{math::quat::rotate(q(a[0]), v3(a[1]))}; }},
         {"std.math.quat.slerp",
          +[](Args a, const NativeContext&) { return Value{math::quat::slerp(q(a[0]), q(a[1]), f(a[2]))}; }},
         {"std.math.quat.multiply",
          +[](Args a, const NativeContext&) { return Value{math::quat::multiply(q(a[0]), q(a[1]))}; }},
         {"std.math.quat.inverse", +[](Args a, const NativeContext&) { return Value{math::quat::inverse(q(a[0]))}; }},
-        {"std.math.quat.normalize", +[](Args a, const NativeContext&) { return Value{math::quat::normalize(q(a[0]))}; }},
+        {"std.math.quat.normalize",
+         +[](Args a, const NativeContext&) { return Value{math::quat::normalize(q(a[0]))}; }},
         {"std.math.quat.dot", +[](Args a, const NativeContext&) { return Value{math::quat::dot(q(a[0]), q(a[1]))}; }},
         {"std.math.quat.compose",
          +[](Args a, const NativeContext&) { return Value{math::quat::compose(q(a[0]), q(a[1]))}; }},
@@ -153,6 +164,13 @@ const std::map<std::string, Native>& natives() {
          +[](Args a, const NativeContext&) { return Value{random::palette_color(a[0].as<int>())}; }},
         {"std.input.pressed", +[](Args a, const NativeContext& c) { return Value{button(a, c).pressed}; }},
         {"std.input.down", +[](Args a, const NativeContext& c) { return Value{button(a, c).down}; }},
+        // No key bound to an axis is ever held.
+        {"std.input.axis", +[](Args, const NativeContext&) { return Value{0.0F}; }},
+        {"std.input.mouse_position", +[](Args, const NativeContext& c) { return Value{c.mouse}; }},
+        {"std.transform.flat.world_position",
+         +[](Args a, const NativeContext& c) { return world_position<Vector2>(a, c, "std.transform.flat"); }},
+        {"std.transform.volume.world_position",
+         +[](Args a, const NativeContext& c) { return world_position<Vector3>(a, c, "std.transform.volume"); }},
         {"std.input.released", +[](Args a, const NativeContext& c) { return Value{button(a, c).released}; }},
     };
     return table;

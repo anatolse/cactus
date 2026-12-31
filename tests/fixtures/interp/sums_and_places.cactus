@@ -1,0 +1,115 @@
+module sums_and_places
+
+use std.core
+use std.input as inp
+use std.math.vec3 as v3m
+use std.transform.flat as tf
+use std.transform.volume as tv
+
+# Sums into clamped fields with reads and writes in between, and the functions that read
+# positions, the mouse and a resting axis.
+
+trait Tank:
+    var heat: float clamped(min = 0.0, max = 10.0) = 9.0
+    var count: int clamped(min = 0, max = 10) = 9
+    var left: duration clamped(min = 0s, max = 10s) = 9s
+    var full: int clamped(max = 5) = 5
+
+trait Seen:
+    var heat: float = 0.0
+    var count: int = 0
+    var left: duration = 0s
+    var full: int = 0
+
+trait Places:
+    var flat: vec2
+    var volume: vec3
+    var none: vec2 = vec2(7.0, 7.0)
+    var length: float = 0.0
+    var mouse: vec2
+    var steer: float = 7.0
+    var ratio: float = 0.0
+    var wait: duration = 0s
+
+trait Reset:
+    var seen: int = 0
+
+event Cool
+
+entity Boiler:
+    Tank
+    Seen
+
+entity Rewritten:
+    Reset
+    Tank
+
+entity Marker:
+    tf.WorldTransform:
+        position = vec2(3.0, 4.0)
+
+entity Solid:
+    tv.WorldTransform:
+        position = vec3(2.0, 3.0, 6.0)
+
+entity Board:
+    Places
+
+input Steer: axis
+    negative = inp.Key.A
+    positive = inp.Key.D
+
+rule Warm:
+    each:
+        Tank as t
+        Seen
+    on tick:
+        t.heat += 5.0
+        t.count += 5
+        t.left += 5s
+        t.full += 7
+        emit Cool
+
+rule Peek:
+    each:
+        Tank as t
+        Seen as s
+    on Cool:
+        s.heat = t.heat
+        s.count = t.count
+        s.left = t.left
+        s.full = t.full
+
+rule Chill:
+    each:
+        Tank as t
+        Seen
+    after: Peek
+    on Cool:
+        t.heat -= 5.0
+        t.count -= 5
+        t.left -= 5s
+        t.full -= 7
+
+rule Rewrite:
+    each:
+        Tank as t
+        Reset as r
+    after: Warm
+    on tick:
+        t.count += 100
+        t.count = 4
+        t.count += 1
+        r.seen = t.count
+
+rule Look:
+    each: Places as p
+    on tick:
+        p.flat = tf.world_position(Marker)
+        p.volume = tv.world_position(Solid)
+        p.none = tf.world_position(Board)
+        p.length = v3m.length(tv.world_position(Solid))
+        p.mouse = inp.mouse_position()
+        p.steer = inp.axis(Steer)
+        p.ratio = float(3) / 2.0
+        p.wait = duration(1.5)

@@ -125,3 +125,25 @@ A carrier stays unless a command of the round destroys it, destroys an owner it 
 #### Scenario: The carrier goes after the spawn
 - **WHEN** one round first spawns a template that carries `Terrain` and then destroys the old carrier
 - **THEN** the spawn succeeds and no fault is reported
+
+### Requirement: Owner changes count in order
+A `destroy` SHALL take the carrier when the carrier lies below the destroyed entity at that point of the round, so the round's earlier changes of `Parent` count. A carrier attached below an entity whose `spawn` a range or a single check may refuse SHALL count as staying when the same round destroys that entity.
+
+#### Scenario: The carrier is detached before its owner goes
+- **WHEN** one round removes `Parent` from the carrier, then destroys its former owner, and adds `Terrain` to another entity
+- **THEN** the carrier keeps `Terrain`, the other entity does not get it, and a fault is reported
+
+#### Scenario: The carrier is attached to an owner that goes
+- **WHEN** one round attaches the carrier to an entity, then destroys that entity, and adds `Terrain` to another entity
+- **THEN** only the other entity carries `Terrain`, and no fault is reported
+
+#### Scenario: An add to the root the round spawned
+- **WHEN** one round spawns a template whose root carries `Terrain` and runs `add Terrain` with `size = 9` on that root
+- **THEN** the root carries `Terrain` with `size = 9` and no fault is reported
+
+### Requirement: Extern rules meet the check
+The `add`, `remove`, `spawn` and `destroy` commands of an `extern rule` SHALL be checked and counted like a rule's own commands.
+
+#### Scenario: An extern rule adds a second carrier
+- **WHEN** one entity carries `Terrain` and an extern rule's capabilities add `Terrain` to another entity, or spawn a template that carries it
+- **THEN** the command does nothing and a fault is reported

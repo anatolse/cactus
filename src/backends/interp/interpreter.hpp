@@ -79,6 +79,8 @@ public:
     void set_button(std::string_view input, bool pressed, bool down, bool released);
     // What `MeasureScreen` reads, in pixels, until the next call.
     void set_screen_size(Vector2 size);
+    // What `std.input.mouse_position` answers, in pixels, until the next call.
+    void set_mouse_position(Vector2 position);
 
     [[nodiscard]] std::uint64_t entity(std::string_view name) const;
     // Live entities that carry the trait, in creation order.

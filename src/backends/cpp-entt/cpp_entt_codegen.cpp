@@ -871,8 +871,17 @@ void emit_external_spawn_capability(std::ostringstream& out, const DecoratedProg
         out << "        const auto entity = ::cactus::runtime::entt_backend::generated_reserve_entity(registry);\n";
         out << "        ::cactus::runtime::entt_backend::generated_queue_structural_command(\n";
         out << "            ::cactus::runtime::entt_backend::StructuralCommand::Kind::Spawn,\n";
-        out << "            [entity](entt::registry& registry) { (void)" << factory.ref()
-            << "(registry, entity); });\n";
+        out << "            [entity](entt::registry& registry) {\n";
+        out << EnttCodegenUtils::emit_single_spawn_guard(program, target, "entity", "                ");
+        out << "                (void)" << factory.ref() << "(registry, entity);\n";
+        // The round must not follow a spawn that may be refused, or whose owner it can't tell.
+        const bool followed =
+            EnttCodegenUtils::single_traits_of(program, target).empty() &&
+            std::ranges::none_of(template_node.traits, [](const ArchetypeTraitEntry& trait) {
+                return trait.resolved_trait_id.has_value() && is_hierarchy_trait(*trait.resolved_trait_id);
+            });
+        out << "            }" << (followed ? EnttCodegenUtils::command_effect(program, ".subject = entity") : "")
+            << ");\n";
         out << "        return entity;\n";
         out << "    }\n";
     }
@@ -894,7 +903,7 @@ void emit_external_destroy_capability(std::ostringstream& out,
     } else {
         out << "                cactus::runtime::entt_backend::release_entity(registry, target);\n";
     }
-    out << "            }" << (EnttCodegenUtils::round_single_traits(program).empty() ? "" : ", target") << ");\n";
+    out << "            }" << EnttCodegenUtils::command_effect(program, ".subject = target") << ");\n";
     out << "    }\n";
 }
 
@@ -905,6 +914,15 @@ void emit_external_add_capability(std::ostringstream& out, const DecoratedProgra
     }
     out << trait_constraint(traits);
     out << "    void add(entt::entity target, T value = {}) const {\n";
+    const auto hierarchy    = std::ranges::find_if(traits, is_hierarchy_trait);
+    const bool tells_parent = hierarchy != traits.end() && !EnttCodegenUtils::round_single_traits(program).empty();
+    if (tells_parent) {
+        out << "        ::cactus::runtime::entt_backend::CommandEffect effect{.subject = target};\n";
+        out << "        if constexpr (std::same_as<T, " << EnttCodegenUtils::trait_cpp_name(*hierarchy) << ">) {\n";
+        out << "            effect.parent         = value.parent;\n";
+        out << "            effect.changes_parent = true;\n";
+        out << "        }\n";
+    }
     out << "        ::cactus::runtime::entt_backend::generated_queue_structural_command(\n";
     out << "            ::cactus::runtime::entt_backend::StructuralCommand::Kind::Add,\n";
     out << "            [target, value = std::move(value)](entt::registry& registry) mutable {\n";
@@ -912,6 +930,10 @@ void emit_external_add_capability(std::ostringstream& out, const DecoratedProgra
     out << per_trait_statements(
         traits,
         [&](const SymbolId& trait, const std::string&) -> std::string {
+            const auto* resolved = EnttCodegenUtils::find_trait(program, trait, trait.local_name);
+            if (resolved != nullptr && resolved->is_single) {
+                return EnttCodegenUtils::emit_single_add_guard(program, *resolved, "target", "                    ");
+            }
             if (!is_hierarchy_trait(trait) || !EnttCodegenUtils::checks_reparent(program)) {
                 return {};
             }
@@ -929,7 +951,7 @@ void emit_external_add_capability(std::ostringstream& out, const DecoratedProgra
             return EnttPersistenceEmitter::emit_retain_construction(type, "target", "                    ");
         },
         "                ");
-    out << "            });\n";
+    out << "            }" << (tells_parent ? ", effect" : "") << ");\n";
     out << "    }\n";
 }
 
@@ -956,7 +978,15 @@ void emit_external_remove_capability(std::ostringstream& out,
             return EnttPersistenceEmitter::emit_discard_construction(type, "target", "                    ");
         },
         "                ");
-    out << "            });\n";
+    const auto hierarchy = std::ranges::find_if(traits, is_hierarchy_trait);
+    out << "            }"
+        << EnttCodegenUtils::command_effect(
+               program,
+               ".subject = target, .removed = entt::type_hash<T>::value()" +
+                   (hierarchy == traits.end()
+                        ? std::string{}
+                        : ", .changes_parent = std::same_as<T, " + EnttCodegenUtils::trait_cpp_name(*hierarchy) + ">"))
+        << ");\n";
     out << "    }\n";
 }
 
@@ -1702,7 +1732,7 @@ void emit_scheduler_state_struct(std::ostringstream& out,
     const bool hooked = !EnttCodegenUtils::round_single_traits(program).empty() || EnttCodegenUtils::has_link_indices(program);
     if (hooked) {
         out << "void generated_commit_round(entt::registry& registry, const std::vector<StructuralCommand>* "
-               "commands);\n\n";
+               "commands, bool changes_parent);\n\n";
     }
     out << "struct SchedulerState {\n";
     out << "    ActivationRuntime<EventOccurrence> activation"
@@ -1804,10 +1834,10 @@ void emit_commit_round_hook(std::ostringstream& out, const DecoratedProgram& pro
                                ? "&" + EnttCodegenUtils::hierarchy_index_expr(program)
                                : std::string{"nullptr"};
     out << "void generated_commit_round(entt::registry& registry, const std::vector<StructuralCommand>* "
-           "commands) {\n";
+           "commands, [[maybe_unused]] bool changes_parent) {\n";
     for (const auto* trait : singles) {
         out << "    track_single_round<" << EnttCodegenUtils::trait_cpp_name(*trait->symbol_id)
-            << ">(registry, commands, " << hierarchy << ");\n";
+            << ">(registry, commands, " << hierarchy << ", changes_parent);\n";
     }
     if (links) {
         out << "    if (commands != nullptr) {\n";
@@ -1971,11 +2001,9 @@ std::string emit_graph_scheduler_state(const DecoratedProgram& program,
     const std::string output_activation = emit_output_activation(out, program);
     out << "void generated_queue_structural_command(StructuralCommand::Kind kind,\n";
     out << "                                        std::function<void(entt::registry&)> apply,\n";
-    out << "                                        entt::entity subject = entt::null,\n";
-    out << "                                        entt::id_type removed = {}) {\n";
+    out << "                                        CommandEffect effect = {}) {\n";
     out << rule_trace::hook(program, "rule_trace_queue(kind)", "    ");
-    out << "    queue_structural_command(" << output_activation
-        << ", kind, std::move(apply), subject, removed);\n";
+    out << "    queue_structural_command(" << output_activation << ", kind, std::move(apply), effect);\n";
     out << "}\n\n";
     emit_commit_round_hook(out, program);
 
@@ -4393,10 +4421,14 @@ std::string host_give(const DecoratedProgram& program, const ResolvedTrait& trai
         return EnttCodegenUtils::state_variant(program, state_variant_trait(state, variant_name_of_trait(*trait.symbol_id)));
     });
     const auto* ranged = find_ranged_trait(program, trait.symbol_id, trait.name);
-    if (!variant.has_value() && ranged == nullptr) {
+    const bool single  = std::ranges::contains(EnttCodegenUtils::round_single_traits(program), &trait);
+    if (!variant.has_value() && ranged == nullptr && !single) {
         return "";
     }
     std::string give = ", [](entt::registry& registry, entt::entity entity, const " + cpp + "& value) { ";
+    if (single) {
+        give += EnttCodegenUtils::emit_single_add_guard(program, trait, "entity", "");
+    }
     if (ranged != nullptr) {
         give += "if (!" + emit_range_check_passes(*ranged, "value") + ") { return; } ";
     }
@@ -4450,8 +4482,10 @@ void emit_reference_diff_host_edit(std::ostringstream& out, const DecoratedProgr
     const bool has_phases = !program.execution_graph.phases.empty();
     out << "void reference_diff_host_command([[maybe_unused]] const EntityRanks& ranks, const HostCommand& command) {\n";
     if (has_phases) {
-        out << "    [[maybe_unused]] const auto queue = [](StructuralCommand::Kind kind, std::function<void(entt::registry&)> apply) {\n";
-        out << "        generated_queue_structural_command(kind, std::move(apply));\n";
+        out << "    [[maybe_unused]] const auto queue = [](StructuralCommand::Kind kind, "
+               "std::function<void(entt::registry&)> apply, "
+               "CommandEffect effect = {}) {\n";
+        out << "        generated_queue_structural_command(kind, std::move(apply), effect);\n";
         out << "    };\n";
         for (const auto& [trait, cpp] : traits) {
             out << "    if (command.trait == " << EnttCodegenUtils::string_literal_cpp(trait->canonical_id) << ") {\n";

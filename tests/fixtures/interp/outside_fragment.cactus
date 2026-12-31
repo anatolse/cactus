@@ -112,7 +112,7 @@ rule Drive:
     each:
         Unit as u
     on input:
-        u.x = input.axis(Steer)
+        u.x = inp.wheel_delta()
 
 asset Icon: texture = "icon.png"
 

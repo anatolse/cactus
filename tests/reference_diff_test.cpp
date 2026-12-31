@@ -42,12 +42,14 @@ namespace diff    = cactus_test::reference_diff;
 constexpr int kFrames  = 120;
 constexpr float kFrame = 1.0F / 60.0F;
 
-// The window of one run: free of what earlier tests scripted, not the default size, and resized half-way.
+// The window and mouse of one run: free of what earlier tests scripted, not at their defaults, and
+// changed half-way.
 class Window {
 public:
     explicit Window(cactus::interp::Interpreter& interpreter) : interpreter_(&interpreter) {
         cactus_raylib_fake::reset();
         resize(1024, 577);
+        move_mouse(Vector2{.x = 300.0F, .y = 200.0F});
     }
     ~Window() {
         cactus_raylib_fake::reset();
@@ -60,6 +62,7 @@ public:
     void before_frame(int frame) {
         if (frame == kFrames / 2) {
             resize(641, 480);
+            move_mouse(Vector2{.x = 35.5F, .y = 410.0F});
         }
         interpreter_->set_screen_size(backend::screen_size());
     }
@@ -68,6 +71,11 @@ private:
     void resize(int width, int height) {
         cactus_raylib_fake::set_screen_size(width, height);
         interpreter_->set_screen_size(backend::screen_size());
+    }
+
+    void move_mouse(Vector2 position) {
+        cactus_raylib_fake::set_mouse_position(position);
+        interpreter_->set_mouse_position(position);
     }
 
     cactus::interp::Interpreter* interpreter_;

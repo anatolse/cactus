@@ -80,6 +80,16 @@ private theorem stable (p q : Pass K V) (s : Store K V)
     simp [run, update, untouched]
   · simp [run, update, w]
 
+-- A pass leaves alone what a pass without a conflict observes.
+theorem keepsReads (keys : List K) (cover : ∀ k, k ∈ keys) {p q : Pass K V}
+    (ok : decidePair keys p.mode q.mode none = .free) (s : Store K V) :
+    (∀ k, (q.mode k).observes → run alg p s k = s k) ∧ ∀ k, (p.mode k).observes → run alg q s k = s k := by
+  have quiet {a b : Mode} (safe : feeds a b = false) (reads : b.observes) : a.writes = false := by
+    cases b <;> simp [Mode.observes] at reads
+    all_goals simpa [feeds, Mode.reduces] using safe
+  have safe := fun k => noFeed ok k (cover k)
+  exact ⟨fun k h => by simp [run, update, quiet (safe k).1 h], fun k h => by simp [run, update, quiet (safe k).2 h]⟩
+
 private theorem cell (k : K) (a b : Mode) (s x y : V)
     (ab : feeds a b = false) :
     update alg k b (update alg k a s x) y = update alg k a (update alg k b s y) x := by

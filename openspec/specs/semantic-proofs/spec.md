@@ -340,12 +340,13 @@ The check SHALL require every rule-level `after:` and `before:` between two hand
 
 ### Requirement: Unsupported groups are reported
 
-The check SHALL report a group as unsupported when deciding it needs anything outside the field model, and SHALL name the reason. An unsupported group SHALL NOT count as accepted. Missing, repeated and unknown handlers SHALL still be rejected in such a group.
+The check SHALL report a group as unsupported when deciding it needs anything outside its model, and SHALL name the reason. An unsupported group SHALL NOT count as accepted. Missing, repeated and unknown handlers SHALL still be rejected in such a group.
 
 #### Scenario: A handler issues commands
 
-- **WHEN** a handler in the group destroys entities
+- **WHEN** two handlers have no order, one adds a relation row, and the other destroys entities
 - **THEN** the group is reported as unsupported with that reason
+- **AND** commands on plain traits alone do not make a group unsupported
 
 #### Scenario: Two deferred sums share a field
 
@@ -1238,3 +1239,62 @@ The check SHALL NOT accept that a rule that issues a command or an event runs on
 
 - **WHEN** a rule that emits an event is given to the check as a rule that runs only changed rows
 - **THEN** the check does not accept it and names the reason
+
+### Requirement: Conflicts of commands need an order in the plan
+
+The check SHALL decide from the contracts whether the commands of two handlers may be applied in any order. If they may not, the plan SHALL have an edge between the handlers, in the direction that the source orderings or a one-way field conflict give. The check SHALL reject a plan without this edge and name both handlers.
+
+#### Scenario: Destroy and attach
+
+- **WHEN** one handler destroys entities, another adds `Parent`, the source orders them, and the plan loses their edge
+- **THEN** the check rejects the plan and names both handlers
+
+#### Scenario: Different traits
+
+- **WHEN** two handlers add different plain traits and the plan has no edge between them
+- **THEN** the check accepts the plan
+
+#### Scenario: Different fields of one trait
+
+- **WHEN** two handlers set different fields of one trait with `set`
+- **THEN** the check accepts a plan without an edge between them
+- **AND** if both set the same field, it rejects that plan
+
+### Requirement: Started handlers are part of the decision
+
+The check SHALL find the handlers that the events and commands of each handler start, directly or through others. It SHALL find them from the contracts and triggers and SHALL NOT use the delivery edges of the compiler. Two handlers without an order SHALL NOT start handlers that conflict with each other.
+
+#### Scenario: Two events reach writers of one field
+
+- **WHEN** two handlers share no data, emit different events, the handlers of these events assign the same field, and the plan has no edge between the two
+- **THEN** the check does not accept the plan and names the started handlers
+
+#### Scenario: One handler is started twice
+
+- **WHEN** two handlers without an order emit the same event, and its handler assigns a field
+- **THEN** the check does not accept the plan
+
+#### Scenario: A template starts a handler
+
+- **WHEN** a handler spawns a template that carries the trait `T`
+- **THEN** the handlers of `on added T` count as started
+
+#### Scenario: A started handler cannot be read
+
+- **WHEN** a handler started by one side of a pair without an order has an unsupported part, and the other side starts a handler too
+- **THEN** the group is reported as unsupported with the name of the started handler
+
+### Requirement: An accepted plan with commands has a proved consequence
+
+The proofs SHALL establish that, in an accepted plan, every legal order of the required handlers gives the same fields, live entities, traits, values and parent links, after the dispatch and after the work that it starts. The commands of a handler MAY depend on the state, through the reads in its contract. The check SHALL use the same decision as the theorem.
+
+#### Scenario: The data of a command depends on a field
+
+- **WHEN** one handler writes a field that another puts into a trait that it adds, and the plan has no edge between them
+- **THEN** the check rejects the plan
+
+#### Scenario: The claim has limits
+
+- **WHEN** a contributor reads the entry for an accepted plan with commands
+- **THEN** it lists as assumptions correct contracts, the exported traits of templates and the events that the runtime consumes
+- **AND** it excludes the order of new entities, relation rows, range checks and `single` traits from the claim

@@ -1,0 +1,236 @@
+module plan_commands
+use std.core
+
+state Door:
+    Open
+    Closed
+
+trait Stats:
+    var x: float = 0.0
+    var y: float = 0.0
+
+trait Copy:
+    let value: float = 0.0
+
+trait Score:
+    var last: int = 0
+
+trait Board:
+    let size: int = 4
+
+trait Spot:
+    let board: entity_id
+    let x: int in range(0, board[Board].size)
+
+trait Lit
+
+trait Warm
+
+trait Plot
+
+trait Farmer
+
+single trait Chosen
+
+relation Owns:
+    from: Plot
+    to: Farmer
+
+trait Named
+
+entity Root:
+    Named
+
+entity Child:
+    Named
+
+entity Field:
+    Board
+
+entity Unit:
+    Stats
+    Score
+    Plot
+    Farmer
+    Door.Closed
+
+template Torch:
+    KeepOnLoad
+    Lit
+
+template Rock:
+    KeepOnLoad
+    Warm
+
+pub extern event Links
+pub extern event OneName
+pub extern event Traits
+pub extern event Patches
+pub extern event Data
+pub extern event TwoEvents
+pub extern event OneEvent
+pub extern event Births
+pub extern event Rows
+pub extern event Ranges
+pub extern event Singles
+pub extern event Spawners
+pub extern event Unread
+
+event Ping:
+    value: int
+
+event Pong:
+    value: int
+
+event Knock
+
+event Beep
+
+rule Attach:
+    on Links:
+        add Parent to Child:
+            parent = Root
+
+rule Destroy:
+    after: Attach
+    on Links:
+        destroy Root
+
+rule DetachRoot:
+    on OneName:
+        remove Parent from Root
+
+rule DestroyRoot:
+    on OneName:
+        destroy Root
+
+rule Light:
+    on Traits:
+        add Lit to Unit
+
+rule Heat:
+    on Traits:
+        add Warm to Unit
+
+rule AlsoHeat:
+    on Traits:
+        add Warm to Unit
+
+rule SetX:
+    on Patches:
+        set Stats on Unit:
+            x = 1.0
+
+rule SetY:
+    on Patches:
+        set Stats on Unit:
+            y = 1.0
+
+rule SetAgain:
+    after: SetX
+    on Patches:
+        set Stats on Unit:
+            x = 2.0
+
+rule CopyX:
+    on Data:
+        add Copy to Unit:
+            value = Unit[Stats].x
+
+rule WriteX:
+    on Data:
+        Unit[Stats].x = 7.0
+
+rule SendPing:
+    on TwoEvents:
+        emit Ping:
+            value = 1
+
+rule SendPong:
+    after: SendPing
+    on TwoEvents:
+        emit Pong:
+            value = 2
+
+rule HearPing:
+    on Ping:
+        Unit[Score].last = Ping.value
+
+rule HearPong:
+    on Pong:
+        Unit[Score].last = Pong.value
+
+rule PingOne:
+    on OneEvent:
+        emit Ping:
+            value = 1
+
+rule PingTwo:
+    after: PingOne
+    on OneEvent:
+        emit Ping:
+            value = 2
+
+rule MakeTorch:
+    on Births:
+        spawn Torch
+
+rule BirthPing:
+    after: MakeTorch
+    on Births:
+        emit Ping:
+            value = 3
+
+rule SeeLit:
+    on added Lit:
+        Unit[Score].last = 9
+
+rule Own:
+    on Rows:
+        add Owns(Unit, Unit)
+
+rule RowLight:
+    on Rows:
+        add Lit to Child
+
+rule Place:
+    on Ranges:
+        add Spot to Unit:
+            board = Field
+            x = 3
+
+rule RangeLight:
+    on Ranges:
+        add Lit to Child
+
+rule Choose:
+    on Singles:
+        add Chosen to Unit
+
+rule SingleLight:
+    on Singles:
+        add Lit to Child
+
+rule NewTorch:
+    on Spawners:
+        spawn Torch
+
+rule NewRock:
+    on Spawners:
+        spawn Rock
+
+rule SendKnock:
+    on Unread:
+        emit Knock
+
+rule SendBeep:
+    on Unread:
+        emit Beep
+
+rule HearKnock:
+    on Knock:
+        add Door.Open to Unit
+
+rule HearBeep:
+    on Beep:
+        Unit[Stats].y = 1.0

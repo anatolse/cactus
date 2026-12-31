@@ -6,6 +6,7 @@
 #include "frontend/symbol_identity.hpp"
 
 #include <iomanip>
+#include <set>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -31,6 +32,20 @@ std::string json_list(const Items& items, Print print) {
         text += (text.empty() ? "" : ",") + print(item);
     }
     return "[" + text + "]";
+}
+
+inline std::string names(const auto& items) {
+    return json_list(items, [](const auto& item) { return quoted(item); });
+}
+
+std::set<std::string> covered_fields(const auto& record, const auto& patched) {
+    std::set<std::string> fields;
+    for (const auto& field : record.fields) {
+        if (patched.covers(field.name)) {
+            fields.insert(field.name);
+        }
+    }
+    return fields;
 }
 
 template <typename Visit>

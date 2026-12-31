@@ -46,6 +46,13 @@ def decideConflict (conflicting : Bool) (priority : Option Bool) : Decision :=
     | none => .reject
   else .free
 
+theorem freeConflict {conflicting : Bool} {priority : Option Bool}
+    (free : decideConflict conflicting priority = .free) : conflicting = false := by
+  unfold decideConflict at free
+  split at free
+  · split at free <;> contradiction
+  · simp_all
+
 def decideBlocks (conflict : C → C → Bool) (xs ys : List C) (priority : Option Bool) : Decision :=
   decideConflict (xs.any (fun a => ys.any (conflict a))) priority
 

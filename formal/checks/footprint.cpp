@@ -100,11 +100,6 @@ std::vector<std::string> field_names(const Fields& fields) {
     return names;
 }
 
-template <typename Names>
-std::string quoted_names(const Names& names) {
-    return json_list(names, [](const std::string& name) { return quoted(name); });
-}
-
 // Copies a resolved body. It takes accesses from names and resolved ids, never from the marks
 // that contract inference leaves in the tree.
 class BodyExport {
@@ -457,9 +452,9 @@ private:
         return node("issue",
                     {quoted(kind),
                      quoted(target),
-                     quoted_names(fields),
+                     names(fields),
                      json_list(entities, std::identity{}),
-                     quoted_names(ends),
+                     names(ends),
                      data.empty() ? input("()") : call("data", data)});
     }
 
@@ -992,25 +987,16 @@ std::string target_text(const HandlerContract& contract, const EntityTarget& tar
 }
 
 std::set<std::string> assigned_fields(const DecoratedProgram& program, const InferredHandlerCommand& command) {
-    std::set<std::string> fields;
-    const auto add = [&](const auto* record) {
-        for (const auto& field : record->fields) {
-            if (command.patched->covers(field.name)) {
-                fields.insert(field.name);
-            }
-        }
-    };
     if (!command.patched.has_value() || !command.target.has_value()) {
-        return fields;
+        return {};
     }
+    const auto covered = [&](const auto* record) {
+        return record == nullptr ? std::set<std::string>{} : covered_fields(*record, *command.patched);
+    };
     if (command.target->kind == SymbolKind::Relation) {
-        if (const auto* relation = EnttCodegenUtils::find_relation(program, *command.target); relation != nullptr) {
-            add(relation);
-        }
-    } else if (const auto* trait = find_program_trait(program, make_canonical_id(*command.target)); trait != nullptr) {
-        add(trait);
+        return covered(EnttCodegenUtils::find_relation(program, *command.target));
     }
-    return fields;
+    return covered(find_program_trait(program, make_canonical_id(*command.target)));
 }
 
 // The commands and events of the contract. Each entry stands for all sites with its kind and target.
@@ -1020,8 +1006,7 @@ std::vector<std::string> entries_of(const DecoratedProgram& program, const Handl
                            const std::set<std::string>& fields,
                            const std::string& targets,
                            const std::string& sure) {
-        return "[" + quoted(kind) + "," + quoted(target) + "," + quoted_names(fields) + "," + targets + "," + sure +
-               "]";
+        return "[" + quoted(kind) + "," + quoted(target) + "," + names(fields) + "," + targets + "," + sure + "]";
     };
     std::vector<std::string> entries;
     for (const auto& command : contract.commands) {

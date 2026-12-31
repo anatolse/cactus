@@ -43,11 +43,12 @@ def covers (source : Source H K) (plan : Plan H) : Bool :=
 def keepsOrders (source : Source H K) (plan : Plan H) : Bool :=
   source.orders.all fun (a, b) => plan.edge a b
 
-def ordersConflicts (keys : List K) (source : Source H K) (plan : Plan H) : Bool :=
-  check keys plan.order source.contract source.direction plan.edge
+-- `pair` decides which handlers need an order.
+def agrees (pair : H → H → Decision) (source : Source H K) (plan : Plan H) : Bool :=
+  covers source plan && keepsOrders source plan && checkOrder plan.order pair plan.edge
 
 def accept (keys : List K) (source : Source H K) (plan : Plan H) : Bool :=
-  covers source plan && keepsOrders source plan && ordersConflicts keys source plan
+  agrees (source.decision keys) source plan
 
 private theorem growSound {orders : List (H × H)} {a : H} (n : Nat) (seen : List H)
     (known : ∀ b ∈ seen, Relation.TransGen (fun x y => (x, y) ∈ orders) a b) :
@@ -74,31 +75,31 @@ theorem followsSound {orders : List (H × H)} {a b : H} (found : follows orders 
   have same : x = a := by simpa using same
   exact .single (same ▸ step)
 
-variable {keys : List K} {source : Source H K} {plan : Plan H}
+variable {keys : List K} {source : Source H K} {plan : Plan H} {pair : H → H → Decision}
 
-private theorem parts (ok : accept keys source plan) :
+theorem agreement (ok : agrees pair source plan) :
     plan.order.Perm source.required ∧ (∀ a b, (a, b) ∈ source.orders → plan.edge a b) ∧
-    ordersConflicts keys source plan := by
-  simp only [accept, Bool.and_eq_true] at ok
+    checkOrder plan.order pair plan.edge := by
+  simp only [agrees, Bool.and_eq_true] at ok
   refine ⟨of_decide_eq_true ok.1.1, ?_, ok.2⟩
   intro a b mem
   exact List.all_eq_true.mp ok.1.2 (a, b) mem
 
-private theorem transport {members others xs : List H} (perm : members.Perm others)
+theorem transport {members others xs : List H} (perm : members.Perm others)
     (legal : Legal (plan.dispatch members) xs) : Legal (plan.dispatch others) xs :=
   ⟨legal.1.trans perm, legal.2⟩
 
 -- T1. The listed order holds each required handler once and respects its edges.
-theorem coverage (ok : accept keys source plan) :
+theorem coverage (ok : agrees pair source plan) :
     Legal (plan.dispatch source.required) plan.order := by
-  obtain ⟨perm, -, pairs⟩ := parts ok
+  obtain ⟨perm, -, pairs⟩ := agreement ok
   exact transport perm (checkedOrder pairs).1
 
 -- T2. Every legal order keeps the orderings of the source.
-theorem sourceOrder (ok : accept keys source plan) {a b : H} (mem : (a, b) ∈ source.orders)
+theorem sourceOrder (ok : agrees pair source plan) {a b : H} (mem : (a, b) ∈ source.orders)
     (ha : a ∈ source.required) (hb : b ∈ source.required) {xs : List H}
     (legal : Legal (plan.dispatch source.required) xs) : [a, b].Sublist xs := by
-  obtain ⟨perm, orders, pairs⟩ := parts ok
+  obtain ⟨perm, orders, pairs⟩ := agreement ok
   have edge := orders a b mem
   have ne : a ≠ b := by
     rintro rfl
@@ -118,20 +119,19 @@ theorem oneResult (alg : Algebra K V) (cover : ∀ k, k ∈ keys) (pass : H → 
     (s : Store K V) :
     Independent (plan.dispatch source.required) Eq
       (fun xs => xs.foldl (fun t h => run alg (pass h) t) s) := by
-  obtain ⟨perm, -, pairs⟩ := parts ok
+  obtain ⟨perm, -, pairs⟩ := agreement ok
   have same : (fun h => (pass h).mode) = source.contract := funext contracts
   have all := (checkedSchedules alg keys cover plan.order pass source.direction plan.edge
     (same ▸ pairs) s).2
   exact fun xs ys hx hy => all xs ys (transport perm.symm hx) (transport perm.symm hy)
 
 -- T4. The plan orders each conflict in the direction the source requires.
-theorem direction (ok : accept keys source plan) {a b : H} (ne : a ≠ b)
+theorem direction (ok : agrees pair source plan) {a b : H} (ne : a ≠ b)
     (ha : a ∈ source.required) (hb : b ∈ source.required)
-    (first : source.decision keys a b = .left) : plan.edge a b := by
-  obtain ⟨perm, -, pairs⟩ := parts ok
-  have pair := List.all_eq_true.mp (List.all_eq_true.mp
+    (first : pair a b = .left) : plan.edge a b := by
+  obtain ⟨perm, -, pairs⟩ := agreement ok
+  have known := List.all_eq_true.mp (List.all_eq_true.mp
     (Bool.and_eq_true _ _ |>.mp pairs).2 a (perm.mem_iff.mpr ha)) b (perm.mem_iff.mpr hb)
-  simp only [Source.decision] at first
-  simpa [ne, first, Decision.respected] using pair
+  simpa [ne, first, Decision.respected] using known
 
 end Cactus.Schedule.Plans

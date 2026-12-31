@@ -30,7 +30,7 @@ are in `Cactus.Schedule`.
 | Neighbor swaps connect all traversals. | [`connected`, `swapLegal`, `localToGlobal`](Cactus/Schedule.lean) | `Legal`: the list is a permutation of the members and holds no member twice. |
 | Every traversal gives the same world. | [`separateSchedules`](Cactus/Access.lean), or [`commutingFold`](Cactus/Schedule.lean) for a swap law proved another way | `Respects` for each member, `Separate` for each unordered pair. |
 | A supplied handler order respects its edges and leaves only free pairs unordered. | [`checkOrder`, `checkedOrder`](Cactus/Order.lean) | The complete member list and correct pair decisions. |
-| The plan of one linked program runs the handlers its source requires, in the required order. | [`Plans.accept`](Cactus/Plans.lean) with `coverage`, `sourceOrder`, `oneResult` and `direction`. [CheckPlans](checks/CheckPlans.lean) evaluates `accept` on exported facts. | The [assumptions of the plan check](#check-the-plan-of-a-linked-program). |
+| The plan of one linked program runs the handlers its source requires, in the required order. | [`Plans.accept`](Cactus/Plans.lean) with `coverage`, `sourceOrder`, `oneResult` and `direction`. [CheckPlans](checks/CheckPlans.lean) evaluates [`Program.accept`](Cactus/PlanCommands.lean), which adds commands and events, on exported facts. | The [assumptions of the plan check](#check-the-plan-of-a-linked-program). |
 | A modeled plan with downstream work has one result. | [`Determinism.Plan.verified`](Cactus/Determinism.lean) | Complete members, graph, layers and accesses. |
 | A contract covers each access of a modeled body. | [`Contracts.certified`, `Contracts.sound`](Cactus/Contracts.lean) | A `Program` that describes the real body, natives included, and an exhaustive list of values. |
 | A contract covers each access of a real body in a small fragment. | [`Bodies.covers`](Cactus/Bodies.lean) with `footprint`, `coverage` and `reduction`. [CheckFootprints](checks/CheckFootprints.lean) evaluates `covers` on exported bodies. | The [assumptions of the contract check](#check-contracts-against-handler-bodies). |
@@ -67,7 +67,7 @@ the same moment would still race. They say nothing about speed. The cost of row 
 
 ### Stages
 
-Stage 1 is done, and it is documentation. Stage 2 is done for the field model, see
+Stage 1 is done, and it is documentation. Stage 2 is done for fields, commands and events, see
 [the plan check](#check-the-plan-of-a-linked-program). Stage 3 is done for a small fragment, see
 [the contract check](#check-contracts-against-handler-bodies), and stage 4 for the same fragment,
 see [the row order check](#check-the-order-of-rows). In stage 5, runs that skip unchanged rows
@@ -662,12 +662,58 @@ model with three handlers.
 `conflictCheckIsNotEnough` shows that `Fields.check` alone misses the lost handler and the
 lost `after:`.
 
+#### Commands and started handlers
+
+Two handlers without an order must not conflict in their fields, their commands or the events
+that the runtime itself consumes. The same must hold for all handlers that they start, directly
+or through others. One handler that both sides start counts as a pair with itself.
+
+| Two entries of the contracts | Need an order |
+|---|---|
+| `destroy`, and a change of `Parent` or a `spawn` with a parent from outside the template | unless both list only one and the same named entity; with a `spawn`, always |
+| two changes of one trait | unless both remove it, both add it and it has no fields, or both use `set` on different fields |
+| two attachments, or an attachment and a detachment | always |
+| two `spawn` | not decided |
+| a relation row, an `in range` value or a `single` trait, and any other command | not decided |
+| any other two | never |
+
+A handler starts the handlers of each event that it emits, of `on added T` if it adds `T` or
+spawns a template with `T`, and of `on removed T` if it removes `T`. Lean finds them from the
+contracts and triggers. The probe does not export the delivery edges of the compiler, so a lost
+edge cannot hide a conflict. The direction of an order comes from the source or from a one-way
+conflict of fields. A conflict without a direction rejects the plan.
+
+The names below are in `Cactus.Schedule.Plans`, in [PlanCommands](Cactus/PlanCommands.lean).
+
+| Declaration | What it proves |
+|---|---|
+| `entriesEnough` | If two entries need no order, all commands that they allow commute. |
+| `jobsCommute` | Two handlers without a conflict commute, although the data of a command may depend on fields. |
+| `startsAll` | The list of started handlers holds every handler that a chain of deliveries reaches. |
+| `oneState` | All legal orders of an accepted plan give the same fields, entities, traits, values and parents, also after each later stage of started work. |
+| `onlyFields` | Without commands and events the decision is that of `accept` for fields. |
+
+[PlanCommandExamples](Cactus/PlanCommandExamples.lean) shows different results for the refused
+orders. [plan_commands.cactus](checks/plan_commands.cactus) holds linked cases of the table. The
+check damages its accepted plans, and also removes orderings from the source and adds a command
+or an event to a contract.
+
+On 2026-12-31 the 349 linked programs of `examples/` and `tests/fixtures/` had 522 groups of two
+or more handlers. The check accepts 150 and rejects none. Before commands and events it accepted
+54. In the other 372 groups it names a part from the list below.
+
 **Assumptions.** An accepted plan is conditional on
 
 * the parser, name resolution and resolved rule ids;
 * contracts that cover the real handler bodies, which [the next check](#check-contracts-against-handler-bodies) decides for some handlers ([F17](../spec/activation_semantics.md#f17-a-native-camera-action-also-writes-viewport-state) was a counterexample);
 * the exported facts, which the check compares with the source only for `plan.cactus`;
-* associative and commutative reductions.
+* associative and commutative reductions;
+* the exported traits of each template, and the list of events that the runtime consumes;
+* new entities that no other handler of the same stage can name.
+
+The claim leaves out the order of new entities, entities in the `children:` of a template,
+relation rows, range checks and `single` traits. An unordered pair may have one of them on one side only, next to no
+command on the other.
 
 It says nothing about the generated C++ or the order of rows inside a handler. A handler that
 the backend skips during emission stays invisible here.
@@ -675,13 +721,19 @@ the backend skips during emission stays invisible here.
 **Unsupported groups.** The check names the reason and does not count the group as accepted.
 It still rejects a missing, repeated or unknown handler there. The reasons are
 
-* commands, emitted events, effects, projections or native spawns;
+* effects, projections, native spawns or an unknown template;
 * storage writes, relation access, a keep rule, a drawing rule or an external handler;
 * a rule group, `after:` or `before:` on a group, or an `after:` inside a handler;
-* a conflict between handlers whose domains the compiler proved disjoint, because the model
+* a conflict without an order between handlers whose domains the compiler proved disjoint, because the model
   has one key per field for all entities ([plan_domains.cactus](checks/plan_domains.cactus));
-* two `+=` to one `float`, `vec2`, `vec3` or clamped field. The runtime defers these sums and
-  the model has no pending sum ([plan_sums.cactus](checks/plan_sums.cactus)).
+* two `+=` without an order to one `float`, `vec2`, `vec3` or clamped field. The runtime defers these sums and
+  the model has no pending sum ([plan_sums.cactus](checks/plan_sums.cactus));
+* for two handlers without an order: two that both create entities, a relation row, an `in range`
+  value or a `single` trait next to commands, and started handlers that conflict or have one of
+  the parts above.
+
+Started handlers may be reported although they never run at the same stage, because the check
+ignores stages.
 
 ### Check contracts against handler bodies
 

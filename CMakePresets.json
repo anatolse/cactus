@@ -99,6 +99,18 @@
             "configurePreset": "clang-o3-release"
         },
         {
+            "name": "compiler",
+            "displayName": "Compiler only",
+            "configurePreset": "clang-o3-release",
+            "targets": ["cactus"]
+        },
+        {
+            "name": "tests",
+            "displayName": "Tests and examples",
+            "configurePreset": "clang-o3-release",
+            "targets": ["cactus_tests", "cactus_examples"]
+        },
+        {
             "name": "clang-coverage",
             "configurePreset": "clang-coverage"
         }

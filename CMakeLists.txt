@@ -297,6 +297,8 @@ function(cactus_dsl_inputs OUT_VAR ENTRY_SOURCE)
     set(${OUT_VAR} ${sibling_sources} ${CACTUS_STDLIB_SOURCES} PARENT_SCOPE)
 endfunction()
 
+add_custom_target(cactus_examples)
+
 function(cactus_add_example TARGET_NAME)
     set(options EXCLUDE_FROM_ALL)
     set(oneValueArgs SOURCE BACKEND OUTPUT)
@@ -348,6 +350,7 @@ function(cactus_add_example TARGET_NAME)
         ${cactus_example_cactus_sources}
         ${CACTUS_EXAMPLE_EXTRA_SOURCES}
     )
+    add_dependencies(cactus_examples ${TARGET_NAME})
     set_source_files_properties("${generated_output}" PROPERTIES GENERATED TRUE)
     set_property(TARGET ${TARGET_NAME} PROPERTY CXX_STANDARD 23)
     target_compile_features(${TARGET_NAME} PRIVATE cxx_std_23)

@@ -63,6 +63,15 @@ ctest --preset default
 
 See `CMakePresets.json` for MSVC / Clang / release presets.
 
+For daily work, configure the optimized build once, then pick what to build.
+Both presets share one build directory, so switching costs nothing:
+
+```
+cmake --preset clang-o3-release
+cmake --build --preset compiler   # only the cactus CLI
+cmake --build --preset tests      # all tests and examples
+```
+
 The [Lean proofs of state and trait updates](formal/README.md) build separately.
 
 ## Reference interpreter tests

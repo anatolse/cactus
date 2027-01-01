@@ -1326,3 +1326,24 @@ The proofs SHALL establish that two orders of unordered spawners give the same r
 #### Scenario: The compiler misses a call of `older`
 - **WHEN** the compiler accepts two unordered spawners whose entities `older` can tell apart
 - **THEN** the check fails and names that reader
+
+### Requirement: Tree walks have a proved meaning
+The proofs SHALL establish that rules which read one step along a well-founded relation have exactly one solution, and that every order which runs a target after the entities it reads computes it, also for several rules with a fixed order at each target. They SHALL give counterexamples for a read of the target itself and for reads in both directions.
+
+#### Scenario: Reads in both directions
+- **WHEN** a contributor reads the entry for this condition
+- **THEN** it shows a parent and a child whose rules have no solution
+
+### Requirement: Creation order is a proved walk order
+The proofs SHALL establish that, when every parent is older than its children, creation order runs a walk down correctly, and its reverse a walk up. They SHALL give a counterexample for creation order after a reparent.
+
+#### Scenario: A younger parent
+- **WHEN** a contributor reads the entry for this condition
+- **THEN** it shows a child that is older than its parent and gets a wrong value in creation order
+
+### Requirement: The compiler's decision on walks is checked
+A check SHALL compile a list of small programs and compare the compiler with the model: whether a rule or a group of rules is a walk, and its direction. The list SHALL contain at least one program for each condition of `rule-tree-walks`. The check of linked plans SHALL report a walk as outside its proof and SHALL NOT count it as covered.
+
+#### Scenario: The compiler accepts a read between siblings
+- **WHEN** the compiler accepts a pair rule that reads its own projection from a sibling
+- **THEN** the check fails and names that program

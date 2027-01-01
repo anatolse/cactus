@@ -1,0 +1,66 @@
+module tree_walks
+
+use std.core
+
+trait Node:
+    let size: int = 1
+
+trait Stack
+trait Grid
+
+trait Layout:
+    var size: int = 0
+
+trait Total:
+    var size: int = 0
+
+entity Root:
+    Node
+    Stack
+
+entity Item:
+    Node
+    Grid
+    Parent:
+        parent = Root
+
+rule PlaceRoot:
+    each: Node as node
+    without: Parent
+    on tick:
+        project Layout:
+            size = node.size
+
+rule PlaceInStack:
+    pairs:
+        item: Node, Parent
+        above: Stack, Layout
+    where:
+        item[Parent].parent == above
+    on tick:
+        project Layout to item:
+            size = above[Layout].size + 1
+
+rule PlaceInGrid:
+    pairs:
+        item: Node, Parent
+        above: Grid, Layout
+    after:
+        PlaceInStack
+    where:
+        item[Parent].parent == above
+    on tick:
+        project Layout to item:
+            size = above[Layout].size
+
+rule Sum:
+    pairs:
+        item: Node
+        child: Node, Parent, Total
+    where:
+        child[Parent].parent == item
+    reduce per item:
+        below = sum(child[Total].size)
+    on tick:
+        project Total to item:
+            size = item[Node].size + below

@@ -413,6 +413,14 @@ add_executable(test_pair_plans test_pair_plans.cpp)
 target_link_libraries(test_pair_plans PRIVATE cactus_frontend Catch2::Catch2WithMain)
 add_test(NAME PairPlanTests COMMAND test_pair_plans)
 
+add_executable(test_tree_walks test_tree_walks.cpp)
+target_link_libraries(test_tree_walks PRIVATE cactus_frontend Catch2::Catch2WithMain)
+target_compile_definitions(test_tree_walks PRIVATE
+    CACTUS_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    CACTUS_TEST_BINARY_DIR="${CMAKE_BINARY_DIR}"
+)
+add_test(NAME TreeWalkTests COMMAND test_tree_walks)
+
 add_executable(test_semantic_trait_parameters test_semantic_trait_parameters.cpp)
 target_link_libraries(test_semantic_trait_parameters PRIVATE cactus_frontend Catch2::Catch2WithMain)
 target_compile_definitions(test_semantic_trait_parameters PRIVATE
@@ -1715,6 +1723,18 @@ cactus_add_headless_behavior_test(test_entity_age_persistence_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_entity_age_persistence_headless_behavior.cpp
 )
 
+cactus_add_headless_behavior_test(test_tree_walks_headless_behavior
+    CACTUS_SOURCE tests/fixtures/tree_walks_runtime.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_tree_walks_headless_behavior.cpp
+)
+
+cactus_add_headless_behavior_test(test_tree_walk_strategies_headless_behavior
+    CACTUS_SOURCE tests/fixtures/perf/perf_tree_walk.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_tree_walk_strategies_headless_behavior.cpp
+)
+
 cactus_add_headless_behavior_test(test_prefix_folds_headless_behavior
     CACTUS_SOURCE tests/fixtures/prefix_folds_runtime.cactus
     BACKEND cpp-entt
@@ -2535,7 +2555,7 @@ foreach(shape IN ITEMS static_keep union_fold equality_reduce grid_region row_jo
         unused_transform_kind effect_folds effect_channels sprite_rows viewport_selection viewport_plain
         shape_rectangles shape_lines projected_read earlier_reader ui_frame semi_join route_repair still_transforms state_transitions field_folds origin_widening
         incremental_tick spawn_waves every_frame relation_keep_delta maintained_rows relation_keeps full_keeps
-        ranged_keep editor blast_forest prefix_fold)
+        ranged_keep editor blast_forest prefix_fold tree_walk)
     set(perf_target test_perf_${shape}_benchmark)
     set(perf_codegen_flags)
     if(shape STREQUAL "wide_level")
@@ -2655,7 +2675,10 @@ if(LAKE_EXE)
              COMMAND "${LAKE_EXE}" env lean --run checks/CheckFootprints.lean $<TARGET_FILE:footprint_probe>
                      --steps $<TARGET_FILE:rows_probe>
              WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/formal")
-    set(formal_checks LinkedPlanCheck LinkedPlanCheck.cactus-dungeon FootprintCheck FootprintCheck.cactus-dungeon
+    add_test(NAME TreeWalkCheck
+             COMMAND "${LAKE_EXE}" env lean --run checks/CheckWalks.lean $<TARGET_FILE:cactus>
+             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/formal")
+    set(formal_checks TreeWalkCheck LinkedPlanCheck LinkedPlanCheck.cactus-dungeon FootprintCheck FootprintCheck.cactus-dungeon
         RowVisitCheck SkippedRowCheck)
     set_tests_properties(SemanticProofs PROPERTIES FIXTURES_SETUP semantic_proofs)
     set_tests_properties(${formal_checks} PROPERTIES FIXTURES_REQUIRED semantic_proofs)

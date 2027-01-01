@@ -9,6 +9,7 @@
 #include "frontend/native_result_ordering.hpp"
 #include "frontend/projection_fusion.hpp"
 #include "frontend/symbol_identity.hpp"
+#include "frontend/tree_walks.hpp"
 
 #include "backends/cpp-entt/accumulation_plan.hpp"
 #include "backends/cpp-entt/clamped_fields.hpp"
@@ -2347,11 +2348,21 @@ void emit_dispatch_calls(std::ostringstream& out,
                          const DeliveryPlan& delivery,
                          const std::vector<DispatchCall>& calls,
                          bool routed = false) {
+    const auto walk_flushes = [&](const TreeWalk& walk) {
+        std::string flushes;
+        for (const auto& identity : walk.handlers) {
+            flushes += accumulation.entry_flushes(identity);
+        }
+        return flushes;
+    };
     const auto text = [&](const DispatchCall& call) {
-        auto body = rule_trace::wrap_handler_call(
-            program,
-            call.identity,
-            accumulation.entry_flushes(call.identity) + call.prepare + call.text + accumulation.exit_rebase(call.identity));
+        const auto* walk = tree_walk_of(program.execution_graph, call.identity);
+        auto body        = walk != nullptr
+                               ? walk_flushes(*walk) + call.text
+                               : rule_trace::wrap_handler_call(program,
+                                                               call.identity,
+                                                               accumulation.entry_flushes(call.identity) + call.prepare +
+                                                                   call.text + accumulation.exit_rebase(call.identity));
         if (!delivery.cyclic()) {
             return body;
         }
@@ -2434,6 +2445,23 @@ void emit_dispatch_calls(std::ostringstream& out,
     out << "#endif  // CACTUS_LINEARIZATION_HARNESS\n";
 }
 
+// Runs every rule of `walk` at the place of its first one; no handler outside may run between them.
+std::string tree_walk_call(const DecoratedProgram& program, const TreeWalk& walk) {
+    const std::string runtime = "cactus::runtime::entt_backend::";
+    std::string rules;
+    for (const auto& identity : walk.handlers) {
+        const auto callee = cactus_handler_callee(program, identity).value();
+        const auto rule   = runtime + "TreeWalkRule<" + cpp_type_ref(identity.trigger.symbol) + ">";
+        rules += "            " + rule + "{.targets = &" + callee +
+                 "_targets, .run = [](entt::registry& registry, const auto& phase, std::span<const entt::entity> targets) {\n" +
+                 rule_trace::wrap_handler_call(program, identity, "    " + callee + "(registry, phase, targets);\n") +
+                 "            }},\n";
+    }
+    return "    " + runtime + "run_tree_walk(registry, " + EnttCodegenUtils::hierarchy_index_expr(program) +
+           ", phase,\n        std::array{\n" + rules + "        },\n        " +
+           EnttCodegenUtils::hierarchy_strategy_cpp(program) + ", " + (walk.parents_first ? "true" : "false") + ");\n";
+}
+
 // `emitted` records whether any of `identities` is a handler of `phase`.
 std::vector<DispatchCall> phase_dispatch_calls(const DecoratedProgram& program,
                                                const auto& phase,
@@ -2444,6 +2472,14 @@ std::vector<DispatchCall> phase_dispatch_calls(const DecoratedProgram& program,
     for (const auto& identity : identities) {
         // Its readers compute a fused projection, so its handler never runs.
         if (is_fused_projector(program, identity)) {
+            continue;
+        }
+        if (const auto* walk = tree_walk_of(program.execution_graph, identity);
+            walk != nullptr && identity.trigger.symbol == phase.phase) {
+            emitted = true;
+            if (identity == walk->handlers.front()) {
+                calls.push_back(DispatchCall{.identity = identity, .text = tree_walk_call(program, *walk)});
+            }
             continue;
         }
         std::ostringstream call;

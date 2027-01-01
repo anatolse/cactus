@@ -2978,6 +2978,86 @@ trait_parameters.cactus stdlib-fixtures trait_parameters.VisiblePassed/on std.co
     named_writes: [trait_parameters.Log: trait_parameters.Recorder{visible_passed}]
     named_requirements: trait_parameters.Log/trait_parameters.Recorder
     iteration_order: creation
+tree_walks_runtime.cactus fixtures tree_walks_runtime.Deeper/on std.core.late_tick
+    reads: std.core.Parent tree_walks_runtime.Depth
+    read_fields: std.core.Parent{parent} tree_walks_runtime.Depth{value}
+    write_fields:
+    write_kinds:
+    bound_reads: 0:std.core.Parent 1:tree_walks_runtime.Depth
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+tree_walks_runtime.cactus fixtures tree_walks_runtime.GiveShares/on std.core.late_tick
+    reads: std.core.Parent tree_walks_runtime.Share tree_walks_runtime.Total
+    read_fields: std.core.Parent{parent} tree_walks_runtime.Share{bits} tree_walks_runtime.Total{bits}
+    write_fields:
+    write_kinds:
+    bound_reads: 0:std.core.Parent 0:tree_walks_runtime.Total 1:tree_walks_runtime.Share
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+tree_walks_runtime.cactus fixtures tree_walks_runtime.InGrid/on std.core.late_tick
+    reads: std.core.Parent tree_walks_runtime.Path
+    read_fields: std.core.Parent{parent} tree_walks_runtime.Path{digits}
+    write_fields:
+    write_kinds:
+    bound_reads: 0:tree_walks_runtime.Path 1:std.core.Parent
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+tree_walks_runtime.cactus fixtures tree_walks_runtime.InStack/on std.core.late_tick
+    reads: std.core.Parent tree_walks_runtime.Path
+    read_fields: std.core.Parent{parent} tree_walks_runtime.Path{digits}
+    write_fields:
+    write_kinds:
+    bound_reads: 0:std.core.Parent 1:tree_walks_runtime.Path
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+tree_walks_runtime.cactus fixtures tree_walks_runtime.Measure/on std.core.late_tick
+    reads: std.core.Parent tree_walks_runtime.Height
+    read_fields: std.core.Parent{parent} tree_walks_runtime.Height{value}
+    write_fields:
+    write_kinds:
+    bound_reads: 0:std.core.Parent 0:tree_walks_runtime.Height
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+tree_walks_runtime.cactus fixtures tree_walks_runtime.Prune/on std.core.tick
+    reads: tree_walks_runtime.Node tree_walks_runtime.Script
+    read_fields: tree_walks_runtime.Node{bit} tree_walks_runtime.Script{step}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads: [tree_walks_runtime.Director: tree_walks_runtime.Script{step}]
+    named_writes:
+    named_requirements: tree_walks_runtime.Director/tree_walks_runtime.Script
+    iteration_order: creation
+tree_walks_runtime.cactus fixtures tree_walks_runtime.Reparent/on std.core.tick
+    reads: tree_walks_runtime.Node tree_walks_runtime.Script
+    read_fields: tree_walks_runtime.Node{bit} tree_walks_runtime.Script{step}
+    write_fields:
+    write_kinds:
+    bound_reads: 0:tree_walks_runtime.Node 1:tree_walks_runtime.Node
+    named_reads: [tree_walks_runtime.Director: tree_walks_runtime.Script{step}]
+    named_writes:
+    named_requirements: tree_walks_runtime.Director/tree_walks_runtime.Script
+    iteration_order: free
+tree_walks_runtime.cactus fixtures tree_walks_runtime.SumUp/on std.core.late_tick
+    reads: std.core.Parent tree_walks_runtime.Node tree_walks_runtime.Total
+    read_fields: std.core.Parent{parent} tree_walks_runtime.Node{bit} tree_walks_runtime.Total{bits}
+    write_fields:
+    write_kinds:
+    bound_reads: 0:tree_walks_runtime.Node 1:std.core.Parent 1:tree_walks_runtime.Total
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
 voxel_volume.cactus stdlib-fixtures std.physics.volume.Depenetrate/on std.core.fixed_tick
     reads: std.physics.volume.BoxCollider std.physics.volume.CapsuleCollider std.physics.volume.CharacterBody std.physics.volume.Collider std.physics.volume.SphereCollider std.transform.volume.WorldTransform
     read_fields: std.physics.volume.BoxCollider{*} std.physics.volume.CapsuleCollider{*} std.physics.volume.CharacterBody{*} std.physics.volume.Collider{layer,mask} std.physics.volume.SphereCollider{*} std.transform.volume.WorldTransform{position,rotation}

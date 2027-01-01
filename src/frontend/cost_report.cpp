@@ -7,6 +7,7 @@
 #include "frontend/field_folds.hpp"
 #include "frontend/keep_inputs.hpp"
 #include "frontend/pair_plans.hpp"
+#include "frontend/tree_walks.hpp"
 
 #include <algorithm>
 #include <format>
@@ -701,6 +702,8 @@ private:
             case ScheduleEdgeKind::ExplicitRule:
             case ScheduleEdgeKind::ExplicitGroup:
                 return declared(edge);
+            case ScheduleEdgeKind::TreeWalk:
+                return "ordered with another rule of one walk along `Parent`";
             case ScheduleEdgeKind::DataConflict:
             case ScheduleEdgeKind::EffectConflict:
             case ScheduleEdgeKind::ChannelConflict:
@@ -757,9 +760,49 @@ private:
         return found == methods_->end() ? nullptr : &found->second;
     }
 
+    // `, <direction>` of the handler's tree walk and the other rules in it.
+    [[nodiscard]] std::string walk_text(const HandlerNode& handler) const {
+        const auto* walk = tree_walk_of(*graph_, handler.identity);
+        if (walk == nullptr) {
+            return {};
+        }
+        std::vector<std::string> others;
+        for (const auto& other : walk->handlers) {
+            if (other != handler.identity) {
+                others.push_back(make_canonical_id(other.rule));
+            }
+        }
+        return ", " + std::string(walk_direction(*walk)) + (others.empty() ? "" : " with " + joined(others, ", "));
+    }
+
     [[nodiscard]] std::string method_suffix(const HandlerNode& handler) const {
         const auto* text = method(handler);
-        return text == nullptr ? std::string{} : "  via " + *text;
+        return text == nullptr ? std::string{} : "  via " + *text + walk_text(handler);
+    }
+
+    // The reads that decide the direction of the handler's tree walk, and the operand that steps along `Parent`.
+    [[nodiscard]] std::string walk_lines(const HandlerNode& handler) const {
+        const auto* walk = tree_walk_of(*graph_, handler.identity);
+        if (walk == nullptr) {
+            return {};
+        }
+        const auto& access  = handler.contract.tree_access.value();
+        const auto binding  = [&](std::size_t index) { return "`" + handler.contract.pair_bindings.at(index).name + "`"; };
+        const auto target   = access.target.value();
+        const auto relative = std::string(walk->parents_first ? ", the parent of " : ", a child of ") + binding(target);
+        const auto projected = [&](const SymbolId& trait) {
+            return std::ranges::any_of(walk->handlers, [&](const HandlerIdentity& member) {
+                return nodes_.at(member)->contract.projects.contains(trait);
+            });
+        };
+        std::string lines;
+        for (const auto& read : access.reads) {
+            if (!read.kept && projected(read.trait)) {
+                lines += "  walk read: " + make_canonical_id(read.trait) + " of " + binding(read.binding.value()) +
+                         relative + ", at " + location_text(read.location) + "\n";
+            }
+        }
+        return lines + "  walk step: `where:` operand at " + location_text(access.join) + "\n";
     }
 
     [[nodiscard]] static std::string_view shape_text(SpatialShapeKind kind) {
@@ -806,7 +849,7 @@ private:
             return {};
         }
         const auto& contract = handler.contract;
-        std::string lines    = "  method: " + *text + "\n";
+        std::string lines    = "  method: " + *text + walk_text(handler) + "\n" + walk_lines(handler);
         const auto binding   = [&](std::size_t index) {
             return index < contract.pair_bindings.size() ? contract.pair_bindings[index].name : std::to_string(index);
         };

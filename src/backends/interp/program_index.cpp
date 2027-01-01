@@ -2,6 +2,7 @@
 
 #include "backends/interp/reference_externs.hpp"
 #include "frontend/keep_inputs.hpp"
+#include "frontend/tree_walks.hpp"
 
 #include <algorithm>
 #include <ranges>
@@ -170,7 +171,7 @@ void ProgramIndex::index_handlers() {
             }
         }
         handlers_.push_back(
-            HandlerEntry{.rank = rank, .graph = &*node, .rule = rule->second, .body = body, .keep_depth = depth});
+            HandlerEntry{.rank = rank, .graph = &*node, .rule = rule->second, .body = body, .keep_depth = depth, .walk = tree_walk_of(graph, identity)});
         if (const auto* trait = this->trait(identity.trigger.symbol); trait != nullptr && identity.trigger.is_lifecycle()) {
             watched_[trait->index] = true;
         }

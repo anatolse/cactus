@@ -438,7 +438,8 @@ pick seeded random linearizations (Tested: `test_linearization_sample_headless_b
 **R2. Run a pass.** A pass of `h` for occurrence `o` (or none, for a phase) runs the
 steps below. The candidate rows are fixed when it starts: `L` and `M` do not change
 during it (§3.5), and an entry the pass itself projects adds and removes no row of it
-(DSL spec §3.16); field values change as rows run (R3).
+(DSL spec §3.16); field values change as rows run (R3). The rules of a tree walk are the
+exception: R2w runs them.
 
 1. **Gate.** Evaluate `when:` once. When it is false, the pass runs no row
    (`dsl-when-clause`: "`when:` evaluates once per pass"; §10 F7).
@@ -551,6 +552,16 @@ handler cardinality"), `targeted-event-delivery` ("Target routing constrains
 relation consumers"), `dsl-trait-lifecycle-triggers` ("Targeted delivery after
 commit"), `dsl-pair-relations` ("Pair passes use deterministic membership snapshots",
 "Pair relation semantics are directed and finite").
+
+**R2w. Tree walk.** A tree walk is a group of pair rules of one phase that read what the
+group projects, each read one `Parent` step away from the rule's target and all in one
+direction (DSL spec §3.16). R1 places the group as one step. Let `depth(e)` be the number of
+ancestors of `e`. For each depth, increasing when the rules read the parent and decreasing
+when they read the children, and for each rule in schedule order, run a pass (R2) whose
+target binding ranges over the targets of that depth. The other binding uses the table `P`
+at that moment. So a candidate can appear during the walk, but only from an entry of an
+earlier depth. `w` and the stored traits do not change during the walk, since a rule of it
+only projects.
 
 ### 6.3 Row execution and live reads
 
@@ -1376,7 +1387,7 @@ both while they agree, and stops at the first step where they differ.
 *Proof.* R8 applies `K` in order, and `add` replaces `T` whole. ∎ So a host edit is a
 word, not a set: both runs apply it in the order given.
 
-### 7.7 Projections, neutral steps, propagation and assets
+### 7.7 Projections, neutral steps, propagation, tree walks and assets
 
 **Domain.** The tables `P` of §3.1, the steps of §6.9 and the asset values of §3.6.
 
@@ -1449,6 +1460,16 @@ operations to the same operands. ∎ *Condition.* The traversal must be parent-f
 current forest. Creation order is parent-first only while no entity has a younger parent.
 A reparent can break that; then a sweep in creation order would read the parent's value
 of the previous activation.
+
+**W1 (a walk has one meaning).** *Claim (Model).* The entries that R2w gives are the only
+ones where each target has the entry that its rules compute from the entries they read. Any
+order that runs each target after the entities it reads gives the same ones.
+
+*Proof.* `Parent` is a finite forest, so depth increases along each child step and no chain
+of reads is endless. Then `TreeWalk.unique` and `TreeWalk.walkSolves` apply, and
+`TreeWalk.levelByRule` lets a level run rule by rule. Creation order is such an order when
+every parent is older than its children (`TreeWalk.creationDown`, `creationUp`), which fails
+after a reparent (`creationAfterReparent`). ∎
 
 **A1 (naming assets commutes with evaluation).** *Claim (Model).* For every expression
 `x` of the fragment that yields an asset value, the backend computes `ν(x)`; and a
@@ -2280,6 +2301,7 @@ fixture is `tests/fixtures/interp/states_and_ranges.cactus`.
 | Trace 8.12 | as §5, R11, R8, R5 | — | `test_reference_interpreter` "§8.12: …" | Tested: `test_host_edits_headless_behavior` (native) |
 | §3.1 `P`, §5 clear, R3 Project | dsl-projected-traits: "Projected trait values are coalesced, not accumulated"; DSL §3.16, §4.1.1; backend-cpp-entt: "cpp-entt backend coalesces projected registry components" | `project_trait`, `reset_projected` (`runtime.hpp`); `DecoratedProgram::projection_phase` | `World::project`, `World::clear_projected`, `Machine::activate` | Tested: `test_projection_patches_headless_behavior`; `test_reference_interpreter` "[projection]" |
 | §7.7 P3 | DSL §3.16: "a program cannot tell the difference"; projection-fusion | `fusion_plan_of`, `fused_entry` | the table is always stored | Tested: the differential comparison, whose native dump computes a fused entry |
+| R2w, §7.7 W1 | rule-tree-walks; backend-cpp-entt: "Tree walks are linear" | `tree_walks.cpp`; `TreeWalkOrder`, `run_tree_walk` (`runtime.hpp`): creation order for one rule when no rule can reparent, else by depth | `Machine::run_walk`, always by depth | Tested: `test_tree_walks_headless_behavior`, `test_tree_walk_strategies_headless_behavior`; `test_reference_interpreter` "[tree-walks]"; proved for a model by `TreeWalk.walkSolves` |
 | §6.9 N, §7.7 N1 | handler-contracts; DSL §3.11.1 | drawing rules and graphics-only extern rules | `is_world_neutral` (`reference_externs.cpp`); such handlers are not indexed | Tested: `test_reference_interpreter` "[neutral]" |
 | §6.9 T, §7.7 T1 | stdlib-hierarchical-transforms | `propagate_hierarchy` (`runtime.cpp`), `DepthOrder` when a rule can reparent | `Machine::propagate_transforms` | Tested: `test_reference_interpreter` "[propagation]"; `test_runtime_hierarchy`; `test_propagation_reparent_headless_behavior` (a younger parent) |
 | §6.9 S | reference-interpreter: "The screen size is host state read between activations" | `screen_size` | `Interpreter::set_screen_size`, `Machine::measure_screen` | Tested: `test_reference_interpreter` "[screen]" |
@@ -2394,6 +2416,7 @@ resolved F4 and F5. `flush-accumulation-per-cell` resolved F3.
 `make-projection-conflicts-field-precise` resolved F10. `check-ranged-keep-values` resolved F13.
 `clamp-kept-values` resolved F14. `add-singles-to-reference-model` found and resolved F23 and F24.
 `observe-spawn-order-in-pairs` resolved F25. `order-entities-by-creation` found and resolved F26.
+`walk-parent-tree-in-rules` found and resolved F27.
 
 ### F1. One net lifecycle change from two producers takes the first producer's route
 
@@ -3120,6 +3143,17 @@ one binding at a time in F25 does not cover it. Tested:
 [entity_age](../examples/stdlib-fixtures/entity_age.cactus) and
 [CheckSpawn](../formal/checks/CheckSpawn.lean).
 
+### F27. A rule along `Parent` ran one level only
+
+**Resolved, meaning.** A pair rule that projects to an item what it reads from the item's
+parent, or from its children, was accepted. But R2 fixes the rows when the pass starts, so a
+chain of three entities got two entries (`TreeWalk.oneLevel`). Two rules that read
+each other's projections were an error, whatever they read. Such rules are now a tree walk
+(R2w), which gives each target the one solution of its rules. A pair rule that reads its own
+projection in any other way is an error. Tested: `test_tree_walks`,
+`test_tree_walks_headless_behavior`, also against the interpreter, and
+[CheckWalks](../formal/checks/CheckWalks.lean).
+
 **Evidence for F15–F20 and F22.** Each of these cases above has a model witness and a compiled
 headless reproduction. [CheckOrders](../formal/checks/CheckOrders.lean)
 checks rejection and both explicit orders for each of them except F17. The pair of F17 has
@@ -3134,7 +3168,7 @@ that may break a correctness property, once found, is listed until a change clos
 F1, F2 and F6 were such classes (determinacy). All are resolved, and that requirement
 lists no row for any of them. F10 (determinacy) and
 F13 (totality) were such classes too, as was F14, and their rows are gone.
-F15–F26 are resolved.
+F15–F27 are resolved.
 
 ## 11. One rule from source to execution
 

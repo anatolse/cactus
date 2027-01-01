@@ -14,7 +14,7 @@ project TraitName to target_entity:
     field = value
 ```
 
-If no target expression is supplied, the target SHALL be the current `self` entity where that binding exists. For a live target, a project statement SHALL update the partial function from live identities to values of this trait immediately. Later reads in the same handler SHALL see that update. Pass membership SHALL still be fixed at pass start.
+With no target expression, the target SHALL be `self` where that binding exists. For a live target, the statement SHALL update the table of this trait immediately, and later reads in the same handler SHALL see it. Pass membership SHALL be fixed at pass start, except in a tree walk (`rule-tree-walks`): there the binding the walk reads is matched when its entity is complete.
 
 #### Scenario: Project marker trait to self
 - **WHEN** a handler executes `project Grounded`
@@ -23,6 +23,10 @@ If no target expression is supplied, the target SHALL be the current `self` enti
 #### Scenario: Project trait payload to another entity
 - **WHEN** a handler executes `project InExplosion to hit.entity: damage = 10`
 - **THEN** `hit.entity` has a projected `InExplosion` value with `damage = 10`
+
+#### Scenario: A walk matches a parent it has just reached
+- **WHEN** a rule joins `item` with its parent `above: Layout` and projects `Layout` to `item`, and only the root has `Layout` at pass start
+- **THEN** a grandchild of the root also gets `Layout`, because its parent matches once the walk has reached it
 
 ### Requirement: A projection lasts until its phase runs again
 A projected trait's values SHALL stay visible until the next activation of the phase its projectors run on. At the start of that activation, before any of its handlers runs, every value of the trait SHALL be dropped, and that activation's projectors SHALL give the new set. A frame boundary SHALL NOT clear projected values, so a reader in another phase or a later frame sees the last set.

@@ -5,6 +5,7 @@
 #include "frontend/pair_plans.hpp"
 #include "frontend/projection_fusion.hpp"
 #include "frontend/trait_writers.hpp"
+#include "frontend/tree_walks.hpp"
 
 #include "backends/cpp-entt/type_utils.hpp"
 
@@ -434,6 +435,14 @@ PassPlan plan_pass(const RuleNode& rule,
                    const DecoratedProgram& program) {
     const auto identity = identity_of(rule, handler.resolved_trigger);
     PassPlan plan;
+    if (const auto* walk = identity.has_value() ? tree_walk_of(program.execution_graph, *identity) : nullptr;
+        walk != nullptr) {
+        plan.rows  = PassRows::TreeWalk;
+        plan.join  = walk->parents_first ? JoinMethod::Identity : JoinMethod::Children;
+        plan.order = PassOrder::Creation;
+        plan.sink  = rule.reduce.has_value() ? PassSink::Reduce : PassSink::Body;
+        return plan;
+    }
     plan.limited = rule.limit.has_value();
     if (!rule.order_by.empty()) {
         plan.order = PassOrder::Sorted;
@@ -518,6 +527,8 @@ std::string method_text(const PassPlan& plan) {
             return "prefix fold";
         case JoinMethod::RowJoin:
             return "relation rows, joined";
+        case JoinMethod::Children:
+            return "child lookup";
     }
     switch (plan.rows) {
         case PassRows::Selectionless:
@@ -541,6 +552,8 @@ std::string method_text(const PassPlan& plan) {
             return "entity scan";
         case PassRows::Cells:
             return "cells";
+        case PassRows::TreeWalk:
+            return "tree walk";
         case PassRows::PairSnapshots:
             return "pair snapshots";
         case PassRows::RelationRows:

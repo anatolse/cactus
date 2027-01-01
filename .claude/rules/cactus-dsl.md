@@ -136,6 +136,10 @@ exception — see `examples/CLAUDE.md`).
   fact that changes on events is a `state` variant; a fixed one is a marker trait. The compiler warns
   about flag-guarded fields, `let bool` filter flags and `entity_id` fields used only in joins.
 
+- A value that depends on the whole tree (a sum over the subtree, a position from the root) is a
+  pair rule that reads its own projected trait one `Parent` step away. The compiler picks the order;
+  `--report-cost` shows `parents first` or `children first`.
+
 ### Values per kind or per place
 
 - For a value per item kind, per board square or per place in a room, declare a trait with

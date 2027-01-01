@@ -88,7 +88,7 @@ The compiler SHALL report a warning at a `let bool` field `T.f` when every read 
 
 ### Requirement: Handles used only as joins are warned
 
-The compiler SHALL report a warning at an `entity_id` field `H.f` when every read of it is a top-level `where:` equality between `x.f` and a pair binding whose required traits include a trait `U`, the same `U` for every read, and every value assigned to it would type as a link to `U` (`dsl-required-links`). The help SHALL suggest declaring `let f: U` or `var f: U` with an `on lost` handler. A field also used as a value, such as an `emit` target, SHALL not be warned.
+The compiler SHALL warn at an `entity_id` field `H.f` when every read of it is a top-level `where:` equality with a pair binding that requires a trait `U`, the same `U` each time, and every value assigned to it would type as a link to `U` (`dsl-required-links`). The help SHALL suggest `let f: U`, or `var f: U` with an `on lost` handler. A field also used as a value, such as an `emit` target, or declared in the standard library SHALL not be warned.
 
 #### Scenario: Order target joined by equality
 - **WHEN** `Order.target` is read only in `where: target == order[Order].target` with `target: Unit`, and assigned only from bindings that require `Unit`
@@ -96,6 +96,10 @@ The compiler SHALL report a warning at an `entity_id` field `H.f` when every rea
 
 #### Scenario: Handle assigned from an event
 - **WHEN** the same field is also assigned from an event's `entity_id` field
+- **THEN** no joined-handle warning is reported
+
+#### Scenario: A join along Parent
+- **WHEN** the only read of `std.core.Parent.parent` is `where: item[Parent].parent == above` with `above: Node`
 - **THEN** no joined-handle warning is reported
 
 ### Requirement: The standard library and examples are free of encoding warnings

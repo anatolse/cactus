@@ -6,6 +6,7 @@
 #include "frontend/keep_inputs.hpp"
 #include "frontend/native_result_ordering.hpp"
 #include "frontend/single_traits.hpp"
+#include "frontend/tree_walks.hpp"
 
 #include "../../tests/linked_program.hpp"
 #include "program_facts.hpp"
@@ -268,6 +269,9 @@ std::string handler_json(const DecoratedProgram& program,
     const auto& contract = handler->contract;
     const auto access    = access_of(program, facts, contract);
     unsupported.insert(access.unsupported.begin(), access.unsupported.end());
+    if (tree_walk_of(program.execution_graph, handler->identity) != nullptr) {
+        unsupported.insert("a tree walk");
+    }
     const auto field = [](const auto& item) { return "[" + quoted(item.first) + "," + quoted(item.second) + "]"; };
     std::set<std::string> emits;
     std::ranges::transform(contract.emits, std::inserter(emits, emits.end()), [](const SymbolId& event) {

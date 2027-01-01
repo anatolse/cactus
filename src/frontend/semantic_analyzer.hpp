@@ -564,6 +564,38 @@ struct PrefixFold {
     friend bool operator==(const PrefixFold&, const PrefixFold&) = default;
 };
 
+// From the target of a pair rule's projections to its other binding, as `where:` joins them.
+// Serialized by numeric value: append new kinds, never reorder.
+enum class TreeStep : std::uint8_t { None, Parent, Child };
+
+struct TreeRead {
+    SymbolId trait;
+    std::optional<std::size_t> binding;  // none for a read through no binding
+    SourceLocation location;
+    bool kept = false;  // the target requires the trait, and the rule projects it only there
+
+    friend bool operator==(const TreeRead&, const TreeRead&) = default;
+};
+
+struct WalkBlocker {
+    std::string reason;
+    SourceLocation location;
+
+    friend bool operator==(const WalkBlocker&, const WalkBlocker&) = default;
+};
+
+// How a pair rule that projects reads traits. The scheduler makes a tree walk of rules that read
+// each other's projections one `Parent` step away.
+struct TreeAccess {
+    std::optional<std::size_t> target;
+    TreeStep step = TreeStep::None;
+    SourceLocation join;                // the operand that equates `Parent.parent`
+    std::vector<TreeRead> reads;        // one per trait and binding
+    std::vector<WalkBlocker> blockers;  // what a rule of a walk cannot have
+
+    friend bool operator==(const TreeAccess&, const TreeAccess&) = default;
+};
+
 // Which bindings of a pair or row domain show their order in the rule's result.
 struct BindingOrder {
     std::array<bool, 2> seen{};
@@ -771,6 +803,7 @@ struct HandlerContract {
     std::optional<EqualityJoinPlan> equality_join;
     PairPlan pair_plan;  // pair domain only
     std::optional<PrefixFold> prefix_fold;
+    std::optional<TreeAccess> tree_access;  // only a pair rule that projects
     // Per pair binding of a spatial join; set on the whole program, never stored.
     std::array<std::optional<MemberWriters>, 2> member_writers;
     std::optional<ReductionPlan> reduction;
@@ -994,7 +1027,8 @@ enum class ScheduleEdgeKind : std::uint8_t {
     DataConflict,
     EffectConflict,
     ExplicitGroup,
-    ChannelConflict
+    ChannelConflict,
+    TreeWalk
 };
 // Serialized by numeric value; 2 was the removed declaration-order tie-break.
 enum class ScheduleEdgeOrientation : std::uint8_t {
@@ -1067,6 +1101,15 @@ struct KeepRound {
     std::vector<HandlerIdentity> handlers;  // by canonical id
 
     friend bool operator==(const KeepRound&, const KeepRound&) = default;
+};
+
+// Rules that read each other's projections along `Parent`, in the order of their rows at each target.
+// They run as one pass at the place of the first one.
+struct TreeWalk {
+    std::vector<HandlerIdentity> handlers;
+    bool parents_first = false;
+
+    friend bool operator==(const TreeWalk&, const TreeWalk&) = default;
 };
 
 struct DependencyLevel {
@@ -1169,6 +1212,7 @@ struct ExecutionGraph {
     std::vector<KeepRound> keep_rounds;  // by phase canonical id, then depth
     std::vector<HandlerIdentity> stable_topological_order;
     std::vector<DependencyLevel> dependency_levels;
+    std::vector<TreeWalk> tree_walks;
     std::vector<GroupDeclaration> group_declarations;
     std::vector<GroupOrdering> group_orderings;
     std::vector<ModuleImport> module_imports;

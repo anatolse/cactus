@@ -1,0 +1,26 @@
+module plan_walk
+use std.core
+
+trait Node
+
+trait Total:
+    var size: int = 0
+
+entity Root:
+    Node
+
+entity Kid:
+    Node
+    Parent:
+        parent = Root
+
+rule Sum:
+    pairs:
+        item: Node
+        child: Node, Parent, Total
+    where: child[Parent].parent == item
+    reduce per item:
+        below = sum(child[Total].size)
+    on tick:
+        project Total to item:
+            size = below + 1

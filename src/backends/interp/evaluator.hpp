@@ -10,6 +10,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -218,6 +219,8 @@ private:
 
     // Passes (passes.cpp).
     void run_pass(const HandlerEntry& handler, const Occurrence* occurrence);
+    // The rules of one tree walk, level by level, so that each target runs after the entities it reads.
+    void run_walk(const std::vector<const HandlerEntry*>& rules, const Occurrence* occurrence);
     [[nodiscard]] bool named_requirements_hold(const HandlerEntry& handler) const;
     void run_once(const HandlerEntry& handler, const Occurrence* occurrence);
     [[nodiscard]] bool holds(Frame& frame, const std::vector<const ExprNode*>& predicates);
@@ -408,6 +411,9 @@ private:
     std::vector<SingleRound> singles_;  // of the running commit round
     std::deque<QueueEntry> queue_;
     const HandlerEntry* producer_ = nullptr;
+    // While a tree walk runs: the targets of its current level, and the binding of a rule that ranges over them.
+    const std::set<std::uint64_t>* level_ = nullptr;
+    std::string level_binding_;
     // A: the exact deltas of each float lane of a field, and of each clamped `int` or `duration` field.
     std::map<std::tuple<std::uint64_t, TraitIndex, std::size_t, std::size_t>, runtime::reduce::Sum<float>> deltas_;
     std::map<std::tuple<std::uint64_t, TraitIndex, std::size_t>, runtime::WideSum> wide_deltas_;

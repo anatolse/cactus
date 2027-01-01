@@ -7223,6 +7223,34 @@ static void emit_reduce_row_bindings(std::ostringstream& out,
     }
 }
 
+// Defines `cactus_reduced_body`, the handler body for one aggregate row.
+static void emit_reduced_body(std::ostringstream& out,
+                              const RuleNode& sys,
+                              const EventHandlerNode& handler,
+                              const PairCodegenScope* group_scope,
+                              const DecoratedProgram& program) {
+    const auto& reduce  = *sys.reduce;
+    auto lexical_locals = handler_lexical_locals(handler);
+    LocalNumericKinds local_kinds;
+    for (const auto& reducer : reduce.reducers) {
+        lexical_locals.insert(reducer.name);
+        const auto kind = reducer.result_type.kind;
+        if (kind == TypeKind::Int || kind == TypeKind::Float) {
+            local_kinds[reducer.name] = kind == TypeKind::Int ? NumericKind::Int : NumericKind::Float;
+        }
+    }
+    if (reduce.per_binding.has_value()) {
+        lexical_locals.insert(*reduce.per_binding);
+    }
+    // A lambda, so a `return` in the body ends only this group's activation.
+    const auto body = rewrite_stmt_block(
+        handler.body, 2, {}, program, {}, false, {}, group_scope, lexical_locals, local_kinds);
+    out << "    auto cactus_reduced_body = [&](const cactus_reduce_row& cactus_row) {\n";
+    emit_reduce_row_bindings(out, reduce, "        ");
+    out << body;
+    out << "    };\n";
+}
+
 // order by → limit over the aggregate rows, then one handler call per row.
 static void emit_reduced_dispatch(std::ostringstream& out,
                                   const RuleNode& sys,
@@ -7257,25 +7285,7 @@ static void emit_reduced_dispatch(std::ostringstream& out,
         out << "    }\n";
     }
 
-    auto lexical_locals = handler_lexical_locals(handler);
-    LocalNumericKinds local_kinds;
-    for (const auto& reducer : reduce.reducers) {
-        lexical_locals.insert(reducer.name);
-        const auto kind = reducer.result_type.kind;
-        if (kind == TypeKind::Int || kind == TypeKind::Float) {
-            local_kinds[reducer.name] = kind == TypeKind::Int ? NumericKind::Int : NumericKind::Float;
-        }
-    }
-    if (reduce.per_binding.has_value()) {
-        lexical_locals.insert(*reduce.per_binding);
-    }
-    // A lambda, so a `return` in the body ends only this group's activation.
-    const auto body = rewrite_stmt_block(
-        handler.body, 2, {}, program, {}, false, {}, group_scope, lexical_locals, local_kinds);
-    out << "    auto cactus_reduced_body = [&](const cactus_reduce_row& cactus_row) {\n";
-    emit_reduce_row_bindings(out, reduce, "        ");
-    out << body;
-    out << "    };\n";
+    emit_reduced_body(out, sys, handler, group_scope, program);
     out << "    for (const auto& cactus_row : cactus_rows) {\n";
     out << "        cactus_reduced_body(cactus_row);\n";
     out << "    }\n";
@@ -8997,7 +9007,7 @@ static bool emit_grid_region_pair_activation_if_planned(std::ostringstream& out,
 
 // The `where:` predicates the fold checks per row: not group filters, not the
 // gate, and not the binding filters that already ran.
-static std::vector<const ExprNode*> fold_row_predicates(const ReduceClause& reduce,
+static std::vector<const ExprNode*> fold_row_predicates(std::span<const std::size_t> group_predicates,
                                                         const std::vector<std::unique_ptr<ExprNode>>& predicates,
                                                         const HandlerContract* contract,
                                                         const std::array<bool, 2>& filtered) {
@@ -9006,7 +9016,7 @@ static std::vector<const ExprNode*> fold_row_predicates(const ReduceClause& redu
         const auto stage = stage_at(staging_of(contract).where, index);
         const bool filtered_out =
             (stage == ClauseStage::BindingLeft && filtered[0]) || (stage == ClauseStage::BindingRight && filtered[1]);
-        if (!std::ranges::contains(reduce.group_predicates, index) && stage != ClauseStage::Activation &&
+        if (!std::ranges::contains(group_predicates, index) && stage != ClauseStage::Activation &&
             !filtered_out) {
             row_predicates.push_back(predicates[index].get());
         }
@@ -9750,7 +9760,7 @@ static void emit_reduced_pair_handler_body(std::ostringstream& out,
     } else {
         out << "    cactus_reduce_acc cactus_total{};\n";
     }
-    auto row_predicates = fold_row_predicates(reduce, predicates, contract, filtered);
+    auto row_predicates = fold_row_predicates(reduce.group_predicates, predicates, contract, filtered);
     if (equality.has_value()) {
         row_predicates = equality_residual(sys, contract, row_predicates, false).value_or(row_predicates);
     }
@@ -10747,10 +10757,116 @@ static void emit_row_body(std::ostringstream& out,
             return;
         case PassRows::RelationRows:
         case PassRows::JoinedRows:
+        case PassRows::TreeWalk:
         case PassRows::Cells:
             break;
     }
     std::unreachable();
+}
+
+// Visits the entities of the other binding that one step of `Parent` joins to `target`, oldest first.
+static void emit_walk_partners(std::ostringstream& out,
+                               const PairBindingCodegen& target,
+                               const PairBindingCodegen& other,
+                               const DecoratedProgram& program,
+                               const std::string& visit) {
+    const auto& name = other.scope.binding_name;
+    if (active_pass().join == JoinMethod::Children) {
+        out << "        cactus_tree.for_each_child(" << target.scope.binding_name << ", [&](entt::entity " << name
+            << ") {\n";
+        out << "            if (" << member_test_cpp(other, name) << ") { " << visit << "; }\n";
+        out << "        });\n";
+        return;
+    }
+    out << "        if (const auto " << name << " = registry.get<const "
+        << EnttCodegenUtils::trait_cpp_name("std.core.Parent", program) << ">(" << target.scope.binding_name
+        << ").parent; registry.valid(" << name << ") && " << member_test_cpp(other, name) << ") { " << visit
+        << "; }\n";
+}
+
+// A rule of a tree walk over the targets the walk hands in. Each target is finished before the next
+// one starts, and its partners are looked up at that moment, so it sees what the walk projected before.
+static void emit_tree_walk_body(std::ostringstream& out,
+                                const RuleNode& sys,
+                                const EventHandlerNode& handler,
+                                const HandlerBodyInputs& in) {
+    const auto& program   = *in.program;
+    const auto& bindings  = *in.pair_binding_codegens;
+    const auto position   = in.contract->tree_access.value().target.value();
+    const auto& target    = bindings.at(position);
+    const auto& other     = bindings.at(1 - position);
+    auto scope            = *in.pair_codegen_scope;
+    const auto& left      = bindings[0].scope.binding_name;
+    const auto& right     = bindings[1].scope.binding_name;
+    const auto active     = activation_condition(sys, in.contract, program);
+    const auto rewrite    = [&](const ExprNode& expr) { return rewrite_expr(expr, {}, program, {}, {}, &scope); };
+    static const std::vector<std::unique_ptr<ExprNode>> no_predicates;
+    const auto predicates = fold_row_predicates(
+        sys.reduce.has_value() ? std::span<const std::size_t>(sys.reduce->group_predicates) : std::span<const std::size_t>(),
+        sys.where_clause.has_value() ? sys.where_clause->predicates : no_predicates,
+        in.contract,
+        {});
+    const auto head = [&](const std::string& name) {
+        out << "    auto " << name << " = [&](";
+        if (sys.reduce.has_value()) {
+            out << "cactus_reduce_acc& cactus_acc, ";
+        }
+        out << "[[maybe_unused]] entt::entity " << left << ", [[maybe_unused]] entt::entity " << right << ") {\n";
+        out << "        cactus::runtime::entt_backend::count_candidate();\n";
+    };
+    if (active_pass().join == JoinMethod::Children) {
+        out << "    const auto& cactus_tree = " << EnttCodegenUtils::hierarchy_index_expr(program) << ";\n";
+    }
+    const auto loop = "    for (const auto " + target.scope.binding_name + " : cactus_targets) {\n";
+    if (!sys.reduce.has_value()) {
+        emit_activation_gate(out, sys, in.contract, program);
+        LexicalLocalBindings locals{left, right};
+        LocalNumericKinds kinds;
+        const auto body = rewrite_stmt_block(
+            handler.body, 2, {}, program, {}, false, {}, in.pair_codegen_scope, locals, kinds);
+        head("cactus_walk_row");
+        out << hoist_pair_reads(scope, predicates, program, "        ");
+        emit_where_guard(out, predicates, rewrite);
+        out << handler_row_count(handler, "        ") << body << "    };\n" << loop;
+        emit_walk_partners(out, target, other, program, "cactus_walk_row(" + left + ", " + right + ")");
+        out << "    }\n";
+        return;
+    }
+    const auto& reduce = *sys.reduce;
+    PairCodegenScope group_scope;
+    group_scope.bindings.push_back(target.scope);
+    group_scope.bindings.front().writable = true;
+    emit_reduce_types(out, reduce, false);
+    emit_reduced_body(out, sys, handler, &group_scope, program);
+    if (!active.empty()) {
+        out << "    const bool cactus_active = " << active << ";\n";
+    }
+    head("cactus_walk_fold");
+    auto exprs = predicates;
+    append_reducer_exprs(exprs, reduce);
+    out << hoist_pair_reads(scope, exprs, program, "        ");
+    emit_where_guard(out, predicates, rewrite);
+    emit_reducer_folds(out, reduce, rewrite, "        ", false);
+    out << "    };\n";
+    for (auto& binding : scope.bindings) {
+        binding.hoisted.clear();
+    }
+    out << "    std::vector<cactus_reduce_row> cactus_rows;\n" << loop;
+    for (const auto index : reduce.group_predicates) {
+        out << "        if (" << rejects(rewrite(*sys.where_clause->predicates[index])) << ") { continue; }\n";
+    }
+    out << "        cactus_reduce_acc cactus_acc{};\n";
+    if (!active.empty()) {
+        out << "        if (cactus_active) {\n";
+    }
+    emit_walk_partners(out, target, other, program, "cactus_walk_fold(cactus_acc, " + left + ", " + right + ")");
+    if (!active.empty()) {
+        out << "        }\n";
+    }
+    out << "        cactus_rows.clear();\n";
+    emit_reduce_row(out, reduce, target.scope.binding_name, program, "        ");
+    out << "        cactus_reduced_body(cactus_rows.back());\n";
+    out << "    }\n";
 }
 
 // One handler's body, as its pass plan says.
@@ -10759,6 +10875,10 @@ static void emit_handler_body(std::ostringstream& out,
                               const EventHandlerNode& handler,
                               const HandlerBodyInputs& in) {
     const auto& pass = active_pass();
+    if (pass.rows == PassRows::TreeWalk) {
+        emit_tree_walk_body(out, sys, handler, in);
+        return;
+    }
     if (pass.rows == PassRows::Cells) {
         emit_cell_rule_body(out, sys, handler, *in.domain, *in.program, in.contract);
         return;
@@ -10835,16 +10955,27 @@ std::string EnttSystemEmitter::emit_system(const RuleNode& sys, const DecoratedP
         const HandlerTriggerSpelling trigger{.spelling = lifecycle ? "" : handler.event_name,
                                              .binding  = trigger_binding};
         const HandlerTriggerScope trigger_scope(trigger);
+        const bool walks = pass.rows == PassRows::TreeWalk;
+        if (walks) {
+            out << "const std::vector<entt::entity>& " << rule_function_name(sys, program, "on").name
+                << "_targets(entt::registry& registry) {\n";
+            out << "    return " << membership_cpp(pair_binding_codegens.at(contract->tree_access.value().target.value()))
+                << ";\n";
+            out << "}\n\n";
+        }
         out << "void " << rule_function_name(sys, program, "on").name << "(entt::registry& registry";
         out << ", const " << handler_trigger_cpp_type(handler, program) << "& " << trigger_binding;
         // Recipient is meaningful only for event-triggered handlers dispatched
         // through generated_dispatch_event; phase dispatch always calls with
         // the default (targeted-event-delivery: routing has no meaning for a
         // phase activation).
-        out << ", std::optional<entt::entity> cactus_recipient = std::nullopt";
+        // A rule of a tree walk gets the targets of one step instead.
+        const std::string_view scope_name = walks ? "cactus_targets" : "cactus_recipient";
+        out << (walks ? ", std::span<const entt::entity> cactus_targets"
+                      : ", std::optional<entt::entity> cactus_recipient = std::nullopt");
         out << ") {\n";
         out << "    (void)" << trigger_binding << ";\n";
-        out << "    (void)cactus_recipient;\n";
+        out << "    (void)" << scope_name << ";\n";
         if (program.contract_audit && identity.has_value()) {
             out << contract_audit::emit_handler_scope(*identity);
         }

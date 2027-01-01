@@ -4,6 +4,7 @@
 #include "backends/cpp-entt/pass_plan.hpp"
 #include "common/codegen_error.hpp"
 #include "frontend/keep_inputs.hpp"
+#include "frontend/parallel_batches.hpp"
 #include "frontend/projection_fusion.hpp"
 #include "linked_program.hpp"
 
@@ -15,6 +16,7 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -463,6 +465,29 @@ TEST_CASE("Pass plans: a plan does not depend on which rules are planned first",
 }
 
 // Analysis rejects a keep over cells, so the rule gets one only after it was analyzed.
+TEST_CASE("Pass plans: a tree walk is not fused, not narrowed and not run on a worker", "[pass-plans][tree-walks]") {
+    const auto& program   = linked(fs::path(CACTUS_TEST_SOURCE_DIR) / "tests" / "fixtures" / "tree_walks_runtime.cactus");
+    const auto& decorated = *program.program;
+    const auto rules      = rules_by_id(program.ast.get());
+    const auto lookups    = handler_lookups(decorated, [](const SymbolId&) -> const ResolvedRelation* { return nullptr; });
+    const auto parallel   = plan_parallel_handlers(decorated);
+    REQUIRE(decorated.execution_graph.tree_walks.size() == 5);
+    for (const auto& walk : decorated.execution_graph.tree_walks) {
+        for (const auto& identity : walk.handlers) {
+            INFO(identity.canonical_id());
+            const auto plan = plan_of(program, identity.rule.local_name);
+            CHECK(plan.rows == PassRows::TreeWalk);
+            CHECK(plan.join == (walk.parents_first ? JoinMethod::Identity : JoinMethod::Children));
+            CHECK_FALSE(parallel.eligible.contains(identity));
+            CHECK(parallel.level_of(identity) == nullptr);
+            CHECK_FALSE(is_fused_projector(decorated, identity));
+            const auto handler = std::ranges::find(decorated.execution_graph.handlers, identity, &HandlerNode::identity);
+            const auto level   = classify_phase_handler(*handler, rules.at(identity.rule), lookups);
+            CHECK((!level.has_value() || level->level == HandlerLevel::EveryActivation));
+        }
+    }
+}
+
 TEST_CASE("Pass plans: a combination the backend cannot print names the rule", "[pass-plans]") {
     ProgramPipeline pipeline(fs::path(CACTUS_TEST_BINARY_DIR) / "pass_plans" / "build" / "plan_cells_keep");
     auto program = pipeline.link(write_source("plan_cells_keep", R"(module plan_cells_keep

@@ -145,3 +145,14 @@ For a pass that folds older or newer matches in one pass, the report SHALL print
 #### Scenario: A clause prevents it
 - **WHEN** a reducer input of such a rule reads `item`
 - **THEN** the report shows the ordinary term, and `--explain-rule` names that reducer
+
+### Requirement: The report marks tree walks
+The line of a handler in a tree walk SHALL show, after its access method, `parents first` or `children first`. When the walk has several rules, each line SHALL also name the others. The cost term SHALL be the one of the same join without a walk.
+
+#### Scenario: A sum over the subtree
+- **WHEN** a rule projects to each node a sum over its children
+- **THEN** its line shows `children first`
+
+#### Scenario: Two rules
+- **WHEN** rules `PlaceInStack` and `PlaceInGrid` form one walk
+- **THEN** the line of each shows `parents first` and the name of the other

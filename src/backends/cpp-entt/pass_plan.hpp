@@ -30,6 +30,7 @@ enum class PassRows : std::uint8_t {
     RelationRows,    // a relation's rows, with at most one entity binding
     JoinedRows,      // two relation-row bindings joined by their ends
     Cells,           // a dimensioned trait's cells, per carrier
+    TreeWalk,        // the targets of one step of a walk along `Parent`, handed in by the walk
 };
 
 // How a pair pass finds its tuples.
@@ -48,6 +49,7 @@ enum class JoinMethod : std::uint8_t {
     RowEndLookup,  // a relation's rows, looked up by an end
     PrefixFold,    // one walk per key over the older or newer members, shared by its items
     RowJoin,       // two relations' rows, looked up through each other's ends
+    Children,      // the children of each entity of the other binding
 };
 
 enum class PassOrder : std::uint8_t { Free, Creation, Sorted };

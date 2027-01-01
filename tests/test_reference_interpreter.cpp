@@ -4,6 +4,7 @@
 #include "common/persistence_metadata.hpp"
 #include "linked_program.hpp"
 #include "reference_diff_known.hpp"
+#include "tree_walk_expected.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -1903,6 +1904,29 @@ TEST_CASE("A refused spawn makes nothing, and the first accepted one wins", "[in
     }
     CHECK(run->carriers("Terrain") == std::vector{made("SeedA", "Seed", "made")});
     CHECK_FALSE(is_alive(run, made("SeedB", "Seed", "made")));
+}
+
+TEST_CASE("Walks reach every level, also below a younger parent", "[interp][tree-walks]") {
+    auto run = load_existing("tree_walks_runtime.cactus");
+    run->start();
+    const auto seen = [&run](const auto& identity, const std::string& field) {
+        return as_int(run->field(identity, "Seen", field));
+    };
+    int frame = 0;
+    for (const auto& expected : tree_walk_test::expected_frames()) {
+        INFO("frame " << ++frame);
+        run->activate("tick");
+        run->activate("late_tick");
+        tree_walk_test::Entries entries;
+        for (const auto& identity : run->carriers("Seen")) {
+            entries[as_int(run->field(identity, "Node", "bit"))] = {seen(identity, "depth"),
+                                                                    seen(identity, "path"),
+                                                                    seen(identity, "total"),
+                                                                    seen(identity, "height"),
+                                                                    seen(identity, "share")};
+        }
+        CHECK(entries == expected);
+    }
 }
 
 TEST_CASE("A handler that names a destroyed or stripped entity does not run", "[interp][named-entity]") {

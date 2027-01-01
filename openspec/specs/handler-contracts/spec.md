@@ -460,9 +460,9 @@ A handler over two row bindings SHALL record reads of both relations for members
 - **THEN** dependency analysis records that source read, and the join sees the source rows committed before its pass rather than uncommitted keep commands
 
 ### Requirement: Projection orders every membership observer
-A handler observes the membership of a trait when its result can depend on which entities carry that trait. A handler SHALL observe membership of every trait named by its `each:` or `without:` clauses, by a pair binding, or by the filter of a native query call in its body, whether that filter entry is positive or negated. Observing membership SHALL NOT add a trait read, as "Selection does not imply trait access" requires.
+A handler SHALL observe the membership of every trait named in its `each:` or `without:`, in a pair binding, or in the filter of a native query call, positive or negated. This SHALL NOT add a trait read.
 
-For one activation, a handler that projects a trait SHALL be ordered before every other handler that observes the membership of that trait. An external `projects:` entry SHALL count as a projection. Two handlers that each observe the membership of a trait the other projects SHALL be an unorientable conflict, reported as a compile error naming both handlers, unless the existing rule for conflicts with an imported `pub group` orders them. A handler SHALL still be ordered as an observer when it also projects the same trait.
+In one activation, a handler that projects a trait, also through an external `projects:` entry, SHALL run before every other handler that observes it, even one that projects it too. Two handlers that each observe what the other projects SHALL be an unorientable conflict that names both, unless the rule for an imported `pub group` orders them or both belong to one tree walk (`rule-tree-walks`).
 
 #### Scenario: Excluding filter runs after the projector
 - **WHEN** one rule runs `project A` and another rule has `without: A`, with no explicit order, in the same phase
@@ -515,6 +515,10 @@ For one activation, a handler that projects a trait SHALL be ordered before ever
 #### Scenario: Observation adds no read
 - **WHEN** a handler has `without: A` and never accesses a field of `A`
 - **THEN** `A` is absent from the handler's reads
+
+#### Scenario: Two rules of one walk
+- **WHEN** two pair rules each read `Layout` from the parent of their target and project `Layout` to the target, and one declares `after:` the other
+- **THEN** the program compiles, and both run as one walk
 
 ### Requirement: A pass that observes its own projection fixes its rows
 A unary pass that projects a trait whose membership it observes SHALL choose its rows at pass start and run them in creation order. A projection made by one row SHALL NOT change which rows of that pass run.

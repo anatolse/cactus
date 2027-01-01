@@ -178,6 +178,7 @@ add_library(cactus_frontend STATIC
     src/frontend/execution_graph_scheduler.cpp
     src/frontend/archetype_reachability.cpp
     src/frontend/pair_plans.cpp
+    src/frontend/tree_walks.cpp
     src/frontend/query_costs.cpp
     src/frontend/blend_weights.cpp
     src/frontend/encoding_diagnostics.cpp

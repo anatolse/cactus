@@ -333,6 +333,8 @@ private def checkFixtures (probe : String) : IO Unit := do
   let pair := ("plan_domains.MoveHero", "plan_domains.MoveEnemy")
   damageTo domains "disjoint domains with an order" .accepted fun c =>
     { c with group.orders := [pair], group.plan := ⟨[pair.1, pair.2], [pair]⟩ }
+  let walk ← find (← load probe "checks/plan_walk.cactus") "phase std.core.tick"
+  expect "tree walk" walk (.unsupported "plan_walk.Sum uses a tree walk, projections")
 
 private def rule (name : String) : String := "plan_commands." ++ name
 

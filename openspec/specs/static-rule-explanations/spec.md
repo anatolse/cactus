@@ -44,3 +44,14 @@ An explanation SHALL print, for each handler of the rule, the access method of i
 #### Scenario: Why a hashed index
 - **WHEN** the requested rule's equality key is an `int` `let` field with no declared range
 - **THEN** the explanation shows the method `hashed index` and names the key's unbounded value domain
+
+### Requirement: Explanations show the direction of a walk
+For a handler in a tree walk, the explanation SHALL print the direction, each read that decides it with the trait, the binding and the location, the `where:` operand that makes the binding a parent or a child of the target, and the other rules of the walk. An ordinary build SHALL print nothing about a walk.
+
+#### Scenario: Reasons of a direction
+- **WHEN** the requested rule reads `above[Layout].size`, projects `Layout` to `item` and has `where: item[Parent].parent == above`
+- **THEN** the explanation says `parents first`, and names the read of `Layout`, `above` as the parent of `item`, and both locations
+
+#### Scenario: An ordinary build
+- **WHEN** the same program is compiled without a report option
+- **THEN** the compiler prints no message about the walk

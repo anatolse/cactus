@@ -696,6 +696,32 @@ void ModuleArtifact::write_pair_plan(std::ostream& out, const PairPlan& plan) {
     write_bool(out, plan.warned);
 }
 
+void ModuleArtifact::write_tree_access(std::ostream& out, const std::optional<TreeAccess>& access) {
+    write_bool(out, access.has_value());
+    if (!access.has_value()) {
+        return;
+    }
+    const auto write_binding = [&out](const std::optional<std::size_t>& binding) {
+        write_bool(out, binding.has_value());
+        write_u64(out, static_cast<uint64_t>(binding.value_or(0)));
+    };
+    write_binding(access->target);
+    write_u8(out, static_cast<uint8_t>(access->step));
+    write_location(out, access->join);
+    write_u32(out, static_cast<uint32_t>(access->reads.size()));
+    for (const auto& read : access->reads) {
+        write_symbol_id(out, read.trait);
+        write_binding(read.binding);
+        write_location(out, read.location);
+        write_bool(out, read.kept);
+    }
+    write_u32(out, static_cast<uint32_t>(access->blockers.size()));
+    for (const auto& blocker : access->blockers) {
+        write_str(out, blocker.reason);
+        write_location(out, blocker.location);
+    }
+}
+
 void ModuleArtifact::write_contract(std::ostream& out, const HandlerContract& contract) {
     write_u8(out, static_cast<uint8_t>(contract.domain_kind));
     write_symbol_vector(out, contract.selection);
@@ -774,6 +800,7 @@ void ModuleArtifact::write_contract(std::ostream& out, const HandlerContract& co
         write_str(out, contract.prefix_fold->blocker);
         write_location(out, contract.prefix_fold->blocker_location);
     }
+    write_tree_access(out, contract.tree_access);
     write_u32(out, static_cast<uint32_t>(contract.older_calls.size()));
     for (const auto& location : contract.older_calls) {
         write_location(out, location);
@@ -956,6 +983,14 @@ void ModuleArtifact::write_execution_graph(std::ostream& out, const ExecutionGra
         write_u64(out, level.index);
         write_u32(out, static_cast<uint32_t>(level.handlers.size()));
         for (const auto& identity : level.handlers) {
+            write_handler_identity(out, identity);
+        }
+    }
+    write_u32(out, static_cast<uint32_t>(graph.tree_walks.size()));
+    for (const auto& walk : graph.tree_walks) {
+        write_bool(out, walk.parents_first);
+        write_u32(out, static_cast<uint32_t>(walk.handlers.size()));
+        for (const auto& identity : walk.handlers) {
             write_handler_identity(out, identity);
         }
     }
@@ -1636,6 +1671,35 @@ PairPlan ModuleArtifact::read_pair_plan(std::istream& in) {
     return plan;
 }
 
+std::optional<TreeAccess> ModuleArtifact::read_tree_access(std::istream& in) {
+    if (!read_bool(in)) {
+        return std::nullopt;
+    }
+    const auto read_binding = [&in]() {
+        const bool set     = read_bool(in);
+        const auto binding = static_cast<std::size_t>(read_u64(in));
+        return set ? std::optional(binding) : std::nullopt;
+    };
+    TreeAccess access;
+    access.target         = read_binding();
+    access.step           = static_cast<TreeStep>(read_u8(in));
+    access.join           = read_location(in);
+    const auto read_count = read_u32(in);
+    for (uint32_t i = 0; i < read_count && in.good(); ++i) {
+        TreeRead read{.trait = read_symbol_id(in)};
+        read.binding  = read_binding();
+        read.location = read_location(in);
+        read.kept     = read_bool(in);
+        access.reads.push_back(std::move(read));
+    }
+    const auto blocker_count = read_u32(in);
+    for (uint32_t i = 0; i < blocker_count && in.good(); ++i) {
+        auto reason = read_str(in);
+        access.blockers.push_back(WalkBlocker{.reason = std::move(reason), .location = read_location(in)});
+    }
+    return access;
+}
+
 HandlerContract ModuleArtifact::read_contract(std::istream& in) {
     HandlerContract contract;
     contract.domain_kind = static_cast<HandlerDomainKind>(read_u8(in));
@@ -1727,6 +1791,7 @@ HandlerContract ModuleArtifact::read_contract(std::istream& in) {
         contract.prefix_fold->blocker          = read_str(in);
         contract.prefix_fold->blocker_location = read_location(in);
     }
+    contract.tree_access = read_tree_access(in);
     const auto older_count = read_u32(in);
     for (uint32_t i = 0; i < older_count && in.good(); ++i) {
         contract.older_calls.push_back(read_location(in));
@@ -1951,6 +2016,15 @@ ExecutionGraph ModuleArtifact::read_execution_graph(std::istream& in) {
             level.handlers.push_back(read_handler_identity(in));
         }
         graph.dependency_levels.push_back(std::move(level));
+    }
+    const auto walk_count = read_u32(in);
+    for (uint32_t i = 0; i < walk_count && in.good(); ++i) {
+        TreeWalk walk{.parents_first = read_bool(in)};
+        const auto count = read_u32(in);
+        for (uint32_t j = 0; j < count && in.good(); ++j) {
+            walk.handlers.push_back(read_handler_identity(in));
+        }
+        graph.tree_walks.push_back(std::move(walk));
     }
     read_group_facts(in, graph);
     return graph;

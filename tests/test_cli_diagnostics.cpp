@@ -540,6 +540,34 @@ TEST_CASE("CLI: a fold over older matches has its own term and method",
     CHECK_FALSE(run_cactus(fixture, " --no-indexed-joins").output_text.contains("PrefixWalks<"));
 }
 
+TEST_CASE("CLI: the reports show the direction of a tree walk and its reasons",
+          "[cli][cost-report][explain][tree-walks]") {
+    const auto fixture = cost_fixture("tree_walks.cactus");
+    const auto report  = run_cactus(fixture, " --report-cost").stdout_text;
+    const auto line    = [&](const std::string& rule) {
+        return full_handler_line(report, "tree_walks." + rule + "/on std.core.tick");
+    };
+    CHECK(line("Sum").ends_with("  via child lookup, children first"));
+    CHECK(line("PlaceInStack").ends_with("  via entity lookup, parents first with tree_walks.PlaceInGrid"));
+    CHECK(line("PlaceInGrid").ends_with("  via entity lookup, parents first with tree_walks.PlaceInStack"));
+    CHECK(line("PlaceRoot").contains("  via "));
+    CHECK_FALSE(line("PlaceRoot").contains(" first"));
+
+    const auto down = run_cactus(fixture, " --explain-rule tree_walks.PlaceInStack").stdout_text;
+    CHECK(explained(down, "  method: ") == "entity lookup, parents first with tree_walks.PlaceInGrid");
+    const auto read = explained(down, "  walk read: ");
+    CHECK(read.starts_with("tree_walks.Layout of `above`, the parent of `item`, at "));
+    CHECK(read.ends_with("tree_walks.cactus:42:25"));
+    CHECK(explained(down, "  walk step: ").ends_with("tree_walks.cactus:39:29"));
+
+    const auto up = run_cactus(fixture, " --explain-rule tree_walks.Sum").stdout_text;
+    CHECK(explained(up, "  walk read: ").starts_with("tree_walks.Total of `child`, a child of `item`, at "));
+
+    const auto silent = run_cactus(fixture);
+    CHECK(silent.stderr_lines.empty());
+    CHECK_FALSE(silent.stdout_text.contains(" first"));
+}
+
 TEST_CASE("CLI: --explain-rule names the clause that keeps the ordinary fold",
           "[cli][cost-report][explain][prefix-fold]") {
     const auto fixture = cost_fixture("prefix_folds.cactus");

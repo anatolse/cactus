@@ -11,6 +11,7 @@
 #include <map>
 #include <stdexcept>
 #include <ranges>
+#include <set>
 #include <tuple>
 
 namespace cactus::interp {
@@ -397,8 +398,15 @@ bool Machine::deliverable(const QueueEntry& entry) const {
 }
 
 void Machine::run_set(const std::vector<const HandlerEntry*>& handlers, const Occurrence* occurrence) {
+    std::set<const TreeWalk*> walked;
     for (const auto* handler : handlers) {
-        run_pass(*handler, occurrence);
+        if (handler->walk == nullptr) {
+            run_pass(*handler, occurrence);
+        } else if (walked.insert(handler->walk).second) {
+            run_walk(handlers | std::views::filter([&](const auto* other) { return other->walk == handler->walk; }) |
+                         std::ranges::to<std::vector>(),
+                     occurrence);
+        }
     }
 }
 

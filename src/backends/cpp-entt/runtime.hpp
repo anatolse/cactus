@@ -3071,6 +3071,78 @@ enum class HierarchyStrategy : std::uint8_t { CreationSweep, DepthOrder };
 // Test-only: forces every propagate_hierarchy call to one strategy.
 void set_hierarchy_strategy_override(std::optional<HierarchyStrategy> strategy) noexcept;
 
+// The targets of the rules of a walk along `Parent`, in the order the walk visits them.
+class TreeWalkOrder {
+public:
+    // One step per depth, or a single step for a creation sweep, which only one rule can use.
+    // `strategy` yields to the test override for a walk of one rule.
+    void arrange(const HierarchyIndex& index,
+                 std::span<const std::span<const entt::entity>> targets,
+                 HierarchyStrategy strategy,
+                 bool parents_first);
+
+    [[nodiscard]] std::size_t step_count() const noexcept {
+        return steps_;
+    }
+    [[nodiscard]] std::span<const entt::entity> step(std::size_t rule, std::size_t step) const;
+    // Every target of `rule`; enough for one rule, since the order already puts what it reads first.
+    [[nodiscard]] std::span<const entt::entity> all(std::size_t rule) const;
+
+private:
+    struct Rule {
+        std::vector<entt::entity> ordered;
+        std::vector<std::size_t> starts;
+    };
+    struct Depth {
+        std::uint64_t run{};
+        std::size_t depth{};
+    };
+
+    [[nodiscard]] std::size_t depth_of(const HierarchyIndex& index, entt::entity entity);
+    void sort_by_rank(Rule& rule, std::span<const entt::entity> targets, bool parents_first) const;
+
+    std::vector<Rule> rules_;
+    std::vector<Depth> depths_;  // by entity slot; an entry of another run is stale
+    std::vector<entt::entity> climb_;
+    std::uint64_t run_ = 0;
+    std::size_t steps_ = 0;
+};
+
+template <typename Phase>
+struct TreeWalkRule {
+    const std::vector<entt::entity>& (*targets)(entt::registry&);
+    void (*run)(entt::registry&, const Phase&, std::span<const entt::entity>);
+};
+
+// Runs the rules of one walk so that each target runs after the entities it reads.
+template <typename Phase, std::size_t Count>
+void run_tree_walk(entt::registry& registry,
+                   const HierarchyIndex& index,
+                   const Phase& phase,
+                   const std::array<TreeWalkRule<Phase>, Count>& rules,
+                   HierarchyStrategy strategy,
+                   bool parents_first) {
+    static thread_local TreeWalkOrder order;
+    std::array<std::span<const entt::entity>, Count> targets;
+    for (std::size_t rule = 0; rule < Count; ++rule) {
+        targets.at(rule) = rules.at(rule).targets(registry);
+    }
+    order.arrange(index, targets, strategy, parents_first);
+    if constexpr (Count == 1) {
+        if (!order.all(0).empty()) {
+            rules.front().run(registry, phase, order.all(0));
+        }
+    } else {
+        for (std::size_t step = 0; step < order.step_count(); ++step) {
+            for (std::size_t rule = 0; rule < Count; ++rule) {
+                if (const auto entities = order.step(rule, step); !entities.empty()) {
+                    rules.at(rule).run(registry, phase, entities);
+                }
+            }
+        }
+    }
+}
+
 // An entity with WorldTransform but no LocalTransform is a pose root: it is
 // never written, and its children compose onto its current WorldTransform.
 struct HierarchyPropagation {

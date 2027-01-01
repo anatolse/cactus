@@ -4,6 +4,7 @@
 #include "frontend/archetype_reachability.hpp"
 #include "frontend/delivery_cycles.hpp"
 #include "frontend/native_result_ordering.hpp"
+#include "frontend/tree_walks.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -1072,6 +1073,7 @@ struct UnorientableConflict {
     std::vector<std::string> effects;
     std::vector<std::string> channels;
     std::string joining;  // the one archetype that joins otherwise disjoint domains, if that is all
+    bool in_walk = false;  // both rules belong to one tree walk, where either order is possible
 };
 
 // How `from`'s module names `handler` in an `after:` entry.
@@ -1094,8 +1096,8 @@ std::string unorientable_message(const UnorientableConflict& conflict) {
     const auto listed  = joined(conflict_reasons(first, second, conflict.fields, conflict.channels, conflict.effects), ", ");
     const auto between = "unorientable conflict between '" + first.identity.canonical_id() + "' and '" +
                          second.identity.canonical_id() + "' on " + listed + conflict.joining;
-    const bool first_observes  = first.contract.observes_projection_of(second.contract);
-    const bool second_observes = second.contract.observes_projection_of(first.contract);
+    const bool first_observes  = !conflict.in_walk && first.contract.observes_projection_of(second.contract);
+    const bool second_observes = !conflict.in_walk && second.contract.observes_projection_of(first.contract);
     if (first_observes && second_observes) {
         return between + "; each observes what the other projects, so no order satisfies both";
     }
@@ -1331,6 +1333,34 @@ bool compute_handler_schedule(ExecutionGraph& graph,
     OccurrenceReach occurrence_reach(graph, conflict_nodes, run_conflicts);
     std::vector<UnorientableConflict> unorientable;
 
+    const auto cycles = find_projection_cycles(graph, errors);
+    std::vector<const ProjectionCycle*> cycle_of(graph.handlers.size());
+    for (const auto& cycle : cycles) {
+        for (const auto member : cycle.members) {
+            cycle_of[member] = &cycle;
+        }
+    }
+    const auto order_in_walk = [&](std::size_t left_index, std::size_t right_index) {
+        const auto& left  = graph.handlers[left_index];
+        const auto& right = graph.handlers[right_index];
+        std::vector<FieldProvenance> fields;
+        for (const auto& trait : produced_by_handler[left_index]) {
+            if (auto shared = co_projected_overlap(reachability, left, right, trait)) {
+                fields.push_back(FieldProvenance{.trait = trait, .access = std::move(*shared)});
+            }
+        }
+        if (fields.empty() || explicitly_precedes(left.identity, right.identity) ||
+            explicitly_precedes(right.identity, left.identity)) {
+            return;
+        }
+        std::ranges::sort(fields, {}, [](const FieldProvenance& entry) { return make_canonical_id(entry.trait); });
+        const bool left_smaller = left.identity.canonical_id() < right.identity.canonical_id();
+        unorientable.push_back(UnorientableConflict{.first   = left_smaller ? &left : &right,
+                                                    .second  = left_smaller ? &right : &left,
+                                                    .fields  = std::move(fields),
+                                                    .in_walk = true});
+    };
+
     struct Orientation {
         bool left_first = false;
         ScheduleEdgeOrientation reason;
@@ -1383,6 +1413,12 @@ bool compute_handler_schedule(ExecutionGraph& graph,
         for (std::size_t right_index = left_index + 1; right_index < graph.handlers.size(); ++right_index) {
             const auto& right = graph.handlers[right_index];
             if (left.identity.trigger != right.identity.trigger) {
+                continue;
+            }
+            if (cycle_of[left_index] != nullptr && cycle_of[left_index] == cycle_of[right_index]) {
+                if (cycle_of[left_index]->valid) {
+                    order_in_walk(left_index, right_index);
+                }
                 continue;
             }
 
@@ -1484,6 +1520,8 @@ bool compute_handler_schedule(ExecutionGraph& graph,
     for (const auto& conflict : unorientable) {
         errors.error(conflict.second->location, unorientable_message(conflict));
     }
+
+    order_walks_as_one_step(graph, cycles, errors);
 
     // ── Handler-cycle DFS ─────────────────────────────────────────────────────
     // Each distinct cycle (by its canonical path string) is reported only
@@ -1604,6 +1642,7 @@ bool compute_handler_schedule(ExecutionGraph& graph,
         }
     }
 
+    record_tree_walks(graph, cycles);
     return !errors.has_errors();
 }
 

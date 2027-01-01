@@ -1,0 +1,242 @@
+module tree_walks_runtime
+
+# Rules that walk a tree of nodes in both directions, while nodes move, die and spawn.
+
+use std.core
+
+trait Node:
+    let bit: int
+
+trait Stack
+trait Grid
+
+trait Depth:
+    var value: int = 0
+
+trait Path:
+    var digits: int = 0
+
+trait Total:
+    var bits: int = 0
+
+trait Height:
+    var value: int = 0
+
+trait Share:
+    var bits: int = 0
+
+trait Seen:
+    var depth: int = -1
+    var path: int = -1
+    var total: int = -1
+    var height: int = -1
+    var share: int = -1
+
+trait Script:
+    var step: int = 0
+
+entity Director:
+    Script
+
+trait Room
+
+entity Folder:
+    Room
+
+template Item(bit: int):
+    Node:
+        bit = bit
+    Seen
+
+template Forest:
+    Node:
+        bit = 1
+    Seen
+    Stack
+    Grid
+    children:
+        entity Left from Item(bit = 2)
+        entity Middle:
+            Node:
+                bit = 4
+            Seen
+            Stack
+            children:
+                entity Inner:
+                    Node:
+                        bit = 8
+                    Seen
+                    Grid
+                    children:
+                        entity Leaf from Item(bit = 16)
+        entity Right:
+            Node:
+                bit = 32
+            Seen
+            Grid
+
+template Pair:
+    Node:
+        bit = 64
+    Seen
+    children:
+        entity Child from Item(bit = 128)
+
+template Late:
+    Node:
+        bit = 256
+    Seen
+    Stack
+
+# A parent that is no node: `Lost` and its child get no entry from above.
+template Lost:
+    Node:
+        bit = 512
+    Seen
+    Stack
+    Parent:
+        parent = Folder
+    children:
+        entity Child from Item(bit = 1024)
+
+rule Begin:
+    on load:
+        spawn Forest()
+        spawn Pair()
+        spawn Lost()
+
+rule Advance:
+    on tick:
+        Director[Script].step += 1
+
+rule SpawnLate:
+    after:
+        Advance
+    when:
+        Director[Script].step == 2
+    on tick:
+        spawn Late()
+
+rule Reparent:
+    pairs:
+        item: Node
+        under: Node
+    after:
+        SpawnLate
+    where:
+        (Director[Script].step == 3 and item[Node].bit == 4 and under[Node].bit == 256) or (Director[Script].step == 5 and item[Node].bit == 256 and under[Node].bit == 32)
+    when:
+        Director[Script].step == 3 or Director[Script].step == 5
+    on tick:
+        add Parent to item:
+            parent = under
+
+rule Prune:
+    each: Node as n
+    after:
+        Reparent
+    where: n.bit == 64 or n.bit == 8
+    when:
+        Director[Script].step == 4
+    on tick:
+        destroy self
+
+rule Roots:
+    each: Node as n
+    without: Parent
+    on late_tick:
+        project Depth
+        project Path
+        project Share:
+            bits = n.bit
+
+rule Deeper:
+    pairs:
+        item: Node, Parent
+        above: Node, Depth
+    where: item[Parent].parent == above
+    on late_tick:
+        project Depth to item:
+            value = above[Depth].value + 1
+
+# A child of a node that is both a stack and a grid takes the digit of the grid.
+rule InGrid:
+    pairs:
+        above: Grid, Path
+        item: Node, Parent
+    after:
+        InStack
+    where: above == item[Parent].parent
+    on late_tick:
+        project Path to item:
+            digits = above[Path].digits * 10 + 2
+
+rule InStack:
+    pairs:
+        item: Node, Parent
+        above: Stack, Path
+    where: item[Parent].parent == above
+    on late_tick:
+        project Path to item:
+            digits = above[Path].digits * 10 + 1
+
+rule SumUp:
+    pairs:
+        item: Node
+        child: Node, Total, Parent
+    where: child[Parent].parent == item
+    reduce per item:
+        below = sum(child[Total].bits)
+    on late_tick:
+        project Total to item:
+            bits = item[Node].bit + below
+
+rule Measure:
+    pairs:
+        child: Height, Parent
+        item: Node
+    where: child[Parent].parent == item
+    reduce per item:
+        tallest = max(child[Height].value, default = 0)
+    on late_tick:
+        project Height to item:
+            value = tallest + 1
+
+# Goes down over the result of a walk up.
+rule GiveShares:
+    pairs:
+        item: Node, Total, Parent
+        above: Node, Share
+    where: item[Parent].parent == above
+    on late_tick:
+        let given = above[Share].bits + item[Total].bits
+        project Share to item:
+            bits = given
+
+rule Forget:
+    each: Seen as s
+    on tick:
+        s.depth = -1
+        s.path = -1
+        s.share = -1
+
+rule SeeDepth:
+    each: Seen as s, Depth as d
+    on late_tick:
+        s.depth = d.value
+
+rule SeePath:
+    each: Seen as s, Path as p
+    on late_tick:
+        s.path = p.digits
+
+rule SeeTotal:
+    each: Seen as s, Total as t, Height as h
+    on late_tick:
+        s.total = t.bits
+        s.height = h.value
+
+rule SeeShare:
+    each: Seen as s, Share as given
+    on late_tick:
+        s.share = given.bits

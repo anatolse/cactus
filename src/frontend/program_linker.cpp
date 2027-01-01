@@ -272,6 +272,7 @@ bool ProgramLinker::rebuild_execution_graph(DecoratedProgram& program,
     graph.keep_rounds.clear();
     graph.stable_topological_order.clear();
     graph.dependency_levels.clear();
+    graph.tree_walks.clear();
 
     std::ranges::sort(graph.phases, [](const PhasePlan& left, const PhasePlan& right) {
         if (left.declaration_order.module_index != right.declaration_order.module_index) {

@@ -41,6 +41,7 @@ struct HandlerEntry {
     const EventHandlerNode* body = nullptr;  // none for a keep rule and a reference step
     std::uint32_t keep_depth     = 0;        // a keep rule above 0 runs in that commit round's keep step
     std::optional<ReferenceStep> step;       // an extern rule's
+    const TreeWalk* walk = nullptr;          // the tree walk its rule belongs to
 
     [[nodiscard]] const ResolvedHandlerTrigger& trigger() const {
         return graph->identity.trigger;

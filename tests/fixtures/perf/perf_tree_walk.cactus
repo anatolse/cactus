@@ -1,0 +1,66 @@
+module perf_tree_walk
+
+use std.core
+
+# One tree, wide or a chain. Each frame every node sums its subtree and then
+# finds its place from the root.
+
+trait Node:
+    var weight: int = 1
+
+trait Shape:
+    let size: int = 4
+    let chain: bool = false
+
+trait Total:
+    var weight: int = 0
+
+trait Place:
+    var depth: int = 0
+    var above: int = 0
+
+entity Root:
+    Node
+    Shape
+
+template Item(owner: entity_id):
+    Node
+    Parent:
+        parent = owner
+
+rule Fill:
+    on load:
+        var owner = Root
+        for i in range(0, Root[Shape].size):
+            let item = spawn Item(owner = owner)
+            if Root[Shape].chain:
+                owner = item
+
+rule Sum:
+    pairs:
+        item: Node
+        child: Node, Parent, Total
+    where:
+        child[Parent].parent == item
+    reduce per item:
+        below = sum(child[Total].weight)
+    on late_tick:
+        project Total to item:
+            weight = item[Node].weight + below
+
+rule Start:
+    each: Node, Shape
+    on late_tick:
+        project Place:
+            depth = 0
+
+rule Descend:
+    pairs:
+        item: Node, Parent
+        above: Node, Place
+    where:
+        item[Parent].parent == above
+    on late_tick:
+        project Place to item:
+            depth = above[Place].depth + 1
+            above = above[Place].above + above[Node].weight

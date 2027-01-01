@@ -1,3 +1,4 @@
+import Cactus.TreeWalkExamples
 import Cactus.PrefixFoldExamples
 import Cactus.PlanCommandExamples
 import Cactus.IssueExamples

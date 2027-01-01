@@ -1,0 +1,5 @@
+perf_tree_walk.Descend/on std.core.late_tick  entity lookup
+perf_tree_walk.Fill/on std.core.load  single run
+perf_tree_walk.Start/on std.core.late_tick  view
+perf_tree_walk.Sum/on std.core.late_tick  child lookup
+std.core.SceneCleanup/on std.core.unload  entity scan

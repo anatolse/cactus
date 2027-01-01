@@ -27,7 +27,7 @@ namespace cactus {
 /// deserialization. Callers that need the AST must re-parse from source.
 class ModuleArtifact {
 public:
-    static constexpr uint8_t CURRENT_VERSION = 75;
+    static constexpr uint8_t CURRENT_VERSION = 76;
     static constexpr const char* MAGIC       = "CMOD";
 
     explicit ModuleArtifact(ErrorReporter& errors);
@@ -116,6 +116,7 @@ private:
     static void write_entities(std::ostream& out, const std::unordered_map<std::string, ImportedEntity>& entities);
     static void write_string_vector(std::ostream& out, const std::vector<std::string>& values);
     static void write_dep_graph(std::ostream& out, const std::vector<RuleDependency>& graph);
+    static void write_tree_access(std::ostream& out, const std::optional<TreeAccess>& access);
     void write_contract(std::ostream& out, const HandlerContract& contract);
     void write_pair_plan(std::ostream& out, const PairPlan& plan);
     static void write_expr_path(std::ostream& out, const ExprPath& path);
@@ -165,6 +166,7 @@ private:
     static std::unordered_map<std::string, ImportedEntity> read_entities(std::istream& in);
     static std::vector<std::string> read_string_vector(std::istream& in);
     static std::vector<RuleDependency> read_dep_graph(std::istream& in);
+    static std::optional<TreeAccess> read_tree_access(std::istream& in);
     HandlerContract read_contract(std::istream& in);
     PairPlan read_pair_plan(std::istream& in);
     static ExprPath read_expr_path(std::istream& in);

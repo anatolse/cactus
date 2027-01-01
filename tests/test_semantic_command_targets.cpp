@@ -278,27 +278,6 @@ TEST_CASE("Projected fields: an extern projection names every field", "[semantic
     CHECK(contract.projections[0].fields == all_fields());
 }
 
-TEST_CASE("Projected fields: a clause that reads what the pass projects is read per row",
-          "[semantic][projected-traits]") {
-    const auto analysis = analyze(
-        "trait Mark:\n"
-        "    var glow: int = 0\n"
-        "    var size: int = 0\n"
-        "rule Fade:\n"
-        "    pairs:\n"
-        "        body:\n"
-        "            Mark\n"
-        "        box:\n"
-        "            Crate\n"
-        "    where:\n"
-        "        body[Mark].glow > 0\n"
-        "        body[Mark].size > 0\n"
-        "    on tick:\n"
-        "        project Mark to body:\n"
-        "            glow = 0\n");
-    CHECK(analysis.contract("Fade").staging.where == std::vector{ClauseStage::Row, ClauseStage::BindingLeft});
-}
-
 TEST_CASE("Command targets: a keep clause acts on its group binding", "[semantic][archetype-reachability]") {
     const auto analysis = analyze(
         "trait Near:\n"

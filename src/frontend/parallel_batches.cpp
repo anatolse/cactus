@@ -139,6 +139,9 @@ ParallelPlan plan_parallel_handlers(const DecoratedProgram& program) {
     // A keep rule in a commit round is not part of its phase's dispatch; a repeating rule runs on its own.
     auto outside_levels = keep_round_handlers(graph);
     add_repeating_handlers(program, outside_levels);
+    for (const auto& walk : graph.tree_walks) {
+        outside_levels.insert(walk.handlers.begin(), walk.handlers.end());
+    }
     ParallelPlan plan;
     for (const auto& handler : graph.handlers) {
         if (parallel_eligible(handler, program) && !outside_levels.contains(handler.identity)) {

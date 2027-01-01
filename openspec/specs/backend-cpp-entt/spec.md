@@ -1969,3 +1969,18 @@ A phase handler with `reduce per item` SHALL fold in one pass when its `where:` 
 #### Scenario: No matches
 - **WHEN** an item is the oldest of its key
 - **THEN** its reducers have their values for an empty group
+
+### Requirement: Tree walks are linear
+A tree walk SHALL test each pair of a parent and a child at most once for each of its rules, whatever the shape of the tree, and SHALL use no recursion whose depth grows with the tree. When the program has no reachable reparent source, the order of a walk of one rule SHALL come from creation order without a sort or a computation of depths. Every strategy SHALL give the same values.
+
+#### Scenario: A deep chain
+- **WHEN** a walk runs over a chain of 800 nodes
+- **THEN** it tests at most 800 pairs, and each node gets its value
+
+#### Scenario: A wide tree
+- **WHEN** a walk runs up over a root with 800 children
+- **THEN** it tests at most 800 pairs
+
+#### Scenario: Strategies agree
+- **WHEN** the same program runs with each strategy forced by a test-only override
+- **THEN** every projected entry has the same bits

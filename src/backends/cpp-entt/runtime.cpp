@@ -761,6 +761,79 @@ void set_hierarchy_strategy_override(std::optional<HierarchyStrategy> strategy) 
     hierarchy_strategy_override() = strategy;
 }
 
+void TreeWalkOrder::arrange(const HierarchyIndex& index,
+                            std::span<const std::span<const entt::entity>> targets,
+                            HierarchyStrategy strategy,
+                            bool parents_first) {
+    rules_.resize(targets.size());
+    strategy = targets.size() > 1 ? HierarchyStrategy::DepthOrder : hierarchy_strategy_override().value_or(strategy);
+    if (strategy == HierarchyStrategy::CreationSweep) {
+        steps_     = 1;
+        auto& rule = rules_.front();
+        rule.ordered.assign(targets.front().begin(), targets.front().end());
+        if (!parents_first) {
+            std::ranges::reverse(rule.ordered);
+        }
+        rule.starts.assign({0, rule.ordered.size()});
+        return;
+    }
+    ++run_;
+    steps_ = 0;
+    for (const auto entity : targets | std::views::join) {
+        steps_ = std::max(steps_, depth_of(index, entity) + 1);
+    }
+    for (std::size_t rule = 0; rule < targets.size(); ++rule) {
+        sort_by_rank(rules_[rule], targets[rule], parents_first);
+    }
+}
+
+std::span<const entt::entity> TreeWalkOrder::step(std::size_t rule, std::size_t step) const {
+    const auto& [ordered, starts] = rules_.at(rule);
+    return std::span(ordered).subspan(starts.at(step), starts.at(step + 1) - starts.at(step));
+}
+
+std::span<const entt::entity> TreeWalkOrder::all(std::size_t rule) const {
+    return rules_.at(rule).ordered;
+}
+
+std::size_t TreeWalkOrder::depth_of(const HierarchyIndex& index, entt::entity entity) {
+    const auto slot = [&](entt::entity node) -> Depth& {
+        const auto position = static_cast<std::size_t>(entt::to_entity(node));
+        if (position >= depths_.size()) {
+            depths_.resize(position + 1);
+        }
+        return depths_[position];
+    };
+    climb_.clear();
+    auto node = entity;
+    while (node != entt::null && slot(node).run != run_) {
+        climb_.push_back(node);
+        node = index.parent_of(node);
+    }
+    auto depth = node == entt::null ? std::size_t{0} : slot(node).depth + 1;
+    for (const auto below : climb_ | std::views::reverse) {
+        slot(below) = {.run = run_, .depth = depth++};
+    }
+    return slot(entity).depth;
+}
+
+// A counting sort, stable, so targets of one depth keep their creation order.
+void TreeWalkOrder::sort_by_rank(Rule& rule, std::span<const entt::entity> targets, bool parents_first) const {
+    const auto rank = [&](entt::entity entity) {
+        const auto depth = depths_[static_cast<std::size_t>(entt::to_entity(entity))].depth;
+        return parents_first ? depth : steps_ - 1 - depth;
+    };
+    rule.ordered.resize(targets.size());
+    rule.starts.assign(steps_ + 2, 0);
+    for (const auto entity : targets) {
+        ++rule.starts[rank(entity) + 2];
+    }
+    std::partial_sum(rule.starts.begin(), rule.starts.end(), rule.starts.begin());
+    for (const auto entity : targets) {
+        rule.ordered[rule.starts[rank(entity) + 1]++] = entity;
+    }
+}
+
 void propagate_hierarchy(entt::registry& registry,
                          const HierarchyIndex& index,
                          const HierarchyPropagation& propagation,

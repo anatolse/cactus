@@ -2051,7 +2051,7 @@ Field values and the target expression of `add`, `spawn` override blocks (includ
 
 Bounded foreach is allowed inside rule event handlers and `func` bodies (§3.12). The iterable expression is evaluated once before the loop and must have type `list[T]` or be a direct `range(begin, end, step = 1)` call; the loop variable is a read-only binding scoped to the loop body. A list loop iterates a snapshot of the list. A range loop evaluates its `int` bounds and step once, counts from `begin` toward `end` (excluding `end`), and runs zero times when the step is `0` or points away from `end`; it never steps past the `int` limits, so `range(2147483640, 2147483647, 4)` runs twice. `range` is valid only as a loop iterable and builds no list. `return` inside a loop leaves the whole handler or function, not one iteration. Cactus still does not support `while`, numeric/indexed `for`, `break`, or `continue`.
 
-`project T` uses `add` field-initialization syntax and defaults to `self` where that binding exists. It patches the target's entry in the table of `T` for this activation of its producing phase (§4.1.1): a target with no entry gets one with the field defaults, then the named fields are written and the other fields keep their values. This differs from `add T:`, which replaces a carried `T` whole. Later reads see the entry immediately. Two handlers that project a common field to an entity they may share need an order (§3.8). Within one activation, a handler that projects a trait runs before every other handler that observes its membership through `each:`, `without:`, a pair binding or a query filter, positive or negated. An `after:` that puts an observer ahead of its projector is a handler cycle. An observer that also writes what its projector reads is a compile error until an `after:` runs it after the projector. Two handlers that each observe what the other projects are a compile error, and an `after:` between them is a handler cycle too. A unary pass that projects a trait it observes fixes its rows at pass start, so a projection never changes which rows of that pass run. Use:
+`project T` uses `add` field-initialization syntax and defaults to `self` where that binding exists. It patches the target's entry in the table of `T` for this activation of its producing phase (§4.1.1): a target with no entry gets one with the field defaults, then the named fields are written and the other fields keep their values. This differs from `add T:`, which replaces a carried `T` whole. Later reads see the entry immediately. Two handlers that project a common field to an entity they may share need an order (§3.8). Within one activation, a handler that projects a trait runs before every other handler that observes its membership through `each:`, `without:`, a pair binding or a query filter, positive or negated. An `after:` that puts an observer ahead of its projector is a handler cycle. An observer that also writes what its projector reads is a compile error until an `after:` runs it after the projector. Two handlers that each observe what the other projects are a compile error, and an `after:` between them is a handler cycle too. A unary pass that projects a trait it observes fixes its rows at pass start, so a projection never changes which rows of that pass run. Rules that read what they project one `Parent` step away form a tree walk, described below. Use:
 
 - `emit` for occurrence-oriented messages, especially when multiple occurrences matter;
 - `add` / `remove` for durable entity state;
@@ -2059,6 +2059,33 @@ Bounded foreach is allowed inside rule event handlers and `func` bodies (§3.12)
 - `project` for facts computed anew each time their phase runs such as grounded/contact facts, interaction availability, tint overrides, damage flashes, outlines, or other render/VFX hints.
 
 Traits with `persist` fields cannot be projected because that modifier describes durable storage behavior.
+
+**Tree walks.** A pair rule on a phase may read a trait it projects, when it projects only to one binding, the target, and reads the trait only through the other binding, and a top-level `and` operand of `where:` equates `Parent.parent` of one binding with the other. If the other binding is the parent, the rule runs parents first. If it is the child, the rule runs children first and needs `reduce per` the target. The compiler derives the direction; there is no syntax for it.
+
+```cactus
+trait Total:
+    var size: int = 0
+
+rule SumUp:
+    pairs:
+        item: Node
+        child: Node, Parent, Total
+    where: child[Parent].parent == item
+    reduce per item:
+        below = sum(child[Total].size)
+    on late_tick:
+        project Total to item:
+            size = item[Node].size + below
+```
+
+- Each target runs after the entities it reads, so it sees their final entries. A leaf of `SumUp` folds no row and gets its own size.
+- Several rules of one phase form one walk when they read each other's projections and all these reads go one step in the same direction. At each target they run in schedule order. Two that project a common field to an entity they may share need an `after:`.
+- For every other handler a walk is one step: what the walk reads is projected before it, and its readers run after it. A handler that would have to run between two rules of a walk is a handler cycle.
+- A rule of a walk may only project, and only to its target. `emit`, commands, assignments of stored fields, calls that act, `limit:`, `order by:` and `keep` are compile errors in it.
+- A target that requires a trait keeps it, so a rule that only patches that trait on its target reads nothing of its own projection through this requirement.
+- Any other read of an own projection by a pair rule is a compile error: a read through the target, of a sibling, or along another link. So are reads in both directions. The error lists the reads.
+
+`--report-cost` shows `parents first` or `children first` after the method, and `--explain-rule` shows the reads and the `where:` operand that decide it.
 
 The compiler may compute a projection inside the rules that read it instead of storing it, and a program cannot tell the difference.
 
@@ -2153,7 +2180,7 @@ Template composition is static blueprint reuse: a body-level `use TemplateName` 
 
 For example, an `on Hit` handler reached only from `tick` can project `DamageFlash`. A tick with no hits produces an empty table. The flash therefore ends even if the handler never runs again.
 
-**Order and observation.** Statement order, traversal order, phase barriers, delivery and handler dependencies determine which updates precede a read (§3.8, §5). Each read sees the table at that point. A pass fixes its rows at pass start. In a parent-first traversal a child can read the layout its parent just projected. After the phase completes, other phases can read its final table. For the same initial state and external inputs, the permitted orders must agree on what the program can observe. The compiler must establish an order or prove independence for potentially conflicting projections. If it can do neither, it rejects the program and identifies the conflicting producers.
+**Order and observation.** Statement order, traversal order, phase barriers, delivery and handler dependencies determine which updates precede a read (§3.8, §5). Each read sees the table at that point. A pass fixes its rows at pass start, except in a tree walk. There each target runs after the entities it reads, so a child can read the layout its parent just projected. After the phase completes, other phases can read its final table. For the same initial state and external inputs, the permitted orders must agree on what the program can observe. The compiler must establish an order or prove independence for potentially conflicting projections. If it can do neither, it rejects the program and identifies the conflicting producers.
 
 **One definition per projected trait.** The compiler infers one producing phase from all reachable authored and external projectors, including event and lifecycle delivery paths. A delayed edge retains the producing clock. Two distinct clocks are an error even when both paths reach the same handler. Cactus admits only phase clocks for projections and diagnoses a host-clock path. A projected trait cannot also be supplied by an entity, template, native creation, `single`, `keep`, `add`, `set`, `remove`, a field assignment or an external capability for those mutations. These checks apply across the linked program.
 
@@ -3036,7 +3063,7 @@ phase std.core.tick  depth 2
   game.LowFact/on std.core.tick  Δ(Health)  keep delta
 ```
 
-**`--explain-rule <module.Rule>`** prints each handler of one rule and generates nothing: its source location, domain, activation, each `where:` and `when:` condition with the point at which it is decided (always at run time, so no match count), the reads and writes of its contract, each schedule edge to or from it with the other handler and the reason, and its cost term as `--report-cost` prints it. An unknown rule name is an error and exit code 1.
+**`--explain-rule <module.Rule>`** prints each handler of one rule and generates nothing: its source location, domain, activation, each `where:` and `when:` condition with the point at which it is decided (always at run time, so no match count), the reads and writes of its contract, each schedule edge to or from it with the other handler and the reason,, its cost term as `--report-cost` prints it, and for a rule of a tree walk (§3.16) the direction with the reads that decide it. An unknown rule name is an error and exit code 1.
 
 ```
 game.Rally/on std.core.tick
@@ -3057,7 +3084,7 @@ game.Rally/on std.core.tick
 **Output.** A trace is JSON Lines. The first line names the format and its version, `{"format":"cactus-rule-trace","version":1}`. Each later line is one record with `frame` (the number of frames begun so far; `0` before the first frame), `activation` (an id counted from 1 over the whole run) and `record`, its kind:
 
 - `activation`: an activation began. `root` is its phase or event (`std.core.fixed_tick`, `std.core.load`, `added game.Burning`), or `arrival` for the startup `on added` activation. `repetition` tells the fixed steps of one frame apart.
-- `invoke`: one handler call, named by the canonical identity `--report-cost` prints. `candidates` is the rows the handler's body examined and `runs` the rows that passed its `where:`; a shape that does not count its rows, such as a pair or keep pass, says `"unavailable"`. A targeted delivery adds `recipient`.
+- `invoke`: one handler call, named by the canonical identity `--report-cost` prints. `candidates` is the rows the handler's body examined and `runs` the rows that passed its `where:`; a shape that does not count its rows, such as a pair or keep pass, says `"unavailable"`. A targeted delivery adds `recipient`. A rule in a tree walk of several rules has one record for each level of the tree where it has targets.
 - `deliver`: an occurrence was delivered, with `event` and, when targeted, `recipient`.
 - `no-match`: a targeted occurrence found no recipient: its handle was stale when emitted or when delivered. `recipient` is the handle's raw value.
 - `queue`: a structural command (`spawn`, `destroy`, `add`, `remove`, `set`) was queued, with the `handler` that queued it, or `null`.

@@ -559,3 +559,10 @@ The interpreter SHALL evaluate `older` by the creation order of its own world. I
 #### Scenario: Agreement with the native build
 - **WHEN** the differential test runs a fixture that sums over older siblings, destroys a sibling and spawns another
 - **THEN** the interpreter and the native build agree after every activation
+
+### Requirement: The interpreter runs tree walks by depth
+The interpreter SHALL run a tree walk level by level of the `Parent` forest of its own world, and at each level the rules of the walk in their order. It SHALL NOT use creation order as the order of the walk.
+
+#### Scenario: Agreement with the native build
+- **WHEN** the differential test runs a fixture with a walk up and a walk down, and reparents, destroys and spawns nodes between activations
+- **THEN** the interpreter and the native build agree after every activation

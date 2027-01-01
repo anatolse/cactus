@@ -14,6 +14,7 @@
 #include "frontend/native_field_reads.hpp"
 #include "frontend/native_result_ordering.hpp"
 #include "frontend/pair_plans.hpp"
+#include "frontend/tree_walks.hpp"
 #include "frontend/required_links.hpp"
 #include "frontend/single_traits.hpp"
 #include "frontend/stage_translation.hpp"
@@ -9444,6 +9445,7 @@ void SemanticAnalyzer::collect_rule_dependency(const RuleNode& rule, std::size_t
                 inferred.pair_plan        = plan_pair_pass(rule, pair_scope, inferred);
                 inferred.pair_plan.warned = distance_warned;
                 inferred.prefix_fold      = derive_prefix_fold(rule, handler, inferred);
+                inferred.tree_access      = derive_tree_access(rule, handler, inferred);
             }
             handler.untracked_accesses = std::exchange(inferred.untracked_accesses, {});
             result_.handler_contracts.push_back(inferred);

@@ -982,6 +982,34 @@ keeps one state, and gives each item the state at that moment.
 The proofs cover lists with an abstract birth number. They assume that the index returns
 the matches of a key in creation order. Tests and the interpreter cover the emitted code.
 
+### Rules that walk the tree
+
+A rule may read what it projects one `Parent` step away: from the parent of its target, or from
+the children. [TreeWalk.lean](Cactus/TreeWalk.lean) proves what such rules mean. A table is a
+solution when each entry is the one that the rules give for it.
+
+| Declaration | Statement |
+|---|---|
+| `solvable`, `unique` | There is exactly one solution when no chain of reads is endless. |
+| `walkSolves`, `walksAgree` | Every walk that runs each target once, after the entities it reads, computes the solution. |
+| `levelByRule` | At a level whose targets do not read each other, running rule by rule is running target by target. |
+| `directed` | The group of rules that `direction` accepts reads only in that direction. |
+| `rankOrder`, `raisedOrder` | Increasing depth is a legal order for a walk down, decreasing depth for a walk up. |
+| `creationDown`, `creationUp` | When every parent is older than its children, so are creation order and its reverse. |
+| `ownRead` ([examples](Cactus/TreeWalkExamples.lean)) | A read of the target itself: one rule has no solution, another has many. |
+| `bothDirections` | A child that reads its parent and a parent that reads its child have no solution. |
+| `creationAfterReparent` | After a reparent to a younger entity, creation order gives a wrong value. |
+| `oneLevel` | With rows fixed at the start, a chain of three entities gets only two entries. |
+
+The proofs assume the depth, which exists because `Parent` is a finite forest. They also assume
+that a rule reads the table only where the compiler says. Tests and the interpreter cover the
+emitted code.
+
+[CheckWalks](checks/CheckWalks.lean) compiles one small program for each condition of a walk. It
+compares the report of the compiler with `direction` on the reads that the program states, and the
+errors for what a walk cannot have. `ctest -L formal` runs it as `TreeWalkCheck`. The check of
+linked plans reports a handler of a walk as unsupported, `a tree walk`.
+
 ### Check skipped rows
 
 The backend runs some phase rules only for the rows that changed since the last run. A skipped

@@ -147,6 +147,32 @@ void Machine::run_pass(const HandlerEntry& handler, const Occurrence* occurrence
     producer_ = nullptr;
 }
 
+void Machine::run_walk(const std::vector<const HandlerEntry*>& rules, const Occurrence* occurrence) {
+    std::map<std::size_t, std::set<std::uint64_t>> levels;
+    for (const auto entity : world_.live_entities()) {
+        std::size_t depth = 0;
+        for (auto above = parent_of(entity); above.has_value(); above = parent_of(*above)) {
+            ++depth;
+        }
+        levels[depth].insert(entity);
+    }
+    const auto run_level = [&](const std::set<std::uint64_t>& targets) {
+        level_ = &targets;
+        for (const auto* rule : rules) {
+            const auto& contract = rule->graph->contract;
+            level_binding_       = contract.pair_bindings.at(contract.tree_access.value().target.value()).name;
+            run_pass(*rule, occurrence);
+        }
+    };
+    if (rules.front()->walk->parents_first) {
+        std::ranges::for_each(levels | std::views::values, run_level);
+    } else {
+        std::ranges::for_each(levels | std::views::reverse | std::views::values, run_level);
+    }
+    level_ = nullptr;
+    level_binding_.clear();
+}
+
 // Destroy and remove wait for the commit, so a requirement that holds here holds for the whole pass.
 bool Machine::named_requirements_hold(const HandlerEntry& handler) const {
     return std::ranges::all_of(handler.graph->contract.named_requirements, [&](const NamedRequirement& requirement) {
@@ -275,7 +301,8 @@ std::vector<std::uint64_t> Machine::members(const PairBindingNode& binding) cons
         };
     };
     return world_.live_entities() | std::views::filter([&](std::uint64_t entity) {
-               return std::ranges::all_of(binding.traits, carries(entity)) &&
+               return (level_ == nullptr || binding.name != level_binding_ || level_->contains(entity)) &&
+                      std::ranges::all_of(binding.traits, carries(entity)) &&
                       std::ranges::none_of(binding.exclude.entries, carries(entity));
            }) |
            std::ranges::to<std::vector>();

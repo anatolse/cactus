@@ -849,6 +849,9 @@ private:
                     const ResolvedTrait& trait,
                     const ResolvedField& field,
                     ErrorReporter& errors) const {
+        if (trait.is_stdlib) {
+            return;
+        }
         const auto& sites = sites_of(key);
         if (sites.empty() || !std::ranges::all_of(sites, [](const ReadSite& site) {
                 return site.mark.form == ReadForm::Join;

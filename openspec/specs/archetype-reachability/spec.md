@@ -243,3 +243,22 @@ The pair domain of a `reduce per` rule SHALL match when its group binding matche
 #### Scenario: A grouped reduction without a group
 - **WHEN** a rule over `unit: Unit` and `bar: Bar` uses `reduce per unit:` and no reachable archetype carries `Unit`
 - **THEN** compilation fails with an error that names the binding `unit`
+
+### Requirement: `older` observes spawn order
+A rule that calls `older` on its two pair bindings SHALL count as a reader of spawn order. For two spawners without an order between them, as "Observable spawn order must be defined" describes, their order SHALL be observable when one binding can match an entity of the first spawner and the other binding an entity of the second. The diagnostic SHALL be the one of that requirement, and it SHALL name the rule that calls `older`.
+
+#### Scenario: Two spawners feed `older`
+- **WHEN** two unordered handlers of one activation spawn `Coin` and `Gem`, both carrying `Pickup`, and a rule over `a: Pickup` and `b: Pickup` has `where: older(a, b)` and writes a count per `b`
+- **THEN** compilation fails and names both spawners and that rule
+
+#### Scenario: Bindings of different traits
+- **WHEN** one handler spawns only entities with `Coin`, an unordered one only entities with `Gem`, and a rule over `c: Coin` and `g: Gem` has `where: older(c, g)`
+- **THEN** compilation fails, although no binding matches entities of both spawners
+
+#### Scenario: Ordered spawners
+- **WHEN** one of the two spawners declares `after:` the other
+- **THEN** the program compiles
+
+#### Scenario: Only one spawner matches
+- **WHEN** no entity of the second spawner can match either binding
+- **THEN** the call does not make their order observable

@@ -1,0 +1,105 @@
+module entity_age
+
+# `older(a, b)` follows the order entities were created in, also when a new
+# entity takes the slot of a destroyed one.
+
+use std.core
+
+trait Mark:
+    let bit: int
+    var older_bits: int = 0
+    var older_than_self: bool = false
+
+trait Family:
+    var parent_older: bool = false
+    var child_older: bool = false
+
+trait Oldest
+
+trait Script:
+    var step: int = 0
+
+template First:
+    Mark:
+        bit = 1
+    Oldest
+
+template Second:
+    Mark:
+        bit = 2
+
+template Third:
+    Mark:
+        bit = 4
+
+template House:
+    Mark:
+        bit = 8
+    children:
+        entity Room:
+            Mark:
+                bit = 16
+            Family
+
+entity Director:
+    Script
+
+rule Begin:
+    on load:
+        spawn First()
+        spawn Second()
+        spawn House()
+
+rule Advance:
+    on tick:
+        Director[Script].step += 1
+
+# The first mark goes at step 2, and the third one takes its slot at step 4.
+rule Retire:
+    each: Oldest
+    after:
+        Advance
+    when:
+        Director[Script].step == 2
+    on tick:
+        destroy self
+
+rule Replace:
+    after:
+        Advance
+    when:
+        Director[Script].step == 4
+    on tick:
+        spawn Third()
+
+rule Rank:
+    pairs:
+        item: Mark
+        other: Mark
+    where: older(other, item)
+    reduce per item:
+        bits = sum(other[Mark].bit)
+    on late_tick:
+        item[Mark].older_bits = bits
+
+rule OlderThanSelf:
+    pairs:
+        item: Mark
+        other: Mark
+    where: item == other
+    reduce per item:
+        found = any(older(item, other))
+    on late_tick:
+        item[Mark].older_than_self = found
+
+rule Generations:
+    pairs:
+        child: Family, Parent
+        parent: Mark
+    where: child[Parent].parent == parent
+    reduce per child:
+        first = any(older(parent, child))
+        last = any(older(child, parent))
+    on late_tick:
+        child[Family].parent_older = first
+        child[Family].child_older = last

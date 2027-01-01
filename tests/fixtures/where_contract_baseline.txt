@@ -528,6 +528,56 @@ effect_channels.cactus stdlib-fixtures std.render.shapes.DrawShapes/on std.core.
     named_writes:
     named_requirements:
     iteration_order: creation
+entity_age.cactus stdlib-fixtures entity_age.Generations/on std.core.late_tick
+    reads: entity_age.Family std.core.Parent
+    read_fields: entity_age.Family{child_older,parent_older} std.core.Parent{parent}
+    write_fields: entity_age.Family{child_older,parent_older}
+    write_kinds: entity_age.Family.child_older=0/0 entity_age.Family.parent_older=0/0
+    bound_reads: 0:entity_age.Family 0:std.core.Parent
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+entity_age.cactus stdlib-fixtures entity_age.OlderThanSelf/on std.core.late_tick
+    reads: entity_age.Mark
+    read_fields: entity_age.Mark{older_than_self}
+    write_fields: entity_age.Mark{older_than_self}
+    write_kinds: entity_age.Mark.older_than_self=0/0
+    bound_reads: 0:entity_age.Mark
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+entity_age.cactus stdlib-fixtures entity_age.Rank/on std.core.late_tick
+    reads: entity_age.Mark
+    read_fields: entity_age.Mark{bit,older_bits}
+    write_fields: entity_age.Mark{older_bits}
+    write_kinds: entity_age.Mark.older_bits=0/0
+    bound_reads: 0:entity_age.Mark 1:entity_age.Mark
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+entity_age_persistence_runtime.cactus fixtures entity_age_persistence_runtime.Rank/on std.core.late_tick
+    reads: entity_age_persistence_runtime.Mark
+    read_fields: entity_age_persistence_runtime.Mark{bit,older_bits}
+    write_fields: entity_age_persistence_runtime.Mark{older_bits}
+    write_kinds: entity_age_persistence_runtime.Mark.older_bits=0/0
+    bound_reads: 0:entity_age_persistence_runtime.Mark 1:entity_age_persistence_runtime.Mark
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+entity_age_persistence_runtime.cactus fixtures entity_age_persistence_runtime.RetireFirst/on std.core.tick
+    reads: entity_age_persistence_runtime.Mark
+    read_fields: entity_age_persistence_runtime.Mark{bit}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: creation
 exact_duration.cactus examples exact_duration.FieldSum/on std.core.fixed_tick
     reads: exact_duration.Field
     read_fields: exact_duration.Field{wait}
@@ -1618,6 +1668,56 @@ parallel_handlers_runtime.cactus fixtures parallel_handlers_runtime.TagSpinners/
     named_writes:
     named_requirements:
     iteration_order: creation
+prefix_folds_runtime.cactus fixtures prefix_folds_runtime.FoldNewer/on std.core.late_tick
+    reads: prefix_folds_runtime.Newer prefix_folds_runtime.Unit
+    read_fields: prefix_folds_runtime.Newer{count,heavy,high,low,total,wrapped} prefix_folds_runtime.Unit{power,team,weight}
+    write_fields: prefix_folds_runtime.Newer{count,heavy,high,low,total,wrapped}
+    write_kinds: prefix_folds_runtime.Newer.count=0/0 prefix_folds_runtime.Newer.heavy=0/0 prefix_folds_runtime.Newer.high=0/0 prefix_folds_runtime.Newer.low=0/0 prefix_folds_runtime.Newer.total=0/0 prefix_folds_runtime.Newer.wrapped=0/0
+    bound_reads: 0:prefix_folds_runtime.Unit 1:prefix_folds_runtime.Newer 1:prefix_folds_runtime.Unit
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+prefix_folds_runtime.cactus fixtures prefix_folds_runtime.FoldOlder/on std.core.late_tick
+    reads: prefix_folds_runtime.Older prefix_folds_runtime.Unit
+    read_fields: prefix_folds_runtime.Older{best,count,heavy,high,low,product,total,wrapped} prefix_folds_runtime.Unit{lane,muted,power,team,weight}
+    write_fields: prefix_folds_runtime.Older{best,count,heavy,high,low,product,total,wrapped}
+    write_kinds: prefix_folds_runtime.Older.best=0/0 prefix_folds_runtime.Older.count=0/0 prefix_folds_runtime.Older.heavy=0/0 prefix_folds_runtime.Older.high=0/0 prefix_folds_runtime.Older.low=0/0 prefix_folds_runtime.Older.product=0/0 prefix_folds_runtime.Older.total=0/0 prefix_folds_runtime.Older.wrapped=0/0
+    bound_reads: 0:prefix_folds_runtime.Older 0:prefix_folds_runtime.Unit 1:prefix_folds_runtime.Unit
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+prefix_folds_runtime.cactus fixtures prefix_folds_runtime.KeyedByExpression/on std.core.late_tick
+    reads: prefix_folds_runtime.Loose prefix_folds_runtime.Unit
+    read_fields: prefix_folds_runtime.Loose{by_expression} prefix_folds_runtime.Unit{lane,muted,power}
+    write_fields: prefix_folds_runtime.Loose{by_expression}
+    write_kinds: prefix_folds_runtime.Loose.by_expression=0/0
+    bound_reads: 0:prefix_folds_runtime.Loose 0:prefix_folds_runtime.Unit 1:prefix_folds_runtime.Unit
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+prefix_folds_runtime.cactus fixtures prefix_folds_runtime.Rank/on std.core.late_tick
+    reads: prefix_folds_runtime.Loose
+    read_fields: prefix_folds_runtime.Loose{rank}
+    write_fields: prefix_folds_runtime.Loose{rank}
+    write_kinds: prefix_folds_runtime.Loose.rank=0/0
+    bound_reads: 0:prefix_folds_runtime.Loose
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+prefix_folds_runtime.cactus fixtures prefix_folds_runtime.RankCounted/on std.core.late_tick
+    reads: prefix_folds_runtime.Loose prefix_folds_runtime.Unit
+    read_fields: prefix_folds_runtime.Loose{live_older} prefix_folds_runtime.Unit{counts}
+    write_fields: prefix_folds_runtime.Loose{live_older}
+    write_kinds: prefix_folds_runtime.Loose.live_older=0/0
+    bound_reads: 0:prefix_folds_runtime.Loose 0:prefix_folds_runtime.Unit 1:prefix_folds_runtime.Unit
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
 product_and_color_reducers.cactus examples product_and_color_reducers.ApplyEffects/on std.core.tick
     reads: product_and_color_reducers.Effect product_and_color_reducers.Look
     read_fields: product_and_color_reducers.Effect{flash,gain,stacks,target,tint} product_and_color_reducers.Look{boosted,flash,scale,stacks,tint}

@@ -134,3 +134,14 @@ A relation test that links a pair's two bindings, a relation test whose end is a
 #### Scenario: Rows of a derived relation
 - **WHEN** a keep pairs `a: Tile` with `r: Reach` under `r.from == a`, with `Reach = closure(Territory)`
 - **THEN** its line shows `keep full` and names the derived relation `Reach`
+
+### Requirement: One-pass folds have their own term
+For a pass that folds older or newer matches in one pass, the report SHALL print the sum of the two populations, `N(A) + N(B)`, or `N(A)` when both bindings have the same domain, followed by `via prefix fold`. `--explain-rule` SHALL print the same method and the location of the `older` call. When a `reduce per` rule calls `older` in its `where:` but does not run this way, `--explain-rule` SHALL name the clause that prevents it.
+
+#### Scenario: One domain
+- **WHEN** a `tick` rule over `item: Node` and `other: Node` counts the older nodes of the same parent
+- **THEN** its line shows `N(Node)` and `via prefix fold`
+
+#### Scenario: A clause prevents it
+- **WHEN** a reducer input of such a rule reads `item`
+- **THEN** the report shows the ordinary term, and `--explain-rule` names that reducer

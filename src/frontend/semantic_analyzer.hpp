@@ -553,6 +553,17 @@ struct ReductionPlan {
     friend bool operator==(const ReductionPlan&, const ReductionPlan&) = default;
 };
 
+// Set when a `reduce per item` rule calls `older` in its `where:`. With no `blocker`, one walk
+// over the other binding's members, in creation order, answers every item of a key.
+struct PrefixFold {
+    SourceLocation older;
+    bool newest_first = false;  // the call is `older(item, other)`
+    std::string blocker;        // what keeps the ordinary pass
+    SourceLocation blocker_location;
+
+    friend bool operator==(const PrefixFold&, const PrefixFold&) = default;
+};
+
 // Which bindings of a pair or row domain show their order in the rule's result.
 struct BindingOrder {
     std::array<bool, 2> seen{};
@@ -759,6 +770,7 @@ struct HandlerContract {
     // Pair domain only, and only without a spatial join.
     std::optional<EqualityJoinPlan> equality_join;
     PairPlan pair_plan;  // pair domain only
+    std::optional<PrefixFold> prefix_fold;
     // Per pair binding of a spatial join; set on the whole program, never stored.
     std::array<std::optional<MemberWriters>, 2> member_writers;
     std::optional<ReductionPlan> reduction;
@@ -807,6 +819,7 @@ struct HandlerContract {
     std::unordered_set<std::string> effect_acts;  // the domains in `effects` it acts on, not only observes
     IterationOrder iteration_order = IterationOrder::Free;
     BindingOrder binding_order;
+    std::vector<SourceLocation> older_calls;  // source order
     std::vector<WorldScan> world_scans;  // source order
     std::vector<OrderedQuery> ordered_queries;  // source order, no duplicates
     std::vector<KeyLookup> key_lookups;
@@ -1764,6 +1777,7 @@ private:
                                    const PairBindingScope& binding,
                                    const std::vector<std::string>& fields,
                                    const SourceLocation& location);
+    void check_older_arguments(const CallExpr& call);
     void rewrite_pair_alias_argument(ExprNode& arg, const std::unordered_set<std::string>& shadowed) const;
     void check_trait_access_fields(const TraitAccessExpr& access,
                                    const std::vector<std::string>& fields,
@@ -1972,6 +1986,9 @@ private:
                                   const TypeInfo& actual,
                                   const ExprNode& value,
                                   const SourceLocation& location) const;
+    void report_entity_order(const BinaryExpr& comparison,
+                             const SourceLocation& location,
+                             const PairScope* pair_scope) const;
     TypeInfo infer_duration_binary_type(const BinaryExpr& binary,
                                         const TypeInfo& left,
                                         const TypeInfo& right,

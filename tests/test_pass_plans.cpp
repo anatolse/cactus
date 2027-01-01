@@ -236,6 +236,8 @@ TEST_CASE("Pass plans: each supported combination is planned from the facts", "[
          PassSink::Reduce},
         {"tests/fixtures/perf/perf_equality_reduce.cactus", "WalkableTiles", PassRows::PairSnapshots,
          JoinMethod::Identity, PassSink::Reduce},
+        {"tests/fixtures/perf/perf_prefix_fold.cactus", "Place", PassRows::PairSnapshots, JoinMethod::PrefixFold,
+         PassSink::Reduce},
         {"tests/fixtures/cli_diagnostics/one_warning.cactus", "P", PassRows::PairSnapshots, JoinMethod::NestedLoop,
          PassSink::Body},
         {"examples/keep_chains.cactus", "HeldFact", PassRows::PairSnapshots, JoinMethod::NestedLoop,
@@ -283,7 +285,7 @@ TEST_CASE("Pass plans: each supported combination is planned from the facts", "[
     CHECK(plan.sink == entry.sink);
     CHECK(plan.spatial.has_value() == (entry.join == JoinMethod::StaticStore));
     const bool equality = entry.join == JoinMethod::DenseIndex || entry.join == JoinMethod::HashedIndex ||
-                          entry.join == JoinMethod::Identity;
+                          entry.join == JoinMethod::Identity || entry.join == JoinMethod::PrefixFold;
     CHECK(plan.equality.has_value() == equality);
     CHECK((plan.pair_plan != nullptr) == (entry.join == JoinMethod::RelationRows || entry.join == JoinMethod::Union));
     CHECK(plan.walked.has_value() == (entry.rows == PassRows::StorageWalk));
@@ -332,7 +334,110 @@ rule Aim:
     keep Aimed(a, b)
 )";
 
+struct FoldCase {
+    std::string name;
+    std::string where;
+    std::string reducer;
+    JoinMethod join;
+    std::string trigger = "on tick:";
+};
+
+std::string fold_source(const FoldCase& fold) {
+    return "module " + fold.name + R"(
+
+use std.core
+
+event Ask
+
+trait Unit:
+    let lane: int = 0
+    let rank: int = 0
+    let weight: float = 1.0
+    let boss: entity_id
+    var total: float = 0.0
+
+entity Boss:
+    Unit:
+        boss = Boss
+
+rule Call:
+    on load:
+        emit Ask
+
+rule Fold:
+    pairs:
+        item: Unit
+        other: Unit
+    where:
+        )" + fold.where +
+           "\n    reduce per item:\n        n = " + fold.reducer + "\n    " + fold.trigger +
+           "\n        item[Unit].total = float(n)\n";
+}
+
 }  // namespace
+
+TEST_CASE("Pass plans: a fold over older matches runs in one walk when its clauses allow it",
+          "[pass-plans][prefix-fold]") {
+    const std::string lane = "\n        other[Unit].lane == item[Unit].lane";
+    const std::vector<FoldCase> folds{
+        {.name = "fold_lane", .where = "older(other, item)" + lane, .reducer = "count()", .join = JoinMethod::PrefixFold},
+        {.name = "fold_no_key", .where = "older(other, item)", .reducer = "count()", .join = JoinMethod::PrefixFold},
+        {.name    = "fold_filters",
+         .where   = "older(other, item) and item[Unit].rank > 1\n        other[Unit].rank > 2",
+         .reducer = "count()",
+         .join    = JoinMethod::PrefixFold},
+        {.name    = "fold_older_product",
+         .where   = "older(other, item)",
+         .reducer = "product(other[Unit].weight)",
+         .join    = JoinMethod::PrefixFold},
+        {.name    = "fold_newer_sum",
+         .where   = "older(item, other)",
+         .reducer = "sum(other[Unit].weight)",
+         .join    = JoinMethod::PrefixFold},
+        {.name    = "fold_newer_int_product",
+         .where   = "older(item, other)",
+         .reducer = "product(other[Unit].rank)",
+         .join    = JoinMethod::PrefixFold},
+        {.name    = "fold_newer_product",
+         .where   = "older(item, other)" + lane,
+         .reducer = "product(other[Unit].weight)",
+         .join    = JoinMethod::HashedIndex},
+        {.name    = "fold_both",
+         .where   = "older(other, item)" + lane + "\n        other[Unit].rank < item[Unit].rank",
+         .reducer = "count()",
+         .join    = JoinMethod::HashedIndex},
+        {.name    = "fold_item_input",
+         .where   = "older(other, item)",
+         .reducer = "sum(item[Unit].rank)",
+         .join    = JoinMethod::NestedLoop},
+        {.name    = "fold_twice",
+         .where   = "older(other, item)\n        older(item, other)",
+         .reducer = "count()",
+         .join    = JoinMethod::NestedLoop},
+        {.name    = "fold_negated",
+         .where   = "not older(other, item)",
+         .reducer = "count()",
+         .join    = JoinMethod::NestedLoop},
+        {.name    = "fold_either",
+         .where   = "older(other, item) or other[Unit].rank > 2",
+         .reducer = "count()",
+         .join    = JoinMethod::NestedLoop},
+        {.name    = "fold_identity",
+         .where   = "older(other, item)\n        other == item[Unit].boss",
+         .reducer = "count()",
+         .join    = JoinMethod::Identity},
+        {.name    = "fold_event",
+         .where   = "older(other, item)",
+         .reducer = "count()",
+         .join    = JoinMethod::NestedLoop,
+         .trigger = "on Ask:"},
+    };
+    for (const auto& fold : folds) {
+        INFO(fold.name);
+        const auto& program = linked(write_source(fold.name, fold_source(fold)));
+        CHECK(plan_of(program, "Fold").join == fold.join);
+    }
+}
 
 TEST_CASE("Pass plans: a key naming the member is looked up, not indexed", "[pass-plans]") {
     const auto& program = linked(write_source("plan_identity", kIdentity));

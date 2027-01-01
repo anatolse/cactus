@@ -25,6 +25,10 @@ struct CreationOrdinal {
     return registry.get<CreationOrdinal>(entity).value;
 }
 
+[[nodiscard]] inline bool older(const entt::registry& registry, entt::entity left, entt::entity right) {
+    return creation_ordinal(registry, left) < creation_ordinal(registry, right);
+}
+
 // The entities `range` yields, oldest first, whatever order storage holds them in.
 template <typename Range>
 [[nodiscard]] std::vector<entt::entity> creation_ordered(const entt::registry& registry, const Range& range) {

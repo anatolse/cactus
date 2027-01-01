@@ -1339,6 +1339,7 @@ NativeContext Machine::native_context() {
                                  {.entity = entity, .trait = trait->index, .field = field_index(trait->index, field)})}
                            : std::nullopt;
             },
+        .rank   = [this](std::uint64_t entity) { return world_.rank(entity); },
         .screen = screen_,
         .mouse  = mouse_};
 }

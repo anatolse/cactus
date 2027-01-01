@@ -1,0 +1,172 @@
+module prefix_folds_runtime
+
+use std.core
+
+# Every reducer over older and newer matches, while units change, die and spawn.
+
+enum Team:
+    Red
+    Blue
+
+trait Unit:
+    let team: Team
+    let lane: int
+    var power: int = 1
+    var weight: float = 1.0
+    var muted: bool = false
+    var counts: bool = true
+
+trait Older:
+    var count: int = -1
+    var total: int = -1
+    var low: int = -1
+    var high: int = -1
+    var heavy: bool = false
+    var wrapped: int = -1
+    var product: float = -1.0
+    var best: entity_id
+
+trait Newer:
+    var count: int = -1
+    var total: int = -1
+    var low: int = -1
+    var high: int = -1
+    var heavy: bool = false
+    var wrapped: int = -1
+
+trait Loose:
+    var rank: int = -1
+    var live_older: int = -1
+    var by_expression: int = -1
+
+trait Script:
+    var step: int = 0
+
+entity Director:
+    Script
+
+template Soldier(team: Team, lane: int, power: int, weight: float):
+    Unit:
+        team = team
+        lane = lane
+        power = power
+        weight = weight
+    Older:
+        best = Director
+    Newer
+    Loose
+
+rule Begin:
+    on load:
+        for i in range(0, 12):
+            spawn Soldier(team = if i % 3 == 0: Team.Red else: Team.Blue, lane = i % 2, power = i * 7 % 5 + 1, weight = 0.1 * float(i % 4) + 0.7)
+
+rule Advance:
+    on tick:
+        Director[Script].step += 1
+
+rule Change:
+    each: Unit as unit
+    after: Advance
+    on tick:
+        unit.power = (unit.power * 3 + Director[Script].step) % 11
+        unit.muted = unit.power == 4
+        unit.counts = unit.power != 7
+
+rule Retire:
+    each: Unit as unit
+    after: Advance
+    limit: 1
+    when: Director[Script].step % 3 == 1
+    on tick:
+        destroy self
+
+rule Recruit:
+    after: Retire
+    when: Director[Script].step % 3 == 2
+    on tick:
+        spawn Soldier(team = Team.Red, lane = 1, power = 3, weight = 1.3)
+        spawn Soldier(team = Team.Blue, lane = 0, power = 9, weight = 0.3)
+
+rule FoldOlder:
+    pairs:
+        item: Unit, Older
+        other: Unit
+    where:
+        other[Unit].team == item[Unit].team and other[Unit].lane == item[Unit].lane
+        older(other, item)
+        not other[Unit].muted
+    reduce per item:
+        n = count()
+        total = sum(other[Unit].power)
+        low = min(other[Unit].power, default = 99)
+        high = max(other[Unit].power, default = -99)
+        heavy = any(other[Unit].weight > 0.9)
+        wrapped = product(other[Unit].power)
+        scaled = product(other[Unit].weight)
+        strongest = best(other, by = other[Unit].power)
+    on late_tick:
+        item[Older].count = n
+        item[Older].total = total
+        item[Older].low = low
+        item[Older].high = high
+        item[Older].heavy = heavy
+        item[Older].wrapped = wrapped
+        item[Older].product = scaled
+        item[Older].best = strongest
+
+rule FoldNewer:
+    pairs:
+        other: Unit
+        item: Unit, Newer
+    where:
+        other[Unit].team == item[Unit].team
+        older(item, other)
+    reduce per item:
+        n = count()
+        total = sum(other[Unit].power)
+        low = min(other[Unit].power, default = 99)
+        high = max(other[Unit].power, default = -99)
+        heavy = any(other[Unit].weight > 0.9)
+        wrapped = product(other[Unit].power)
+    on late_tick:
+        item[Newer].count = n
+        item[Newer].total = total
+        item[Newer].low = low
+        item[Newer].high = high
+        item[Newer].heavy = heavy
+        item[Newer].wrapped = wrapped
+
+rule Rank:
+    pairs:
+        item: Unit, Loose
+        other: Unit
+    where: older(other, item)
+    reduce per item:
+        n = count()
+    on late_tick:
+        item[Loose].rank = n
+
+# The item's own clause sits in one operand with `older`, so it empties the fold and keeps the group.
+rule RankCounted:
+    pairs:
+        item: Unit, Loose
+        other: Unit
+    where: older(other, item) and item[Unit].counts and other[Unit].counts
+    reduce per item:
+        n = count()
+    on late_tick:
+        item[Loose].live_older = n
+
+rule KeyedByExpression:
+    pairs:
+        item: Unit, Loose
+        other: Unit
+    where:
+        other[Unit].lane == 1 - item[Unit].lane
+        older(other, item)
+        not item[Unit].muted
+    reduce per item:
+        total = sum(other[Unit].power)
+    on late_tick:
+        item[Loose].by_expression = total

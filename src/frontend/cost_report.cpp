@@ -6,8 +6,10 @@
 #include "frontend/execution_graph_scheduler.hpp"
 #include "frontend/field_folds.hpp"
 #include "frontend/keep_inputs.hpp"
+#include "frontend/pair_plans.hpp"
 
 #include <algorithm>
+#include <format>
 #include <fstream>
 #include <map>
 #include <optional>
@@ -286,6 +288,11 @@ private:
             if (!changed.empty()) {
                 return product({grouped(joined(changed, " + ")), "k"});
             }
+        }
+        if (folds_in_one_walk(contract)) {
+            const bool same = bindings[0].required_traits == bindings[1].required_traits &&
+                              bindings[0].excluded_traits == bindings[1].excluded_traits;
+            return same ? left : left + " + " + right;
         }
         switch (contract.pair_plan.kind) {
             case PairPlanKind::Product:
@@ -726,8 +733,7 @@ private:
         const auto* rule      = rule_of(handler.identity.rule);
         const auto& location  = handler.location;
         std::string text      = handler.identity.canonical_id() + "\n";
-        text += "  at " + location.filename + ":" + std::to_string(location.line) + ":" +
-                std::to_string(location.column) + "\n";
+        text += "  at " + location_text(location) + "\n";
         text += "  domain: " + domain(handler, rule) + "\n";
         text += "  activation: " + handler.identity.trigger.debug_string() + "\n";
         if (!reachable(handler)) {
@@ -774,6 +780,10 @@ private:
         std::unreachable();
     }
 
+    [[nodiscard]] static std::string location_text(const SourceLocation& location) {
+        return std::format("{}:{}:{}", location.filename, location.line, location.column);
+    }
+
     [[nodiscard]] static std::string domain_text(const EqualityJoinKey& key) {
         switch (key.domain) {
             case KeyDomain::Unbounded:
@@ -814,6 +824,12 @@ private:
             for (const auto& key : keys) {
                 const auto field = key.trait.has_value() ? key.trait->local_name + "." + key.field : binding(key.binding);
                 lines += "  key: " + field + " (" + domain_text(key) + ")\n";
+            }
+        }
+        if (const auto& fold = contract.prefix_fold; fold.has_value()) {
+            lines += "  older: " + location_text(fold->older) + "\n";
+            if (!fold->blocker.empty()) {
+                lines += "  no prefix fold: " + fold->blocker + " at " + location_text(fold->blocker_location) + "\n";
             }
         }
         for (std::size_t index = 0; index < contract.member_writers.size(); ++index) {

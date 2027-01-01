@@ -1312,3 +1312,17 @@ The check that compares the compiler with the model on spawn readers SHALL inclu
 #### Scenario: The compiler misses a pair reader
 - **WHEN** the compiler accepts two unordered spawners whose entities a pair rule with `limit: 1 per log` can tell apart
 - **THEN** the check fails and names that reader
+
+### Requirement: One-pass folds have a proved condition
+The proofs SHALL establish that, for matches in creation order and a filter that reads only the match, the running state of one pass before each item equals the fold over its older matches, for every step function. They SHALL establish the same for newer matches when the steps commute. They SHALL give a counterexample for a filter that reads the item and one for newer matches with steps that do not commute.
+
+#### Scenario: A filter reads the item
+- **WHEN** a contributor reads the entry for this theorem
+- **THEN** it shows two items and a filter for which the running state differs from the fold
+
+### Requirement: `older` is a proved reader of spawn order
+The proofs SHALL establish that two orders of unordered spawners give the same results of `older` when no pair of bindings takes one entity from each of two swapped blocks, and SHALL give a counterexample when one does. The check that compares the compiler with the model on spawn readers SHALL include a call of `older` over one trait, one over two traits, and one with a single matching spawner.
+
+#### Scenario: The compiler misses a call of `older`
+- **WHEN** the compiler accepts two unordered spawners whose entities `older` can tell apart
+- **THEN** the check fails and names that reader

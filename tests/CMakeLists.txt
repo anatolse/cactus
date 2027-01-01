@@ -1703,6 +1703,24 @@ cactus_add_headless_behavior_test(test_spawn_query_order_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_spawn_query_order_headless_behavior.cpp
 )
 
+cactus_add_headless_behavior_test(test_entity_age_headless_behavior
+    CACTUS_SOURCE examples/stdlib-fixtures/entity_age.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_entity_age_headless_behavior.cpp
+)
+
+cactus_add_headless_behavior_test(test_entity_age_persistence_headless_behavior
+    CACTUS_SOURCE tests/fixtures/entity_age_persistence_runtime.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_entity_age_persistence_headless_behavior.cpp
+)
+
+cactus_add_headless_behavior_test(test_prefix_folds_headless_behavior
+    CACTUS_SOURCE tests/fixtures/prefix_folds_runtime.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_prefix_folds_headless_behavior.cpp
+)
+
 cactus_add_headless_behavior_test(test_pair_spawn_order_headless_behavior
     CACTUS_SOURCE examples/stdlib-fixtures/pair_spawn_order.cactus
     BACKEND cpp-entt
@@ -2517,7 +2535,7 @@ foreach(shape IN ITEMS static_keep union_fold equality_reduce grid_region row_jo
         unused_transform_kind effect_folds effect_channels sprite_rows viewport_selection viewport_plain
         shape_rectangles shape_lines projected_read earlier_reader ui_frame semi_join route_repair still_transforms state_transitions field_folds origin_widening
         incremental_tick spawn_waves every_frame relation_keep_delta maintained_rows relation_keeps full_keeps
-        ranged_keep editor blast_forest)
+        ranged_keep editor blast_forest prefix_fold)
     set(perf_target test_perf_${shape}_benchmark)
     set(perf_codegen_flags)
     if(shape STREQUAL "wide_level")

@@ -283,8 +283,8 @@ lake env lean --run checks/CheckSpawn.lean
 lake env lean --run checks/CheckOrders.lean spawn_query
 ```
 
-The [comparison](checks/CheckSpawn.lean) isolates 17 readers with three
-order choices each. All 51 decisions agree. The [headless probe](checks/spawn_query.cpp)
+The [comparison](checks/CheckSpawn.lean) isolates 20 readers with three
+order choices each. All 60 decisions agree. The [headless probe](checks/spawn_query.cpp)
 runs both queries together and checks both entity counts and results.
 
 Twelve of the readers are pairs, global counts and kept rows (F25). `pairs` lists the
@@ -296,6 +296,16 @@ rows of a pass over two bindings, left binding first.
 | `fixedRight` | If the left binding fixes the right one, the whole row list does not depend on the order of the right one. |
 | `fixedLeft` | If the right binding fixes the left one, the choice per right row does not depend on the order of the left one. |
 | `Examples.Partners.leftUnits` | Two units with one bar each. Units on the left give two different row lists, so `fixedLeft` does not extend to the whole pass. |
+
+Three of the readers call `older(a, b)` (F26). `crosses p q X Y` says that one binding
+meets block `X` and the other block `Y`.
+
+| Declaration in [SpawnOlder.lean](Cactus/SpawnOlder.lean) | Statement |
+|---|---|
+| `olderStays` | If no pair of bindings crosses two adjacent blocks, swapping the blocks keeps every result of `older`. |
+| `olderIff` | The bindings cross the blocks exactly when some pair of entities gets a different answer after the swap. |
+| `Examples.olderTwoTraits` | The bindings need different traits, so neither of them meets both blocks, yet the answer changes. |
+| `Examples.olderOneSpawner` | Both bindings meet only one block, so the order stays hidden. |
 
 `Spawn.Examples.Repeated` covers one spawning handler that two senders reach (F22).
 `counterexample` gives a different oldest coin in each order, and `orderedSenders`
@@ -954,6 +964,24 @@ In a stable world the walk costs about a third more than a free order. After a r
 its storage again and costs about ten times as much. The body here is minimal, so a rule that
 does more work gains less.
 
+### Folds over older matches
+
+`older(other, item)` in a `reduce per item` asks each item for a fold over the matches
+created before it. [PrefixFold.lean](Cactus/PrefixFold.lean) proves that one walk answers
+all items: it goes through the matches and the items of one key in creation order,
+keeps one state, and gives each item the state at that moment.
+
+| Declaration | Statement |
+|---|---|
+| `onePass` | The walk equals the separate folds when an item that misses a match misses all later ones, and a later item sees all that an earlier one sees. |
+| `older` | This holds for matches in creation order and a filter that reads only the match, for every step function. So a rounded `product` and a tie in `best` keep their exact value. |
+| `newer` | For the matches created after the item, the walk runs from the newest to the oldest. It equals the separate folds when the steps commute. |
+| `itemFilter` ([examples](Cactus/PrefixFoldExamples.lean)) | A filter that reads the item: two items need different states, so no single walk gives both. |
+| `newerNeedsCommuting` | Steps that do not commute give another state in the walk from the newest match. |
+
+The proofs cover lists with an abstract birth number. They assume that the index returns
+the matches of a key in creation order. Tests and the interpreter cover the emitted code.
+
 ### Check skipped rows
 
 The backend runs some phase rules only for the rows that changed since the last run. A skipped
@@ -1207,7 +1235,7 @@ and [schedule](Cactus/ConflictScheduleExamples.lean) examples build by default.
 | 11b S `OccurrenceReach::race`, merged routes | **Fixed** for F16. First touch changes the log even though F1 routing is fixed, so the search follows both routes. | `Occurrences.Examples.Merged.counterexample`, `caught`, `mergedRejected` and `orderedAccepted`. `Occurrences.missesNothing` proves that the bounded search is complete. Use `Occurrences.checkedSchedules` on covered layers. |
 | 12 S `RunConflicts::compute`, `executions_conflict` | **Proved** for repeated runs with the same complete, self-compatible contract. | `ConflictSchedule.repeated` allows different field operands, as in `ConflictSchedule.Examples.twoRuns`. Use `foldsCommute` for all cross-command pairs and `Effects.commute` for observations. Require no acting effect, named projection write or single grant. Check even empty projections for membership changes and apply 6–8 and 14 to each run. Two runs that create entities do not commute (F22): `Spawn.Examples.Repeated.counterexample` and `orderedSenders`. |
 | 13 S `pair_conflict`, effects | **Proved** for separate domains or two observations. **Fixed** for F17: no native call writes a trait outside its contract. | `Effects.commute` preserves host state and the trace up to observation swaps. `Contracts.Examples.Camera.uncovered`, `enterComplete`, `sampleComplete`, `mustOrder` and `ordered` check the added read and write of `Viewport.active`; `directComplete` and `directOrdered` check the plain write that replaced them. |
-| 14a A `order_observer`, `domain_meets` | **Proved** for unreachable readers, no shared matching domain or commuting folds. | `Spawn.swap`, `commutingReader`, `ConflictSchedule.countMatches`. Require complete reachability, stable matches and reader coverage. An order-free iteration must preserve the whole result, including effects. |
+| 14a A `order_observer`, `domain_meets`, `compares_ages` | **Proved** for unreachable readers, no shared matching domain or commuting folds. | `Spawn.swap`, `olderIff`, `commutingReader`, `ConflictSchedule.countMatches`. Require complete reachability, stable matches and reader coverage. An order-free iteration must preserve the whole result, including effects. |
 | 14b A `row_domains`, `order_observer` | **Fixed** for F18. A selectionless query can see both blocks, so its filter counts as a domain. | `Spawn.Examples.queryResults`, `queryRejected` and `ConflictSchedule.Examples.queries`. The contract records each native call that sees creation order. Apply `Spawn.conflictIff` to distinct labels. |
 | 15a A `spawn_order_conflicts`, `activations` | **Fixed** across separate activations. An unreachable handler or an empty spawn block contributes no pair. | `ConflictSchedule.separateRoots` assumes the root sets cover every actual run, including delayed work. `Spawn.swap` covers empty blocks. Two runs of one handler belong to 12. Keep the external input order fixed. |
 | 15b A `orderings` | **Fixed** along a forward path of actual jobs. | `ConflictSchedule.orderedPath` requires each schedule or event edge on the path to increase the job's execution rank. Check either direction for every relevant run. A static handler path alone supplies no such proof across missing, delayed or repeated runs. Otherwise use 14. |

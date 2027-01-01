@@ -552,3 +552,10 @@ The interpreter SHALL answer `world_position` of `std.transform.flat` and `std.t
 #### Scenario: A call through an alias
 - **WHEN** a program has `use std.math.vec3 as v3m` and calls `v3m.length(v)` in a `where:`
 - **THEN** the program loads and the call gives the length of `v`
+
+### Requirement: The interpreter evaluates `older`
+The interpreter SHALL evaluate `older` by the creation order of its own world. It SHALL evaluate folds over older or newer matches by testing every match for every item, without the one-pass method of the backend.
+
+#### Scenario: Agreement with the native build
+- **WHEN** the differential test runs a fixture that sums over older siblings, destroys a sibling and spawns another
+- **THEN** the interpreter and the native build agree after every activation

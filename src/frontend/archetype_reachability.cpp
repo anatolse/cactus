@@ -568,7 +568,19 @@ public:
         });
     }
 
-    // A reader whose rows or query matches can come from both spawners and whose result depends on their order.
+    // Whether `older` can compare an entity of one spawner with an entity of the other.
+    [[nodiscard]] bool compares_ages(const HandlerModel& reader, std::size_t first, std::size_t second) const {
+        if (reader.node->contract.older_calls.empty()) {
+            return false;
+        }
+        const auto& left  = handlers_[first].spawned_origins;
+        const auto& right = handlers_[second].spawned_origins;
+        const auto& pair  = reader.bindings;
+        return (domain_meets(pair[0], left) && domain_meets(pair[1], right)) ||
+               (domain_meets(pair[1], left) && domain_meets(pair[0], right));
+    }
+
+    // A reader whose result depends on the order of the two spawners.
     [[nodiscard]] std::optional<std::size_t> order_observer(std::size_t first, std::size_t second) const {
         for (std::size_t index = 0; index < handlers_.size(); ++index) {
             const auto& reader = handlers_[index];
@@ -578,7 +590,7 @@ public:
             if (std::ranges::any_of(ordered_domains(reader), [&](const Domain* domain) {
                     return domain_meets(*domain, handlers_[first].spawned_origins) &&
                            domain_meets(*domain, handlers_[second].spawned_origins);
-                })) {
+                }) || compares_ages(reader, first, second)) {
                 return index;
             }
         }

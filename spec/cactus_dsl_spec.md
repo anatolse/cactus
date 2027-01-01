@@ -956,6 +956,22 @@ The brackets hold exactly one selected trait reference; `not`, commas and aliase
 
 **The relation is a directed Cartesian product.** For bindings A and B, the handler executes once per pair `(a, b)` where `a` is a member of A (it carries every trait A requires and none A excludes) and `b` is a member of B. The product is directed and finite: self-pairs (`a == b`, when one entity satisfies both bindings) and reverse-role tuples are included whenever membership permits, unless excluded by a `where:` clause (§3.8.2) or by an ordinary `if`/`return` in the handler body — both are equally valid authored mechanisms for rejecting tuples, as with `if body != wall:` above or `where: body != wall`.
 
+**`older(a, b)` tells which binding was created first.** `std.core.older` takes the two entity bindings of the rule, in `where:`, reducer inputs and handler bodies. It is true exactly when the entity of `a` was created before the entity of `b`, so it is false when both bindings hold the same entity. A parent is older than its children, a slot reused by a new entity changes nothing, and a restore keeps the order. Any other argument is an error, because only the two bindings are sure to be alive. There is no `newer(a, b)`: write `older(b, a)`.
+
+```cactus
+rule StackChildren:
+    pairs:
+        item: Slot, Parent
+        other: Slot, Parent
+    where:
+        item[Parent].parent == other[Parent].parent
+        older(other, item)
+    reduce per item:
+        before = sum(other[Slot].height)
+    on tick:
+        item[Slot].offset = before
+```
+
 **Passes snapshot membership, not values.** Before executing any tuple body, the runtime records both bindings' live membership in stable, creation-order-sorted snapshots (a monotonic per-entity creation ordinal, assigned at load time and at spawn commit, defines this order independently of backend storage layout) and lazily iterates their product left-binding-major: for `left = [a, b]` and `right = [x, y]`, tuple order is `(a,x)`, `(a,y)`, `(b,x)`, `(b,y)`. Membership is fixed for the whole pass; component values are read live from storage when each tuple executes. Projected traits and buffered structural commands issued mid-pass cannot add or remove tuples from the pass already in progress — they become visible only in a later pass or at the next activation commit.
 
 **Pair-bound durable trait access is read-only.** A pair handler may read any trait it selected (`body[Collider].mask`, `transform.position`), but direct or indirect mutation — assignment, compound assignment, or a data-bearing trait-match alias obtained from a binding — is rejected during semantic analysis. Selecting a trait does not itself count as a read. The exceptions are a binding named by a provably-one `limit: ... per` (§3.8.3) and the retained binding of `reduce per b:` (§3.8.5), which admit assignment through `binding[Trait].field` and through the bare aliases of that binding's traits; a trait-match alias stays rejected even there.
@@ -2214,7 +2230,7 @@ rule Throw:
 
 ### 4.3 `entity_id` Semantics
 
-`entity_id` is an opaque handle. There is no null sentinel in the language surface. Operations using `entity_id` are total: stale handles produce safe no-ops or no-match behavior rather than forcing author-side null checks. A stale handle stays stale for the life of its world: it never names an entity created later. An `entity_id` field with no initializer starts stale.
+`entity_id` is an opaque handle. There is no null sentinel in the language surface. `==` and `!=` are its only operators: `<`, `<=`, `>` and `>=` with an `entity_id` are errors, and in a pair rule `older` (§3.8) compares the age of two bindings. Operations using `entity_id` are total: stale handles produce safe no-ops or no-match behavior rather than forcing author-side null checks. A stale handle stays stale for the life of its world: it never names an entity created later. An `entity_id` field with no initializer starts stale.
 
 A required link (§3.6) is an `entity_id` with a target trait. A rule that can read it sees only a live target that carries that trait; §4.4 describes how a link is checked, lost and resolved.
 
@@ -2393,7 +2409,7 @@ The meaning of one activation is independent of handler order: every order of it
 - *Filter-only flags.* A `let bool` field read only as a top-level `where:` or `when:` conjunct `x.f` or `not x.f` warns and suggests a marker trait selected with `each:` or `without:`.
 - *Joined handles.* An `entity_id` field read only as a top-level `where:` equality with a pair binding that requires a trait `U`, the same `U` for every read, warns when every value it is given, in handlers, `add`, `set`, `project`, entity and template bodies and spawn overrides, names an entity that carries `U`, and every place that makes its trait gives it one. The warning suggests a required link `f: U` (§3.6) with an `on lost` handler.
 
-**Spawn order must be defined where it is observable.** Entities are created in command order (§5.3), so the creation order of two handlers' spawns follows their schedule order. When two handlers that can run in the same activation both spawn, and neither is ordered before the other by schedule or event-flow edges, the compiler checks whether a rule whose result depends on row order (§4.7: it has a `limit:`, emits, queues commands, and so on) can see entities from both. A native query that returns a list in creation order, such as `query.children` or `query.hierarchy_preorder`, sees the order too, whether its rule has rows or not. A rule over `pairs:` sees the order of each binding by itself. `limit: n per a` without `order by:` sees the other binding, not `a`. A pass that emits, writes a named entity or queues commands for each row sees both, `reduce per a` leaves only `a`, and a global `reduce:` hides both. A `float` or `color` `product` sees the rows it folds. A `where:` that fixes `b` by `a`, such as `b == a[Link].target`, hides `b` from a limit, and from the whole pass when `b` is the second binding. Rows of a kept relation carry the order of the bindings of its keep rule. If a rule can see the order, compilation fails naming both spawners and that rule, and suggests an `after:` in either direction. Otherwise their spawns may be created in any order.
+**Spawn order must be defined where it is observable.** Entities are created in command order (§5.3), so the creation order of two handlers' spawns follows their schedule order. When two handlers that can run in the same activation both spawn, and neither is ordered before the other by schedule or event-flow edges, the compiler checks whether a rule whose result depends on row order (§4.7: it has a `limit:`, emits, queues commands, and so on) can see entities from both. A native query that returns a list in creation order, such as `query.children` or `query.hierarchy_preorder`, sees the order too, whether its rule has rows or not. A rule over `pairs:` sees the order of each binding by itself. `limit: n per a` without `order by:` sees the other binding, not `a`. A pass that emits, writes a named entity or queues commands for each row sees both, `reduce per a` leaves only `a`, and a global `reduce:` hides both. A `float` or `color` `product` sees the rows it folds. A `where:` that fixes `b` by `a`, such as `b == a[Link].target`, hides `b` from a limit, and from the whole pass when `b` is the second binding. A call of `older(a, b)` sees the order when one binding can match an entity of one handler and the other binding an entity of the other handler, whatever the rule does with the result. Rows of a kept relation carry the order of the bindings of its keep rule. If a rule can see the order, compilation fails naming both spawners and that rule, and suggests an `after:` in either direction. Otherwise their spawns may be created in any order.
 
 ### 5.1 Frame Phases
 

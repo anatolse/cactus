@@ -1,4 +1,4 @@
-import Cactus.Spawn
+import Cactus.SpawnOlder
 import Cactus.DeterminismExamples
 
 namespace Cactus.Schedule.Spawn.Examples
@@ -28,6 +28,14 @@ theorem queryRejected : certify (plan none) [pickup] issue = false := by decide
 theorem coinFirst : certify (plan (some true)) [pickup] issue = true := by decide
 theorem gemFirst : certify (plan (some false)) [pickup] issue = true := by decide
 theorem reusedSite : certify (plan none) [] (fun _ => [coin]) = false := by decide
+
+/-- The left binding takes only coins and the right one only other pickups, yet `older` tells the orders apart. -/
+theorem olderTwoTraits :
+    let gems := fun s => s == gem
+    crosses coins gems [coin] [gem] = true ∧
+      older [coin, gem] coin gem = true ∧ older [gem, coin] coin gem = false := by decide
+
+theorem olderOneSpawner : crosses coins coins [coin] [gem] = false := by decide
 
 theorem counterexample :
     ¬ Independent (plan none).group Eq (fun xs => winner (sites (plan none) issue xs)) := by

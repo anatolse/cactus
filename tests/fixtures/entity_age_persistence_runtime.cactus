@@ -1,0 +1,34 @@
+module entity_age_persistence_runtime
+
+use std.core
+
+trait Mark:
+    let bit: int
+    persist var older_bits: int = 0
+
+template Spot(bit: int):
+    Mark:
+        bit = bit
+
+rule Begin:
+    on load:
+        spawn Spot(bit = 1)
+        spawn Spot(bit = 2)
+        spawn Spot(bit = 4)
+        spawn Spot(bit = 8)
+
+rule RetireFirst:
+    each: Mark as mark
+    where: mark.bit == 1
+    on tick:
+        destroy self
+
+rule Rank:
+    pairs:
+        item: Mark
+        other: Mark
+    where: older(other, item)
+    reduce per item:
+        bits = sum(other[Mark].bit)
+    on late_tick:
+        item[Mark].older_bits = bits

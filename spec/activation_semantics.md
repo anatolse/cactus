@@ -87,7 +87,8 @@ Excluding a construct restricts the propositions, not the language.
   over `int`, `float`, `bool` and `string` values (`stdlib-text`); the conversions
   `float` and `duration`; `world_position` of `std.transform.flat` and
   `std.transform.volume`, a field read that gives zero for an entity without the trait
-  (`stdlib-hierarchical-transforms`); `std.input.axis` and `std.input.mouse_position`,
+  (`stdlib-hierarchical-transforms`); `older` of `std.core`, `ord(a) < ord(b)` over the
+  two bindings of a pair rule (`entity-creation-order`); `std.input.axis` and `std.input.mouse_position`,
   which read host state (DSL spec §8).
 - `single` traits (`dsl-singleton-traits`: "A second carrier is a fault"), and `+=` and
   `-=` into clamped fields (`dsl-clamped-fields`: "Accumulation is projected once per
@@ -2392,7 +2393,7 @@ resolved F4 and F5. `flush-accumulation-per-cell` resolved F3.
 `add-render-stack-to-reference-model` found F10, and found and resolved F11.
 `make-projection-conflicts-field-precise` resolved F10. `check-ranged-keep-values` resolved F13.
 `clamp-kept-values` resolved F14. `add-singles-to-reference-model` found and resolved F23 and F24.
-`observe-spawn-order-in-pairs` resolved F25.
+`observe-spawn-order-in-pairs` resolved F25. `order-entities-by-creation` found and resolved F26.
 
 ### F1. One net lifecycle change from two producers takes the first producer's route
 
@@ -3103,6 +3104,22 @@ kept relation show the bindings of its keep rule. Tests cover both explicit orde
 [pair_spawn_order](../examples/stdlib-fixtures/pair_spawn_order.cactus). Ties in
 `order by:`, `best` and `first_hit` are still not checked.
 
+### F26. Entities were ordered by their storage handles
+
+**Resolved, determinacy (C2).** `where: other < item` over two entity bindings compared
+raw handles. A handle holds a slot number that a later entity can reuse, so a new entity
+could count as the smaller one, and the result was not a function of the program. The
+ordered operators are now errors for entities. `std.core.older(a, b)` compares creation
+ordinals, `ord(a) < ord(b)`, and takes only the two bindings of a pair rule, which are
+alive for the whole pass.
+
+`older` shows the order of two unordered spawners when one binding meets a spawn of the
+first and the other binding a spawn of the second, and only then (`Spawn.olderIff`). The
+two bindings may need different traits (`Spawn.Examples.olderTwoTraits`), so the test of
+one binding at a time in F25 does not cover it. Tested:
+[entity_age](../examples/stdlib-fixtures/entity_age.cactus) and
+[CheckSpawn](../formal/checks/CheckSpawn.lean).
+
 **Evidence for F15–F20 and F22.** Each of these cases above has a model witness and a compiled
 headless reproduction. [CheckOrders](../formal/checks/CheckOrders.lean)
 checks rejection and both explicit orders for each of them except F17. The pair of F17 has
@@ -3117,7 +3134,7 @@ that may break a correctness property, once found, is listed until a change clos
 F1, F2 and F6 were such classes (determinacy). All are resolved, and that requirement
 lists no row for any of them. F10 (determinacy) and
 F13 (totality) were such classes too, as was F14, and their rows are gone.
-F15–F25 are resolved.
+F15–F26 are resolved.
 
 ## 11. One rule from source to execution
 

@@ -58,6 +58,21 @@ def main : IO Unit := do
        "        bar[Bar].kind = item[Pickup].kind\n", []),
      ("keptRows", "    each: Near as r\n    after: links\n    limit: 1\n    on tick:\n" ++
        "        Board[Winner].kind = r.from[Pickup].kind\n" ++ keepNear, [pickup])]
+  let gems := fun s : Site => s == .gem
+  let ruby := fun (text : String) => text.replace "template Gem:\n" "trait OnlyGem\n\ntemplate Gem:\n    OnlyGem\n"
+  let age := fun (left right : String) =>
+    s!"rule PickFirst:\n    pairs:\n        a: {left}\n        b: {right}\n    where: older(a, b)\n" ++
+      "    reduce per b:\n        n = count()\n    on tick:\n        b[Pickup].kind = n\n"
+  let ages : List (String × String × String × (Site → Bool) × (Site → Bool)) :=
+    [("older", "Pickup", "Pickup", pickup, pickup), ("olderTwoTraits", "OnlyCoin", "Pickup, OnlyGem", coins, gems),
+     ("olderOneSpawner", "OnlyCoin", "Pickup, OnlyCoin", coins, coins)]
+  for (name, left, right, p, q) in ages do
+    for order in [none, some true, some false] do
+      let actual ← compile (ordered (ruby common ++ age left right) order)
+      let predicted := certify (plan order) [] issue && (order.isSome || !crosses p q (issue false) (issue true))
+      IO.println s!"{name}, coin first = {order}, Lean = {predicted}, Cactus = {actual}"
+      unless actual == predicted do
+        throw (IO.userError s!"Unexpected spawn-order decision for {name}")
   for (name, reader, domains) in cases do
     let template := if name == "single" then common else base
     for order in [none, some true, some false] do

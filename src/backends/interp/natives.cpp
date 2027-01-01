@@ -66,6 +66,10 @@ Value world_position(Args a, const NativeContext& context, const std::string& mo
 
 const std::map<std::string, Native>& natives() {
     static const std::map<std::string, Native> table{
+        {"std.core.older",
+         +[](Args a, const NativeContext& c) {
+             return Value{c.rank(a[0].as<EntityValue>().issue) < c.rank(a[1].as<EntityValue>().issue)};
+         }},
         {"std.math.lerp", +[](Args a, const NativeContext&) { return Value{math::lerp(f(a[0]), f(a[1]), f(a[2]))}; }},
         {"std.math.clamp", +[](Args a, const NativeContext&) { return Value{math::clamp(f(a[0]), f(a[1]), f(a[2]))}; }},
         {"std.math.abs", +[](Args a, const NativeContext&) { return Value{math::abs(f(a[0]))}; }},

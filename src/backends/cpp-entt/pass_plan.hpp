@@ -46,6 +46,7 @@ enum class JoinMethod : std::uint8_t {
     GridRegion,    // a dense index visited over each left entity's region
     RowScan,       // a relation's rows, tested against every entity
     RowEndLookup,  // a relation's rows, looked up by an end
+    PrefixFold,    // one walk per key over the older or newer members, shared by its items
     RowJoin,       // two relations' rows, looked up through each other's ends
 };
 
@@ -109,7 +110,7 @@ struct PassPlan {
     bool limited    = false;
     PassSink sink   = PassSink::Body;
     std::optional<SpatialIndexPlan> spatial;    // join StaticStore
-    std::optional<EqualityIndexPlan> equality;  // join DenseIndex, HashedIndex or Identity
+    std::optional<EqualityIndexPlan> equality;  // join DenseIndex, HashedIndex or Identity; a PrefixFold with a key
     const PairPlan* pair_plan  = nullptr;       // join RelationRows or Union
     const GridRegionPlan* grid = nullptr;       // join GridRegion; a recipient's partners too
     std::optional<SymbolId> walked;             // rows StorageWalk: the walked trait

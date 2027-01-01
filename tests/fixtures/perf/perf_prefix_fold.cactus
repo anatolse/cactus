@@ -1,0 +1,45 @@
+module perf_prefix_fold
+
+use std.core
+
+# The children of one panel stand on each other. Each frame every child grows,
+# and each one sums the heights of its older siblings.
+
+trait Slot:
+    var height: int = 1
+    var offset: int = 0
+
+trait Panel:
+    let size: int = 4
+
+entity Stack:
+    Panel
+
+template Item(panel: entity_id):
+    Slot
+    Parent:
+        parent = panel
+
+rule Fill:
+    on load:
+        for i in range(0, Stack[Panel].size):
+            spawn Item(panel = Stack)
+
+rule Grow:
+    each: Slot as slot
+    on tick:
+        slot.height += 1
+
+rule Place:
+    pairs:
+        item: Slot, Parent
+        other: Slot, Parent
+    after:
+        Grow
+    where:
+        other[Parent].parent == item[Parent].parent
+        older(other, item)
+    reduce per item:
+        before = sum(other[Slot].height)
+    on tick:
+        item[Slot].offset = before

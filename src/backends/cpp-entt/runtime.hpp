@@ -10,6 +10,7 @@
 #include "backends/cpp-entt/derived_relations.hpp"
 #include "backends/cpp-entt/held_rows.hpp"
 #include "backends/cpp-entt/keep_versions.hpp"
+#include "backends/cpp-entt/prefix_walks.hpp"
 #include "backends/cpp-entt/raylib_io.hpp"
 #include "backends/cpp-entt/relation_store.hpp"
 #include "backends/cpp-entt/row_order.hpp"

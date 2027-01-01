@@ -1,3 +1,4 @@
+import Cactus.PrefixFoldExamples
 import Cactus.PlanCommandExamples
 import Cactus.IssueExamples
 import Cactus.LookupExamples

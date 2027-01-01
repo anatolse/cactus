@@ -8320,3 +8320,91 @@ rule Make:
               .empty());
 }
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison,readability-function-cognitive-complexity,bugprone-unchecked-optional-access)
+
+static std::vector<std::string> core_errors(const std::string& source) {
+    return analyze_error_messages("module std.core\n" + stdlib_events() +
+                                  "pub extern func older(a: entity_id, b: entity_id) bool\n"
+                                  "trait Node:\n"
+                                  "    let owner: entity_id\n"
+                                  "    var index: int\n" +
+                                  source);
+}
+
+static std::string ranked_nodes(const std::string& where, const std::string& body = "        emit Seen to item\n") {
+    return "event Seen\n"
+           "rule Rank:\n"
+           "    pairs:\n"
+           "        item: Node as i\n"
+           "        other: Node\n"
+           "    where:\n"
+           "        " + where + "\n"
+           "    on tick:\n" + body;
+}
+
+static std::string only_error(const std::string& source) {
+    const auto errors = core_errors(source);
+    REQUIRE(errors.size() == 1);
+    return errors.front();
+}
+
+TEST_CASE("Semantic: older takes the two bindings of a pair rule", "[semantic][creation-order]") {
+    CHECK(core_errors(ranked_nodes("older(other, item)")).empty());
+    CHECK(core_errors(ranked_nodes("item != other", "        if older(item, other):\n            emit Seen to item\n")).empty());
+    CHECK(core_errors("rule Rank:\n"
+                      "    pairs:\n"
+                      "        item: Node\n"
+                      "        other: Node\n"
+                      "    reduce per item:\n"
+                      "        newer_ones = sum(if older(item, other): 1 else: 0)\n"
+                      "    on tick:\n"
+                      "        item[Node].index = newer_ones\n")
+              .empty());
+}
+
+TEST_CASE("Semantic: older rejects every other argument", "[semantic][creation-order]") {
+    CHECK(only_error(ranked_nodes("older(item, item)")).contains("two different bindings"));
+    CHECK(only_error(ranked_nodes("older(item)")).contains("takes two arguments"));
+    CHECK(only_error(ranked_nodes("older(item, other[Node].owner)")).contains("`other[Node].owner` is not a binding"));
+    CHECK(only_error(ranked_nodes("older(other, i)")).contains("`i` is not a binding"));
+    CHECK(only_error("func first(a: entity_id, b: entity_id) bool:\n"
+                     "    return older(a, b)\n")
+              .contains("`a` is not a binding"));
+    const auto stored = core_errors("event Seen\n"
+                                    "rule Look:\n"
+                                    "    each: Node as i\n"
+                                    "    on tick:\n"
+                                    "        if older(self, i.owner):\n"
+                                    "            emit Seen\n");
+    REQUIRE(stored.size() == 1);
+    CHECK(stored.front().contains("`self` is not a binding"));
+    CHECK(stored.front().contains("sure to be alive"));
+}
+
+TEST_CASE("Semantic: a program can declare its own older", "[semantic][creation-order]") {
+    CHECK_FALSE(analyze_has_errors("func older(a: int, b: int) bool:\n"
+                                   "    return a > b\n"
+                                   "func check(a: int) bool:\n"
+                                   "    return older(a, 3)\n"));
+}
+
+TEST_CASE("Semantic: entities have no order operators", "[semantic][creation-order]") {
+    CHECK(only_error(ranked_nodes("other < item")).contains("`older(other, item)`"));
+    CHECK(only_error(ranked_nodes("other > item")).contains("`older(item, other)`"));
+    CHECK(only_error(ranked_nodes("other <= item")).contains("`not older(item, other)`"));
+    CHECK(only_error(ranked_nodes("other >= item")).contains("`not older(other, item)`"));
+    CHECK(only_error("event Seen\n"
+                     "rule Look:\n"
+                     "    each: Node as i\n"
+                     "    on tick:\n"
+                     "        if i.owner < 3:\n"
+                     "            emit Seen\n")
+              .contains("only `==` and `!=`"));
+    CHECK(only_error("func first(a: entity_id, b: entity_id) bool:\n"
+                     "    return a < b\n")
+              .contains("only `==` and `!=`"));
+    CHECK(only_error("func same(a: bool) bool:\n"
+                     "    return a\n" +
+                     ranked_nodes("same(other < item)"))
+              .contains("`older(other, item)`"));
+    CHECK(core_errors(ranked_nodes("other != item")).empty());
+}

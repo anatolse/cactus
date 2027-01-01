@@ -154,6 +154,15 @@ void visit_expression(Expression& expression, const Visitor& visitor) {
         expression.expr);
 }
 
+[[nodiscard]] inline bool is_older_call(const CallExpr& call) {
+    return call.resolved_callee_id.has_value() && make_canonical_id(*call.resolved_callee_id) == "std.core.older";
+}
+
+[[nodiscard]] inline const CallExpr* as_older_call(const ExprNode& expr) {
+    const auto* call = std::get_if<CallExpr>(&expr.expr);
+    return call != nullptr && is_older_call(*call) ? call : nullptr;
+}
+
 // The source spelling of a name, member chain, trait access, literal, call or `self`; `fallback` otherwise.
 inline std::string expression_spelling(const ExprNode& expr, std::string_view fallback) {
     if (const auto* ident = std::get_if<IdentExpr>(&expr.expr)) {

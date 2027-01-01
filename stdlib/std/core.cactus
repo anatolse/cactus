@@ -13,6 +13,10 @@ pub trait KeepOnLoad
 pub trait Parent:
     let parent: entity_id
 
+# Whether `a` was created before `b`. A parent is older than its children, and a
+# restored world keeps the order. Both arguments are bindings of a `pairs:` rule.
+pub extern func older(a: entity_id, b: entity_id) bool
+
 # ── Standard Runtime Root and Phases ──────────────────────────────────────────
 
 # Injected exactly once by the host for each runtime frame. `delta` is the

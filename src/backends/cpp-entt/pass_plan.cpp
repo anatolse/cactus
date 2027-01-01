@@ -2,6 +2,7 @@
 
 #include "common/ast_expressions.hpp"
 #include "common/codegen_error.hpp"
+#include "frontend/pair_plans.hpp"
 #include "frontend/projection_fusion.hpp"
 #include "frontend/trait_writers.hpp"
 
@@ -197,6 +198,11 @@ void plan_reduced_join(PassPlan& plan,
     plan.equality = equality_index_plan(rule, contract, program);
     if (plan.equality.has_value()) {
         plan.join = equality_method(*plan.equality);
+    }
+    const bool keyed = contract != nullptr && contract->equality_join.has_value();
+    if (program.index_pair_joins && contract != nullptr && folds_in_one_walk(*contract) &&
+        plan.equality.has_value() == keyed) {
+        plan.join = JoinMethod::PrefixFold;
     }
 }
 
@@ -508,6 +514,8 @@ std::string method_text(const PassPlan& plan) {
             return "relation rows, scan";
         case JoinMethod::RowEndLookup:
             return "relation rows, end lookup";
+        case JoinMethod::PrefixFold:
+            return "prefix fold";
         case JoinMethod::RowJoin:
             return "relation rows, joined";
     }

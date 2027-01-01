@@ -13,6 +13,7 @@
 #include "frontend/hierarchy_forest.hpp"
 #include "frontend/native_field_reads.hpp"
 #include "frontend/native_result_ordering.hpp"
+#include "frontend/pair_plans.hpp"
 #include "frontend/required_links.hpp"
 #include "frontend/single_traits.hpp"
 #include "frontend/stage_translation.hpp"
@@ -1142,6 +1143,10 @@ std::optional<std::unordered_set<std::string>> known_stdlib_effect_summary(const
     }
     if (module == "std.app") {
         return std::unordered_set<std::string>{"app"};
+    }
+    // The order of two live entities never changes.
+    if (module == "std.core" && symbol.local_name == "older") {
+        return std::unordered_set<std::string>{};
     }
     // Collider queries read only their bindings, which the contract records.
     if (module == kPhysicsVolumeModule &&
@@ -3927,6 +3932,17 @@ const PairBindingScope* find_pair_binding(const PairScope* pair_scope, const std
     }
     const auto found = pair_scope->find(name);
     return found == pair_scope->end() ? nullptr : &found->second;
+}
+
+// The pair binding `expr` names, or null when it names no entity binding.
+const PairBindingScope* pair_entity_binding(const PairScope* pair_scope, const ExprNode& expr) {
+    const auto* ident   = std::get_if<IdentExpr>(&expr.expr);
+    const auto* binding = ident == nullptr ? nullptr : find_pair_binding(pair_scope, ident->name);
+    return binding == nullptr || binding->relation.has_value() ? nullptr : binding;
+}
+
+bool is_order_operator(const std::string& op) {
+    return op == "<" || op == ">" || op == "<=" || op == ">=";
 }
 
 }  // namespace
@@ -7201,8 +7217,14 @@ void SemanticAnalyzer::resolve_named_expression(E& e,
         if (!std::holds_alternative<IdentExpr>(e.callee->expr)) {
             walk(*e.callee);
         }
+        const bool older = is_older_call(e);
+        if (older) {
+            check_older_arguments(e);
+        }
         for (auto& arg : e.args) {
-            rewrite_pair_alias_argument(*arg, shadowed);
+            if (!older) {
+                rewrite_pair_alias_argument(*arg, shadowed);
+            }
             whole_access_argument_ = std::get_if<TraitAccessExpr>(&arg->expr);
             walk(*arg);
             whole_access_argument_ = nullptr;
@@ -7227,6 +7249,25 @@ void SemanticAnalyzer::resolve_named_expression(E& e,
         std::ranges::for_each(e.named_args, [&](FieldAssignment& argument) { walk(*argument.value); });
     } else if constexpr (std::is_same_v<E, RelationTestExpr>) {
         for_each_relation_end(e, walk);
+    }
+}
+
+void SemanticAnalyzer::check_older_arguments(const CallExpr& call) {
+    if (call.args.size() != 2) {
+        errors_.error(call.location, "`older` takes two arguments, the bindings of a pair rule");
+        return;
+    }
+    for (const auto& argument : call.args) {
+        if (pair_entity_binding(access_pair_scope_, *argument) == nullptr) {
+            errors_.error(argument->location,
+                          "`" + expression_spelling(*argument, "the argument") +
+                              "` is not a binding of a `pairs:` rule; `older` compares only the two bindings, because "
+                              "no other entity is sure to be alive");
+            return;
+        }
+    }
+    if (pair_entity_binding(access_pair_scope_, *call.args[0]) == pair_entity_binding(access_pair_scope_, *call.args[1])) {
+        errors_.error(call.location, "`older` needs two different bindings; no entity is older than itself");
     }
 }
 
@@ -9402,6 +9443,7 @@ void SemanticAnalyzer::collect_rule_dependency(const RuleNode& rule, std::size_t
             if (rule.pairs.has_value()) {
                 inferred.pair_plan        = plan_pair_pass(rule, pair_scope, inferred);
                 inferred.pair_plan.warned = distance_warned;
+                inferred.prefix_fold      = derive_prefix_fold(rule, handler, inferred);
             }
             handler.untracked_accesses = std::exchange(inferred.untracked_accesses, {});
             result_.handler_contracts.push_back(inferred);
@@ -10284,6 +10326,9 @@ void SemanticAnalyzer::walk_expression_reads(  // NOLINT(readability-function-co
                 visit(*node.operand, locals);
             } else if constexpr (std::is_same_v<E, CallExpr>) {
                 add_contract_call_effects(contract, node.resolved_callee_id);
+                if (is_older_call(node)) {
+                    contract.older_calls.push_back(node.location);
+                }
                 record_world_scan(contract, node.resolved_callee_id, {}, node.location);
                 record_ordered_query(contract, node.resolved_callee_id, {});
                 const auto* function =
@@ -14908,6 +14953,27 @@ bool SemanticAnalyzer::report_duration_mismatch(const TypeInfo& expected,
     return false;
 }
 
+void SemanticAnalyzer::report_entity_order(const BinaryExpr& comparison,
+                                           const SourceLocation& location,
+                                           const PairScope* pair_scope) const {
+    const auto message = "entities have no operator `" + comparison.op + "`, only `==` and `!=`";
+    if (pair_entity_binding(pair_scope, *comparison.left) == nullptr ||
+        pair_entity_binding(pair_scope, *comparison.right) == nullptr) {
+        errors_.error(location, message);
+        return;
+    }
+    const auto left     = expression_spelling(*comparison.left, "a");
+    const auto right    = expression_spelling(*comparison.right, "b");
+    const bool swapped  = comparison.op == ">" || comparison.op == "<=";
+    const bool or_equal = comparison.op.size() == 2;
+    errors_.error(location,
+                  std::format("{}; to compare their age, write `{}older({}, {})`",
+                              message,
+                              or_equal ? "not " : "",
+                              swapped ? right : left,
+                              swapped ? left : right));
+}
+
 TypeInfo SemanticAnalyzer::infer_duration_binary_type(const BinaryExpr& binary,
                                                       const TypeInfo& left,
                                                       const TypeInfo& right,
@@ -15156,12 +15222,14 @@ TypeInfo SemanticAnalyzer::infer_expr_type(const ExprNode& expr,
         }
         // An argument that reads through a link is typed here, which marks the read for later passes.
         for (const auto& arg : call->args) {
-            bool through_entity = false;
+            bool typed_here = false;
             visit_expression(*arg, [&](const ExprNode& node) {
-                const auto* access = std::get_if<TraitAccessExpr>(&node.expr);
-                through_entity     = through_entity || (access != nullptr && !access->resolved_trait_id.has_value());
+                const auto* access     = std::get_if<TraitAccessExpr>(&node.expr);
+                const auto* comparison = std::get_if<BinaryExpr>(&node.expr);
+                typed_here = typed_here || (access != nullptr && !access->resolved_trait_id.has_value()) ||
+                             (comparison != nullptr && is_order_operator(comparison->op));
             });
-            if (through_entity) {
+            if (typed_here) {
                 (void)infer_expr_type(*arg, filter_bindings, local_bindings, handler_event, pair_scope);
             }
         }
@@ -15200,6 +15268,11 @@ TypeInfo SemanticAnalyzer::infer_expr_type(const ExprNode& expr,
         if (binary->op == "and" || binary->op == "or") {
             require_bool(left, binary->left->location, "left operand of `" + binary->op + "`");
             require_bool(right, binary->right->location, "right operand of `" + binary->op + "`");
+            return make_bool_type();
+        }
+        if (is_order_operator(binary->op) &&
+            (left.kind == TypeKind::EntityId || right.kind == TypeKind::EntityId)) {
+            report_entity_order(*binary, expr.location, pair_scope);
             return make_bool_type();
         }
         if ((left.kind == TypeKind::Duration || right.kind == TypeKind::Duration) &&

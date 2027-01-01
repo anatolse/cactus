@@ -1655,6 +1655,48 @@ TEST_CASE("Never destroyed: a reachable world restore destroys every entity",
     CHECK(analyze(body).never_destroyed("Spark") == 1);
 }
 
+namespace {
+
+// Each rule counts per right binding, which alone does not show the order of spawns.
+std::size_t older_order_errors(const std::string& left,
+                               const std::string& right,
+                               const std::string& predicate = "older(a, b)",
+                               const std::string& gem_extra = "") {
+    const auto analysis = analyze(
+        "pub extern func older(a: entity_id, b: entity_id) bool\n"
+        "trait Gold\n"
+        "trait Ruby\n"
+        "trait Pickup:\n"
+        "    var value: int = 0\n"
+        "template Coin:\n"
+        "    Pickup\n"
+        "    Gold\n"
+        "template Gem:\n"
+        "    Pickup\n"
+        "    Ruby\n" +
+            spawners(gem_extra) + pair_rule("a: " + left, "b: " + right,
+                                            "    where: " + predicate +
+                                                "\n    reduce per b:\n        n = count()\n    on tick:\n"
+                                                "        b[Pickup].value = n\n"),
+        "std.core");
+    INFO(analysis.describe());
+    CHECK(analysis.error_count() ==
+          static_cast<std::size_t>(analysis.has("is observable by 'std.core.Read/on std.core.tick'")));
+    return analysis.error_count();
+}
+
+}  // namespace
+
+TEST_CASE("Reachability: older observes the order of spawns across its bindings",
+          "[archetype-reachability][spawn-order]") {
+    CHECK(older_order_errors("Pickup", "Pickup") == 1);
+    CHECK(older_order_errors("Gold", "Pickup, Ruby") == 1);
+    CHECK(older_order_errors("Ruby", "Pickup, Gold") == 1);
+    CHECK(older_order_errors("Gold", "Pickup, Gold") == 0);
+    CHECK(older_order_errors("Pickup", "Pickup", "a != b") == 0);
+    CHECK(older_order_errors("Pickup", "Pickup", "older(a, b)", "    after:\n        SpawnCoins\n") == 0);
+}
+
 TEST_CASE("Never destroyed: destroying an ancestor silences it", "[archetype-reachability][never-destroyed]") {
     const auto analysis = analyze(
         "template Spark(owner: entity_id):\n"

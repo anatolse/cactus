@@ -59,6 +59,9 @@ std::string stdlib_runtime_prefix(const SymbolId& func_id) {
         return {};
     }
     const std::string& module_name = func_id.module.name;
+    if (symbol_is(func_id, SymbolKind::Func, "std.core", "older")) {
+        return "cactus::runtime::entt_backend";
+    }
     if (module_name == "std.math") {
         return "cactus::runtime::stdlib::math";
     }
@@ -116,6 +119,7 @@ struct StdlibFuncInfo {
 using FuncRenameMap = std::unordered_map<std::string, StdlibFuncInfo>;
 const std::unordered_map<std::string, FuncRenameMap>& runtime_func_names() {
     static const std::unordered_map<std::string, FuncRenameMap> value = {
+        {"std.core", {{"older", {.runtime_name = "older", .needs_registry = true}}}},
         {"std.render.models",
          {{"animation_count", {.runtime_name = "model_animation_count"}},
           {"animation_name", {.runtime_name = "model_animation_name"}},
@@ -8015,7 +8019,8 @@ static void emit_fold_tables(std::ostringstream& out,
                              const ReduceClause& reduce,
                              const HandlerContract* contract,
                              PairCodegenScope& fold_scope,
-                             const std::optional<std::string>& indexed) {
+                             const std::optional<std::string>& indexed,
+                             bool finds_groups) {
     const bool uses_collider_queries = rule_uses_collider_queries(sys);
     const auto& reducer_stages       = staging_of(contract).reducers;
     for (std::size_t index = 0; index < fold_scope.bindings.size(); ++index) {
@@ -8024,7 +8029,7 @@ static void emit_fold_tables(std::ostringstream& out,
             continue;
         }
         const bool member_inputs = std::ranges::contains(reducer_stages, binding_stage(index));
-        if (uses_collider_queries || reduce.per_binding == name || member_inputs) {
+        if (uses_collider_queries || (finds_groups && reduce.per_binding == name) || member_inputs) {
             emit_snapshot_positions(out, name);
         }
     }
@@ -9587,6 +9592,107 @@ static void emit_handler_pair_delta_setup(std::ostringstream& out,
     out << "    }\n";
 }
 
+static void append_reducer_exprs(std::vector<const ExprNode*>& exprs, const ReduceClause& reduce) {
+    for (const auto& reducer : reduce.reducers) {
+        for (const auto* input : {reducer.input.get(), reducer.key.get()}) {
+            if (input != nullptr) {
+                exprs.push_back(input);
+            }
+        }
+    }
+}
+
+// The conjuncts of the residual predicates that a prefix fold still checks: those on the item,
+// then those on the member. The walk itself proves `older`.
+static std::array<std::vector<const ExprNode*>, 2> prefix_conjuncts(const std::vector<const ExprNode*>& residual,
+                                                                    const std::string& item) {
+    std::array<std::vector<const ExprNode*>, 2> conjuncts;
+    for (const auto* predicate : residual) {
+        for (const auto& path : chain_paths(*predicate, {}, "and")) {
+            const auto* conjunct = resolve_expr_path(*predicate, path);
+            if (as_older_call(*conjunct) == nullptr) {
+                conjuncts.at(row_key_dependencies(*conjunct, {item, ""}) != 0 ? 0 : 1).push_back(conjunct);
+            }
+        }
+    }
+    return conjuncts;
+}
+
+// Folds each item's older or newer members by one walk per key (see PrefixWalks).
+static void emit_prefix_fold(std::ostringstream& out,
+                             const RuleNode& sys,
+                             const HandlerContract& contract,
+                             bool gated,
+                             const std::vector<PairBindingCodegen>& pair_binding_codegens,
+                             const PairCodegenScope& scope,
+                             const std::vector<const ExprNode*>& residual,
+                             const std::function<std::string(const ExprNode&, const PairCodegenScope&)>& rewrite,
+                             const DecoratedProgram& program) {
+    const auto& reduce     = *sys.reduce;
+    const auto& equality   = active_pass().equality;
+    const auto group       = *contract.reduction->group_binding;
+    const auto& item       = scope.bindings[group].binding_name;
+    const auto& member     = scope.bindings[1 - group].binding_name;
+    const bool newest      = contract.prefix_fold->newest_first;
+    const auto conjuncts   = prefix_conjuncts(residual, item);
+    const auto& on_item    = conjuncts[0];
+    const auto& on_member  = conjuncts[1];
+    const auto keys        = equality.has_value() ? equality_queries(*equality) : std::vector<const ExprNode*>{};
+
+    auto member_exprs = on_member;
+    append_reducer_exprs(member_exprs, reduce);
+    auto member_scope = scope;
+    out << "    const auto cactus_fold = [&](cactus_reduce_acc& cactus_acc, [[maybe_unused]] entt::entity " << member
+        << ") {\n";
+    out << "        cactus::runtime::entt_backend::count_candidate();\n";
+    out << hoist_reads(member_scope, 1 - group, member_exprs, program, "        ");
+    const auto on_member_scope = [&](const ExprNode& expr) { return rewrite(expr, member_scope); };
+    for (const auto* conjunct : on_member) {
+        out << "        if (" << rejects(on_member_scope(*conjunct)) << ") { return; }\n";
+    }
+    emit_reducer_folds(out, reduce, on_member_scope, "        ", false);
+    out << "    };\n";
+
+    out << (gated ? "    if (cactus_active) {\n" : "    {\n");
+    out << "    cactus::runtime::entt_backend::PrefixWalks<" << keys.size() << ", cactus_reduce_acc> cactus_walks("
+        << item << "_snapshot.size());\n";
+    if (equality.has_value()) {
+        emit_equality_buffers(out, *equality, "    ");
+    }
+    out << "    for (std::size_t cactus_step = 0; cactus_step < " << item << "_snapshot.size(); ++cactus_step) {\n";
+    out << "        const auto cactus_i = " << (newest ? item + "_snapshot.size() - 1 - cactus_step" : "cactus_step")
+        << ";\n";
+    out << "        if (cactus_group_live[cactus_i] == 0) { continue; }\n";
+    out << "        const auto " << item << " = " << item << "_snapshot[cactus_i];\n";
+    auto item_exprs = on_item;
+    item_exprs.insert(item_exprs.end(), keys.begin(), keys.end());
+    auto item_scope = scope;
+    out << hoist_reads(item_scope, group, item_exprs, program, "        ");
+    for (const auto* conjunct : on_item) {
+        out << "        if (" << rejects(rewrite(*conjunct, item_scope)) << ") { continue; }\n";
+    }
+    std::vector<std::string> parts;
+    parts.reserve(keys.size());
+    for (const auto* key : keys) {
+        parts.push_back("cactus::runtime::entt_backend::equality_key_part(" + key_side(key, item_scope, program) + ")");
+    }
+    out << "        auto& cactus_walk = cactus_walks.at({" << join_strings(parts, ", ")
+        << "}, [&](std::vector<entt::entity>& cactus_members) {\n";
+    if (equality.has_value()) {
+        emit_equality_member_loop(out, *equality, pair_binding_codegens[1 - group], item_scope, program, "            ");
+        out << "                cactus_members.push_back(" << member << ");\n";
+        out << "            }\n";
+    } else {
+        out << "            cactus_members = " << member << "_snapshot;\n";
+    }
+    out << "        });\n";
+    out << "        cactus_walks.fold_" << (newest ? "newer" : "older") << "(registry, " << item
+        << ", cactus_walk, cactus_fold);\n";
+    out << "        cactus_groups[cactus_i] = cactus_walk.state;\n";
+    out << "    }\n";
+    out << "    }\n";
+}
+
 // A reduced pair rule: snapshot both bindings, filter every binding but the
 // group binding, build the groups, fold every accepted row in snapshot order,
 // then dispatch per group. A false activation gate folds no row.
@@ -9624,12 +9730,14 @@ static void emit_reduced_pair_handler_body(std::ostringstream& out,
     }
     emit_reduce_types(out, reduce, witness);
     auto fold_scope = pair_codegen_scope;
-    emit_fold_tables(out, sys, reduce, contract, fold_scope, indexed);
+    const bool prefix = active_pass().join == JoinMethod::PrefixFold;
+    emit_fold_tables(out, sys, reduce, contract, fold_scope, indexed, !prefix);
     const auto member_inputs = emit_member_inputs(out, reduce, contract, fold_scope, program, indexed);
-    const auto rewrite       = [&](const ExprNode& expr) {
+    const auto rewrite_in    = [&](const ExprNode& expr, const PairCodegenScope& scope) {
         const auto found = member_inputs.find(&expr);
-        return found != member_inputs.end() ? found->second : rewrite_expr(expr, {}, program, {}, {}, &fold_scope);
+        return found != member_inputs.end() ? found->second : rewrite_expr(expr, {}, program, {}, {}, &scope);
     };
+    const auto rewrite = [&](const ExprNode& expr) { return rewrite_in(expr, fold_scope); };
 
     static const std::vector<std::unique_ptr<ExprNode>> no_predicates;
     const auto& predicates = sys.where_clause.has_value() ? sys.where_clause->predicates : no_predicates;
@@ -9646,27 +9754,26 @@ static void emit_reduced_pair_handler_body(std::ostringstream& out,
     if (equality.has_value()) {
         row_predicates = equality_residual(sys, contract, row_predicates, false).value_or(row_predicates);
     }
-    auto fold_exprs = row_predicates;
-    for (const auto& reducer : reduce.reducers) {
-        for (const auto* input : {reducer.input.get(), reducer.key.get()}) {
-            if (input != nullptr) {
-                fold_exprs.push_back(input);
-            }
-        }
-    }
-    const auto reads = hoist_pair_reads(fold_scope, fold_exprs, program, "        ");
-    emit_fold_lambda(out, reduce, witness, fold_scope, row_predicates, rewrite, reads);
-    for (auto& binding : fold_scope.bindings) {
-        binding.hoisted.clear();
-    }
-    if (index.has_value()) {
-        emit_indexed_fold_dispatch(out, *index, *spatial_join_root(sys, contract), !active.empty(),
-                                   pair_binding_codegens, fold_scope, program);
-    } else if (equality.has_value()) {
-        emit_equality_fold_dispatch(out, *equality, !active.empty(), reduce.per_binding.has_value(),
-                                    pair_binding_codegens, fold_scope, program);
+    if (prefix) {
+        emit_prefix_fold(out, sys, *contract, !active.empty(), pair_binding_codegens, fold_scope, row_predicates,
+                         rewrite_in, program);
     } else {
-        emit_fold_dispatch(out, sys, contract, !active.empty(), pair_binding_codegens, fold_scope, program, filtered);
+        auto fold_exprs = row_predicates;
+        append_reducer_exprs(fold_exprs, reduce);
+        const auto reads = hoist_pair_reads(fold_scope, fold_exprs, program, "        ");
+        emit_fold_lambda(out, reduce, witness, fold_scope, row_predicates, rewrite, reads);
+        for (auto& binding : fold_scope.bindings) {
+            binding.hoisted.clear();
+        }
+        if (index.has_value()) {
+            emit_indexed_fold_dispatch(out, *index, *spatial_join_root(sys, contract), !active.empty(),
+                                       pair_binding_codegens, fold_scope, program);
+        } else if (equality.has_value()) {
+            emit_equality_fold_dispatch(out, *equality, !active.empty(), reduce.per_binding.has_value(),
+                                        pair_binding_codegens, fold_scope, program);
+        } else {
+            emit_fold_dispatch(out, sys, contract, !active.empty(), pair_binding_codegens, fold_scope, program, filtered);
+        }
     }
 
     if (reduce.per_binding.has_value()) {

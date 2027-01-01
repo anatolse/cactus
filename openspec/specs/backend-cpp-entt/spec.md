@@ -1946,3 +1946,26 @@ Generated call sites of `std.query` expressions SHALL NOT use C++ reserved doubl
 #### Scenario: Hierarchy query call sites avoid reserved identifiers
 - **WHEN** the backend lowers `children`, `parent`, `hierarchy_preorder` or `hierarchy_postorder`
 - **THEN** the generated code does not declare or reference a C++ reserved (double-leading-underscore) local identifier
+
+### Requirement: Folds over older matches run in one pass
+A phase handler with `reduce per item` SHALL fold in one pass when its `where:` has exactly one top-level `and` operand that calls `older` on `item` and the other binding, and each other operand is an equality on a field of the other binding or reads only one binding. Every reducer input SHALL read only the other binding. Such a pass SHALL test each match at most once per distinct key, and its results SHALL equal those of a pass that tests every match for every item.
+
+#### Scenario: Sum over older siblings
+- **WHEN** a parent has 800 children and a `tick` rule gives each child the sum of a field over its older siblings
+- **THEN** the pass tests at most 800 matches, and each child gets the exact sum
+
+#### Scenario: No key
+- **WHEN** a rule with `where: older(other, item)` and no equality counts the older entities of 1000 entities
+- **THEN** the pass tests at most 1000 matches
+
+#### Scenario: A filter that reads both bindings
+- **WHEN** the `where:` also has `other[Unit].team_rank < item[Unit].limit`
+- **THEN** the rule keeps its ordinary pass, with the same results
+
+#### Scenario: Newer matches
+- **WHEN** a rule with `where: older(item, other)` uses `count`, `sum`, `min`, `max`, `any` or an `int` `product`
+- **THEN** it runs in one pass, and a reducer that depends on fold order keeps the ordinary pass
+
+#### Scenario: No matches
+- **WHEN** an item is the oldest of its key
+- **THEN** its reducers have their values for an empty group

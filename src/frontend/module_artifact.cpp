@@ -767,6 +767,17 @@ void ModuleArtifact::write_contract(std::ostream& out, const HandlerContract& co
         write_bool(out, flags[0]);
         write_bool(out, flags[1]);
     }
+    write_bool(out, contract.prefix_fold.has_value());
+    if (contract.prefix_fold.has_value()) {
+        write_location(out, contract.prefix_fold->older);
+        write_bool(out, contract.prefix_fold->newest_first);
+        write_str(out, contract.prefix_fold->blocker);
+        write_location(out, contract.prefix_fold->blocker_location);
+    }
+    write_u32(out, static_cast<uint32_t>(contract.older_calls.size()));
+    for (const auto& location : contract.older_calls) {
+        write_location(out, location);
+    }
     write_u32(out, static_cast<uint32_t>(contract.world_scans.size()));
     for (const auto& scan : contract.world_scans) {
         write_symbol_id(out, scan.callee);
@@ -1708,6 +1719,17 @@ HandlerContract ModuleArtifact::read_contract(std::istream& in) {
          {&contract.binding_order.seen, &contract.binding_order.by_commands, &contract.binding_order.kept_rows}) {
         (*flags)[0] = read_bool(in);
         (*flags)[1] = read_bool(in);
+    }
+    if (read_bool(in)) {
+        contract.prefix_fold.emplace();
+        contract.prefix_fold->older            = read_location(in);
+        contract.prefix_fold->newest_first     = read_bool(in);
+        contract.prefix_fold->blocker          = read_str(in);
+        contract.prefix_fold->blocker_location = read_location(in);
+    }
+    const auto older_count = read_u32(in);
+    for (uint32_t i = 0; i < older_count && in.good(); ++i) {
+        contract.older_calls.push_back(read_location(in));
     }
     const auto scan_count = read_u32(in);
     for (uint32_t i = 0; i < scan_count && in.good(); ++i) {

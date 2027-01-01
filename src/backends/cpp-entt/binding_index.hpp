@@ -941,6 +941,16 @@ private:
     std::size_t size_        = 0;
 };
 
+template <std::size_t K>
+[[nodiscard]] std::size_t equality_key_hash(const std::array<std::uint64_t, K>& key) noexcept {
+    std::uint64_t value = 1469598103934665603ULL;
+    for (const auto part : key) {
+        value = (value ^ part) * 1099511628211ULL;
+        value ^= value >> 29U;
+    }
+    return static_cast<std::size_t>(value);
+}
+
 // An equality index over keys with a part no range bounds: an open-addressing
 // table from key to its oldest member, the rest chained oldest first.
 template <std::size_t K>
@@ -996,21 +1006,12 @@ private:
         Key key{};
     };
 
-    [[nodiscard]] static std::size_t hash(const Key& key) noexcept {
-        std::uint64_t value = 1469598103934665603ULL;
-        for (const auto part : key) {
-            value = (value ^ part) * 1099511628211ULL;
-            value ^= value >> 29U;
-        }
-        return static_cast<std::size_t>(value);
-    }
-
     [[nodiscard]] std::uint32_t lookup(const Key& key) const noexcept {
         if (table_.empty()) {
             return kNone;
         }
         const auto mask = table_.size() - 1;
-        for (auto slot = hash(key) & mask;; slot = (slot + 1) & mask) {
+        for (auto slot = equality_key_hash(key) & mask;; slot = (slot + 1) & mask) {
             if (table_[slot].head == kNone) {
                 return kNone;
             }
@@ -1041,7 +1042,7 @@ private:
     // The slot for a key not in the table: the first unused or tombstoned one.
     [[nodiscard]] std::size_t claim(const Key& key) {
         const auto mask = table_.size() - 1;
-        auto slot       = hash(key) & mask;
+        auto slot       = equality_key_hash(key) & mask;
         while (table_[slot].head != kNone && table_[slot].head != kTombstone) {
             slot = (slot + 1) & mask;
         }

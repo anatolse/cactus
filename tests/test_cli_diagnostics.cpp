@@ -519,6 +519,40 @@ TEST_CASE("CLI: --explain-rule prints the method --report-cost prints", "[cli][c
     CHECK(text.contains(": never written\n"));
 }
 
+TEST_CASE("CLI: a fold over older matches has its own term and method",
+          "[cli][cost-report][explain][pass-plans][prefix-fold]") {
+    const auto fixture = cost_fixture("prefix_folds.cactus");
+    const auto result  = run_cactus(fixture, " --report-cost");
+    CHECK(result.stderr_lines.empty());
+    CHECK(result.output_text.contains("PrefixWalks<"));
+    const auto line = [&](const std::string& rule) {
+        return full_handler_line(result.stdout_text, "prefix_folds." + rule + "/on std.core.tick");
+    };
+    CHECK(line("CountOlder").ends_with("  N(Node)  every activation: the compound assignment to `Node.total`  via prefix fold"));
+    CHECK(line("CountWalls").ends_with("  N(Node) + N(Wall)  every activation: the compound assignment to `Node.total`  via prefix fold"));
+    CHECK(line("SumOwn").ends_with("  N(Node)·k  every activation: the compound assignment to `Node.total`  via dense index"));
+
+    const auto text = run_cactus(fixture, " --explain-rule prefix_folds.CountOlder").stdout_text;
+    CHECK(explained(text, "  method: ") == "prefix fold");
+    CHECK(explained(text, "  older: ").ends_with("prefix_folds.cactus:39:14"));
+    CHECK_FALSE(text.contains("no prefix fold"));
+
+    CHECK_FALSE(run_cactus(fixture, " --no-indexed-joins").output_text.contains("PrefixWalks<"));
+}
+
+TEST_CASE("CLI: --explain-rule names the clause that keeps the ordinary fold",
+          "[cli][cost-report][explain][prefix-fold]") {
+    const auto fixture = cost_fixture("prefix_folds.cactus");
+    const auto blocker = [&](const std::string& rule) {
+        return explained(run_cactus(fixture, " --explain-rule prefix_folds." + rule).stdout_text, "  no prefix fold: ");
+    };
+    CHECK(blocker("SumOwn").starts_with("reducer `total`, which reads `item` at "));
+    CHECK(blocker("Lower").starts_with("a `where:` operand that reads both bindings at "));
+    CHECK(blocker("ScaleNewer").starts_with("reducer `scaled`, which depends on the order of its rows at "));
+    CHECK(blocker("Asked").starts_with("the trigger `on Ask`, which is no phase at "));
+    CHECK(blocker("Kept").starts_with("`keep` at "));
+}
+
 TEST_CASE("CLI: --explain-rule says why an index is hashed", "[cli][cost-report][explain][pass-plans]") {
     const auto result = run_cactus(cost_fixture("handlers.cactus"), " --explain-rule handlers.Copy");
     CHECK(explained(result.stdout_text, "  method: ") == "hashed index");

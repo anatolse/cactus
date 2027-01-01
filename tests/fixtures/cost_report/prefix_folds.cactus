@@ -1,0 +1,115 @@
+module prefix_folds
+
+use std.core
+
+event Ask
+
+trait Node:
+    let lane: int in range(0, 8) = 0
+    let rank: int = 0
+    let weight: float = 1.0
+    var total: int = 0
+    var scaled: float = 1.0
+
+trait Wall
+trait First
+
+group facts:
+    phase: late_tick
+
+template Stone:
+    Node
+
+template Brick:
+    Wall
+
+rule Build:
+    on load:
+        for i in range(0, 8):
+            spawn Stone()
+            spawn Brick()
+        emit Ask
+
+rule CountOlder:
+    pairs:
+        item: Node
+        other: Node
+    where:
+        other[Node].lane == item[Node].lane
+        older(other, item)
+    reduce per item:
+        n = count()
+    on tick:
+        item[Node].total += n
+
+rule CountWalls:
+    pairs:
+        item: Node
+        other: Wall
+    where:
+        older(other, item)
+    reduce per item:
+        n = count()
+    on tick:
+        item[Node].total += n
+
+rule SumOwn:
+    pairs:
+        item: Node
+        other: Node
+    where:
+        other[Node].lane == item[Node].lane
+        older(other, item)
+    reduce per item:
+        total = sum(item[Node].rank)
+    on tick:
+        item[Node].total += total
+
+rule Lower:
+    pairs:
+        item: Node
+        other: Node
+    where:
+        other[Node].lane == item[Node].lane
+        older(other, item)
+        other[Node].rank < item[Node].rank
+    reduce per item:
+        n = count()
+    on tick:
+        item[Node].total += n
+
+rule ScaleNewer:
+    pairs:
+        item: Node
+        other: Node
+    where:
+        other[Node].lane == item[Node].lane
+        older(item, other)
+    reduce per item:
+        scaled = product(other[Node].weight)
+    on tick:
+        item[Node].scaled = scaled
+
+rule Asked:
+    pairs:
+        item: Node
+        other: Node
+    where:
+        other[Node].lane == item[Node].lane
+        older(other, item)
+    reduce per item:
+        n = count()
+    on Ask:
+        item[Node].total += n
+
+rule Kept:
+    pairs:
+        item: Node
+        other: Node
+    group: facts
+    where:
+        other[Node].lane == item[Node].lane
+        older(other, item)
+    reduce per item:
+        n = count()
+    keep First on item if n == 0

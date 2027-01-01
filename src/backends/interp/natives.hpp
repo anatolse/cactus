@@ -23,6 +23,7 @@ struct NativeContext {
     std::function<ButtonState(const SymbolId& input)> button;
     // A trait's field on a live entity that carries it, by the trait's canonical id.
     std::function<std::optional<Value>(std::uint64_t entity, const std::string& trait, const std::string& field)> field;
+    std::function<std::uint64_t(std::uint64_t entity)> rank;  // grows with the creation order
     Vector2 screen{};
     Vector2 mouse{};
 };

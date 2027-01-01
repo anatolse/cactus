@@ -421,6 +421,14 @@ target_compile_definitions(test_tree_walks PRIVATE
 )
 add_test(NAME TreeWalkTests COMMAND test_tree_walks)
 
+add_executable(test_ui_measurements test_ui_measurements.cpp)
+target_link_libraries(test_ui_measurements PRIVATE cactus_frontend Catch2::Catch2WithMain)
+target_compile_definitions(test_ui_measurements PRIVATE
+    CACTUS_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    CACTUS_TEST_BINARY_DIR="${CMAKE_BINARY_DIR}"
+)
+add_test(NAME UiMeasurementTests COMMAND test_ui_measurements)
+
 add_executable(test_semantic_trait_parameters test_semantic_trait_parameters.cpp)
 target_link_libraries(test_semantic_trait_parameters PRIVATE cactus_frontend Catch2::Catch2WithMain)
 target_compile_definitions(test_semantic_trait_parameters PRIVATE
@@ -722,7 +730,7 @@ target_link_libraries(test_runtime_voxel_surfaces PRIVATE cactus_runtime_common 
 add_test(NAME RuntimeVoxelSurfacesTests COMMAND test_runtime_voxel_surfaces)
 
 add_executable(test_runtime_binding_index test_runtime_binding_index.cpp)
-target_link_libraries(test_runtime_binding_index PRIVATE cactus_runtime_common cactus_runtime_cpp_entt Catch2::Catch2WithMain)
+target_link_libraries(test_runtime_binding_index PRIVATE cactus_runtime_common cactus_runtime_cpp_entt_headless_fake Catch2::Catch2WithMain)
 add_test(NAME RuntimeBindingIndexTests COMMAND test_runtime_binding_index)
 
 add_executable(test_change_feeds test_change_feeds.cpp)
@@ -1735,6 +1743,18 @@ cactus_add_headless_behavior_test(test_tree_walk_strategies_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_tree_walk_strategies_headless_behavior.cpp
 )
 
+cactus_add_headless_behavior_test(test_ui_measurements_headless_behavior
+    CACTUS_SOURCE tests/fixtures/ui_measurements_runtime.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_ui_measurements_headless_behavior.cpp
+)
+
+cactus_add_headless_behavior_test(test_pair_matches_headless_behavior
+    CACTUS_SOURCE tests/fixtures/pair_matches_runtime.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_pair_matches_headless_behavior.cpp
+)
+
 cactus_add_headless_behavior_test(test_prefix_folds_headless_behavior
     CACTUS_SOURCE tests/fixtures/prefix_folds_runtime.cactus
     BACKEND cpp-entt
@@ -2555,7 +2575,7 @@ foreach(shape IN ITEMS static_keep union_fold equality_reduce grid_region row_jo
         unused_transform_kind effect_folds effect_channels sprite_rows viewport_selection viewport_plain
         shape_rectangles shape_lines projected_read earlier_reader ui_frame semi_join route_repair still_transforms state_transitions field_folds origin_widening
         incremental_tick spawn_waves every_frame relation_keep_delta maintained_rows relation_keeps full_keeps
-        ranged_keep editor blast_forest prefix_fold tree_walk)
+        ranged_keep editor blast_forest prefix_fold projected_fold tree_walk)
     set(perf_target test_perf_${shape}_benchmark)
     set(perf_codegen_flags)
     if(shape STREQUAL "wide_level")

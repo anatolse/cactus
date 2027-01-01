@@ -80,6 +80,7 @@ template <typename Step>
             .handler_rows       = after.handler_rows - before.handler_rows,
             .change_keys        = after.change_keys - before.change_keys,
             .index_rebuilds     = after.index_rebuilds - before.index_rebuilds,
+            .index_visits       = after.index_visits - before.index_visits,
             .maintained_row_updates = after.maintained_row_updates - before.maintained_row_updates};
 }
 

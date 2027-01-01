@@ -1588,6 +1588,16 @@ pair_handler_return_runtime.cactus fixtures pair_handler_return_runtime.DetectBa
     named_writes:
     named_requirements:
     iteration_order: free
+pair_matches_runtime.cactus fixtures pair_matches_runtime.Down/on std.core.tick
+    reads: pair_matches_runtime.Armor pair_matches_runtime.Depth std.core.Parent
+    read_fields: pair_matches_runtime.Armor{*} pair_matches_runtime.Depth{*} std.core.Parent{parent}
+    write_fields:
+    write_kinds:
+    bound_reads: 0:pair_matches_runtime.Armor 0:std.core.Parent 1:pair_matches_runtime.Depth
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
 pairs_limit_runtime.cactus fixtures pairs_limit_runtime.GroundActor/on std.core.tick
     reads: pairs_limit_runtime.Actor pairs_limit_runtime.Surface
     read_fields: pairs_limit_runtime.Actor{ground,height} pairs_limit_runtime.Surface{code,top}

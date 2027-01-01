@@ -967,6 +967,9 @@ struct CallEffects {
 // An `add` or `remove` of a trait, state variant or state that acts only on the row entity.
 [[nodiscard]] bool changes_own_row_trait(const InferredHandlerCommand& command);
 
+// The pair binding a trait match names directly, as in `match item:`.
+[[nodiscard]] std::optional<std::size_t> matched_binding(const HandlerContract& contract, const MatchStmt& match);
+
 /// Transitional inference result retained for focused semantic tests and old
 /// consumers while HandlerNode becomes the authoritative execution record.
 struct InferredHandlerContract : HandlerContract {
@@ -1926,6 +1929,8 @@ private:
     bool reject_local_assignment(const VarAssign& stmt,
                                  const std::unordered_map<std::string, const ResolvedTrait*>& filter_bindings,
                                  const std::unordered_map<std::string, TypeInfo>& locals);
+    // In a pair handler: a match may name any entity, so its alias never writes.
+    bool reject_match_alias_write(const VarAssign& stmt, const std::unordered_map<std::string, TypeInfo>& locals);
     // Returns true when a bracketed target may not be written.
     bool reject_trait_access_write(const VarAssign& stmt,
                                    const TraitAccessExpr& access,
@@ -1997,7 +2002,8 @@ private:
                                    const std::unordered_map<std::string, const ResolvedTrait*>& filter_bindings,
                                    const std::unordered_map<std::string, TypeInfo>& local_bindings,
                                    const ResolvedStruct* handler_event,
-                                   const std::string& rule_name);
+                                   const std::string& rule_name,
+                                   const PairScope* pair_scope);
     [[nodiscard]] static std::string pattern_spelling(const ExprNode& pattern);
     // Every value an exhaustive match on this subject must cover; empty when none can be listed.
     [[nodiscard]] std::vector<std::string> match_domain(const TypeInfo& subject_type) const;

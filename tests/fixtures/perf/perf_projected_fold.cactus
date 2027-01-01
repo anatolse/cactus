@@ -1,0 +1,48 @@
+module perf_projected_fold
+
+use std.core
+
+# The children of one panel stand on each other. Their sizes are projected, so
+# every frame the whole group loses and regains a trait that the fold joins on.
+
+trait Slot:
+    let height: int = 1
+    var offset: int = 0
+
+trait Size:
+    var height: int = 0
+
+trait Panel:
+    let size: int = 4
+
+entity Stack:
+    Panel
+
+template Item(panel: entity_id, tall: int):
+    Slot:
+        height = tall
+    Parent:
+        parent = panel
+
+rule Fill:
+    on load:
+        for i in range(0, Stack[Panel].size):
+            spawn Item(panel = Stack, tall = 1 + i % 3)
+
+rule Measure:
+    each: Slot as slot
+    on tick:
+        project Size:
+            height = slot.height
+
+rule Place:
+    pairs:
+        item: Slot, Parent
+        other: Size, Parent
+    where:
+        other[Parent].parent == item[Parent].parent
+        older(other, item)
+    reduce per item:
+        before = sum(other[Size].height)
+    on tick:
+        item[Slot].offset = before

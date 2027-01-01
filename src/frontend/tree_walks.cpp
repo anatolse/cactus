@@ -193,7 +193,7 @@ private:
             if (const auto* match = std::get_if<MatchStmt>(&stmt.stmt)) {
                 for (const auto& arm : match->arms) {
                     if (arm.resolved_trait_id.has_value()) {
-                        add_read(*arm.resolved_trait_id, std::nullopt, arm.location);
+                        add_read(*arm.resolved_trait_id, matched_binding(*contract_, *match), arm.location);
                     }
                 }
             }

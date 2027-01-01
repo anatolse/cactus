@@ -95,3 +95,14 @@ When a pair rule reads its own projection and is not a tree walk, compilation SH
 #### Scenario: A unary rule stays legal
 - **WHEN** a rule has `each: Node`, `without: Mark` and projects `Mark`
 - **THEN** it compiles and runs as before
+
+### Requirement: A match on a binding is a read through it
+In a pair rule, an arm of `match b:` on a binding `b` SHALL count as a read of the arm's trait through `b`, for the conditions of a tree walk. A match on any other expression SHALL count as a read of an unknown entity.
+
+#### Scenario: A walk matches its parent
+- **WHEN** a walk down that projects `Layout` to `item` has `match above:` with an arm `Layout as outer =>` on the parent binding
+- **THEN** the program compiles, and the arm sees the value that the walk gave to the parent in this activation
+
+#### Scenario: A match through a local
+- **WHEN** the same rule writes `let it: entity_id = above` and matches `it`
+- **THEN** compilation fails, and the error says that the read goes no `Parent` step

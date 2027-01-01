@@ -11,14 +11,17 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -556,34 +559,41 @@ private:
     std::vector<OrderedEntity> dynamic_;
 };
 
-// Forgets every marked entity, then files each one that is still a member,
+template <typename Key>
+struct JoiningMember {
+    Key key;
+    std::uint64_t ordinal = 0;
+    entt::entity entity{entt::null};
+};
+
+// Forgets every marked entity, then files those that are still members, one key at a time,
 // oldest first, so a chain only ever reads the ordinals of live members.
-// KeyOf(entt::entity) -> std::optional<Key>; Insert(entity, ordinal, key).
-template <typename Erase, typename KeyOf, typename Insert>
-void catch_up_in_creation_order(BindingIndexTracker& tracker,
-                                const entt::registry& registry,
-                                const Erase& erase,
-                                const KeyOf& key_of,
-                                const Insert& insert) {
+// Drop(pending); KeyOf(entt::entity) -> std::optional<Key>; Place(key, members of that key).
+template <typename Drop, typename KeyOf, typename Place>
+void catch_up_by_key(BindingIndexTracker& tracker,
+                     const entt::registry& registry,
+                     const Drop& drop,
+                     const KeyOf& key_of,
+                     const Place& place) {
     using Key           = std::invoke_result_t<KeyOf, entt::entity>::value_type;
+    using Joining       = JoiningMember<Key>;
     const auto& pending = tracker.take_pending();
-    for (const auto entity : pending) {
-        erase(entity);
-    }
-    std::vector<std::pair<OrderedEntity, Key>> joining;
+    drop(pending);
+    std::vector<Joining> joining;
     joining.reserve(pending.size());
     for (const auto entity : pending) {
         if (!registry.valid(entity)) {
             continue;
         }
         if (std::optional<Key> key = key_of(entity); key.has_value()) {
-            joining.emplace_back(OrderedEntity{creation_ordinal(registry, entity), entity}, *key);
+            joining.push_back({.key = *key, .ordinal = creation_ordinal(registry, entity), .entity = entity});
         }
     }
     tracker.settle();
-    std::ranges::sort(joining, {}, [](const auto& entry) { return entry.first; });
-    for (const auto& [member, key] : joining) {
-        insert(member.second, member.first, key);
+    std::ranges::sort(joining, {}, [](const Joining& member) { return std::tie(member.key, member.ordinal); });
+    const auto same_key = [](const Joining& left, const Joining& right) { return left.key == right.key; };
+    for (const auto group : joining | std::views::chunk_by(same_key)) {
+        place(group.front().key, std::span<const Joining>{group});
     }
 }
 
@@ -602,48 +612,71 @@ void check_key_index(const Index& index, const entt::registry& registry, const K
                         });
 }
 
-// Splices `entity` into an oldest-first chain. NextOf(bits) -> bits; SetNext(bits, bits).
-template <typename NextOf, typename SetNext>
-void chain_insert(const entt::registry& registry,
-                  std::uint32_t& head,
-                  entt::entity entity,
-                  std::uint64_t ordinal,
-                  const NextOf& next_of,
-                  const SetNext& set_next) {
-    auto previous = SparseSlots::kNone;
-    auto current  = head;
-    while (current != SparseSlots::kNone && creation_ordinal(registry, entity_from_bits(current)) < ordinal) {
-        previous = current;
-        current  = next_of(current);
+// Splices `joining`, oldest first, into an oldest-first chain in one walk.
+// NextOf(bits) -> bits; SetNext(bits, bits).
+template <typename Key, typename NextOf, typename SetNext>
+void chain_merge(const entt::registry& registry,
+                 std::uint32_t& head,
+                 std::span<const JoiningMember<Key>> joining,
+                 const NextOf& next_of,
+                 const SetNext& set_next) {
+    auto previous      = SparseSlots::kNone;
+    auto current       = head;
+    std::size_t visits = 0;
+    for (const auto& member : joining) {
+        while (current != SparseSlots::kNone &&
+               creation_ordinal(registry, entity_from_bits(current)) < member.ordinal) {
+            previous = current;
+            current  = next_of(current);
+            ++visits;
+        }
+        const auto bits = entity_bits(member.entity);
+        if (previous == SparseSlots::kNone) {
+            head = bits;
+        } else {
+            set_next(previous, bits);
+        }
+        set_next(bits, current);
+        previous = bits;
     }
-    const auto bits = entity_bits(entity);
-    set_next(bits, current);
-    if (previous == SparseSlots::kNone) {
-        head = bits;
-    } else {
-        set_next(previous, bits);
-    }
+    count_index_visits(visits);
 }
 
-// Unlinks `bits` from a chain; false when it is not in it.
-template <typename NextOf, typename SetNext>
-bool chain_unlink(std::uint32_t& head, std::uint32_t bits, const NextOf& next_of, const SetNext& set_next) {
-    auto previous = SparseSlots::kNone;
-    auto current  = head;
-    while (current != SparseSlots::kNone && current != bits) {
-        previous = current;
-        current  = next_of(current);
+// Unlinks the `count` members of a chain that `leaving(bits)` names, in one walk.
+template <typename Leaving, typename NextOf, typename SetNext>
+void chain_drop(std::uint32_t& head,
+                std::size_t count,
+                const Leaving& leaving,
+                const NextOf& next_of,
+                const SetNext& set_next) {
+    auto previous      = SparseSlots::kNone;
+    auto current       = head;
+    std::size_t visits = 0;
+    while (count != 0 && current != SparseSlots::kNone) {
+        const auto after = next_of(current);
+        ++visits;
+        if (!leaving(current)) {
+            previous = current;
+        } else {
+            --count;
+            if (previous == SparseSlots::kNone) {
+                head = after;
+            } else {
+                set_next(previous, after);
+            }
+        }
+        current = after;
     }
-    if (current == SparseSlots::kNone) {
-        return false;
+    count_index_visits(visits);
+}
+
+// Sorts `groups` and calls `visit(group, count)` once for each distinct one.
+template <typename Visit>
+void for_each_group(std::vector<std::uint32_t>& groups, const Visit& visit) {
+    std::ranges::sort(groups);
+    for (const auto group : groups | std::views::chunk_by(std::ranges::equal_to{})) {
+        visit(group.front(), static_cast<std::size_t>(group.size()));
     }
-    const auto after = next_of(bits);
-    if (previous == SparseSlots::kNone) {
-        head = after;
-    } else {
-        set_next(previous, after);
-    }
-    return true;
 }
 
 // An equality index over keys whose parts all have known ranges: one row per
@@ -657,6 +690,8 @@ public:
     struct Key {
         entt::entity block{entt::null};
         std::array<std::int64_t, Parts> values{};
+
+        friend auto operator<=>(const Key&, const Key&) = default;
     };
 
     [[nodiscard]] BindingIndexTracker& tracker() noexcept { return tracker_; }
@@ -678,10 +713,10 @@ public:
     // block gets its first member.
     template <typename KeyOf, typename ExtentsOf>
     void catch_up(const entt::registry& registry, const KeyOf& key_of, const ExtentsOf& extents_of) {
-        catch_up_in_creation_order(
-            tracker_, registry, [&](entt::entity entity) { erase(entity); }, key_of,
-            [&](entt::entity entity, std::uint64_t ordinal, const Key& key) {
-                insert(registry, entity, ordinal, key, extents_of);
+        catch_up_by_key(
+            tracker_, registry, [&](const std::vector<entt::entity>& pending) { drop(pending); }, key_of,
+            [&](const Key& key, std::span<const JoiningMember<Key>> members) {
+                place(registry, key, members, extents_of);
             });
         check_key_index(*this, registry, key_of);
     }
@@ -761,11 +796,7 @@ private:
         std::uint32_t rows = 0;
         Extents extents{};
     };
-    struct Waiting {
-        entt::entity entity{entt::null};
-        std::uint64_t ordinal = 0;
-        Key key;
-    };
+    using Waiting = JoiningMember<Key>;
 
     [[nodiscard]] static std::uint32_t row_in(const Block& block, const std::array<std::int64_t, Parts>& values) noexcept {
         std::uint64_t offset = 0;
@@ -883,22 +914,28 @@ private:
     }
 
     template <typename ExtentsOf>
-    void insert(const entt::registry& registry,
-                entt::entity entity,
-                std::uint64_t ordinal,
-                const Key& key,
-                const ExtentsOf& extents_of) {
-        ++size_;
+    void place(const entt::registry& registry,
+               const Key& key,
+               std::span<const JoiningMember<Key>> members,
+               const ExtentsOf& extents_of) {
+        size_ += members.size();
         const auto block = block_for(key.block, extents_of);
         const auto row   = block == kNone ? kNone : row_in(blocks_[block], key.values);
-        if (row == kNone) {
-            const Waiting waiting{.entity = entity, .ordinal = ordinal, .key = key};
-            overflow_.insert(std::ranges::upper_bound(overflow_, ordinal, {}, &Waiting::ordinal), waiting);
-            rows_.set(entity, kOverflow);
-            return;
+        for (const auto& member : members) {
+            rows_.set(member.entity, row == kNone ? kOverflow : row);
         }
-        rows_.set(entity, row);
-        chain_insert(registry, heads_[row], entity, ordinal, next_of(), set_next());
+        if (row == kNone) {
+            wait(members);
+        } else {
+            chain_merge(registry, heads_[row], members, next_of(), set_next());
+        }
+    }
+
+    void wait(std::span<const JoiningMember<Key>> members) {
+        const auto waiting = static_cast<std::ptrdiff_t>(overflow_.size());
+        count_index_visits(overflow_.size());
+        overflow_.insert(overflow_.end(), members.begin(), members.end());
+        std::ranges::inplace_merge(overflow_, overflow_.begin() + waiting, {}, &Waiting::ordinal);
     }
 
     [[nodiscard]] auto next_of() const noexcept {
@@ -908,26 +945,25 @@ private:
         return [this](std::uint32_t member, std::uint32_t next) { next_.set(entity_from_bits(member), next); };
     }
 
-    void erase(entt::entity entity) {
-        const auto row = rows_.get(entity);
-        if (row == kNone) {
-            return;
-        }
-        if (row == kOverflow) {
-            const auto found = std::ranges::find(overflow_, entity, &Waiting::entity);
-            if (found != overflow_.end()) {
-                overflow_.erase(found);
+    void drop(const std::vector<entt::entity>& pending) {
+        std::vector<std::uint32_t> rows;
+        for (const auto entity : pending) {
+            if (const auto row = rows_.get(entity); row != kNone) {
+                rows.push_back(row);
                 rows_.erase(entity);
-                --size_;
             }
-            return;
         }
-        if (!chain_unlink(heads_[row], entity_bits(entity), next_of(), set_next())) {
-            return;
-        }
-        rows_.erase(entity);
-        next_.erase(entity);
-        --size_;
+        size_ -= rows.size();
+        for_each_group(rows, [&](std::uint32_t row, std::size_t count) {
+            if (row == kOverflow) {
+                count_index_visits(overflow_.size());
+                std::erase_if(overflow_, [&](const Waiting& waiting) { return rows_.get(waiting.entity) == kNone; });
+                return;
+            }
+            chain_drop(heads_[row], count,
+                       [&](std::uint32_t member) { return rows_.get(entity_from_bits(member)) == kNone; }, next_of(),
+                       set_next());
+        });
     }
 
     BindingIndexTracker tracker_;
@@ -972,9 +1008,9 @@ public:
     // KeyOf(entt::entity) -> std::optional<Key>, nullopt for a non-member.
     template <typename KeyOf>
     void catch_up(const entt::registry& registry, const KeyOf& key_of) {
-        catch_up_in_creation_order(
-            tracker_, registry, [&](entt::entity entity) { erase(entity); }, key_of,
-            [&](entt::entity entity, std::uint64_t ordinal, const Key& key) { insert(registry, entity, ordinal, key); });
+        catch_up_by_key(
+            tracker_, registry, [&](const std::vector<entt::entity>& pending) { drop(pending); }, key_of,
+            [&](const Key& key, std::span<const JoiningMember<Key>> members) { place(registry, key, members); });
         check_key_index(*this, registry, key_of);
     }
 
@@ -1001,7 +1037,7 @@ private:
         std::uint32_t head = kNone;  // kNone: never used; kTombstone: its key left
     };
     struct Entry {
-        entt::entity entity{entt::null};
+        entt::entity entity{entt::null};  // null while the member leaves
         std::uint32_t next = kNone;
         Key key{};
     };
@@ -1050,7 +1086,7 @@ private:
         return slot;
     }
 
-    void insert(const entt::registry& registry, entt::entity entity, std::uint64_t ordinal, const Key& key) {
+    void place(const entt::registry& registry, const Key& key, std::span<const JoiningMember<Key>> members) {
         auto slot = lookup(key);
         if (slot == kNone) {
             if ((used_ + 1) * 2 > table_.size()) {
@@ -1061,9 +1097,11 @@ private:
             table_[slot].head = kNone;
             ++keys_;
         }
-        slot_of_.set(entity, static_cast<std::uint32_t>(members_.size()));
-        members_.push_back(Entry{.entity = entity, .next = kNone, .key = key});
-        chain_insert(registry, table_[slot].head, entity, ordinal, chain_next(), chain_set_next());
+        for (const auto& member : members) {
+            slot_of_.set(member.entity, static_cast<std::uint32_t>(members_.size()));
+            members_.push_back(Entry{.entity = member.entity, .next = kNone, .key = key});
+        }
+        chain_merge(registry, table_[slot].head, members, chain_next(), chain_set_next());
     }
 
     [[nodiscard]] auto chain_next() const noexcept {
@@ -1073,23 +1111,46 @@ private:
         return [this](std::uint32_t member, std::uint32_t next) { set_next(member, next); };
     }
 
-    void erase(entt::entity entity) {
-        const auto index = slot_of_.get(entity);
-        if (index == kNone || index >= members_.size() || members_[index].entity != entity) {
+    void drop(const std::vector<entt::entity>& pending) {
+        std::vector<std::uint32_t> slots;
+        std::vector<entt::entity> leaving;
+        for (const auto entity : pending) {
+            const auto index = slot_of_.get(entity);
+            if (index == kNone || members_[index].entity != entity) {
+                continue;
+            }
+            slots.push_back(lookup(members_[index].key));
+            leaving.push_back(entity);
+            members_[index].entity = entt::null;
+        }
+        for_each_group(slots, [&](std::uint32_t slot, std::size_t count) {
+            chain_drop(table_[slot].head, count,
+                       [&](std::uint32_t member) {
+                           return members_[slot_of_.get(entity_from_bits(member))].entity == entt::null;
+                       },
+                       chain_next(), chain_set_next());
+            if (table_[slot].head == kNone) {
+                table_[slot].head = kTombstone;
+                --keys_;
+            }
+        });
+        for (const auto entity : leaving) {
+            fill_hole(slot_of_.get(entity));
+            slot_of_.erase(entity);
+        }
+    }
+
+    // Moves the last staying member to `hole`, unless the hole is already cut off.
+    void fill_hole(std::uint32_t hole) {
+        while (!members_.empty() && members_.back().entity == entt::null) {
+            members_.pop_back();
+        }
+        if (hole >= members_.size()) {
             return;
         }
-        const auto slot = lookup(members_[index].key);
-        chain_unlink(table_[slot].head, entity_bits(entity), chain_next(), chain_set_next());
-        if (table_[slot].head == kNone) {
-            table_[slot].head = kTombstone;
-            --keys_;
-        }
-        if (index + 1 != members_.size()) {
-            members_[index] = members_.back();
-            slot_of_.set(members_[index].entity, index);
-        }
+        members_[hole] = members_.back();
+        slot_of_.set(members_[hole].entity, hole);
         members_.pop_back();
-        slot_of_.erase(entity);
     }
 
     BindingIndexTracker tracker_;

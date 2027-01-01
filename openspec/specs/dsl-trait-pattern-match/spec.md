@@ -2,7 +2,9 @@
 
 ## Purpose
 TBD - created by archiving change dsl-trait-pattern-match. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: `match entity_id:` statement with trait pattern arms
 The DSL SHALL support a statement-level `match` construct. When the subject expression has type `entity_id`, the `match` performs **trait pattern matching**: each arm tests whether the referenced entity currently has the named trait attached. Arms execute in declaration order; the first matching arm fires and subsequent arms are skipped. If no arm matches and no wildcard is present, execution continues silently (no error, no-op).
 
@@ -46,10 +48,10 @@ wildcard_arm     = "_" "=>" stmt+ ;
 - **THEN** the semantic analyzer SHALL report: "statement-level `match` subject must be `entity_id`, an enum, `int`, `bool` or a state slot, got `<type>`"
 
 ### Requirement: Trait arm alias scope and naming
-The alias introduced by `TraitName as alias =>` SHALL be in scope for the duration of that arm's body. The alias provides read/write access to the matched trait's fields on the target entity. The alias name MUST NOT conflict with any in-scope name including filter aliases, event alias, and local variables. Marker trait arms (no fields) MUST NOT declare an alias.
+The alias introduced by `TraitName as alias =>` SHALL be in scope for the duration of that arm's body. The alias provides read access to the matched trait's fields on the target entity, and also write access when the handler is not a pair handler (`dsl-pair-relations`). The alias name MUST NOT conflict with any in-scope name including filter aliases, event alias, and local variables. Marker trait arms (no fields) MUST NOT declare an alias.
 
 #### Scenario: Alias provides read/write access to trait fields
-- **WHEN** `Boss as b =>` arm body contains `b.phase += 1`
+- **WHEN** a unary handler's `Boss as b =>` arm body contains `b.phase += 1`
 - **THEN** the semantic analyzer accepts it; `b.phase` resolves to the `Boss.phase` field on the matched entity
 
 #### Scenario: Alias conflicts with filter alias is an error

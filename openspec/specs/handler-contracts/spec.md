@@ -596,3 +596,29 @@ No standard-library extern function SHALL write a trait field, add or remove a t
 #### Scenario: A new acting function
 - **WHEN** a stdlib extern function that acts is added without an entry in the list
 - **THEN** the test fails and names it
+
+### Requirement: UI measurements are no outside effect
+`std.ui.text_size` SHALL have an empty effect summary, because its result depends only on its arguments while the window is open. `std.ui.window_size` SHALL observe the effect domain `window`, and `std.ui.texture_size` the domain `assets`. No function SHALL act on these two domains. So calls of these functions SHALL need no order between handlers, and a tree walk MAY call them. A handler that calls `window_size` SHALL NOT be skipped because its other inputs did not change.
+
+#### Scenario: Two rules measure text
+- **WHEN** two `late_tick` rules call `ui.text_size` and project different traits
+- **THEN** the program compiles with no `after:` between them
+
+#### Scenario: A walk measures text
+- **WHEN** a rule of a tree walk calls `ui.text_size` on a field of its target
+- **THEN** the program compiles
+
+#### Scenario: A texture size stays on the main thread
+- **WHEN** a handler calls `ui.texture_size` in a build with parallel handlers
+- **THEN** the handler is not eligible to run on a worker
+
+#### Scenario: The window changes size
+- **WHEN** a unary `tick` rule stores `ui.window_size()` in a field, and the window gets another size between two frames
+- **THEN** the field has the new size after the second frame, although no trait changed
+
+### Requirement: Constants call no UI measurement
+A constant SHALL NOT call `std.ui.text_size`, `std.ui.texture_size` or `std.ui.window_size`, because constants get their values before the window opens.
+
+#### Scenario: A constant measures text
+- **WHEN** a `const` is initialized with `ui.text_size("A", 16)`
+- **THEN** compilation fails, and the error says that the font is not loaded yet

@@ -1,0 +1,143 @@
+module pair_matches_runtime
+
+use std.core
+
+# Pair rules that read optional traits of both bindings, while entities gain and lose them.
+
+trait Unit:
+    var plain: int = 0
+    var folded: int = 0
+    var depth: int = 0
+
+trait Armor:
+    var value: int
+
+trait Shield:
+    var value: int
+
+trait Target
+
+trait Plan:
+    let wears: int = 0
+    let sheds: int = 0
+    var frame: int = 0
+
+trait Depth:
+    var at: int = 0
+
+entity Root:
+    Unit
+    Armor:
+        value = 3
+    Plan:
+        sheds = 2
+
+entity Kid:
+    Unit
+    Parent:
+        parent = Root
+    Plan:
+        wears = 1
+        sheds = 3
+
+entity Leaf:
+    Unit
+    Parent:
+        parent = Kid
+
+entity Wall:
+    Target
+    Shield:
+        value = 5
+    Plan:
+        sheds = 2
+
+rule Plain:
+    pairs:
+        unit: Unit
+        target: Target
+    limit: 1 per unit
+    on tick:
+        var total = 0
+        match unit:
+            Armor as armor =>
+                total = armor.value * 100
+            _ =>
+                total = -100
+        match target:
+            Shield as shield =>
+                total += shield.value
+            _ =>
+                total -= 1
+        unit[Unit].plain = total
+
+rule Folded:
+    pairs:
+        item: Unit
+        other: Unit
+    reduce per item:
+        units = count()
+    on tick:
+        match item:
+            Armor as armor =>
+                item[Unit].folded = armor.value + units
+            _ =>
+                item[Unit].folded = units
+
+rule Top:
+    each: Unit
+    without: Parent
+    on tick:
+        project Depth:
+            at = 0
+
+rule Down:
+    pairs:
+        item: Unit, Parent
+        above: Unit
+    where:
+        item[Parent].parent == above
+    on tick:
+        var own = 0
+        match item:
+            Armor as armor =>
+                own = armor.value
+            _ =>
+                own = 0
+        match above:
+            Depth as outer =>
+                project Depth to item:
+                    at = outer.at + own + 1
+
+rule Record:
+    each: Unit as unit, Depth as level
+    on tick:
+        unit.depth = level.at
+
+rule Count:
+    each: Plan as plan
+    on late_tick:
+        plan.frame += 1
+
+rule Wear:
+    each: Plan as plan
+    without: Armor
+    after: Count
+    on late_tick:
+        if plan.frame == plan.wears:
+            add Armor:
+                value = 7
+
+rule Shed:
+    each: Plan as plan, Armor
+    after: Count
+    on late_tick:
+        if plan.frame == plan.sheds:
+            remove Armor
+
+rule Drop:
+    each: Plan as plan, Shield
+    after: Count
+    on late_tick:
+        if plan.frame == plan.sheds:
+            remove Shield

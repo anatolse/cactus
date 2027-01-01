@@ -1,0 +1,27 @@
+module ui_measurements_runtime
+
+use std.core
+use std.ui as ui
+
+# Nothing but the window decides `size`, so its rule has to see the window change.
+
+trait Board:
+    var size: vec2
+
+trait Label:
+    var text: string = "abcd"
+    var width: float = 0.0
+
+entity Screen:
+    Board
+    Label
+
+rule Fit:
+    each: Board as board
+    on tick:
+        board.size = ui.window_size()
+
+rule Measure:
+    each: Label as label
+    on tick:
+        label.width = ui.text_size(label.text, 10).x

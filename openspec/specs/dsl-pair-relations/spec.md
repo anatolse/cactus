@@ -123,7 +123,7 @@ Before executing tuple bodies, the runtime SHALL snapshot both binding membershi
 - **THEN** later snapshotted tuples still execute and the removal becomes visible only at activation commit
 
 ### Requirement: Pair-bound durable trait access is read-only
-Pair handlers SHALL permit reads of selected durable traits. Mutation of a pair-bound durable trait — assignment, compound assignment, or a writable trait-match alias derived from a pair binding — SHALL be rejected, UNLESS that binding is named by a `per` part of a `limit:` clause (`dsl-rule-limit`) whose count expression the compiler proves equal to the literal `1`. In that case, only the named bindings become writable, through `binding[Trait].field` and through the bare aliases of their traits. A binding not named by a provably-one `per` part, any binding under a limit that is not provably one or under a global limit, and every row binding remain read-only. Selection itself SHALL NOT count as a trait read.
+Pair handlers SHALL permit reads of selected durable traits. Assignment and compound assignment to them SHALL be rejected, UNLESS the binding is named by a `per` part of a `limit:` clause (`dsl-rule-limit`) whose count the compiler proves equal to `1`. Then the named bindings become writable, through `binding[Trait].field` and the bare aliases of their traits. All other bindings, and every row binding, remain read-only. Selection itself SHALL NOT count as a trait read.
 
 #### Scenario: Pair trait field read is accepted
 - **WHEN** a condition reads `body[Collider].mask` and `wall[Collider].layer`
@@ -138,8 +138,8 @@ Pair handlers SHALL permit reads of selected durable traits. Mutation of a pair-
 - **THEN** semantic analysis reports that pair-bound durable traits are read-only
 
 #### Scenario: Trait match cannot bypass read-only access
-- **WHEN** a pair handler matches directly on `body` to obtain a data-bearing mutable trait alias
-- **THEN** semantic analysis rejects the match in the initial pair profile
+- **WHEN** a pair handler has `match body:` with an arm `Armor as armor =>`, and assigns `armor.value = 0` in it
+- **THEN** semantic analysis reports that the alias is read-only in a pair handler
 
 #### Scenario: Mutation through a provably-one-per-binding is accepted
 - **WHEN** a rule declares `limit: 1 per actor` and a handler assigns `actor[KinematicActor].ground_surface = top`
@@ -265,3 +265,18 @@ Exclusion SHALL NOT change tuple order, the access rules of the binding, or whic
 #### Scenario: Keep dependency through exclusion
 - **WHEN** rule `AFact` keeps `A` and a keep rule's pair binding lists `without: A`
 - **THEN** that rule depends on `AFact`, and a cycle through it is reported like any keep cycle
+
+### Requirement: A pair handler matches on bindings without writing
+A pair handler MAY use a binding as the subject of a trait match, also for traits that the binding does not select. In a pair handler, every alias of a trait match or a state match SHALL be read-only, whatever entity its subject names and whether or not a binding is writable. The error SHALL name the alias and say to use `binding[Trait].field` on a writable binding, a named entity, or `set`.
+
+#### Scenario: A match reads an optional trait
+- **WHEN** a pair handler has `match body:` with an arm `Armor as armor =>` that reads `armor.value`, and `body` does not select `Armor`
+- **THEN** it compiles, and the arm runs only for the rows whose `body` carries `Armor`
+
+#### Scenario: A local cannot bypass read-only access
+- **WHEN** a pair handler has `let it: entity_id = body`, matches `it`, and assigns to a field of the arm's alias
+- **THEN** semantic analysis reports the same error
+
+#### Scenario: A writable binding
+- **WHEN** a rule has `limit: 1 per actor`, and its handler assigns to a field through the alias of a `match actor:` arm
+- **THEN** semantic analysis reports the same error, and `actor[Actor].field = ...` compiles

@@ -1122,6 +1122,26 @@ bool is_format_supported_type(TypeKind kind) {
 
 const std::vector<ChildOverrideNode> kNoChildOverrides;
 
+// The default font loads with the window, after every constant has its value.
+bool measures_text(const SymbolId& symbol) {
+    return symbol.kind == SymbolKind::Func && symbol.module.name == "std.ui" && symbol.local_name == "text_size";
+}
+
+// Nothing acts on `window` or `assets`: the host resizes the window between activations, and an
+// asset never changes, but its first read fills a cache that only the main thread may touch.
+std::optional<std::unordered_set<std::string>> ui_effect_summary(const SymbolId& symbol) {
+    if (measures_text(symbol)) {
+        return std::unordered_set<std::string>{};
+    }
+    if (symbol.local_name == "window_size") {
+        return std::unordered_set<std::string>{"window"};
+    }
+    if (symbol.local_name == "texture_size") {
+        return std::unordered_set<std::string>{"assets"};
+    }
+    return std::nullopt;
+}
+
 std::optional<std::unordered_set<std::string>> known_stdlib_effect_summary(const SymbolId& symbol) {
     if (symbol.kind != SymbolKind::Func) {
         return std::nullopt;
@@ -1144,6 +1164,9 @@ std::optional<std::unordered_set<std::string>> known_stdlib_effect_summary(const
     }
     if (module == "std.app") {
         return std::unordered_set<std::string>{"app"};
+    }
+    if (module == "std.ui") {
+        return ui_effect_summary(symbol);
     }
     // The order of two live entities never changes.
     if (module == "std.core" && symbol.local_name == "older") {
@@ -3862,11 +3885,14 @@ bool SemanticAnalyzer::validate_const_call(const CallExpr& call,
         return validate_const_expressions(call.args, context, false);
     }
     const auto* function = call.resolved_callee_id.has_value() ? find_resolved_func(*call.resolved_callee_id) : nullptr;
+    const auto segments = callee_chain_segments(*call.callee);
+    const auto spelled  = segments.has_value() ? join_segments(*segments, 0, segments->size()) : "call";
+    if (function != nullptr && measures_text(*call.resolved_callee_id)) {
+        return reject_const(location, context, "call to '" + spelled + "' needs the font, which loads after constants");
+    }
     if (function != nullptr && function->effect_summary.has_value() && function->effect_summary->empty()) {
         return validate_const_expressions(call.args, context, false);
     }
-    const auto segments = callee_chain_segments(*call.callee);
-    const auto spelled  = segments.has_value() ? join_segments(*segments, 0, segments->size()) : "call";
     return reject_const(location, context, "call to '" + spelled + "' is not pure; constants must be pure");
 }
 
@@ -8389,7 +8415,8 @@ void SemanticAnalyzer::validate_event_stmts(  // NOLINT(readability-function-cog
                     }
                     target_rejected = true;
                 } else if (!target_rejected) {
-                    target_rejected = reject_local_assignment(*assign_stmt, filter_bindings, locals) ||
+                    target_rejected = (pair_scope != nullptr && reject_match_alias_write(*assign_stmt, locals)) ||
+                                      reject_local_assignment(*assign_stmt, filter_bindings, locals) ||
                                       reject_let_field_write(*assign_stmt, filter_bindings, locals);
                 }
 
@@ -8606,6 +8633,19 @@ bool SemanticAnalyzer::reject_local_assignment(
     return true;
 }
 
+bool SemanticAnalyzer::reject_match_alias_write(const VarAssign& stmt,
+                                                const std::unordered_map<std::string, TypeInfo>& locals) {
+    const auto& symbol = locals.at(stmt.name).symbol_id;
+    if (!symbol.has_value() || symbol->kind != SymbolKind::Trait) {
+        return false;
+    }
+    errors_.error(stmt.location,
+                  "match alias '" + stmt.name +
+                      "' is read-only in a pair handler; write through 'binding[Trait].field' on a writable binding, "
+                      "a named entity, or 'set'");
+    return true;
+}
+
 std::optional<SemanticAnalyzer::WrittenTraitField> SemanticAnalyzer::written_trait_field(
     const VarAssign& stmt,
     const std::unordered_map<std::string, const ResolvedTrait*>& filter_bindings,
@@ -8690,7 +8730,8 @@ void SemanticAnalyzer::validate_match_stmt(
     if (subject_type.kind == TypeKind::StateSlot) {
         stmt.kind = MatchKind::State;
         check_value_patterns(patterns_of(stmt.arms), subject_type, stmt.location);
-        validate_state_match_arms(stmt, subject_type, filter_bindings, local_bindings, handler_event, rule_name);
+        validate_state_match_arms(
+            stmt, subject_type, filter_bindings, local_bindings, handler_event, rule_name, pair_scope);
         return;
     }
     if (is_value_match_subject(subject_type)) {
@@ -8710,14 +8751,6 @@ void SemanticAnalyzer::validate_match_stmt(
     stmt.kind = MatchKind::Trait;
     if (!in_rule_handler) {
         errors_.error(stmt.location, "statement-level `match entity_id` only allowed inside rule event handlers");
-    }
-    if (pair_scope != nullptr) {
-        if (const auto* ident = std::get_if<IdentExpr>(&stmt.subject->expr);
-            ident != nullptr && pair_scope->contains(ident->name)) {
-            errors_.error(stmt.location,
-                          "pair handlers cannot trait-match directly on binding '" + ident->name +
-                              "'; a data-bearing match alias would grant mutable access to a read-only trait");
-        }
     }
     if (subject_type.kind != TypeKind::EntityId && subject_type.kind != TypeKind::Unknown) {
         errors_.error(stmt.location,
@@ -8832,7 +8865,8 @@ void SemanticAnalyzer::validate_state_match_arms(
     const std::unordered_map<std::string, const ResolvedTrait*>& filter_bindings,
     const std::unordered_map<std::string, TypeInfo>& local_bindings,
     const ResolvedStruct* handler_event,
-    const std::string& rule_name) {
+    const std::string& rule_name,
+    const PairScope* pair_scope) {
     for (const auto& arm : stmt.arms) {
         auto arm_locals = local_bindings;
         if (!arm.is_wildcard()) {
@@ -8847,7 +8881,7 @@ void SemanticAnalyzer::validate_state_match_arms(
                 bind_match_arm_alias(arm, *variant, in_scope, arm_locals);
             }
         }
-        validate_event_stmts(arm.body, filter_bindings, arm_locals, handler_event, rule_name);
+        validate_event_stmts(arm.body, filter_bindings, arm_locals, handler_event, rule_name, pair_scope);
     }
 }
 
@@ -9733,6 +9767,17 @@ void add_bound_read(HandlerContract& contract, std::size_t binding_index, const 
 }
 
 }  // namespace
+
+std::optional<std::size_t> matched_binding(const HandlerContract& contract, const MatchStmt& match) {
+    const auto* ident = match.kind == MatchKind::Trait ? std::get_if<IdentExpr>(&match.subject->expr) : nullptr;
+    if (ident == nullptr || ident->resolved_entity_id.has_value()) {
+        return std::nullopt;
+    }
+    const auto found = std::ranges::find(contract.pair_bindings, ident->name, &RelationBinding::name);
+    return found == contract.pair_bindings.end()
+               ? std::nullopt
+               : std::optional{static_cast<std::size_t>(found - contract.pair_bindings.begin())};
+}
 
 const FieldAccess& all_fields() {
     static const FieldAccess value{.all = true, .fields = {}};
@@ -10890,6 +10935,9 @@ struct SemanticAnalyzer::HandlerBodyVisitor {
     void visit_arm(const MatchStmt& node, const MatchStmtArm& arm) const {
         if (node.kind == MatchKind::Trait && arm.resolved_trait_id.has_value()) {
             record_read(*contract, *arm.resolved_trait_id, std::nullopt, nullptr);
+            if (const auto binding = matched_binding(*contract, node); binding.has_value()) {
+                add_bound_read(*contract, *binding, *arm.resolved_trait_id);
+            }
         }
         if (node.kind == MatchKind::Value) {
             visit_expr(*arm.pattern, *locals);

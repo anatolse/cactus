@@ -9,6 +9,7 @@
 #include "frontend/trait_writers.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <array>
@@ -2731,20 +2732,62 @@ TEST_CASE("Semantic: bare assignment has no implicit entity in a pair handler", 
                              "        vx = 1.0\n"));
 }
 
-TEST_CASE("Semantic: trait match directly on a pair binding is rejected", "[semantic][pair-relations]") {
-    auto message = analyze_first_error(stdlib_events() + pair_traits() +
-                                       "rule DetectContacts:\n"
-                                       "    pairs:\n"
-                                       "        body:\n"
-                                       "            DynamicBody\n"
-                                       "        wall:\n"
-                                       "            Solid\n"
-                                       "    on fixed_tick:\n"
-                                       "        match body:\n"
-                                       "            DynamicBody as db =>\n"
-                                       "                emit Contact:\n"
-                                       "                    other = wall\n");
-    CHECK(message.contains("trait-match directly on binding"));
+// A pair handler over `body` and `wall` with `statements`, each line indented by the caller.
+static std::string contact_rule(const std::string& statements) {
+    return stdlib_events() + pair_traits() +
+           "state Mood:\n"
+           "    Calm:\n"
+           "        var since: int = 0\n"
+           "entity Crate:\n"
+           "    DynamicBody\n"
+           "    Collider\n"
+           "    Mood.Calm\n"
+           "entity Wall:\n"
+           "    Solid\n"
+           "rule DetectContacts:\n"
+           "    pairs:\n"
+           "        body:\n"
+           "            DynamicBody\n"
+           "            Mood as mood\n"
+           "        wall:\n"
+           "            Solid\n"
+           "    on fixed_tick:\n" +
+           statements;
+}
+
+TEST_CASE("Semantic: a match on a pair binding reads an optional trait", "[semantic][pair-relations]") {
+    CHECK_FALSE(analyze_has_errors(contact_rule("        match body:\n"
+                                                "            Collider as shape =>\n"
+                                                "                if shape.mask > 0:\n"
+                                                "                    emit Contact to body:\n"
+                                                "                        other = wall\n")));
+}
+
+TEST_CASE("Semantic: a match arm on a pair binding is a bound read", "[semantic][pair-relations][handler-contracts]") {
+    const auto read_by = [](const std::string& subject) {
+        const auto result = analyze(contact_rule("        let it: entity_id = body\n        match " + subject +
+                                                 ":\n            Collider as shape =>\n"
+                                                 "                let mask = shape.mask\n"));
+        REQUIRE(result.handler_contracts.size() == 1);
+        const auto collider = make_symbol_id(SymbolKind::Trait, "test", "Collider");
+        CHECK(result.handler_contracts[0].reads.contains(collider));
+        return std::ranges::contains(result.handler_contracts[0].bound_reads,
+                                     BoundTraitAccess{.binding_index = 0, .trait = collider});
+    };
+    CHECK(read_by("body"));
+    CHECK_FALSE(read_by("it"));
+}
+
+TEST_CASE("Semantic: a match alias is read-only in a pair handler", "[semantic][pair-relations]") {
+    const std::string matched = GENERATE("        match body:\n            Collider as found =>\n",
+                                         "        let it: entity_id = body\n"
+                                         "        match it:\n            Collider as found =>\n",
+                                         "        match Crate:\n            Collider as found =>\n");
+    const auto error = analyze_first_error(contact_rule(matched + "                found.mask = 1\n"));
+    CHECK(error.contains("match alias 'found' is read-only in a pair handler"));
+    const auto state = analyze_first_error(
+        contact_rule("        match mood:\n            Mood.Calm as calm =>\n                calm.since += 1\n"));
+    CHECK(state.contains("match alias 'calm' is read-only in a pair handler"));
 }
 
 TEST_CASE("Semantic: bare destroy has no implicit target in a pair handler", "[semantic][pair-relations]") {
@@ -4963,23 +5006,25 @@ TEST_CASE("Semantic: a rule with no limit still rejects mutation on either pair 
                              "        surface[Surface].top = 1.0\n"));
 }
 
-// The trait-match check stays unconditional: only ordinary dotted-path
-// assignment is carved out, never a mutable match alias.
-TEST_CASE("Semantic: trait match on a provably-limited binding is still rejected",
+TEST_CASE("Semantic: a match alias stays read-only on a provably-limited binding",
           "[semantic][rule-limit][pair-relations]") {
-    auto err = analyze_first_error(stdlib_events() + limit_traits() +
-                                   "rule Ground:\n"
-                                   "    pairs:\n"
-                                   "        actor:\n"
-                                   "            Actor\n"
-                                   "        surface:\n"
-                                   "            Surface\n"
-                                   "    limit: 1 per actor\n"
-                                   "    on tick:\n"
-                                   "        match actor:\n"
-                                   "            Actor as a =>\n"
-                                   "                let x = 1\n");
-    CHECK(err.contains("cannot trait-match directly on binding"));
+    const auto ground = [](const std::string& write) {
+        return stdlib_events() + limit_traits() +
+               "rule Ground:\n"
+               "    pairs:\n"
+               "        actor:\n"
+               "            Actor\n"
+               "        surface:\n"
+               "            Surface\n"
+               "    limit: 1 per actor\n"
+               "    on tick:\n"
+               "        match actor:\n"
+               "            Actor as a =>\n"
+               "                " +
+               write + "\n";
+    };
+    CHECK(analyze_first_error(ground("a.height = 1.0")).contains("match alias 'a' is read-only in a pair handler"));
+    CHECK_FALSE(analyze_has_errors(ground("actor[Actor].height = a.height + 1.0")));
 }
 
 // A bare `actor = ...` has no field to write; only a dotted trait path

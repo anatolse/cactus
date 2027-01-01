@@ -165,7 +165,7 @@ const_block     = "const" ":" NEWLINE INDENT
 const_assign    = IDENTIFIER [ ":" type ] "=" expression NEWLINE ;
 ```
 
-A constant's value is a *const expression*: literals, enum variants, other constants, unary and binary operators, the `vec2`/`vec3`/`color`/`quat` constructors, struct construction (§3.4), list literals, and calls to functions proven pure (user `func`s and pure stdlib functions such as `std.math`). A trait or field read, an entity name, `self`, a world query, `spawn`, or a call whose effects are not known to be empty is a compile error at the offending sub-expression. A string literal may be a whole constant value or a struct field value; string operators are not const expressions. A value may span several lines inside parentheses or brackets.
+A constant's value is a *const expression*: literals, enum variants, other constants, unary and binary operators, the `vec2`/`vec3`/`color`/`quat` constructors, struct construction (§3.4), list literals, and calls to functions proven pure (user `func`s and pure stdlib functions such as `std.math`, but not `std.ui.text_size`, whose font loads later). A trait or field read, an entity name, `self`, a world query, `spawn`, or a call whose effects are not known to be empty is a compile error at the offending sub-expression. A string literal may be a whole constant value or a struct field value; string operators are not const expressions. A value may span several lines inside parentheses or brackets.
 
 ```cactus
 use std.math as math
@@ -974,7 +974,9 @@ rule StackChildren:
 
 **Passes snapshot membership, not values.** Before executing any tuple body, the runtime records both bindings' live membership in stable, creation-order-sorted snapshots (a monotonic per-entity creation ordinal, assigned at load time and at spawn commit, defines this order independently of backend storage layout) and lazily iterates their product left-binding-major: for `left = [a, b]` and `right = [x, y]`, tuple order is `(a,x)`, `(a,y)`, `(b,x)`, `(b,y)`. Membership is fixed for the whole pass; component values are read live from storage when each tuple executes. Projected traits and buffered structural commands issued mid-pass cannot add or remove tuples from the pass already in progress — they become visible only in a later pass or at the next activation commit.
 
-**Pair-bound durable trait access is read-only.** A pair handler may read any trait it selected (`body[Collider].mask`, `transform.position`), but direct or indirect mutation — assignment, compound assignment, or a data-bearing trait-match alias obtained from a binding — is rejected during semantic analysis. Selecting a trait does not itself count as a read. The exceptions are a binding named by a provably-one `limit: ... per` (§3.8.3) and the retained binding of `reduce per b:` (§3.8.5), which admit assignment through `binding[Trait].field` and through the bare aliases of that binding's traits; a trait-match alias stays rejected even there.
+**Pair-bound durable trait access is read-only.** A pair handler may read any trait it selected (`body[Collider].mask`, `transform.position`), but assignment and compound assignment to it are rejected during semantic analysis. Selecting a trait does not itself count as a read. The exceptions are a binding named by a provably-one `limit: ... per` (§3.8.3) and the retained binding of `reduce per b:` (§3.8.5), which admit assignment through `binding[Trait].field` and through the bare aliases of that binding's traits.
+
+A pair handler may `match` on a binding (§3.17) to read a trait that the binding does not select, such as an optional one. In a pair handler, the alias of every trait or state match is read-only, whatever entity it names, also on a writable binding. Write through `binding[Trait].field`, a named entity, or `set`.
 
 **There is no implicit current entity.** `self` and any statement form that defaults to `self` (bare `destroy`, bare `remove`, `add`/`project` with no `to`) are rejected in pair handlers. Every entity-targeting operation must name a binding explicitly:
 
@@ -1128,7 +1130,7 @@ rule Hit:
 
 **Selection is deterministic.** With `order by:`, sort keys are evaluated against the rule's snapshot and equal keys break ties by stable creation order. Without `order by:`, `limit:` takes the domain's existing stable iteration order — for a pair domain, the left-binding-major snapshot order of §3.8.1. Each partition of a `per` limit resolves independently of every other. A conforming backend's physical strategy must not change which rows this selects.
 
-**A constant count of one supplies a uniqueness proof.** A literal `1`, a named constant equal to one, or an arithmetic constant expression such as `2 - 1` proves that each key occurs at most once. Constant arithmetic follows Cactus integer wrapping and floor division. A runtime count never supplies this proof, even when its current value happens to be one. An entity key with this proof becomes writable through `binding[Trait].field` or the bare aliases of its selected traits; trait-matching on that binding remains read-only. The writes enter the normal handler contract. An endpoint key supplies only the exact endpoint's relation `one` proof: it does not make the row writable or allow endpoint trait access beyond the read of the end's declared trait. Equalities in `where:` do not transfer a proof to another endpoint.
+**A constant count of one supplies a uniqueness proof.** A literal `1`, a named constant equal to one, or an arithmetic constant expression such as `2 - 1` proves that each key occurs at most once. Constant arithmetic follows Cactus integer wrapping and floor division. A runtime count never supplies this proof, even when its current value happens to be one. An entity key with this proof becomes writable through `binding[Trait].field` or the bare aliases of its selected traits; the alias of a `match` on that binding remains read-only. The writes enter the normal handler contract. An endpoint key supplies only the exact endpoint's relation `one` proof: it does not make the row writable or allow endpoint trait access beyond the read of the end's declared trait. Equalities in `where:` do not transfer a proof to another endpoint.
 
 **Relation endpoints are capacity keys.** A unary row rule (`each: Candidate as candidate`) or a pair rule can use `limit: 1 per candidate.from, 2 per candidate.to`. Mixed domains can combine `1 per actor` with `2 per offer.to`; two-row joins can combine `1 per place.from` with `1 per route.to`. The count of an endpoint part must be a pure constant `int` expression. Row fields, endpoint traits and other entity fields cannot supply it. Existing dynamic counts for entity keys remain valid. Two parts must name different resolved keys; bare rows, fields, unknown names, entity endpoints and nested paths are errors. Endpoint limits preserve every existing join-bound and row restriction.
 
@@ -2122,7 +2124,7 @@ Value patterns, in both the statement and the expression form:
 
 A value match must be exhaustive. On an enum it names every variant or ends with `_`. On a `bool` it names `true` and `false` or ends with `_`. On an `int` it ends with `_`. A missing variant is a compile error that names it, so adding a variant to an enum points at every `match` that must handle it.
 
-A trait match tests which traits the entity has. The first arm whose trait is attached runs; `as` binds that trait's data. If no arm matches and there is no `_` arm, nothing happens, and a stale handle matches no arm. A trait match is allowed only in rule event handlers.
+A trait match tests which traits the entity has. The first arm whose trait is attached runs; `as` binds that trait's data. If no arm matches and there is no `_` arm, nothing happens, and a stale handle matches no arm. A trait match is allowed only in rule event handlers. In a pair handler its alias is read-only (§3.8.1).
 
 ```cactus
 match collision.other:
@@ -2135,7 +2137,7 @@ match collision.other:
         let ignored = 0
 ```
 
-A state match runs the arm of the entity's current variant. Each arm names a variant of the subject's state; `as` binds that variant's data like a filter alias, and a marker variant cannot declare an alias. A state match must be exhaustive like a value match: it names every variant or ends with `_`, and a missing variant is a compile error that names it. The `match` expression accepts a slot subject with the same patterns, without `as`. A state match is allowed only in rule handlers.
+A state match runs the arm of the entity's current variant. Each arm names a variant of the subject's state; `as` binds that variant's data like a filter alias, but read-only in a pair handler (§3.8.1), and a marker variant cannot declare an alias. A state match must be exhaustive like a value match: it names every variant or ends with `_`, and a missing variant is a compile error that names it. The `match` expression accepts a slot subject with the same patterns, without `as`. A state match is allowed only in rule handlers.
 
 ```cactus
 rule Think:

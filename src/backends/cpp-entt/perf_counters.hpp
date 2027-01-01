@@ -45,6 +45,7 @@ struct PerfCounters {
     std::uint64_t handler_rows       = 0;  // rows a phase handler's unary or pair pass ran its body for
     std::uint64_t change_keys        = 0;  // keys a change feed added to a reader's set
     std::uint64_t index_rebuilds     = 0;  // pair-binding indexes rebuilt from every member
+    std::uint64_t index_visits       = 0;  // members an equality index walked past to take its changes
     std::uint64_t maintained_row_updates = 0;  // entities a held row list rechecked when it took its changes
 
     PerfCounters& operator+=(const PerfCounters& other) noexcept {
@@ -81,6 +82,7 @@ struct PerfCounters {
         handler_rows += other.handler_rows;
         change_keys += other.change_keys;
         index_rebuilds += other.index_rebuilds;
+        index_visits += other.index_visits;
         maintained_row_updates += other.maintained_row_updates;
         return *this;
     }
@@ -226,6 +228,10 @@ inline void count_index_rebuild() noexcept {
     ++counting_target().index_rebuilds;
 }
 
+inline void count_index_visits(std::size_t members) noexcept {
+    counting_target().index_visits += members;
+}
+
 inline void count_maintained_row_updates(std::size_t entities) noexcept {
     counting_target().maintained_row_updates += entities;
 }
@@ -331,6 +337,7 @@ inline void count_propagated_node() noexcept {}
 inline void count_handler_row() noexcept {}
 inline void count_change_key() noexcept {}
 inline void count_index_rebuild() noexcept {}
+inline void count_index_visits(std::size_t /*members*/) noexcept {}
 inline void count_maintained_row_updates(std::size_t /*entities*/) noexcept {}
 
 class KeepWorkScope {

@@ -410,3 +410,18 @@ A conforming backend MAY keep one binding of a pair pass in an index that surviv
 #### Scenario: Indexed and unindexed builds agree
 - **WHEN** the same program and inputs run once with indexes and once with the test-only switch disabling them
 - **THEN** every observable result is identical
+
+### Requirement: Updating a join index is linear in the groups it touches
+When members of an equality index join, leave or change before a pass, the update SHALL visit each member of each touched group at most twice, once to remove and once to add, besides sorting the changed members. A group is the members with one key. The bound SHALL hold for any number of changed members, in any order, and also for the first build. Each group SHALL stay in creation order.
+
+#### Scenario: A whole group comes back
+- **WHEN** all 800 members of one group lose and regain a projected trait in one frame
+- **THEN** the update visits at most 800 members of the group, and the next pass reads them oldest first
+
+#### Scenario: Members leave in any order
+- **WHEN** 400 of the 800 members of a group leave before one pass, in an order unrelated to their age
+- **THEN** the update visits at most 800 members, and the other 400 keep their order
+
+#### Scenario: An older entity joins late
+- **WHEN** an entity joins a group whose other members are all younger
+- **THEN** the next pass reads it first

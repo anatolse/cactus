@@ -129,7 +129,7 @@ Once the committed world has an entity in a variant marked `final`, every later 
 - **THEN** the entity is destroyed
 
 ### Requirement: State match
-A statement-level `match` whose subject is a state slot SHALL be a state match. The subject is read once. Each arm pattern SHALL be a variant of that state, optionally with `as x`, which binds the variant's data with the same access rules as a filter alias. Marker variants SHALL NOT declare an alias. The wildcard `_` SHALL be the last arm and appear at most once. Duplicate variant arms SHALL be a compile error. A state match SHALL be exhaustive: its arms name every variant, or its last arm is `_`. A non-exhaustive state match SHALL be a compile error that names the missing variants. A state match is allowed only in rule handler bodies.
+A statement-level `match` whose subject is a state slot SHALL be a state match. The subject is read once. Each arm pattern SHALL be a variant of that state, optionally with `as x`, which binds the variant's data with the same access rules as a filter alias, except that in a pair handler it is always read-only (`dsl-pair-relations`). Marker variants SHALL NOT declare an alias. A state match is allowed only in rule handler bodies.
 
 The `match` expression form SHALL accept a state slot subject with the same patterns, without `as`.
 
@@ -158,6 +158,10 @@ match m:
 #### Scenario: Alias on a marker variant is rejected
 - **WHEN** a state match arm is written `EnemyMode.Idle as i =>` and `Idle` has no fields
 - **THEN** the semantic analyzer reports that marker variant `EnemyMode.Idle` cannot declare an alias
+
+#### Scenario: A state arm writes nothing in a pair handler
+- **WHEN** a pair handler matches the state slot of one of its bindings, and an arm assigns to a field through its alias
+- **THEN** compilation fails, and the error says that the alias is read-only in a pair handler
 
 ### Requirement: State restrictions
 A variant SHALL NOT declare a `persist` field. A variant or a state SHALL NOT be the target of `project` or `keep`. A trait SHALL NOT have the same name as a state in the same module. Each violation SHALL be a compile error that names the state or variant.
@@ -290,3 +294,14 @@ Outside the standard library, an arrow from `W` to `V` that no reachable `add S.
 #### Scenario: An unreached stdlib state is not an error
 - **WHEN** a stdlib state has arrows that the program never uses
 - **THEN** no error is reported
+
+### Requirement: A state match covers every variant once
+The arms of a state match SHALL name every variant of the state, or its last arm SHALL be `_`. A missing variant SHALL be a compile error that names it. A variant named twice SHALL be a compile error. `_` SHALL be the last arm and appear at most once.
+
+#### Scenario: Two arms for one variant
+- **WHEN** a state match has two arms `EnemyMode.Chasing`
+- **THEN** compilation fails
+
+#### Scenario: A missing variant
+- **WHEN** a state match names every variant of its state except `Dying` and has no `_`
+- **THEN** compilation fails, and the error names `Dying`

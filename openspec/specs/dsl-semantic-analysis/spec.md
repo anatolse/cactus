@@ -354,7 +354,7 @@ The semantic analyzer SHALL type a pair binding as `entity_id`. It SHALL resolve
 - **THEN** semantic analysis reports that Solid is unavailable on `body`
 
 ### Requirement: Pair mutability and implicit-entity restrictions are validated
-The semantic analyzer SHALL reject durable writes through pair-bound traits, `self`, implicit-self projection/add/remove/destroy forms, and writable trait matching on a pair binding. Explicit entity targets and spawning SHALL be validated under their existing type and command rules.
+The semantic analyzer SHALL reject durable writes through pair-bound traits, `self`, implicit-self projection/add/remove/destroy forms, and writes through the alias of a trait match in a pair handler. Explicit entity targets and spawning SHALL be validated under their existing type and command rules.
 
 #### Scenario: Explicit pair target passes entity type checking
 - **WHEN** a pair handler emits Contact to `body`

@@ -290,6 +290,22 @@ TEST_CASE("Tree walks: a read that goes no step is rejected", "[tree-walks]") {
     CHECK(siblings.contains("neither the parent nor a child of the target `item`"));
 }
 
+TEST_CASE("Tree walks: a match on a binding is a read through it", "[tree-walks]") {
+    const auto walk = [](const std::string& before, const std::string& subject) {
+        return kTop + "rule Down:\n    pairs:\n        item: Node, Parent\n        above: Node\n"
+                      "    where: item[Parent].parent == above\n    on late_tick:\n" +
+               before + "        match " + subject +
+               ":\n            Total as outer =>\n                project Total to item:\n"
+               "                    sum = outer.sum + 1\n";
+    };
+    const auto program = game(walk("", "above"));
+    INFO(program.describe());
+    REQUIRE_FALSE(program.has_errors());
+    CHECK(program.program->execution_graph.tree_walks.size() == 1);
+    CHECK(only_error(walk("", "item")).contains("reads `Total` of the target `item`"));
+    CHECK(only_error(walk("        let it: entity_id = above\n", "it")).contains("such read must go one `Parent` step"));
+}
+
 TEST_CASE("Tree walks: a step back through the own entry is rejected", "[tree-walks]") {
     const auto error = only_error(up("Other", "Total") + R"(rule Finish:
     each: Node, Other as o

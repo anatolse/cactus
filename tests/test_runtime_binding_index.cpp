@@ -3,7 +3,9 @@
 #include "backends/cpp-entt/runtime.hpp"
 
 #include <catch2/catch_approx.hpp>
+#include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <array>
@@ -246,6 +248,21 @@ std::vector<entt::entity> dense_find(const entt::registry& registry,
     } else {
         index.find(registry, CellIndex::Key{.block = grid, .values = {x, y, kind}}, found);
     }
+    return found;
+}
+
+std::vector<entt::entity> index_find(
+    const entt::registry& registry, const CellIndex& index, entt::entity grid, int x, int y) {
+    return dense_find(registry, index, grid, x, y);
+}
+
+std::vector<entt::entity> index_find(
+    const entt::registry& registry, const FlatCellIndex& index, entt::entity grid, int x, int y) {
+    std::vector<entt::entity> found{entt::null};
+    index.find(registry,
+               FlatCellIndex::Key{equality_key_part(grid), equality_key_part(x), equality_key_part(y),
+                                  equality_key_part(0)},
+               found);
     return found;
 }
 
@@ -585,6 +602,100 @@ TEST_CASE("dense and flat indexes find what a full scan finds", "[runtime][bindi
                                          equality_key_part(kind)},
                       found);
             CHECK(found == expected);
+        }
+    }
+}
+
+TEMPLATE_TEST_CASE("an equality index takes the changes of a whole group in one walk",
+                   "[runtime][binding-index]",
+                   CellIndex,
+                   FlatCellIndex) {
+    constexpr int kMembers = 800;
+    // Column 99 is outside the grid: the dense index cannot address it.
+    const int x = GENERATE(1, 99);
+    CAPTURE(x);
+    entt::registry registry;
+    const auto grid = make_grid(registry, 3, 3);
+    std::vector<entt::entity> cells;
+    for (int i = 0; i < kMembers; ++i) {
+        cells.push_back(make_cell(registry, grid, x, 1));
+    }
+    std::mt19937 random(20270101U);
+    std::ranges::shuffle(cells, random);
+    TestType index;
+    const auto visits_of_refresh = [&] {
+        const auto before = perf_counters().index_visits;
+        refresh(registry, index);
+        return perf_counters().index_visits - before;
+    };
+    CHECK(visits_of_refresh() <= kMembers);
+
+    for (const auto cell : cells) {
+        registry.remove<Cell>(cell);
+    }
+    for (const auto cell : cells) {
+        registry.emplace<Cell>(cell, Cell{.grid = grid, .x = x, .y = 1});
+    }
+    CHECK(visits_of_refresh() <= kMembers);
+    CHECK(index_find(registry, index, grid, x, 1) == scan_cells(registry, grid, x, 1, 0));
+
+    for (int i = 0; i < kMembers / 2; ++i) {
+        registry.remove<Cell>(cells[static_cast<std::size_t>(i)]);
+    }
+    CHECK(visits_of_refresh() <= kMembers);
+    CHECK(index_find(registry, index, grid, x, 1) == scan_cells(registry, grid, x, 1, 0));
+
+    for (int i = 0; i < kMembers / 2; ++i) {
+        registry.emplace<Cell>(cells[static_cast<std::size_t>(i)], Cell{.grid = grid, .x = x, .y = 1});
+        registry.remove<Cell>(cells[static_cast<std::size_t>(i + (kMembers / 2))]);
+    }
+    CHECK(visits_of_refresh() <= 2 * kMembers);
+    CHECK(index.size() == kMembers / 2);
+    CHECK(index_find(registry, index, grid, x, 1) == scan_cells(registry, grid, x, 1, 0));
+}
+
+TEMPLATE_TEST_CASE("an equality index keeps creation order when groups swap many members",
+                   "[runtime][binding-index]",
+                   CellIndex,
+                   FlatCellIndex) {
+    std::mt19937 random(20270102U);
+    const auto pick = [&](int lo, int hi) { return std::uniform_int_distribution<int>(lo, hi)(random); };
+    entt::registry registry;
+    std::vector<entt::entity> grids{make_grid(registry, 1, 1), make_grid(registry, 1, 1)};
+    const auto any_cell = [&] {
+        return Cell{.grid = grids[static_cast<std::size_t>(pick(0, 1))], .x = pick(0, 2), .y = pick(0, 1)};
+    };
+    std::vector<entt::entity> cells;
+    for (int i = 0; i < 120; ++i) {
+        cells.push_back(make_ordered(registry));
+    }
+    TestType index;
+    for (int round = 0; round < 80; ++round) {
+        const int share = pick(0, 100);
+        std::ranges::shuffle(cells, random);
+        for (auto& cell : cells) {
+            if (pick(0, 99) >= share) {
+                continue;
+            }
+            const int action = pick(0, 9);
+            if (action == 0) {
+                registry.destroy(cell);
+                cell = make_ordered(registry);
+            }
+            registry.remove<Cell>(cell);
+            if (action < 7) {
+                registry.emplace<Cell>(cell, any_cell());
+            }
+        }
+        refresh(registry, index);
+        CHECK(index.size() == registry.view<Cell>().size());
+        for (const auto grid : grids) {
+            for (int x = 0; x <= 2; ++x) {
+                for (int y = 0; y <= 1; ++y) {
+                    CAPTURE(round, x, y);
+                    CHECK(index_find(registry, index, grid, x, y) == scan_cells(registry, grid, x, y, 0));
+                }
+            }
         }
     }
 }

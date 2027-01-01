@@ -2,7 +2,6 @@ module main
 
 use std.core
 use std.input as inp
-use std.query as query
 use std.math as math
 use std.math.vec3 as v3
 use std.math.quat as quat
@@ -170,6 +169,12 @@ pub trait Bullet:
     var velocity: vec3 = vec3(0.0, 0.0, 0.0)
 
 event EnemyHit
+
+# Sent to an enemy: its model starts this clip from the beginning.
+event PlayClip:
+    clip: int
+
+event Restarted
 
 template BoxVisual:
     tv.WorldTransform:
@@ -805,10 +810,8 @@ rule SeekPlayer:
         # is the previous tick's result, the same lag as ApplyJump's check.
         if enemy[Enemy].is_vaulting and body.grounded:
             enemy[Enemy].is_vaulting = false
-            for visual in query.children[EnemyVisual](of = enemy):
-                set models.ModelAnimator on visual:
-                    clip = enemy[Enemy].kind.run_clip
-                    time = 0.0
+            emit PlayClip to enemy:
+                clip = enemy[Enemy].kind.run_clip
 
         let position = transform.position
         let target_position = PlayerBody[tv.WorldTransform].position
@@ -827,10 +830,8 @@ rule SeekPlayer:
             if can_vault and body.grounded:
                 body.velocity.y = JUMP_VELOCITY
                 enemy[Enemy].is_vaulting = true
-                for visual in query.children[EnemyVisual](of = enemy):
-                    set models.ModelAnimator on visual:
-                        clip = enemy[Enemy].kind.jump_clip
-                        time = 0.0
+                emit PlayClip to enemy:
+                    clip = enemy[Enemy].kind.jump_clip
 
             if not can_vault:
                 direction = steer_heading(position, target_position, steer_angle(left_small_blocked, right_small_blocked, left_large_blocked, right_large_blocked))
@@ -839,6 +840,20 @@ rule SeekPlayer:
         transform.rotation = quat.from_euler(0.0, enemy[Enemy].facing_yaw, 0.0)
         body.velocity.x = direction.x * enemy[Enemy].kind.speed
         body.velocity.z = direction.z * enemy[Enemy].kind.speed
+
+rule StartClip:
+    pairs:
+        enemy: Enemy
+        visual:
+            EnemyVisual
+            Parent as link
+            models.ModelAnimator as animator
+    where: link.parent == enemy
+    limit: 1 per visual
+
+    on PlayClip as request:
+        animator.clip = request.clip
+        animator.time = 0.0
 
 rule FireBullet:
     each:
@@ -893,15 +908,22 @@ rule BeginDeath:
         Enemy as enemy
         EnemyLife.Hunting
 
-    # The hurtbox goes with the hit, so a dying enemy can't catch the player.
     on EnemyHit:
         add EnemyLife.Dying
-        for hurtbox in query.children[Hurtbox](of = self):
-            destroy hurtbox
-        for visual in query.children[EnemyVisual](of = self):
-            set models.ModelAnimator on visual:
-                clip = enemy.kind.death_clip
-                time = 0.0
+        emit PlayClip to self:
+            clip = enemy.kind.death_clip
+
+# The hurtbox goes with the hit, so a dying enemy can't catch the player.
+rule DropHurtbox:
+    pairs:
+        enemy: EnemyLife.Hunting
+        hurtbox:
+            Hurtbox
+            Parent as link
+    where: link.parent == enemy
+
+    on EnemyHit:
+        destroy hurtbox
 
 # A dying enemy is no longer Hunting, so SeekPlayer skips it, and it stops
 # moving. It leaves every collider layer, so bullets and live bodies pass
@@ -929,13 +951,25 @@ rule AnimateEnemyDeath:
             # recursive destroy).
             destroy
             return
-        let progress = math.clamp(dying.elapsed / DEATH_DURATION, 0.0, 1.0)
-        enemy.death_pitch = progress * HALF_PI
-        for visual in query.children[EnemyVisual](of = self):
-            set tv.LocalTransform on visual:
-                rotation = quat.from_euler(enemy.death_pitch, enemy.kind.visual_yaw_offset, 0.0)
-            set models.ModelRenderer on visual:
-                color = color(1.0, 1.0, 1.0, 1.0 - progress)
+        enemy.death_pitch = math.clamp(dying.elapsed / DEATH_DURATION, 0.0, 1.0) * HALF_PI
+
+rule FadeDyingModel:
+    pairs:
+        enemy:
+            Enemy as state
+            EnemyLife.Dying
+        visual:
+            EnemyVisual
+            Parent as link
+            tv.LocalTransform as pose
+            models.ModelRenderer as look
+    after: AnimateEnemyDeath
+    where: link.parent == enemy
+    limit: 1 per visual
+
+    on tick:
+        pose.rotation = quat.from_euler(state.death_pitch, state.kind.visual_yaw_offset, 0.0)
+        look.color = color(1.0, 1.0, 1.0, 1.0 - state.death_pitch / HALF_PI)
 
 # Solid bodies never overlap, so a live enemy catches the player through its
 # slightly larger hurtbox.
@@ -990,17 +1024,28 @@ rule RestartOnGameOver:
         first_person.pitch = 0.0
         cursor_captured = true
         inp.set_cursor_captured(true)
-        for enemy in query.all[Enemy]():
-            destroy enemy
-        for bullet in query.all[Bullet]():
-            destroy bullet
-        for spawn_point in query.all[RobotSpawnPoint]():
-            set time.Span on spawn_point:
-                elapsed = SPAWN_INTERVAL
-        for spawn_point in query.all[KnightSpawnPoint]():
-            set time.Span on spawn_point:
-                elapsed = SPAWN_INTERVAL
         set text.ScreenLabel on CrosshairHud:
             visible = true
         set text.ScreenLabel on GameOverHud:
             visible = false
+        emit Restarted
+
+rule ClearEnemies:
+    each: Enemy
+
+    on Restarted:
+        destroy
+
+rule ClearBullets:
+    each: Bullet
+
+    on Restarted:
+        destroy
+
+rule RewindSpawners:
+    each:
+        time.Span as clock
+        time.Ending.Repeats
+
+    on Restarted:
+        clock.elapsed = SPAWN_INTERVAL

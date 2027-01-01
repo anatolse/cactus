@@ -426,19 +426,18 @@ TEST_CASE("Contracts record queries that see creation order", "[commit-order][ha
         return found;
     };
     using Found = std::vector<std::string>;
-    CHECK(queries("        let e = query.first[Pickup, not Hidden]()\n") == Found{"first Pickup -Hidden"});
-    CHECK(queries("        for e in query.all[Pickup]():\n            destroy e\n") == Found{"all Pickup"});
+    CHECK(queries("        let e = query.hierarchy_preorder[Pickup, not Hidden]()\n") == Found{"hierarchy_preorder Pickup -Hidden"});
+    CHECK(queries("        for e in query.hierarchy_preorder[Pickup]():\n            destroy e\n") == Found{"hierarchy_preorder Pickup"});
     CHECK(queries("        for e in query.children[Pickup](of = Bag):\n            destroy e\n") ==
           Found{"children Pickup"});
-    CHECK(queries("        let a = query.first[Pickup]()\n        let b = query.first[Pickup]()\n") ==
-          Found{"first Pickup"});
-    CHECK(queries("        let n = query.count[Pickup]()\n        let e = query.exists[Pickup]()\n"
-                  "        let p = query.parent(of = Bag)\n")
+    CHECK(queries("        let a = query.hierarchy_preorder[Pickup]()\n        let b = query.hierarchy_preorder[Pickup]()\n") ==
+          Found{"hierarchy_preorder Pickup"});
+    CHECK(queries("        let p = query.parent(of = Bag)\n")
               .empty());
 }
 
 TEST_CASE("Ordered queries survive the module artifact", "[commit-order][artifact]") {
-    const auto saved = analyze_with_queries(rule("R", "        let e = query.first[Pickup, not Hidden]()\n"));
+    const auto saved = analyze_with_queries(rule("R", "        let e = query.hierarchy_preorder[Pickup, not Hidden]()\n"));
     REQUIRE(saved.errors() == 0);
     const auto dir = fs::path(CACTUS_TEST_BINARY_DIR) / "commit_order_artifact";
     ErrorReporter errors;
@@ -454,22 +453,6 @@ TEST_CASE("Ordered queries survive the module artifact", "[commit-order][artifac
     });
     REQUIRE(reader != loaded->execution_graph.handlers.end());
     CHECK(reader->contract.ordered_queries == saved.contract("R").ordered_queries);
-}
-
-TEST_CASE("A nearest match breaks ties by creation, so it sees the order of spawns", "[commit-order][spawn-order]") {
-    const auto program = [](const std::string& clauses) {
-        return analyze_module("module std.physics.flat.query\npub extern func nearest(point: vec2) entity_id\n" + kPhase +
-                                  kPickups + spawners("Gem", clauses) +
-                                  rule("Read", "        let e = nearest[Pickup](point = vec2(0.0, 0.0))\n"),
-                              {});
-    };
-    const auto race = program("");
-    INFO(race.text());
-    CHECK(race.errors() == 1);
-    CHECK(race.text().contains("the order of spawns by"));
-    const auto ordered = program(kAfterOne);
-    INFO(ordered.text());
-    CHECK(ordered.errors() == 0);
 }
 
 TEST_CASE("Two senders to a handler that spawns through a native need an order", "[commit-order][spawn-order]") {
@@ -493,11 +476,10 @@ TEST_CASE("Two senders to a handler that spawns through a native need an order",
 }
 
 TEST_CASE("A query makes the order of spawns observable", "[commit-order][spawn-order]") {
-    for (const auto* body : {"        let e = query.first[Pickup]()\n",
-                             "        for e in query.all[Pickup]():\n            destroy e\n",
+    for (const auto* body : {"        let e = query.hierarchy_postorder[Pickup]()\n",
                              "        for e in query.children[Pickup](of = Bag):\n            destroy e\n",
                              "        for e in query.hierarchy_preorder[Pickup]():\n            destroy e\n",
-                             "        let e = query.first[Pickup, not Hidden]()\n"}) {
+                             "        let e = query.hierarchy_preorder[Pickup, not Hidden]()\n"}) {
         const auto seen = analyze_with_queries(spawners() + rule("Read", body));
         INFO(body << seen.text());
         CHECK(seen.errors() == 1);
@@ -515,9 +497,9 @@ TEST_CASE("A query that cannot see the order keeps spawns free", "[commit-order]
         INFO(program << analysis.text());
         CHECK(analysis.errors() == 0);
     };
-    free(spawners() + rule("Read", "        let n = query.count[Pickup]()\n        let e = query.exists[Pickup]()\n"));
-    free(spawners() + rule("Read", "        let e = query.first[Pickup, Crate]()\n"));
-    free(spawners("Ghost") + rule("Read", "        let e = query.first[Pickup, not Hidden]()\n"));
+    free(spawners() + rule("Read", "        let e = query.parent(of = Bag)\n"));
+    free(spawners() + rule("Read", "        let e = query.hierarchy_preorder[Pickup, Crate]()\n"));
+    free(spawners("Ghost") + rule("Read", "        let e = query.hierarchy_preorder[Pickup, not Hidden]()\n"));
 }
 
 // ── Across modules ───────────────────────────────────────────────────────────

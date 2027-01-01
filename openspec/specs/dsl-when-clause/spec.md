@@ -48,7 +48,7 @@ handler locals, and it MUST NOT contain any effect that a `where:` predicate for
 - **THEN** semantic analysis reports a type error for that predicate
 
 #### Scenario: World query in when: is rejected
-- **WHEN** a `when:` predicate calls `query.first[Player]()`
+- **WHEN** a `when:` predicate calls `query.hierarchy_preorder[Player]()`
 - **THEN** semantic analysis reports that `when:` predicates must be pure
 
 ### Requirement: `when:` evaluates once per pass

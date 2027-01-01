@@ -23,7 +23,7 @@ A handler's term SHALL be the product of its pass's rows and the world scans one
 - **THEN** its term is `N(Unit)·k`
 
 #### Scenario: Per-row scan
-- **WHEN** a `tick` rule over `each: Unit` calls `query.count[Unit]()` in its body
+- **WHEN** a `tick` rule over `each: Unit` calls `query.hierarchy_preorder[Unit]()` in its body
 - **THEN** its term is `N(Unit)·N(Unit)`
 
 #### Scenario: A rule that requires no trait

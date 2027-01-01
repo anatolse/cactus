@@ -1891,9 +1891,9 @@ A creation site that omits the argument list passes zero arguments: `spawn Spark
 
 `spawn TemplateName:` is runtime entity creation. It creates an `entity_id` from the named template's already-composed archetype, then applies the spawn body's nested trait override blocks. Unlike body-level `use TemplateName`, `spawn` can run inside handlers and creates a new entity at the activation commit boundary.
 
-#### 3.15.1 World and Hierarchy Queries
+#### 3.15.1 Hierarchy Queries
 
-`std.query` exposes bounded, snapshot-returning world/hierarchy operations as query-call expressions:
+`std.query` exposes bounded, snapshot-returning hierarchy operations as query-call expressions:
 
 ```ebnf
 query_call_expr = postfix_expr "." IDENTIFIER "[" [ query_filter { "," query_filter } ] "]"
@@ -1906,17 +1906,15 @@ named_arg       = IDENTIFIER "=" expression ;
 `std.query` declares:
 
 ```cactus
-pub extern func exists() bool
-pub extern func count() int
-pub extern func first() entity_id
-pub extern func all() list[entity_id]
 pub extern func parent(of: entity_id) entity_id
 pub extern func children(of: entity_id) list[entity_id]
 pub extern func hierarchy_preorder() list[entity_id]
 pub extern func hierarchy_postorder() list[entity_id]
 ```
 
-`exists`/`count`/`first`/`all` take a bracketed trait filter (positive trait names, or `not TraitName` to exclude) and no value arguments other than the filter. `parent`/`children` take a live `of: entity_id`; `children` additionally accepts a bracketed filter. `hierarchy_preorder`/`hierarchy_postorder` take a bracketed filter and no other arguments — they walk the *complete* structural forest (via generated `Parent` edges from `children:` archetypes or runtime `add`), restricted to the filter, rather than one entity's direct children.
+A bracketed trait filter holds positive trait names, or `not TraitName` to exclude. `parent`/`children` take a live `of: entity_id`; `children` additionally accepts a filter. `hierarchy_preorder`/`hierarchy_postorder` take a bracketed filter and no other arguments — they walk the *complete* structural forest (via generated `Parent` edges from `children:` archetypes or runtime `add`), restricted to the filter, rather than one entity's direct children.
+
+No query lists, counts or picks entities by a filter alone or by a place. A rule does that: `each:` visits every match, `reduce: n = count()` counts them, and a pair rule finds partners by a test from `std.collision`, or the nearest one with `order by:` the distance and `limit: 1 per` the asking entity (§3.8).
 
 ```cactus
 for item in query.hierarchy_postorder[Node]():
@@ -1926,13 +1924,11 @@ for child in query.children[Node](of = item):
     ...
 
 let parent = query.parent(of = item)
-if query.exists[Health, not Dead]():
-    ...
 ```
 
 Every query call returns an immutable, finite snapshot taken once at the call site — not a live view. `children`/`hierarchy_preorder`/`hierarchy_postorder` order matching entities by stable creation ordinal (siblings and, for preorder/postorder, roots too); a missing, stale, or non-matching structural parent makes a matching node a traversal root instead of erroring. Each matching entity appears exactly once in a hierarchy traversal, and a traversal handles a hierarchy of any depth.
 
-**Native results have a declared order.** Every stdlib function whose result picks one entity among several or returns a list declares its order, and no result follows backend storage order, so destroys, removed-and-re-added traits and a world restore never change it. `first`, `all` and `children` use stable creation order; the hierarchy traversals use the order above. `nearest` and `raycast` of `std.physics.flat.query` and `std.physics.volume.query` return the closest match and give an exact distance tie to the earliest-created entity; their `overlap_box`, `overlap_circle` and `overlap_sphere` return every match in creation order. `std.physics.flat`'s `query_cast_nearest` and `query_overlap_deepest` break exact ties the same way, whatever the collider shapes, and `query_overlap_all` returns its contacts in creation order of the hit entities. Native emitters declare their order too: one frame's pointer events come as leave, enter, press, release, click, and one tick's animation events come in owner creation order.
+**Native results have a declared order.** Every stdlib function whose result picks one entity among several or returns a list declares its order, and no result follows backend storage order, so destroys, removed-and-re-added traits and a world restore never change it. `children` uses stable creation order; the hierarchy traversals use the order above. `std.physics.flat`'s `query_cast_nearest` and `query_overlap_deepest` give an exact tie to the earliest-created entity, whatever the collider shapes, and `query_overlap_all` returns its contacts in creation order of the hit entities. Native emitters declare their order too: one frame's pointer events come as leave, enter, press, release, click, and one tick's animation events come in owner creation order.
 
 ### 3.16 Statements
 
@@ -2385,7 +2381,7 @@ The meaning of one activation is independent of handler order: every order of it
 
 **Reachable archetypes.** After linking, the compiler computes the trait sets entities can carry: the least set that holds every declared entity (with its descendants, which also carry `Parent`), every template a reachable `spawn` names, and every entity a stdlib function creates natively (the editor's `spawn_template` can spawn any `pub template`), closed under the `add`, `remove`, state swaps and `project`s of reachable handlers. A handler is reachable when its domain matches a reachable archetype (a global `reduce:` always runs) and its trigger has a producer: a phase, render stage, `load`/`unload` and `extern` event always have one; another event has one when a reachable handler emits it; `on added T` / `on removed T` have one when a declared or spawned entity carries `T`, or a reachable command adds or removes it. `destroy` fires no trigger. A command whose target is an `entity_id` value the program text does not pin down, and every command of an `extern rule`, is assumed to reach any entity; such a trait may then be present or absent anywhere. The result depends only on canonical identities, never on declaration or link order.
 
-**Dead declarations are errors.** In a module outside the stdlib, these are compile errors that name the declaration and the reason: a rule whose `each:` traits, or one of whose pair bindings, match no reachable archetype; a `without:` trait no archetype matching the rule's `each:` carries; a handler whose trigger has no producer; and a named access `Name[Trait]` where `Name` never carries `Trait`. A domain that contradicts itself (requires and excludes one trait, or two variants of one state; `on removed T` implies `without: T`) is an error in every module. A stdlib declaration the program never reaches is not an error: importing a library is not a meaningless declaration. It is recorded as unreachable, and a backend may drop it.
+**Dead declarations are errors.** In a module outside the stdlib, these are compile errors that name the declaration and the reason: a rule whose `each:` traits, or one of whose pair bindings, match no reachable archetype (with `reduce per a:` only `a` counts, since the rule also runs for a group without rows); a `without:` trait no archetype matching the rule's `each:` carries; a handler whose trigger has no producer; and a named access `Name[Trait]` where `Name` never carries `Trait`. A domain that contradicts itself (requires and excludes one trait, or two variants of one state; `on removed T` implies `without: T`) is an error in every module. A stdlib declaration the program never reaches is not an error: importing a library is not a meaningless declaration. It is recorded as unreachable, and a backend may drop it.
 
 **A template spawned repeatedly and never destroyed is warned.** A `spawn` site recurs when its handler is reachable from a phase, a render stage or an external event, not only from `load`, `unload` or the `on added` deliveries of the startup arrival. A template is destroyable when a reachable handler other than an `unload` one has a `destroy` whose target can be one of its entities: `self` or a pair binding whose domain matches an archetype it can reach, a local bound to its spawn, or an `entity_id` the program text does not pin down. A handler that emits `std.persistence.RestoreRequested` can destroy any entity, since a successful restore replaces the whole world. A template is also destroyable when it can carry `Parent` and such a handler destroys some other entity, which can be its ancestor. For each template spawned at a recurring site that is not destroyable and carries no `single` trait, the compiler warns at each such site: `'<Template>' is spawned repeatedly and never destroyed; give it a std.time.Span with std.time.Ending.Expires, add a rule that destroys it, or give it a `single` trait if only one should exist`. Guards are ignored, so the warning says the count never goes down, not that it grows: a spawn guarded to run once is warned too.
 
@@ -2397,7 +2393,7 @@ The meaning of one activation is independent of handler order: every order of it
 - *Filter-only flags.* A `let bool` field read only as a top-level `where:` or `when:` conjunct `x.f` or `not x.f` warns and suggests a marker trait selected with `each:` or `without:`.
 - *Joined handles.* An `entity_id` field read only as a top-level `where:` equality with a pair binding that requires a trait `U`, the same `U` for every read, warns when every value it is given, in handlers, `add`, `set`, `project`, entity and template bodies and spawn overrides, names an entity that carries `U`, and every place that makes its trait gives it one. The warning suggests a required link `f: U` (§3.6) with an `on lost` handler.
 
-**Spawn order must be defined where it is observable.** Entities are created in command order (§5.3), so the creation order of two handlers' spawns follows their schedule order. When two handlers that can run in the same activation both spawn, and neither is ordered before the other by schedule or event-flow edges, the compiler checks whether a rule whose result depends on row order (§4.7: it has a `limit:`, emits, queues commands, and so on) can see entities from both. A native query that returns the first match, a list in creation order, or a nearest match with ties broken by creation sees the order too, whether its rule has rows or not. `query.count` and `query.exists` don't. A rule over `pairs:` sees the order of each binding by itself. `limit: n per a` without `order by:` sees the other binding, not `a`. A pass that emits, writes a named entity or queues commands for each row sees both, `reduce per a` leaves only `a`, and a global `reduce:` hides both. A `float` or `color` `product` sees the rows it folds. A `where:` that fixes `b` by `a`, such as `b == a[Link].target`, hides `b` from a limit, and from the whole pass when `b` is the second binding. Rows of a kept relation carry the order of the bindings of its keep rule. If a rule can see the order, compilation fails naming both spawners and that rule, and suggests an `after:` in either direction. Otherwise their spawns may be created in any order.
+**Spawn order must be defined where it is observable.** Entities are created in command order (§5.3), so the creation order of two handlers' spawns follows their schedule order. When two handlers that can run in the same activation both spawn, and neither is ordered before the other by schedule or event-flow edges, the compiler checks whether a rule whose result depends on row order (§4.7: it has a `limit:`, emits, queues commands, and so on) can see entities from both. A native query that returns a list in creation order, such as `query.children` or `query.hierarchy_preorder`, sees the order too, whether its rule has rows or not. A rule over `pairs:` sees the order of each binding by itself. `limit: n per a` without `order by:` sees the other binding, not `a`. A pass that emits, writes a named entity or queues commands for each row sees both, `reduce per a` leaves only `a`, and a global `reduce:` hides both. A `float` or `color` `product` sees the rows it folds. A `where:` that fixes `b` by `a`, such as `b == a[Link].target`, hides `b` from a limit, and from the whole pass when `b` is the second binding. Rows of a kept relation carry the order of the bindings of its keep rule. If a rule can see the order, compilation fails naming both spawners and that rule, and suggests an `after:` in either direction. Otherwise their spawns may be created in any order.
 
 ### 5.1 Frame Phases
 
@@ -3010,7 +3006,7 @@ Two CLI options print what the compiler knows about a linked program's cost and 
 
 - `N(T)` is the number of entities that carry `T`, the pass's first required trait. Only named entities carrying `T` give their count; a `single` trait gives `1`. A rule that requires no trait, such as one with only `without:`, is `N(*)`, all entities. `N(T, never destroyed)` marks a trait that a template warned as spawned repeatedly and never destroyed (§5.0) can carry.
 - A pair pass is `N(A)·k` when a join finds the partners, with `k` the matches per row (not measured), and `N(A)·N(B)` when it checks every tuple.
-- A world scan run per row multiplies the rows: `N(Unit)·N(Unit)` for `query.count[Unit]()` in a handler over `each: Unit`. Scans in sequence add; a scan inside a loop over another multiplies.
+- A world scan run per row multiplies the rows: `N(Unit)·N(Unit)` for `query.hierarchy_preorder[Unit]()` in a handler over `each: Unit`. Scans in sequence add; a scan inside a loop over another multiplies.
 - A rule over cells is `cells(T)` per carrier, or `live(T: f)` when the rest law holds (§3.8.8); `repeat: N` adds `×N`; an event handler is `per event:` and a lifecycle handler `per delivery:`.
 - A keep rule shows `keep delta` with its term in changed entities, `Δ(T)`, or `keep full: <reason>` with the construct that forces full evaluation. Any keep rule is skipped when none of its inputs changed.
 - A phase handler that assigns a field shows `delta` with its term in changed entities, `full: <reason>`, or `every activation: <reason>`, naming the construct that prevents delta evaluation. A delta or full handler is skipped when none of its inputs changed.

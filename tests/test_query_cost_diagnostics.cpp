@@ -136,14 +136,14 @@ TEST_CASE("Query costs: a scan runs once per row of a phase pass", "[query-costs
         "rule R:\n"
         "    each: Unit\n"
         "    on tick:\n"
-        "        let n = query.count[Unit]()\n");
+        "        let n = query.hierarchy_preorder[Unit]()\n");
     REQUIRE(cost_warnings(diagnostics, "R") == 1);
     const auto warning = std::ranges::find_if(diagnostics, [](const Diagnostic& d) {
         return d.level == DiagnosticLevel::Warning && d.message.contains("rule 'R'");
     });
     CHECK(warning->location.filename == "game.cactus");
     CHECK(warning->location.line > 1);
-    CHECK(warning->message.contains("std.query.count"));
+    CHECK(warning->message.contains("std.query.hierarchy_preorder"));
 }
 
 TEST_CASE("Query costs: a pair pass multiplies a scan", "[query-costs]") {
@@ -151,7 +151,7 @@ TEST_CASE("Query costs: a pair pass multiplies a scan", "[query-costs]") {
                        "        a: Unit\n"
                        "        b: Unit\n"
                        "    on tick:\n"
-                       "        let n = query.count[Unit]()\n") == 1);
+                       "        let n = query.hierarchy_preorder[Unit]()\n") == 1);
 }
 
 TEST_CASE("Query costs: a pair pass with one unnamed binding still multiplies", "[query-costs]") {
@@ -159,13 +159,13 @@ TEST_CASE("Query costs: a pair pass with one unnamed binding still multiplies", 
                        "        a: Unit\n"
                        "        b: Hero\n"
                        "    on tick:\n"
-                       "        let n = query.count[Unit]()\n") == 1);
+                       "        let n = query.hierarchy_preorder[Unit]()\n") == 1);
 }
 
 TEST_CASE("Query costs: a named-only filter is a bounded scan", "[query-costs]") {
     CHECK(warnings_for("    each: Unit\n"
                        "    on tick:\n"
-                       "        let n = query.first[Session]()\n") == 0);
+                       "        let n = query.hierarchy_preorder[Session]()\n") == 0);
 }
 
 TEST_CASE("Query costs: a single filter is a bounded scan", "[query-costs][single-traits]") {
@@ -179,73 +179,72 @@ TEST_CASE("Query costs: a single filter is a bounded scan", "[query-costs][singl
     CHECK(cost_warnings(diagnose(land + "rule R:\n"
                                         "    each: Unit\n"
                                         "    on tick:\n"
-                                        "        let n = query.first[Land]()\n"),
+                                        "        let n = query.hierarchy_preorder[Land]()\n"),
                         "R") == 0);
     CHECK(cost_warnings(diagnose(land + "rule R:\n"
                                         "    each: Land\n"
                                         "    on tick:\n"
-                                        "        let n = query.count[Unit]()\n"),
+                                        "        let n = query.hierarchy_preorder[Unit]()\n"),
                         "R") == 0);
 }
 
-TEST_CASE("Query costs: exists, parent and children are not world scans", "[query-costs]") {
+TEST_CASE("Query costs: parent and children are not world scans", "[query-costs]") {
     CHECK(warnings_for("    each: Unit\n"
                        "    on tick:\n"
-                       "        let any = query.exists[Unit]()\n"
-                       "        let up = query.parent[Unit](of = self)\n"
+                                      "        let up = query.parent[Unit](of = self)\n"
                        "        let kids = query.children[Unit](of = self)\n") == 0);
 }
 
 TEST_CASE("Query costs: a scan nested in a scan loop warns on any trigger", "[query-costs]") {
     const std::string nested =
-        "        for a in query.all[Unit]():\n"
-        "            let n = query.count[Unit]()\n";
+        "        for a in query.hierarchy_preorder[Unit]():\n"
+        "            let n = query.hierarchy_preorder[Unit]()\n";
     CHECK(warnings_for("    on tick:\n" + nested) == 1);
     CHECK(warnings_for("    on Ping:\n" + nested) == 1);
 }
 
 TEST_CASE("Query costs: a loop over a list bound to a scan is a scan loop", "[query-costs]") {
     CHECK(warnings_for("    on tick:\n"
-                       "        let units = query.all[Unit]()\n"
+                       "        let units = query.hierarchy_preorder[Unit]()\n"
                        "        for a in units:\n"
-                       "            let n = query.count[Unit]()\n") == 1);
+                       "            let n = query.hierarchy_preorder[Unit]()\n") == 1);
 }
 
 TEST_CASE("Query costs: a scan after a scan loop is not nested", "[query-costs]") {
     CHECK(warnings_for("    on tick:\n"
-                       "        for a in query.all[Unit]():\n"
+                       "        for a in query.hierarchy_preorder[Unit]():\n"
                        "            let x = 1\n"
-                       "        let n = query.count[Unit]()\n") == 0);
+                       "        let n = query.hierarchy_preorder[Unit]()\n") == 0);
 }
 
 TEST_CASE("Query costs: a loop over a bounded scan does not multiply", "[query-costs]") {
     CHECK(warnings_for("    on tick:\n"
-                       "        for a in query.all[Session]():\n"
-                       "            let n = query.count[Unit]()\n") == 0);
+                       "        for a in query.hierarchy_preorder[Session]():\n"
+                       "            let n = query.hierarchy_preorder[Unit]()\n") == 0);
 }
 
 TEST_CASE("Query costs: an unbounded loop outside a bounded loop still multiplies", "[query-costs]") {
     CHECK(warnings_for("    on tick:\n"
-                       "        for a in query.all[Unit]():\n"
-                       "            for b in query.all[Session]():\n"
-                       "                let n = query.count[Unit]()\n") == 1);
+                       "        for a in query.hierarchy_preorder[Unit]():\n"
+                       "            for b in query.hierarchy_preorder[Session]():\n"
+                       "                let n = query.hierarchy_preorder[Unit]()\n") == 1);
 }
 
 TEST_CASE("Query costs: one scan per activation is linear", "[query-costs]") {
     CHECK(warnings_for("    on tick:\n"
-                       "        let units = query.all[Unit]()\n") == 0);
+                       "        let units = query.hierarchy_preorder[Unit]()\n") == 0);
 }
 
 TEST_CASE("Query costs: a named row is not a multiplier", "[query-costs]") {
     CHECK(warnings_for("    each: Hero\n"
                        "    on tick:\n"
-                       "        let units = query.all[Unit]()\n") == 0);
+                       "        let units = query.hierarchy_preorder[Unit]()\n") == 0);
 }
 
 TEST_CASE("Query costs: event handlers are not multiplied", "[query-costs]") {
     CHECK(warnings_for("    each: Unit\n"
                        "    on Ping:\n"
-                       "        let n = query.count[Unit]()\n") == 0);
+                       "        let n = query.hierarchy_preorder[Unit]()\n") == 0);
 }
 
 TEST_CASE("Query costs: a key lookup shared by two handlers reports once", "[query-costs]") {
@@ -264,7 +263,7 @@ TEST_CASE("Query costs: a handler no entity can reach is not reported", "[query-
                                        "rule R:\n"
                                        "    each: Unit\n"
                                        "    on tick:\n"
-                                       "        let n = query.count[Unit]()\n",
+                                       "        let n = query.hierarchy_preorder[Unit]()\n",
                                    "game.cactus",
                                    query_imports(),
                                    errors);
@@ -379,8 +378,8 @@ TEST_CASE("Query costs: facts survive a module artifact", "[query-costs]") {
                                        "    where:\n"
                                        "        u.id == W[Want].id\n"
                                        "    on tick:\n"
-                                       "        for a in query.all[Unit]():\n"
-                                       "            let n = query.count[Health, not Want]()\n",
+                                       "        for a in query.hierarchy_preorder[Unit]():\n"
+                                       "            let n = query.hierarchy_preorder[Health, not Want]()\n",
                                    "game.cactus",
                                    query_imports(),
                                    errors);

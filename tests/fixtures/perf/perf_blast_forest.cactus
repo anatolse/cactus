@@ -1,0 +1,82 @@
+module perf_blast_forest
+
+use std.core
+use std.transform.volume as tv
+use std.collision.volume as collision
+
+# Bombs cross a still forest and explode on every tick. Each blast must look
+# at the trees near its bomb only, however large the forest is.
+
+const:
+    SPACING = 2.0
+    RADIUS = 5.0
+    BOMBS = 4
+
+trait Forest:
+    let size: int = 16
+
+trait Tree
+
+trait Bomb:
+    var felled: int = 0
+
+entity Ground:
+    Forest
+
+template TreeTemplate(position: vec3):
+    tv.WorldTransform:
+        position = position
+    Tree
+
+template BombTemplate(position: vec3):
+    tv.WorldTransform:
+        position = position
+    Bomb
+
+rule Fill:
+    on load:
+        for x in range(0, Ground[Forest].size):
+            for z in range(0, Ground[Forest].size):
+                spawn TreeTemplate(position = vec3(SPACING * x, 0.0, SPACING * z))
+        for i in range(0, BOMBS):
+            spawn BombTemplate(position = vec3(0.0, 0.0, 8.0 + 16.0 * i))
+
+rule MoveBombs:
+    each:
+        Bomb
+        tv.WorldTransform as place
+
+    on tick:
+        place.position.x += SPACING
+
+rule CountTrees:
+    pairs:
+        bomb:
+            Bomb as charge
+            tv.WorldTransform as center
+        tree:
+            Tree
+            tv.WorldTransform as place
+    after: MoveBombs
+    where: collision.spheres_overlap(center.position, RADIUS, place.position, 0.0)
+    reduce per bomb:
+        n = count()
+
+    on tick:
+        charge.felled += n
+
+rule FellTrees:
+    pairs:
+        bomb:
+            Bomb
+            tv.WorldTransform as center
+        tree:
+            Tree
+            tv.WorldTransform as place
+    after: MoveBombs
+    where:
+        center.position.y <= 0.0
+        collision.spheres_overlap(center.position, RADIUS, place.position, 0.0)
+
+    on tick:
+        destroy tree

@@ -18,7 +18,7 @@ game::Log log_after(auto event) {
 }
 }  // namespace
 
-TEST_CASE("Explicit order decides what a query finds first", "[commit-order]") {
+TEST_CASE("Explicit order decides which row a rule takes first", "[commit-order]") {
     const auto coin = log_after(game::CoinFirstEvent{});
     CHECK(coin.first == 1);
     CHECK(coin.last == 2);

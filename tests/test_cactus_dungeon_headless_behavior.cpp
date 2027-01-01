@@ -1652,6 +1652,57 @@ TEST_CASE("Dungeon room panel steps through roots and shows capacity and occupan
                 .target == first);
 }
 
+TEST_CASE("Dungeon room browser pages by position and wraps past both ends", "[cactus-dungeon][hud][headless]") {
+    namespace rooms = cactus_gen::rooms;
+    World world(7, 0);
+    world.frame(8);
+    const auto root = cactus_gen::detail::generated_named_slots().hud.HudRoot;
+    const auto shown = [&] { return world.registry.get<hud::RoomSelection::Selected>(root).target; };
+    REQUIRE(world.registry.all_of<hud::RoomSelection::Empty>(root));
+    press(world, hud_button(world, hud::Action::Next));
+    world.frame(4);
+    REQUIRE(world.registry.all_of<hud::RoomSelection::Empty>(root));
+    REQUIRE(world.registry.get<ui::Text>(hud_caption(world, hud::CaptionKind::Room)).value == "No rooms of this type");
+    press(world, hud_button(world, hud::Action::Lair));
+    world.frame(4);
+
+    auto& plans       = backend::relation_store<rooms::RoomPlan>(world.registry);
+    const auto first  = world.tile(3, 5);
+    const auto second = world.tile(5, 3);
+    const auto third  = world.tile(5, 5);
+    for (const auto tile : {third, second, first}) {
+        plans.add(world.human(), tile, rooms::RoomPlan{.kind = rooms::RoomKind::Lair});
+    }
+    world.frame(8);
+    REQUIRE(shown() == first);
+    for (const auto next : {second, third, first}) {
+        press(world, hud_button(world, hud::Action::Next));
+        world.frame(4);
+        REQUIRE(shown() == next);
+    }
+    press(world, hud_button(world, hud::Action::Previous));
+    world.frame(4);
+    REQUIRE(shown() == third);
+
+    // The page falls back into range when the shown room goes away.
+    world.registry.remove<rooms::RoomTile>(third);
+    world.frame(4);
+    REQUIRE(shown() == first);
+}
+
+TEST_CASE("Dungeon every unit gets its bars once", "[cactus-dungeon][hud][headless]") {
+    World world(7, 0);
+    world.frame(8);
+    const auto robot = world.worker(4, 4);
+    world.frame(8);
+    int bars = 0;
+    for (const auto [entity, bar, parent] : world.registry.view<hud::Bar, Parent>().each()) {
+        bars += parent.parent == robot ? 1 : 0;
+    }
+    REQUIRE(bars == 4);
+    REQUIRE(world.registry.view<hud::Bar>().size() == 4 * world.registry.view<units::Unit>().size());
+}
+
 TEST_CASE("Dungeon unit health, XP and level displays follow current stats", "[cactus-dungeon][hud][headless]") {
     World world(7, 0);
     world.frame(8);
@@ -2018,6 +2069,7 @@ TEST_CASE("Dungeon save restores gameplay facts and rebuilds its views",
     world.frame(8);
     REQUIRE(world.registry.get<session::Session>(cactus_gen::detail::generated_named_slots().session.Game).mode ==
             session::SessionMode::Paused);
+    REQUIRE(world.registry.view<hud::Bar>().size() == 4 * world.registry.view<units::Unit>().size());
     REQUIRE(world.registry.get<session::Session>(cactus_gen::detail::generated_named_slots().session.Game).played ==
             played);
     REQUIRE(world.kinds() == kinds);
@@ -2329,6 +2381,24 @@ TEST_CASE("Dungeon the Hand holds at most eight units", "[cactus-dungeon][contro
     world.frame(2);
     REQUIRE_FALSE(held(world, robot));
     REQUIRE(static_cast<int>(world.registry.view<units::Order::Held>().size()) == 8);
+}
+
+TEST_CASE("Dungeon the Hand counts the pick of the click before", "[cactus-dungeon][controls][headless][hand]") {
+    World world(7, 0);
+    world.frame(8);
+    for (int i = 0; i < 7; ++i) {
+        backend::generated_process_root_event(world.registry, units::PickedUpEvent{i + 1}, world.worker(2, 2));
+    }
+    const auto eighth = world.worker(5, 3);
+    const auto ninth  = world.worker(3, 5);
+    look_at_map(world);
+    click_world(world, screen_at(world, eighth));
+    click_world(world, screen_at(world, ninth));
+    REQUIRE(held(world, eighth));
+    REQUIRE_FALSE(held(world, ninth));
+    world.frame();
+    REQUIRE(world.registry.get<ui::Text>(hud_caption(world, hud::CaptionKind::Top)).value.find("Hand: 8/8") !=
+            std::string::npos);
 }
 
 TEST_CASE("Dungeon a held unit leaves the map", "[cactus-dungeon][controls][headless][hand]") {

@@ -415,7 +415,7 @@ TEST_CASE("trait argument: legal argument forms", "[trait-parameters]") {
     SECTION("trait-match arm alias") {
         check_clean(analyze_calls("rule Scan:\n"
                                   "    on fixed_tick:\n"
-                                  "        for e in query.all[Health]():\n"
+                                  "        for e in query.hierarchy_preorder[Health]():\n"
                                   "            match e:\n"
                                   "                Health as h =>\n"
                                   "                    let low = is_low(h)\n"));

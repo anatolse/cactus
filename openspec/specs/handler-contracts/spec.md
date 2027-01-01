@@ -469,7 +469,7 @@ For one activation, a handler that projects a trait SHALL be ordered before ever
 - **THEN** the projector runs first, and the result is the same in either declaration order
 
 #### Scenario: Native query runs after the projector
-- **WHEN** one rule runs `project A` and another rule calls `query.exists[A]()`, with no explicit order, in the same phase
+- **WHEN** one rule runs `project A` and another rule calls `query.hierarchy_preorder[A]()`, with no explicit order, in the same phase
 - **THEN** the projector runs first, and the result is the same in either declaration order
 
 #### Scenario: Pair binding runs after the projector
@@ -564,7 +564,7 @@ The audited test set SHALL together call every stdlib extern function that has a
 A handler's contract SHALL record every call of a native function whose declared result order is creation order or a key with ties broken by creation order, together with the traits its filter requires and excludes. The record SHALL survive a module artifact round trip. The declared order in `native-result-ordering` is the only source of this fact, so a new native query is covered as soon as its order is declared.
 
 #### Scenario: A query without rows
-- **WHEN** a handler without `each:` calls `query.first[Pickup, not Hidden]()`
+- **WHEN** a handler without `each:` calls `query.hierarchy_preorder[Pickup, not Hidden]()`
 - **THEN** its contract records an ordered query that requires `Pickup` and excludes `Hidden`
 
 #### Scenario: A child query
@@ -572,7 +572,7 @@ A handler's contract SHALL record every call of a native function whose declared
 - **THEN** its contract records an ordered query that requires `Bar`
 
 #### Scenario: A count
-- **WHEN** a handler calls only `query.count[Pickup]()`
+- **WHEN** a rule only counts its rows with `reduce: n = count()`
 - **THEN** its contract records no ordered query
 
 ### Requirement: Contracts record what a row's ends surely carry

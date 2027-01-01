@@ -444,6 +444,44 @@ TEST_CASE("Reachability: a global reduction over an empty domain still runs", "[
     CHECK(analysis.sets().contains(TraitNames{"Stats", "Dying"}));
 }
 
+TEST_CASE("Reachability: a grouped reduction runs for groups without partners", "[archetype-reachability]") {
+    const auto analysis = analyze(
+        "template Box:\n"
+        "    Crate\n"
+        "entity Board:\n"
+        "    Stats\n"
+        "rule Fill:\n"
+        "    pairs:\n"
+        "        board: Stats as stats\n"
+        "        box: Crate\n"
+        "    reduce per board:\n"
+        "        boxes = count()\n"
+        "    on tick:\n"
+        "        if boxes == 0:\n"
+        "            spawn Box\n");
+    INFO(analysis.describe());
+    CHECK(analysis.error_count() == 0);
+    CHECK(analysis.reachable("Fill"));
+    CHECK(analysis.sets().contains(TraitNames{"Crate"}));
+}
+
+TEST_CASE("Reachability: a grouped reduction needs its group", "[archetype-reachability][diagnostics]") {
+    const auto analysis = analyze(
+        "entity Box:\n"
+        "    Crate\n"
+        "rule Fill:\n"
+        "    pairs:\n"
+        "        board: Stats as stats\n"
+        "        box: Crate\n"
+        "    reduce per board:\n"
+        "        boxes = count()\n"
+        "    on tick:\n"
+        "        stats.n = boxes\n");
+    INFO(analysis.describe());
+    CHECK(analysis.has("rule 'game.Fill' never runs: pair binding 'board' matches no reachable archetype"));
+    CHECK_FALSE(analysis.reachable("Fill"));
+}
+
 TEST_CASE("Reachability: the editor's spawn_template can spawn every pub template", "[archetype-reachability]") {
     const auto analysis = analyze(
         "pub extern func spawn_template(template_name: string, position_2d: vec2, position_3d: vec3) entity_id\n"

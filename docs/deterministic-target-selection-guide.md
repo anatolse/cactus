@@ -156,16 +156,9 @@ statically-provable one is recognized"; `dsl-pair-relations` for the general
 read-only rule). `enemy` remains read-only in the same handler — nothing here
 needs to write through it.
 
-## When you don't need a pairs rule at all
+## The nearest entity to a single point
 
-This recipe is for selection with a per-tower predicate (`where:`) or a
-per-tower sort key that reads the tower's own fields. When "nearest" has no
-such predicate — any entity matching a fixed trait filter, judged only by
-distance from a single point — a direct spatial query is simpler:
-`query.nearest[Enemy](from = p)` from `std.physics.flat.query` (2D) or
-`std.physics.volume.query` (3D) returns the nearest entity carrying the
-bracketed traits, or a stale handle if none exists, in one call with no rule
-of its own required. Guard its result with `exists(id)` before relying on it.
-Reach for `pairs:` + `order by:` + `limit:` when the selection genuinely
-depends on both sides of the pair, as `SelectTarget` above does through
-`tower[Tower].range`.
+Selection by distance from one point uses the same recipe. Put the point on an
+entity, bind that entity as the first side of the pair, and leave out the
+`where:` that `SelectTarget` needs for `tower[Tower].range`. With no candidate
+the pair has no row and the handler does not run.

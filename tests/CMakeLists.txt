@@ -950,6 +950,12 @@ cactus_add_headless_behavior_test(test_first_person_arena_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_first_person_arena_headless_behavior.cpp
 )
 
+cactus_add_headless_behavior_test(test_split_screen_forest_bombs_headless_behavior
+    CACTUS_SOURCE examples/split-screen-forest-bombs/forest_bombs.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_split_screen_forest_bombs_headless_behavior.cpp
+)
+
 cactus_add_headless_behavior_test(test_parameterized_templates_headless_behavior
     CACTUS_SOURCE examples/parameterized_templates.cactus
     BACKEND cpp-entt
@@ -1128,12 +1134,6 @@ cactus_add_headless_behavior_test(test_generations_headless_behavior
     CACTUS_SOURCE tests/fixtures/generations_runtime.cactus
     BACKEND cpp-entt
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_generations_headless_behavior.cpp
-)
-
-cactus_add_headless_behavior_test(test_spatial_query_ties_headless_behavior
-    CACTUS_SOURCE examples/stdlib-fixtures/spatial_query_ties.cactus
-    BACKEND cpp-entt
-    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_spatial_query_ties_headless_behavior.cpp
 )
 
 cactus_add_headless_behavior_test(test_flat_query_ties_headless_behavior
@@ -2517,7 +2517,7 @@ foreach(shape IN ITEMS static_keep union_fold equality_reduce grid_region row_jo
         unused_transform_kind effect_folds effect_channels sprite_rows viewport_selection viewport_plain
         shape_rectangles shape_lines projected_read earlier_reader ui_frame semi_join route_repair still_transforms state_transitions field_folds origin_widening
         incremental_tick spawn_waves every_frame relation_keep_delta maintained_rows relation_keeps full_keeps
-        ranged_keep editor)
+        ranged_keep editor blast_forest)
     set(perf_target test_perf_${shape}_benchmark)
     set(perf_codegen_flags)
     if(shape STREQUAL "wide_level")

@@ -5,8 +5,8 @@ module forest_bombs
 # Two local players share the screen (left/right viewports). Each player runs
 # around a bounded 3D forest of growing blocky trees and throws orange bombs.
 # A bomb flies on an authored projectile arc; when it hits the ground it
-# explodes, using a 3D overlap-sphere world query to find nearby tree roots and
-# destroy the whole trees it caught, scoring one point per felled tree.
+# explodes: a pair rule finds the tree roots inside the blast and destroys the
+# whole trees, scoring one point per felled tree.
 #
 # Kept intentionally minimal: no minimap, no arrow indicator, no
 # render-to-texture, and no UI DSL dependency.
@@ -22,7 +22,7 @@ use std.transform.volume as tv
 use std.render.meshes as meshes
 use std.camera.volume as cam3d
 use std.camera.viewport as vp
-use std.physics.volume.query as query
+use std.collision.volume as collision
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -116,7 +116,7 @@ trait BombInventory:
 trait Score:
     var trees_hit: int = 0
 
-# Task 1.5 — tree traits. The logical root is the queryable/destructible tree;
+# Task 1.5 — tree traits. The logical root is the destructible tree;
 # it also carries the trunk's growth data. The crown is a child entity created
 # by the hierarchical TreeTemplate with a generated `Parent` relation, so
 # destroying the root fells the whole tree — no shared instance ids needed.
@@ -166,7 +166,7 @@ template BombTemplate:
         exploded = false
 
 # A whole tree is one hierarchical template: the brown trunk is the root node
-# the gameplay queries and destroys, and the green crown box is a `children:`
+# the gameplay finds and destroys, and the green crown box is a `children:`
 # entity that receives a generated `Parent` relation to the trunk. Each node
 # grows from its own TreeGrowth data. Parentage does not move the crown —
 # crown positions stay authored per tree.
@@ -497,30 +497,47 @@ rule ThrowBomb:
             bombs_left     = bombs_left - 1
             throw_cooldown = THROW_COOLDOWN
 
-# Task 3.5/3.6/3.7 — simulate bomb flight; on ground impact, explode: query the
-# tree roots inside the blast radius and destroy each root. The crown is a
-# hierarchy child of the root, so the existing Parent-based recursive destroy
-# fells the whole tree. Score one point per felled tree for the thrower.
-rule SimulateBomb:
+# Bombs fly until they reach the ground. A bomb on the ground explodes in the
+# same tick.
+rule MoveBombs:
     each:
-        tv.WorldTransform
         Bomb
+        tv.WorldTransform
 
     on tick:
         velocity = vec3(velocity.x, velocity.y - gravity * tick.dt, velocity.z)
-        position = vec3(position.x + velocity.x * tick.dt, position.y + velocity.y * tick.dt, position.z + velocity.z * tick.dt)
+        position = vec3(position.x + velocity.x * tick.dt, math.max(position.y + velocity.y * tick.dt, GROUND_Y), position.z + velocity.z * tick.dt)
 
-        if position.y <= GROUND_Y:
-            let center = vec3(position.x, GROUND_Y, position.z)
+# The crown is a hierarchy child of the root, so destroying the root fells the
+# whole tree. The thrower scores one point per felled tree.
+rule FellTrees:
+    pairs:
+        bomb:
+            Bomb as charge
+            tv.WorldTransform as center
+        tree:
+            TreeRoot
+            tv.WorldTransform as place
+    after: MoveBombs
+    where:
+        center.position.y <= GROUND_Y
+        collision.spheres_overlap(center.position, charge.radius, place.position, 0.0)
 
-            let trunks = query.overlap_sphere[TreeRoot](center = center, radius = radius)
-            for hit_root in trunks:
-                destroy hit_root
-                emit TreeHit to owner:
-                    count = 1
-                    thrower = owner
+    on tick:
+        destroy tree
+        emit TreeHit to charge.owner:
+            count = 1
+            thrower = charge.owner
 
-            destroy
+rule RemoveExploded:
+    each:
+        Bomb
+        tv.WorldTransform
+    after: FellTrees
+    where: position.y <= GROUND_Y
+
+    on tick:
+        destroy
 
 # Task 3.7 — apply tree-hit deltas to the throwing player's score. Event
 # delivery broadcasts to every entity the handler's filter matches, so the

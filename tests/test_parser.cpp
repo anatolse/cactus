@@ -3530,7 +3530,7 @@ TEST_CASE("Parser: event field named 'entity' produces reserved-keyword error", 
 TEST_CASE("Parser: query call — one positive filter", "[parser][query]") {
     auto prog = parse(
         "func test():\n"
-        "    let x = query.exists[Boss]()\n");
+        "    let x = query.hierarchy_preorder[Boss]()\n");
     auto& func = std::get<FuncNode>(prog.declarations[0]);
     auto* let  = std::get_if<LetStmt>(&func.body[0]->stmt);
     REQUIRE(let != nullptr);
@@ -3542,13 +3542,13 @@ TEST_CASE("Parser: query call — one positive filter", "[parser][query]") {
     CHECK(qcall->named_args.empty());
     auto* callee = std::get_if<MemberExpr>(&qcall->callee->expr);
     REQUIRE(callee != nullptr);
-    CHECK(callee->member == "exists");
+    CHECK(callee->member == "hierarchy_preorder");
 }
 
 TEST_CASE("Parser: query call — negative trait filter", "[parser][query]") {
     auto prog = parse(
         "func test():\n"
-        "    let x = query.count[EnemyAI, not Dead]()\n");
+        "    let x = query.hierarchy_preorder[EnemyAI, not Dead]()\n");
     auto& func = std::get<FuncNode>(prog.declarations[0]);
     auto* let  = std::get_if<LetStmt>(&func.body[0]->stmt);
     REQUIRE(let != nullptr);
@@ -3561,10 +3561,10 @@ TEST_CASE("Parser: query call — negative trait filter", "[parser][query]") {
     CHECK(qcall->filters[1].negated);
 }
 
-TEST_CASE("Parser: query call — named spatial argument", "[parser][query]") {
+TEST_CASE("Parser: query call — named argument", "[parser][query]") {
     auto prog = parse(
         "func test():\n"
-        "    let x = query.nearest[Transform, Enemy](from = player_pos)\n");
+        "    let x = query.children[Transform, Enemy](of = player)\n");
     auto& func = std::get<FuncNode>(prog.declarations[0]);
     auto* let  = std::get_if<LetStmt>(&func.body[0]->stmt);
     REQUIRE(let != nullptr);
@@ -3574,21 +3574,21 @@ TEST_CASE("Parser: query call — named spatial argument", "[parser][query]") {
     CHECK(qcall->filters[0].trait_name == "Transform");
     CHECK(qcall->filters[1].trait_name == "Enemy");
     REQUIRE(qcall->named_args.size() == 1);
-    CHECK(qcall->named_args[0].name == "from");
+    CHECK(qcall->named_args[0].name == "of");
 }
 
 TEST_CASE("Parser: query call — multiple named arguments", "[parser][query]") {
     auto prog = parse(
         "func test():\n"
-        "    let x = query.overlap_box[Pickup](center = p, size = s)\n");
+        "    let x = query.children[Pickup](of = p, depth = s)\n");
     auto& func = std::get<FuncNode>(prog.declarations[0]);
     auto* let  = std::get_if<LetStmt>(&func.body[0]->stmt);
     REQUIRE(let != nullptr);
     auto* qcall = std::get_if<QueryCallExpr>(&let->value->expr);
     REQUIRE(qcall != nullptr);
     REQUIRE(qcall->named_args.size() == 2);
-    CHECK(qcall->named_args[0].name == "center");
-    CHECK(qcall->named_args[1].name == "size");
+    CHECK(qcall->named_args[0].name == "of");
+    CHECK(qcall->named_args[1].name == "depth");
 }
 
 TEST_CASE("Parser: query call — named arg without filter bracket", "[parser][query]") {
@@ -3611,7 +3611,7 @@ TEST_CASE("Parser: query call — named arg without filter bracket", "[parser][q
 TEST_CASE("Parser: query call — module-qualified path", "[parser][query]") {
     auto prog = parse(
         "func test():\n"
-        "    let x = std.query.first[Boss]()\n");
+        "    let x = std.query.hierarchy_preorder[Boss]()\n");
     auto& func = std::get<FuncNode>(prog.declarations[0]);
     auto* let  = std::get_if<LetStmt>(&func.body[0]->stmt);
     REQUIRE(let != nullptr);
@@ -3621,7 +3621,7 @@ TEST_CASE("Parser: query call — module-qualified path", "[parser][query]") {
     CHECK(qcall->filters[0].trait_name == "Boss");
     auto* outer = std::get_if<MemberExpr>(&qcall->callee->expr);
     REQUIRE(outer != nullptr);
-    CHECK(outer->member == "first");
+    CHECK(outer->member == "hierarchy_preorder");
     auto* inner = std::get_if<MemberExpr>(&outer->object->expr);
     REQUIRE(inner != nullptr);
     CHECK(inner->member == "query");
@@ -3914,7 +3914,7 @@ TEST_CASE("Parser: qualified query filter predicate", "[parser][module-qualified
     auto prog = parse(
         "rule QuerySys:\n"
         "    on tick:\n"
-        "        let n = query.count[enemy.Boss, not enemy.Idle]()\n");
+        "        let n = query.hierarchy_preorder[enemy.Boss, not enemy.Idle]()\n");
     auto& sys = std::get<RuleNode>(prog.declarations[0]);
     auto* let = std::get_if<LetStmt>(&sys.handlers[0].body[0]->stmt);
     REQUIRE(let != nullptr);
@@ -4771,8 +4771,8 @@ TEST_CASE("Parser: bracketed trait access keeps a deeper field path", "[parser][
 
 TEST_CASE("Parser: a bracket list followed by a call stays a query call", "[parser][trait-access]") {
     const auto program = parse("func test():\n"
-                               "    let a = query.all[Enemy]()\n"
-                               "    let b = query.count[EnemyAI, not Dead]()\n");
+                               "    let a = query.hierarchy_preorder[Enemy]()\n"
+                               "    let b = query.hierarchy_preorder[EnemyAI, not Dead]()\n");
     const auto& func   = std::get<FuncNode>(program.declarations[0]);
     for (const auto& stmt : func.body) {
         const auto& let = std::get<LetStmt>(stmt->stmt);

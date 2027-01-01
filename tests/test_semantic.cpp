@@ -1776,8 +1776,9 @@ TEST_CASE("Semantic: trait write through a let entity binding is an entity_id ac
                                            "    var hp: int = 10\n"
                                            "trait Player\n"
                                            "rule R:\n"
+                                           "    each: Player\n"
                                            "    on tick:\n"
-                                           "        let e = query.first[Player]()\n"
+                                           "        let e = query.parent(of = self)\n"
                                            "        e.Health.hp = 3\n");
     CHECK(has_message(messages, "can't write trait 'Health' through entity_id 'e'; use 'set Health on e:'"));
     CHECK_FALSE(has_message(messages, "immutable binding"));
@@ -1806,8 +1807,9 @@ static std::size_t count_message(const std::vector<std::string>& messages, const
 TEST_CASE("Semantic: trait read through an entity_id local is rejected", "[semantic][entity-id-access]") {
     const auto messages = analyze_messages(entity_id_traits() +
                                            "rule R:\n"
+                                           "    each: Player\n"
                                            "    on tick:\n"
-                                           "        let e = query.first[Player]()\n"
+                                           "        let e = query.parent(of = self)\n"
                                            "        let hp = e.Health.hp\n");
     CHECK(count_message(messages, entity_id_read_error("Health", "e")) == 1);
 }
@@ -1817,7 +1819,7 @@ TEST_CASE("Semantic: trait read through a loop variable names a module-qualified
     const auto messages = analyze_messages(entity_id_traits() +
                                            "rule R:\n"
                                            "    on tick:\n"
-                                           "        for wall in query.all[Solid]():\n"
+                                           "        for wall in query.hierarchy_preorder[Solid]():\n"
                                            "            let hp = wall.test.Health.hp\n");
     CHECK(count_message(messages, entity_id_read_error("test.Health", "wall")) == 1);
 }
@@ -1826,8 +1828,9 @@ TEST_CASE("Semantic: read of a missing field through entity_id is still an entit
           "[semantic][entity-id-access]") {
     const auto messages = analyze_messages(entity_id_traits() +
                                            "rule R:\n"
+                                           "    each: Player\n"
                                            "    on tick:\n"
-                                           "        let e = query.first[Player]()\n"
+                                           "        let e = query.parent(of = self)\n"
                                            "        let hp = e.Health.nonexistent\n");
     CHECK(has_message(messages, entity_id_read_error("Health", "e")));
 }
@@ -1835,8 +1838,9 @@ TEST_CASE("Semantic: read of a missing field through entity_id is still an entit
 TEST_CASE("Semantic: unknown trait read through entity_id names the first member", "[semantic][entity-id-access]") {
     const auto messages = analyze_messages(entity_id_traits() +
                                            "rule R:\n"
+                                           "    each: Player\n"
                                            "    on tick:\n"
-                                           "        let e = query.first[Player]()\n"
+                                           "        let e = query.parent(of = self)\n"
                                            "        let x = e.Bogus.x\n");
     CHECK(has_message(messages, entity_id_read_error("Bogus", "e")));
 }
@@ -1882,7 +1886,7 @@ TEST_CASE("Semantic: compound trait write through a loop variable is rejected", 
     const auto messages = analyze_messages(entity_id_traits() +
                                            "rule R:\n"
                                            "    on tick:\n"
-                                           "        for e in query.all[Health]():\n"
+                                           "        for e in query.hierarchy_preorder[Health]():\n"
                                            "            e.Health.hp += 1\n");
     CHECK(has_message(messages, "can't write trait 'Health' through entity_id 'e'; use 'set Health on e:'"));
     CHECK_FALSE(has_message(messages, "is read-only"));
@@ -1892,8 +1896,9 @@ TEST_CASE("Semantic: compound trait write through a loop variable is rejected", 
 TEST_CASE("Semantic: write to an undeclared trait through entity_id is rejected", "[semantic][entity-id-access]") {
     const auto messages = analyze_messages(entity_id_traits() +
                                            "rule R:\n"
+                                           "    each: Player\n"
                                            "    on tick:\n"
-                                           "        var e = query.first[Player]()\n"
+                                           "        var e = query.parent(of = self)\n"
                                            "        e.Bogus.x = 1\n");
     CHECK(has_message(messages, "can't write trait 'Bogus' through entity_id 'e'; use 'set Bogus on e:'"));
     CHECK(messages.size() == 1);
@@ -1929,7 +1934,7 @@ TEST_CASE("Semantic: pair binding, filter alias and trait match access stay lega
                                            "        h.hp += 1\n"
                                            "rule M:\n"
                                            "    on tick:\n"
-                                           "        for e in query.all[Solid]():\n"
+                                           "        for e in query.hierarchy_preorder[Solid]():\n"
                                            "            match e:\n"
                                            "                Health as h =>\n"
                                            "                    let hp = h.hp\n");
@@ -2361,50 +2366,16 @@ TEST_CASE("Semantic: spawn of entity rejected", "[semantic][entity]") {
 }
 // ── Query expression semantic tests ────────────────────────────────────────
 
-TEST_CASE("Semantic: query exists in rule handler returns bool — no errors", "[semantic][query]") {
-    CHECK_FALSE(
-        analyze_has_errors("use std.query as query\n"
-                           "trait Boss:\n"
-                           "    var hp: int\n" +
-                           stdlib_events() +
-                           "rule S:\n"
-                           "    on tick:\n"
-                           "        if query.exists[Boss]():\n"
-                           "            let x = 1\n"));
-}
-
-TEST_CASE("Semantic: query count in rule handler returns int — no errors", "[semantic][query]") {
-    CHECK_FALSE(
-        analyze_has_errors("use std.query as query\n"
-                           "trait Enemy:\n"
-                           "    var hp: int\n"
-                           "trait Dead\n" +
-                           stdlib_events() +
-                           "rule S:\n"
-                           "    on tick:\n"
-                           "        let n = query.count[Enemy, not Dead]()\n"));
-}
-
-TEST_CASE("Semantic: query first in rule handler returns entity_id — no errors", "[semantic][query]") {
-    CHECK_FALSE(
-        analyze_has_errors("use std.query as query\n"
-                           "trait Boss:\n"
-                           "    var hp: int\n" +
-                           stdlib_events() +
-                           "rule S:\n"
-                           "    on tick:\n"
-                           "        let t = query.first[Boss]()\n"));
-}
-
-TEST_CASE("Semantic: query all in rule handler returns list of entity_id — no errors", "[semantic][query]") {
-    CHECK_FALSE(
-        analyze_has_errors("use std.query as query\n"
-                           "trait Enemy:\n"
-                           "    var hp: int\n" +
-                           stdlib_events() +
-                           "rule S:\n"
-                           "    on tick:\n"
-                           "        let all = query.all[Enemy]()\n"));
+TEST_CASE("Semantic: std.query offers only hierarchy queries", "[semantic][query]") {
+    for (const std::string name : {"exists", "count", "first", "all"}) {
+        CHECK(analyze_first_error("use std.query as query\n"
+                                  "trait Boss\n" +
+                                  stdlib_events() +
+                                  "rule S:\n"
+                                  "    on tick:\n"
+                                  "        let x = query." +
+                                  name + "[Boss]()\n") == "'" + name + "' is not a query function of module 'std.query'");
+    }
 }
 
 TEST_CASE("Semantic: query expression inside pure func is rejected", "[semantic][query]") {
@@ -2413,13 +2384,13 @@ TEST_CASE("Semantic: query expression inside pure func is rejected", "[semantic]
                            "trait Boss:\n"
                            "    var hp: int\n"
                            "func count_bosses() int:\n"
-                           "    let n = query.count[Boss]()\n"
+                           "    let n = query.hierarchy_preorder[Boss]()\n"
                            "    return n\n"));
     CHECK(analyze_first_error("use std.query as query\n"
                               "trait Boss:\n"
                               "    var hp: int\n"
                               "func count_bosses() int:\n"
-                              "    let n = query.count[Boss]()\n"
+                              "    let n = query.hierarchy_preorder[Boss]()\n"
                               "    return n\n")
               .contains("world access"));
 }
@@ -2428,7 +2399,7 @@ TEST_CASE("Semantic: undeclared trait in query filter is rejected", "[semantic][
     CHECK(analyze_first_error("use std.query as query\n" + stdlib_events() +
                               "rule S:\n"
                               "    on tick:\n"
-                              "        let x = query.first[GhostBoss]()\n") ==
+                              "        let x = query.hierarchy_preorder[GhostBoss]()\n") ==
           "undeclared trait 'GhostBoss' in query filter");
 }
 
@@ -2441,7 +2412,7 @@ TEST_CASE("Semantic: valid traits in query filter are accepted", "[semantic][que
                            stdlib_events() +
                            "rule S:\n"
                            "    on tick:\n"
-                           "        let n = query.count[EnemyAI, not Dead]()\n"));
+                           "        let n = query.hierarchy_preorder[EnemyAI, not Dead]()\n"));
 }
 
 TEST_CASE("Semantic: query parent with entity_id of argument accepted", "[semantic][query]") {
@@ -2498,16 +2469,6 @@ TEST_CASE("Semantic: query children requires of argument", "[semantic][query][hi
           "`children` requires an `of` named argument");
 }
 
-TEST_CASE("Semantic: query nearest requires from argument", "[semantic][query]") {
-    CHECK(analyze_first_error("use std.physics.flat.query as query\n" + stdlib_events() +
-                              "trait Transform:\n"
-                              "    var pos: vec2\n"
-                              "rule S:\n"
-                              "    on tick:\n"
-                              "        let t = query.nearest[Transform]()\n")
-              .contains("`nearest` requires"));
-}
-
 TEST_CASE("Semantic: module-qualified query path accepted", "[semantic][query]") {
     CHECK_FALSE(
         analyze_has_errors("use std.query\n"
@@ -2516,7 +2477,7 @@ TEST_CASE("Semantic: module-qualified query path accepted", "[semantic][query]")
                            stdlib_events() +
                            "rule S:\n"
                            "    on tick:\n"
-                           "        let t = std.query.first[Boss]()\n"));
+                           "        let t = std.query.hierarchy_preorder[Boss]()\n"));
 }
 
 // dsl-model-assets: model asset declarations resolve to model_id
@@ -3009,7 +2970,7 @@ TEST_CASE("Semantic: world query in where is rejected", "[semantic][where-clause
                                    "    each:\n"
                                    "        DynamicBody as body\n"
                                    "    where:\n"
-                                   "        query.exists[Solid]()\n"
+                                   "        query.hierarchy_preorder[Solid]()\n"
                                    "    on tick:\n"
                                    "        let x = 1\n");
     CHECK(err.contains("must be pure"));
@@ -4704,7 +4665,7 @@ TEST_CASE("Semantic: impure limit count is rejected", "[semantic][rule-limit]") 
                                    "rule Unary:\n"
                                    "    each:\n"
                                    "        Actor as a\n"
-                                   "    limit: query.count[Surface]()\n"
+                                   "    limit: query.hierarchy_preorder[Surface]()\n"
                                    "    on tick:\n"
                                    "        let x = 1\n");
     CHECK(err.contains("must be pure"));
@@ -6257,7 +6218,7 @@ TEST_CASE("Semantic: when: cannot read bindings, self, or event payloads", "[sem
 TEST_CASE("Semantic: when: predicates must be pure", "[semantic][when-clause]") {
     CHECK(has_message(named_messages("rule R:\n"
                                      "    when:\n"
-                                     "        query.first[Player]() == Game\n"
+                                     "        query.parent(of = Game) == Game\n"
                                      "    on tick:\n"
                                      "        let y = 1\n"),
                       "when: predicates must be pure"));
@@ -6688,8 +6649,9 @@ TEST_CASE("Semantic: bracketed access through entity_id values is rejected",
           "[semantic][entity-id-access][trait-access]") {
     const auto local = error_messages_of(entity_id_traits() +
                                          "rule R:\n"
+                                         "    each: Player\n"
                                          "    on tick:\n"
-                                         "        let e = query.first[Player]()\n"
+                                         "        let e = query.parent(of = self)\n"
                                          "        let hp = e[Health].hp\n");
     CHECK(count_message(local, entity_id_read_error("Health", "e")) == 1);
 
@@ -6710,14 +6672,15 @@ TEST_CASE("Semantic: bracketed access through entity_id values is rejected",
     const auto loop = error_messages_of(entity_id_traits() +
                                         "rule R:\n"
                                         "    on tick:\n"
-                                        "        for wall in query.all[Solid]():\n"
+                                        "        for wall in query.hierarchy_preorder[Solid]():\n"
                                         "            let hp = wall[test.Health].hp\n");
     CHECK(count_message(loop, entity_id_read_error("test.Health", "wall")) == 1);
 
     const auto write = error_messages_of(entity_id_traits() +
                                          "rule R:\n"
+                                         "    each: Player\n"
                                          "    on tick:\n"
-                                         "        let e = query.first[Player]()\n"
+                                         "        let e = query.parent(of = self)\n"
                                          "        e[Health].hp = 3\n");
     INFO(describe_messages(write));
     CHECK(has_message(write, "can't write trait 'Health' through entity_id 'e'; use 'set Health on e:'"));
@@ -6728,8 +6691,9 @@ TEST_CASE("Semantic: bracketed entity_id access is rejected in every position",
           "[semantic][entity-id-access][trait-access]") {
     CHECK(has_message(error_messages_of(entity_id_traits() +
                                         "rule R:\n"
+                                        "    each: Player\n"
                                         "    on tick:\n"
-                                        "        let e = query.first[Player]()\n"
+                                        "        let e = query.parent(of = self)\n"
                                         "        let hp = e[Health].nonexistent\n"),
                       entity_id_read_error("Health", "e")));
     CHECK(has_message(error_messages_of(entity_id_traits() +
@@ -6749,7 +6713,7 @@ TEST_CASE("Semantic: bracketed entity_id access is rejected in every position",
     const auto compound = error_messages_of(entity_id_traits() +
                                             "rule R:\n"
                                             "    on tick:\n"
-                                            "        for e in query.all[Health]():\n"
+                                            "        for e in query.hierarchy_preorder[Health]():\n"
                                             "            e[Health].hp += 1\n");
     INFO(describe_messages(compound));
     CHECK(has_message(compound, "can't write trait 'Health' through entity_id 'e'; use 'set Health on e:'"));
@@ -6758,8 +6722,9 @@ TEST_CASE("Semantic: bracketed entity_id access is rejected in every position",
 
     const auto undeclared = error_messages_of(entity_id_traits() +
                                               "rule R:\n"
+                                              "    each: Player\n"
                                               "    on tick:\n"
-                                              "        var e = query.first[Player]()\n"
+                                              "        var e = query.parent(of = self)\n"
                                               "        e[Bogus].x = 1\n");
     INFO(describe_messages(undeclared));
     CHECK(has_message(undeclared, "can't write trait 'Bogus' through entity_id 'e'; use 'set Bogus on e:'"));
@@ -7470,18 +7435,12 @@ TEST_CASE("Projection orders membership observers", "[semantic][handler-executio
     SECTION("a positive query filter") {
         CHECK(data_edge_from_project(analyze(projection_prelude() + "rule Observer:\n"
                                                                     "    on tick:\n"
-                                                                    "        let seen = query.exists[Mark]()\n")));
+                                                                    "        let seen = query.hierarchy_preorder[Mark]()\n")));
     }
     SECTION("a negated query filter") {
         CHECK(data_edge_from_project(analyze(projection_prelude() + "rule Observer:\n"
                                                                     "    on tick:\n"
-                                                                    "        let seen = query.exists[Body, not Mark]()\n")));
-    }
-    SECTION("a physics query filter") {
-        CHECK(data_edge_from_project(analyze("use std.physics.flat.query as physics\n" + projection_prelude() +
-                                             "rule Observer:\n"
-                                             "    on tick:\n"
-                                             "        let seen = physics.nearest[Mark](from = vec2(0.0, 0.0))\n")));
+                                                                    "        let seen = query.hierarchy_preorder[Body, not Mark]()\n")));
     }
     SECTION("an external projects: entry") {
         const auto program = analyze(projection_world() + "extern rule Project:\n"
@@ -7655,7 +7614,7 @@ TEST_CASE("Observing membership adds no trait read", "[semantic][handler-executi
                                                         "        Body as b\n"
                                                         "    without: Other\n"
                                                         "    on tick:\n"
-                                                        "        if query.exists[Mark]():\n"
+                                                        "        for e in query.hierarchy_preorder[Mark]():\n"
                                                         "            b.c += 1\n");
     const auto& contract = named_contract(program, "Observer");
     const auto mark      = make_symbol_id(SymbolKind::Trait, "test", "Mark");

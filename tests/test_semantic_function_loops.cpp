@@ -246,7 +246,7 @@ TEST_CASE("Function loops: world reads in bounds or bodies are rejected", "[sema
     const auto in_iterable = analyze(
         "func g() int:\n"
         "    var n = 0\n"
-        "    for e in query.all[Hp]():\n"
+        "    for e in query.hierarchy_preorder[Hp]():\n"
         "        n += 1\n"
         "    return n\n");
     INFO(in_iterable.describe());

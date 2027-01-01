@@ -260,9 +260,9 @@ preserving every ordinal in §3.6.
 
 In [spawn_query.cactus](checks/spawn_query.cactus), both templates have
 `KeepOnLoad` so scene cleanup does not already impose an order. Two
-handlers spawn on load. One tick handler reads `query.first[Pickup]()`.
-The other copies the kind of each item in `query.all[Pickup]()` into
-the same field, keeping the last. Both handlers have no row bindings.
+handlers spawn on load. One tick handler reads the first item of
+`query.hierarchy_preorder[Pickup]()`. The other copies the kind of each item
+into its own field, keeping the last. Both handlers have no row bindings.
 The [analyzer](../src/frontend/archetype_reachability.cpp) looked for
 order observers in row domains only and missed these two queries (F18). It now
 also checks the filter of each query that sees creation order, and rejects the pair.
@@ -283,8 +283,8 @@ lake env lean --run checks/CheckSpawn.lean
 lake env lean --run checks/CheckOrders.lean spawn_query
 ```
 
-The [comparison](checks/CheckSpawn.lean) isolates 18 readers with three
-order choices each. All 54 decisions agree. The [headless probe](checks/spawn_query.cpp)
+The [comparison](checks/CheckSpawn.lean) isolates 17 readers with three
+order choices each. All 51 decisions agree. The [headless probe](checks/spawn_query.cpp)
 runs both queries together and checks both entity counts and results.
 
 Twelve of the readers are pairs, global counts and kept rows (F25). `pairs` lists the

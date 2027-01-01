@@ -13,7 +13,6 @@ use std.voxel.volume as voxel
 use std.collision.volume as collision
 use std.ui as ui
 use std.pointer as pointer
-use std.query as query
 use world
 use tasks
 use territory
@@ -40,6 +39,7 @@ pub trait Selector:
 
 pub trait Hand:
     persist var picks: int = 0
+    var held: int = 0
 
 const:
     ZOOM_MIN = 6.0
@@ -133,15 +133,17 @@ func aim_at(port: camera.CameraView, at: vec3, pointer: Selector) collision.RayH
     return collision.ray_box(r.origin, r.direction, 500.0, at + vec3(0.0, BODY.y * 0.5, 0.0), BODY)
 
 rule PreparePicking:
-    each: Selector
-    without: voxel.RayProbe
+    pairs:
+        port:
+            Selector
+            without: voxel.RayProbe
+        terrain: world.WorldVolume
+    limit: 1 per port
 
     on input:
-        for terrain in query.all[voxel.Volume]():
-            add voxel.RayProbe:
-                volume = terrain
-                max_distance = 500.0
-            return
+        add voxel.RayProbe to port:
+            volume = terrain
+            max_distance = 500.0
 
 rule CastPointer:
     each:
@@ -255,6 +257,16 @@ rule ReleaseTool:
             selector.cell_end = release.cell
             emit DesignationCommit to self
 
+rule CountHeld:
+    pairs:
+        port: Hand as hand
+        unit: units.Order.Held
+    reduce per port:
+        units_held = count()
+
+    on tick:
+        hand.held = units_held
+
 rule PickUnit:
     pairs:
         port:
@@ -275,7 +287,7 @@ rule PickUnit:
 
     on HandClick:
         selector.taken = true
-        if query.count[units.Order.Held]() >= HAND_SIZE:
+        if hand.held >= HAND_SIZE:
             return
         hand.picks += 1
         emit units.PickedUp to unit:
@@ -295,6 +307,7 @@ rule SlapUnit:
         port:
             camera.CameraView as cv
             Selector as selector
+            Hand as hand
             Tool.Hand
         unit:
             units.Unit as data
@@ -309,7 +322,7 @@ rule SlapUnit:
     limit: 1 per port
 
     on HandRelease:
-        if query.exists[units.Order.Held]():
+        if hand.held > 0:
             return
         emit units.Slap to unit
 

@@ -2637,7 +2637,6 @@ schedule edge, so declaration order decides the result. S2 fails for these rules
 module projection_observers
 
 use std.core
-use std.query as query
 
 trait Mark
 trait Body:
@@ -2662,11 +2661,12 @@ rule Unmarked:
         b.unmarked += 1
 
 rule Found:
-    each:
-        Body as b
+    each: Mark
+    reduce:
+        marks = count()
     on tick:
-        if query.exists[Mark]():
-            b.found += 1
+        if marks > 0:
+            Target[Body].found += 1
 ```
 
 **Evidence.** After one frame with `Project` declared first, `unmarked = 0` and
@@ -3002,11 +3002,11 @@ reports nothing. F2 covered a different native read.
 SpawnCoins and SpawnGems each create one Pickup. Coin first gives (1, 2)
 for the first and last kind, gem first gives (2, 1). The integer results
 survive any handle renaming. The spawn check looked at row domains, while
-these queries have no row bindings. A contract now records each call of a
+these hierarchy queries have no row bindings. A contract now records each call of a
 native function whose declared result order is creation, hierarchy or a key with
 ties broken by creation, and the check treats its filter as a domain.
 Counting alone cannot distinguish the orders and stays free. Tests cover both explicit
-orders in [spawn_query_order](../examples/stdlib-fixtures/spawn_query_order.cactus).
+orders for two rules with rows in [spawn_query_order](../examples/stdlib-fixtures/spawn_query_order.cactus).
 
 ### F19. A reader observes the order of new relation rows
 

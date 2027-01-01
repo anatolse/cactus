@@ -421,13 +421,27 @@ TEST_CASE("first-person arena headless: enemy vaults a low obstacle instead of o
     registry.patch<cactus_gen::stdlib::transform::volume::WorldTransform>(seeker, [&](auto& written) { written.position = Vector3{.x = 0.0F, .y = 0.9F, .z = 1.0F}; });
     const float distance_before = horizontal_distance(player_transform.position, seeker_transform.position);
 
-    float max_height = seeker_transform.position.y;
-    for (int chunk = 0; chunk < 60; ++chunk) {
-        drive_frames(registry, 10);
+    using Animator       = cactus_gen::stdlib::render::models::ModelAnimator;
+    const auto visual    = enemy_visual_of(registry, seeker);
+    const auto& kind     = registry.get<cactus_gen::main::Enemy>(seeker).kind;
+    const auto& animator = registry.get<Animator>(visual);
+    int clip_changes     = 0;
+    float max_height     = seeker_transform.position.y;
+    for (int frame = 0; frame < 600; ++frame) {
+        const int clip = animator.clip;
+        drive_frames(registry, 1);
         max_height = std::max(max_height, seeker_transform.position.y);
+        if (animator.clip != clip) {
+            ++clip_changes;
+            CHECK(animator.clip == (clip == kind.run_clip ? kind.jump_clip : kind.run_clip));
+            CHECK(animator.time <= 2.0F * kFrameDt);
+        }
+        CHECK(registry.get<cactus_gen::main::Enemy>(seeker).is_vaulting == (animator.clip == kind.jump_clip));
     }
 
     CHECK(max_height > 1.2F);
+    CHECK(clip_changes >= 2);
+    CHECK(animator.clip == kind.run_clip);
     CHECK(horizontal_distance(player_transform.position, seeker_transform.position) < distance_before * 0.5F);
 }
 

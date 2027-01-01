@@ -50,12 +50,12 @@ std::vector<std::string> unaudited_natives(const std::vector<std::string>& nativ
 
 TEST_CASE("Contract audit: every summarized native runs under audit", "[contract-audit]") {
     const auto natives = cactus_test::world_natives(cactus_test::parse_stdlib());
-    REQUIRE(natives.size() >= 10);
+    REQUIRE(natives.size() >= 6);
     CHECK(unaudited_natives(natives, audited_natives(CACTUS_CONTRACT_AUDIT_DIR)) == std::vector<std::string>{});
 }
 
 TEST_CASE("Contract audit: a summarized native no audited test called is named", "[contract-audit]") {
-    const std::vector<std::string> natives{"std.query.count", "std.query.exists", "std.math.vec3.length"};
-    CHECK(unaudited_natives(natives, {"std.query.exists"}) == std::vector<std::string>{"std.query.count"});
+    const std::vector<std::string> natives{"std.query.children", "std.query.parent", "std.math.vec3.length"};
+    CHECK(unaudited_natives(natives, {"std.query.parent"}) == std::vector<std::string>{"std.query.children"});
 }
 // NOLINTEND(cppcoreguidelines-avoid-do-while,bugprone-chained-comparison)

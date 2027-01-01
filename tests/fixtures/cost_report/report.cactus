@@ -81,7 +81,10 @@ rule Crowd:
     after:
         Move
     on tick:
-        u.hp = query.count[Unit]()
+        var units = 0
+        for other in query.hierarchy_preorder[Unit]():
+            units += 1
+        u.hp = units
 
 rule Rally:
     each:

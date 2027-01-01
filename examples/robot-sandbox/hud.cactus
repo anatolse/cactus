@@ -8,7 +8,6 @@ module hud
 
 use std.core
 use std.math as math
-use std.query as query
 use std.text as text
 use std.transform.volume as tv
 use std.camera.volume as camera
@@ -316,12 +315,17 @@ pub func selected(action: Action, material: game.Material, kind: game.EditKind, 
 
 # The menu camera draws the menus while no world view exists.
 rule ShowMenuCamera:
-    each:
-        MenuView
-        viewport.Viewport as vp
+    pairs:
+        menu:
+            MenuView
+            viewport.Viewport as vp
+        player: robot.FirstPersonView
+    after: robot.ShowFirstPerson, robot.ShowStrategy
+    reduce per menu:
+        views = count()
 
     on tick:
-        vp.active = not query.exists[robot.FirstPersonView]()
+        vp.active = views == 0
 
 rule ShowScreens:
     each:

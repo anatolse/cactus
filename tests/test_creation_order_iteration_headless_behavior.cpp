@@ -102,12 +102,7 @@ TEST_CASE("many rows writing one named field leave the newest row's value", "[ru
     CHECK(world.run_frame().newest == 4);
 }
 
-TEST_CASE("query.first returns the oldest match after a destroy", "[runtime][codegen-entt][stdlib-world-query]") {
-    World world;
-    CHECK(world.run_frame().first == 2);
-}
-
-TEST_CASE("query.all lists matches in creation order", "[runtime][codegen-entt][stdlib-world-query]") {
+TEST_CASE("query.hierarchy_preorder lists roots in creation order", "[runtime][codegen-entt][stdlib-world-query]") {
     World world;
     CHECK(world.run_frame().all == 234);
 }

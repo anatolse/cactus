@@ -7,7 +7,6 @@ module robot
 
 use std.core
 use std.input as inp
-use std.query as query
 use std.math as math
 use std.math.vec3 as v3
 use std.math.quat as quat
@@ -223,19 +222,22 @@ rule JumpUp:
 
 # The probe casts from the eye every frame of first-person play.
 rule AimProbe:
-    each:
-        Robot as robot
-        tv.WorldTransform as transform
-        voxel.RayProbe as probe
+    pairs:
+        body:
+            Robot as robot
+            tv.WorldTransform as transform
+            voxel.RayProbe as probe
+        terrain: world.WorldVolume
     before:
         voxel.probes
+    limit: 1 per body
     when:
         game.Game[game.Session].mode == game.Mode.Playing
         game.Game[game.Session].camera == game.View.FirstPerson
 
     on input:
-        probe.volume = query.first[world.WorldVolume]()
-        project voxel.RayCast:
+        probe.volume = terrain
+        project voxel.RayCast to body:
             origin = eye_of(transform.position)
             direction = quat.forward(look_rotation(robot.yaw, robot.pitch))
 
@@ -280,9 +282,19 @@ rule ShowStrategy:
 
     on tick:
         vp.active = game.Game[game.Session].camera == game.View.Strategy
-        cut.volume = query.first[world.WorldVolume]()
         cut.enabled = game.Game[game.Session].cutaway
         cut.top = game.Game[game.Session].layer
+
+rule CutTerrain:
+    pairs:
+        cam:
+            StrategyView
+            voxel.Cutaway as cut
+        terrain: world.WorldVolume
+    limit: 1 per cam
+
+    on tick:
+        cut.volume = terrain
 
 rule PanStrategy:
     each:

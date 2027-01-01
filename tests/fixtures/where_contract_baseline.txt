@@ -578,6 +578,26 @@ field_folds.cactus fixtures field_folds.TileColors/on std.core.tick
     named_writes:
     named_requirements:
     iteration_order: free
+forest_bombs.cactus split-screen-forest-bombs forest_bombs.FellTrees/on std.core.tick
+    reads: forest_bombs.Bomb std.transform.volume.WorldTransform
+    read_fields: forest_bombs.Bomb{owner,radius} std.transform.volume.WorldTransform{position}
+    write_fields:
+    write_kinds:
+    bound_reads: 0:forest_bombs.Bomb 0:std.transform.volume.WorldTransform 1:std.transform.volume.WorldTransform
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+forest_bombs.cactus split-screen-forest-bombs forest_bombs.RemoveExploded/on std.core.tick
+    reads: std.transform.volume.WorldTransform
+    read_fields: std.transform.volume.WorldTransform{position}
+    write_fields:
+    write_kinds:
+    bound_reads:
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: creation
 generalized_keep.cactus examples generalized_keep.CaughtFact/on std.core.fixed_tick
     reads: generalized_keep.Hurtbox generalized_keep.Runner
     read_fields: generalized_keep.Hurtbox{radius,x} generalized_keep.Runner{x}
@@ -968,6 +988,26 @@ main.cactus first-person-arena main.CatchPlayer/on std.core.fixed_tick
     named_writes:
     named_requirements:
     iteration_order: free
+main.cactus first-person-arena main.DropHurtbox/on main.EnemyHit
+    reads: std.core.Parent
+    read_fields: std.core.Parent{parent}
+    write_fields:
+    write_kinds:
+    bound_reads: 1:std.core.Parent
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+main.cactus first-person-arena main.FadeDyingModel/on std.core.tick
+    reads: main.Enemy std.core.Parent std.render.models.ModelRenderer std.transform.volume.LocalTransform
+    read_fields: main.Enemy{death_pitch,kind} std.core.Parent{parent} std.render.models.ModelRenderer{color} std.transform.volume.LocalTransform{rotation}
+    write_fields: std.render.models.ModelRenderer{color} std.transform.volume.LocalTransform{rotation}
+    write_kinds: std.render.models.ModelRenderer.color=0/0 std.transform.volume.LocalTransform.rotation=0/0
+    bound_reads: 0:main.Enemy 1:std.core.Parent 1:std.render.models.ModelRenderer 1:std.transform.volume.LocalTransform
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
 main.cactus first-person-arena main.SeekPlayer/on std.core.fixed_tick
     reads: main.Enemy main.Match std.physics.volume.BoxCollider std.physics.volume.CharacterBody std.transform.volume.WorldTransform
     read_fields: main.Enemy{facing_yaw,is_vaulting,kind} main.Match{over} std.physics.volume.BoxCollider{size} std.physics.volume.CharacterBody{grounded,velocity} std.transform.volume.WorldTransform{position,rotation}
@@ -977,6 +1017,16 @@ main.cactus first-person-arena main.SeekPlayer/on std.core.fixed_tick
     named_reads: [main.Game: main.Match{over}] [main.PlayerBody: std.transform.volume.WorldTransform{position}]
     named_writes:
     named_requirements: main.PlayerBody/std.transform.volume.WorldTransform main.Game/main.Match
+    iteration_order: free
+main.cactus first-person-arena main.StartClip/on main.PlayClip
+    reads: std.core.Parent std.render.models.ModelAnimator
+    read_fields: std.core.Parent{parent} std.render.models.ModelAnimator{clip,time}
+    write_fields: std.render.models.ModelAnimator{clip,time}
+    write_kinds: std.render.models.ModelAnimator.clip=0/0 std.render.models.ModelAnimator.time=0/0
+    bound_reads: 1:std.core.Parent 1:std.render.models.ModelAnimator
+    named_reads:
+    named_writes:
+    named_requirements:
     iteration_order: free
 main.cactus first-person-arena std.physics.volume.Depenetrate/on std.core.fixed_tick
     reads: std.physics.volume.BoxCollider std.physics.volume.CapsuleCollider std.physics.volume.CharacterBody std.physics.volume.Collider std.physics.volume.SphereCollider std.transform.volume.WorldTransform

@@ -2,7 +2,6 @@ module flow
 
 use std.core
 use std.core as core
-use std.query as query
 use std.voxel.volume as voxel
 use std.ui as ui
 use std.pointer as pointer
@@ -211,14 +210,15 @@ rule NewGame:
         spawn world.Terrain(size = config.size, height = config.height, seed = config.seed, robots = config.starting_robots, batch = config.batch)
 
 rule Ready:
-    each: world.WorldConfig as config
-    where: session.Game[session.Session].mode == session.SessionMode.Generating
+    pairs:
+        settings: world.WorldConfig as config
+        tile: world.Tile
+    reduce per settings:
+        tiles = count()
+    when: session.Game[session.Session].mode == session.SessionMode.Generating
 
     on late_tick:
-        var count = 0
-        for tile in query.all[world.Tile]():
-            count += 1
-        if count == config.size * config.size:
+        if tiles == config.size * config.size:
             session.Game[session.Session].mode = session.SessionMode.Playing
 
 rule GameOver:

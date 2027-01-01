@@ -74,15 +74,13 @@ rule Light:
                 level = lamp.level
 
 rule Look:
-    each: Seen as seen
+    each: Lit as light
+    reduce:
+        lamps = count()
+        total = sum(light.level)
     on input:
-        seen.lit = 0
-        seen.level = 0
-        for lamp in query.all[Lit]():
-            match lamp:
-                Lit as l =>
-                    seen.lit += 1
-                    seen.level += l.level
+        Board[Seen].lit = lamps
+        Board[Seen].level = total
 
 rule Step:
     each: Clock as clock

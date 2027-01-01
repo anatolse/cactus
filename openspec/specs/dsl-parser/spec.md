@@ -1,7 +1,9 @@
 ## Purpose
 
 Define the parser's grammar for top-level declarations, including traits, entities with nested archetypes, templates, and rule `each:`/`without:` clauses, along with rejection of legacy `unit` syntax.
+
 ## Requirements
+
 ### Requirement: Top-level declaration parsing
 The parser SHALL parse a sequence of top-level declarations from the token stream, producing a ProgramNode as the AST root. The first top-level declaration MUST be exactly one `module` declaration. Supported declarations after the module declaration are: `use`, `const`, `struct`, `enum`, `trait`, `entity`, `rule`, `event`, `func`, `extern func`, `template`, `asset`, and `input`.
 
@@ -757,7 +759,7 @@ foreach_stmt = "for" IDENTIFIER "in" expression ":" NEWLINE INDENT { statement }
 - **THEN** the parser produces a foreach statement with loop variable `item`, iterable expression `items`, and the parsed body statements
 
 #### Scenario: Parse foreach over query expression
-- **WHEN** source contains `for hit in query.all[Enemy]():`
+- **WHEN** source contains `for hit in query.children[Enemy](of = self):`
 - **THEN** the parser accepts the query expression as the iterable expression
 
 ### Requirement: Parser recognizes project statements
@@ -852,27 +854,16 @@ When the parser encounters an unexpected token, error messages MUST include the 
 The parser SHALL accept query expressions formed from a normal member expression followed by a bracketed query-filter list and a call suffix. The bracketed filter list SHALL support comma-separated positive traits and `not TraitName` negative predicates.
 
 #### Scenario: Parse module-qualified world query
-- **WHEN** source contains `std.query.exists[Boss]()` in expression position
-- **THEN** the parser treats `std.query.exists` as the member target and parses the bracketed query filter and call suffix on that target
+- **WHEN** source contains `std.query.hierarchy_preorder[Node]()` in expression position
+- **THEN** the parser treats `std.query.hierarchy_preorder` as the member target and parses the bracketed query filter and call suffix on that target
 
 #### Scenario: Parse world query with one trait filter
-- **WHEN** source contains `query.exists[Boss]()` in expression position and `query` is an imported alias
-- **THEN** the parser produces an expression node representing the member target `query.exists`, the filter list `[Boss]`, and an empty call argument list
+- **WHEN** source contains `query.hierarchy_preorder[Node]()` in expression position and `query` is an imported alias
+- **THEN** the parser produces an expression node representing the member target `query.hierarchy_preorder`, the filter list `[Node]`, and an empty call argument list
 
 #### Scenario: Parse query with negative trait filter
-- **WHEN** source contains `query.count[EnemyAI, not Dead]()`
-- **THEN** the parser accepts `not Dead` as a negative query-filter predicate in the bracket list
-
-### Requirement: Query call grammar supports named arguments
-The parser SHALL accept named arguments in query call expressions using `IDENTIFIER = expr` syntax inside the call parentheses.
-
-#### Scenario: Parse nearest query with named argument
-- **WHEN** source contains `query.nearest[Transform, Enemy](from = player_pos)`
-- **THEN** the parser produces a query call expression with a named argument `from`
-
-#### Scenario: Parse overlap query with multiple named arguments
-- **WHEN** source contains `query.overlap_box[Pickup](center = p, size = s)`
-- **THEN** the parser accepts both named arguments and preserves their names in the AST
+- **WHEN** source contains `query.children[Node, not Hidden](of = panel)`
+- **THEN** the parser accepts `not Hidden` as a negative query-filter predicate in the bracket list
 
 ### Requirement: External event and phase parsing
 The parser SHALL accept `[pub] extern event` and `phase` as module-scope declarations. A phase body SHALL parse `from:`, `after:`, `every:`, `max:`, and typed initialized field entries in their defined structural positions.
@@ -1134,7 +1125,7 @@ The parser SHALL accept a bracketed trait access postfix, `expr[TraitRef]`, afte
 - **THEN** the parser produces a trait access node with base `hud.Hud` and trait `text.ScreenLabel`, followed by a member access `visible`
 
 #### Scenario: Query call keeps its filter list
-- **WHEN** source contains `query.all[Enemy]()` and `query.count[EnemyAI, not Dead]()`
+- **WHEN** source contains `query.hierarchy_preorder[Enemy]()` and `query.children[EnemyAI, not Dead](of = self)`
 - **THEN** the parser produces query call expressions with those filter lists, not trait access nodes
 
 #### Scenario: Assignment to a bracketed path
@@ -1155,3 +1146,14 @@ A regular rule SHALL accept `name in dotted_name` as one positive `each:` entry 
 #### Scenario: Malformed binding
 - **WHEN** the trait name is missing after `slot in`
 - **THEN** a diagnostic identifies the missing source and the parser can recover at the following clause
+
+### Requirement: Query calls accept named arguments
+The parser SHALL accept named arguments in query call expressions using `IDENTIFIER = expr` syntax inside the call parentheses.
+
+#### Scenario: Parse child query with named argument
+- **WHEN** source contains `query.children[Node](of = panel)`
+- **THEN** the parser produces a query call expression with a named argument `of`
+
+#### Scenario: Parse multiple named arguments
+- **WHEN** source contains `query.pick[Pickup](center = p, size = s)`
+- **THEN** the parser accepts both named arguments and preserves their names in the AST, and semantic analysis decides whether `pick` exists

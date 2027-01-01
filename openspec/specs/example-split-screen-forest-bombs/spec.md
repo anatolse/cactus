@@ -15,7 +15,7 @@ The repository SHALL provide `examples/split-screen-forest-bombs/forest_bombs.ca
 
 #### Scenario: Example imports required stdlib surfaces
 - **WHEN** `forest_bombs.cactus` is read
-- **THEN** it imports the stdlib modules needed for 3D transforms, 3D mesh rendering, 3D cameras, viewports, input, and 3D physics volume queries
+- **THEN** it imports the stdlib modules needed for 3D transforms, 3D mesh rendering, 3D cameras, viewports, input, and 3D collision tests
 
 ### Requirement: Example demonstrates split-screen 3D player presentation
 The split-screen forest bombs example SHALL declare two local player-controlled gameplay entities and two 3D camera viewport entities that render the scene in left and right screen halves. Each player SHALL be rendered as a capsule mesh. Each camera SHALL be positioned at the player's eye level (first-person) with no back-offset and identity initial rotation.
@@ -51,8 +51,15 @@ The split-screen forest bombs example SHALL model trees as gameplay-destructible
 - **WHEN** the example initializes its forest
 - **THEN** tree instances use varied X/Z positions, scale factors, and growth slowdown values within bounded ranges
 
-### Requirement: Example demonstrates bomb explosions through 3D volume queries
-The split-screen forest bombs example SHALL demonstrate low-polygon sphere bombs thrown in the player's current facing direction that explode and destroy nearby tree roots using `std.physics.volume.query.overlap_sphere[...]`.
+### Requirement: Example remains intentionally minimal UI
+The split-screen forest bombs example SHALL avoid requiring minimap, arrow indicator, render-to-texture, or a dedicated UI DSL.
+
+#### Scenario: Example has no fancy UI dependency
+- **WHEN** the example is compiled for cpp-entt
+- **THEN** successful compilation does not depend on minimap rendering, player-arrow overlay rendering, render-to-texture support, or a first-class UI DSL
+
+### Requirement: Example demonstrates bomb explosions through a pair rule
+The split-screen forest bombs example SHALL demonstrate low-polygon sphere bombs thrown in the player's current facing direction that explode and destroy nearby tree roots with a pair rule over bombs and tree roots.
 
 #### Scenario: Bomb uses authored projectile motion
 - **WHEN** a player throws a bomb in the example
@@ -66,17 +73,10 @@ The split-screen forest bombs example SHALL demonstrate low-polygon sphere bombs
 - **WHEN** a bomb entity is spawned
 - **THEN** it uses a low-polygon sphere mesh asset rather than a box mesh
 
-#### Scenario: Explosion queries nearby trees
+#### Scenario: Explosion finds nearby trees
 - **WHEN** a bomb impact creates an explosion
-- **THEN** the example uses a 3D overlap-sphere query filtered to logical tree roots to find trees in the explosion radius
+- **THEN** the example joins the bomb with the logical tree roots closer to the impact than its blast radius
 
 #### Scenario: Explosion destroys whole trees and updates score
-- **WHEN** the explosion query returns tree roots owned by live tree instances
+- **WHEN** tree roots of live trees lie inside the blast radius
 - **THEN** the example destroys the affected logical trees and updates the throwing player's tree-hit counter
-
-### Requirement: Example remains intentionally minimal UI
-The split-screen forest bombs example SHALL avoid requiring minimap, arrow indicator, render-to-texture, or a dedicated UI DSL.
-
-#### Scenario: Example has no fancy UI dependency
-- **WHEN** the example is compiled for cpp-entt
-- **THEN** successful compilation does not depend on minimap rendering, player-arrow overlay rendering, render-to-texture support, or a first-class UI DSL

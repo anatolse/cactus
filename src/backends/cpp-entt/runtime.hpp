@@ -13,7 +13,6 @@
 #include "backends/cpp-entt/raylib_io.hpp"
 #include "backends/cpp-entt/relation_store.hpp"
 #include "backends/cpp-entt/row_order.hpp"
-#include "backends/cpp-entt/spatial_query.hpp"
 #include "backends/cpp-entt/voxel_surfaces.hpp"
 
 #include <entt/entt.hpp>

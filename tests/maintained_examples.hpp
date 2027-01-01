@@ -83,7 +83,6 @@ inline constexpr auto kMaintainedExamples = std::to_array<std::string_view>({
     "stdlib-fixtures/persistence_save_on_load.cactus",
     "stdlib-fixtures/ranged_fields.cactus",
     "stdlib-fixtures/smooth_volume.cactus",
-    "stdlib-fixtures/spatial_query_ties.cactus",
     "stdlib-fixtures/staged_predicates.cactus",
     "stdlib-fixtures/stdlib_extern_coverage.cactus",
     "stdlib-fixtures/texture_assets.cactus",

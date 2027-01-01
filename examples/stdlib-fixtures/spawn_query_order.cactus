@@ -1,9 +1,8 @@
 module spawn_query_order
 
 use std.core
-use std.query as query
 
-# `query.first` and `query.all` see the order of spawns, so the spawners declare it.
+# `limit:` and a last write see the order of spawns, so the spawners declare it.
 
 trait Pickup:
     let kind: int = 0
@@ -44,12 +43,13 @@ rule SpawnCoinLate:
     on GemFirst:
         spawn Coin()
 
-rule Read:
+rule ReadFirst:
+    each: Pickup as p
+    limit: 1
     on tick:
-        match query.first[Pickup]():
-            Pickup as p =>
-                Book[Log].first = p.kind
-        for item in query.all[Pickup]():
-            match item:
-                Pickup as p =>
-                    Book[Log].last = p.kind
+        Book[Log].first = p.kind
+
+rule ReadLast:
+    each: Pickup as p
+    on tick:
+        Book[Log].last = p.kind

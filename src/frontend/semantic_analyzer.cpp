@@ -13942,25 +13942,15 @@ static std::optional<std::string> extract_dotted_path(const ExprNode& expr) {
 }
 
 static bool is_known_query_module(const std::string& name) {
-    return name == "std.query" || name == "std.physics.flat.query" || name == "std.physics.volume.query" ||
-           name == "std.ui";
+    return name == "std.query" || name == "std.ui";
 }
 
 // Whether a known query module actually provides the named function; the
 // codegen only lowers these pairings (everything else becomes broken C++).
 static bool query_module_provides(const std::string& module_name, const std::string& func_name) {
     if (module_name == "std.query") {
-        return func_name == "exists" || func_name == "count" || func_name == "first" || func_name == "all" ||
-               func_name == "parent" || func_name == "children" || func_name == "hierarchy_preorder" ||
+        return func_name == "parent" || func_name == "children" || func_name == "hierarchy_preorder" ||
                func_name == "hierarchy_postorder";
-    }
-    if (module_name == "std.physics.flat.query") {
-        return func_name == "nearest" || func_name == "overlap_box" || func_name == "overlap_circle" ||
-               func_name == "raycast";
-    }
-    if (module_name == "std.physics.volume.query") {
-        return func_name == "nearest" || func_name == "overlap_box" || func_name == "overlap_sphere" ||
-               func_name == "raycast";
     }
     if (module_name == "std.ui") {
         return func_name == "stacking_order";
@@ -14010,24 +14000,6 @@ void SemanticAnalyzer::validate_query_named_args(
     const std::unordered_map<std::string, const ResolvedTrait*>& filter_bindings,
     const std::unordered_map<std::string, TypeInfo>& local_bindings,
     const ResolvedStruct* handler_event) const {
-    auto has_arg = [&](const std::string& name) {
-        return std::ranges::any_of(qcall.named_args, [&](const auto& a) { return a.name == name; });
-    };
-    if (func_name == "nearest" && !has_arg("from")) {
-        errors_.error(qcall.location, "`nearest` requires a `from` named argument");
-    }
-    if (func_name == "overlap_box" && (!has_arg("center") || !has_arg("size"))) {
-        errors_.error(qcall.location, "`overlap_box` requires `center` and `size` named arguments");
-    }
-    if (func_name == "overlap_circle" && (!has_arg("center") || !has_arg("radius"))) {
-        errors_.error(qcall.location, "`overlap_circle` requires `center` and `radius` named arguments");
-    }
-    if (func_name == "overlap_sphere" && (!has_arg("center") || !has_arg("radius"))) {
-        errors_.error(qcall.location, "`overlap_sphere` requires `center` and `radius` named arguments");
-    }
-    if (func_name == "raycast" && (!has_arg("origin") || !has_arg("dir") || !has_arg("max_dist"))) {
-        errors_.error(qcall.location, "`raycast` requires `origin`, `dir`, and `max_dist` named arguments");
-    }
     if (func_name != "parent" && func_name != "children" && func_name != "stacking_order") {
         return;
     }
@@ -15110,25 +15082,18 @@ TypeInfo SemanticAnalyzer::infer_expr_type(const ExprNode& expr,
             }
             return "";
         }();
-        // Only pairings the codegen can lower are valid — e.g. `overlap_sphere`
-        // exists in the volume namespace but not the flat one.
         if (resolved.has_value() && !query_module_provides(resolved->first, resolved->second)) {
             errors_.error(qcall->location,
                           "'" + resolved->second + "' is not a query function of module '" + resolved->first + "'");
         }
         validate_query_named_args(*qcall, func_name, filter_bindings, local_bindings, handler_event);
-        if (func_name == "exists") {
-            return make_bool_type();
-        }
-        if (func_name == "count" || func_name == "stacking_order") {
+        if (func_name == "stacking_order") {
             return make_int_type();
         }
-        if (func_name == "first" || func_name == "nearest" || func_name == "parent" || func_name == "raycast") {
+        if (func_name == "parent") {
             return make_entity_id_type();
         }
-        if (func_name == "all" || func_name == "children" || func_name == "hierarchy_preorder" ||
-            func_name == "hierarchy_postorder" || func_name == "overlap_box" || func_name == "overlap_circle" ||
-            func_name == "overlap_sphere") {
+        if (func_name == "children" || func_name == "hierarchy_preorder" || func_name == "hierarchy_postorder") {
             return make_list_type(make_entity_id_type());
         }
         return make_unknown_type();

@@ -302,7 +302,7 @@ TEST_CASE("Reduce: count of a name that is not a pair binding is rejected", "[se
 }
 
 TEST_CASE("Reduce: reducer inputs must be pure", "[semantic][rule-reduce]") {
-    CHECK(analyze(grouped_rule("team", "        n = sum(query.count[Enemy]())\n",
+    CHECK(analyze(grouped_rule("team", "        n = sum(query.hierarchy_preorder[Enemy]())\n",
                                        "        let x = 1\n"))
               .has("pure"));
 }

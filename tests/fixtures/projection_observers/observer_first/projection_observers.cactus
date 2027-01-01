@@ -1,7 +1,6 @@
 module projection_observers
 
 use std.core
-use std.query as query
 
 # Observers of a projected trait must see it whatever the declaration order.
 
@@ -22,11 +21,12 @@ rule Unmarked:
         b.unmarked += 1
 
 rule Found:
-    each:
-        Body as b
+    each: Mark
+    reduce:
+        marks = count()
     on tick:
-        if query.exists[Mark]():
-            b.found += 1
+        if marks > 0:
+            Target[Body].found += 1
 
 rule Project:
     each:

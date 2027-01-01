@@ -45,14 +45,15 @@ rule SpawnGems:
 
 rule PickFirst:
     on tick:
-        let first = query.first[Pickup]()
-        match first:
-            Pickup as p =>
-                Board[Winner].kind = p.kind
+        for item in query.hierarchy_preorder[Pickup]():
+            match item:
+                Pickup as p =>
+                    Board[Winner].kind = p.kind
+                    return
 
 rule PickLast:
     on tick:
-        for item in query.all[Pickup]():
+        for item in query.hierarchy_preorder[Pickup]():
             match item:
                 Pickup as p =>
                     Board[Winner].last_kind = p.kind

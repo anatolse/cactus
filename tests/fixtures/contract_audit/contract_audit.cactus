@@ -18,10 +18,6 @@ trait Tally:
     var stamps: int = 0
 
 trait Lookup:
-    var count: int = 0
-    var found: bool = false
-    var first: entity_id
-    var all: list[entity_id]
     var up: entity_id
     var kids: list[entity_id]
     var pre: list[entity_id]
@@ -81,12 +77,8 @@ rule Look:
     each:
         Lookup as l
     on tick:
-        l.count = query.count[Node]()
-        l.found = query.exists[Node]()
-        l.first = query.first[Node]()
-        l.all = query.all[Node]()
         l.kids = query.children[Node](of = self)
-        l.up = query.parent(of = query.first[Node]())
+        l.up = query.parent(of = self)
         l.pre = query.hierarchy_preorder[Node]()
         l.post = query.hierarchy_postorder[Node]()
         l.flat_x = flat.world_position(FlatMarker).x

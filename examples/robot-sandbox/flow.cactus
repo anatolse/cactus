@@ -14,7 +14,6 @@ module flow
 
 use std.core
 use std.input as inp
-use std.query as query
 use std.math as math
 use std.text as text
 use std.app as app
@@ -90,6 +89,7 @@ rule StartNewGame:
 
 rule WatchGeneration:
     each:
+        world.WorldVolume
         voxel.Volume as volume
     when:
         game.Game[game.Session].mode == game.Mode.Generating
@@ -106,8 +106,7 @@ rule WatchGeneration:
         game.Game[game.Session].settle = 0
         let start = robot.spawn_position(world.Generator[world.Generation].spawn_x, world.Generator[world.Generation].spawn_z, world.Generator[world.Generation].spawn_floor)
         let scale = robot.model_scale(models.bounds_size(robot.RobotModel))
-        let terrain = query.first[world.WorldVolume]()
-        spawn PlayerRobot(position = start, model_scale = scale, terrain = terrain)
+        spawn PlayerRobot(position = start, model_scale = scale, terrain = self)
         emit game.WorldReady:
             fresh = true
 
@@ -316,11 +315,14 @@ rule LoadFailed:
 # ── Exit ─────────────────────────────────────────────────────────────────────
 
 rule Exit:
+    each: voxel.Volume
+    reduce:
+        worlds = count()
     when:
         not game.Game[game.Session].busy
 
     on game.ExitRequested:
-        if game.Game[game.Session].dirty and query.exists[voxel.Volume]():
+        if game.Game[game.Session].dirty and worlds > 0:
             game.Game[game.Session].return_mode = game.Game[game.Session].mode
             game.Game[game.Session].mode = game.Mode.ConfirmExit
             return

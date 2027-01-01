@@ -1167,6 +1167,33 @@ TEST_CASE("exit quits at once without unsaved changes", "[runtime][codegen-entt]
     CHECK(backend::quit_requested());
 }
 
+TEST_CASE("exit without a world quits at once, even with unsaved changes", "[runtime][codegen-entt][robot-sandbox]") {
+    World world;
+    world.frame();
+    REQUIRE(world.count<Volume>() == 0);
+    world.session().dirty = true;
+    world.script().exit   = true;
+    world.frame();
+    CHECK(backend::quit_requested());
+    CHECK(world.session().mode == Mode::Start);
+}
+
+TEST_CASE("the menu camera draws only while no first-person view exists", "[runtime][codegen-entt][robot-sandbox]") {
+    World world;
+    const auto menu_active = [&] {
+        const auto view = world.registry.view<cactus_gen::hud::MenuView, cactus_gen::stdlib::camera::viewport::Viewport>();
+        REQUIRE(view.begin() != view.end());
+        return world.registry.get<cactus_gen::stdlib::camera::viewport::Viewport>(*view.begin()).active;
+    };
+    world.frame(2);
+    REQUIRE(world.count<cactus_gen::robot::FirstPersonView>() == 0);
+    CHECK(menu_active());
+    world.new_game();
+    world.frame(2);
+    REQUIRE(world.count<cactus_gen::robot::FirstPersonView>() == 1);
+    CHECK_FALSE(menu_active());
+}
+
 TEST_CASE("exit with unsaved changes asks first, and discarding quits", "[runtime][codegen-entt][robot-sandbox]") {
     World world;
     world.new_game();

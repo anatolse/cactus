@@ -93,7 +93,7 @@ The compiler SHALL report an error, in non-stdlib modules, when a named field ac
 - **THEN** compilation fails with an error naming `Game` and `Match`
 
 ### Requirement: Observable spawn order must be defined
-When two handlers can run in the same activation, have no schedule or event-flow path between them, neither runs in a later commit round than the other (a lifecycle handler runs after every phase or host-event handler of its activation), and both spawn entities, the compiler SHALL check whether their creation order is observable. It is observable when some reachable archetype descended from each spawner's templates matches the domain of one rule, and that rule's result changes when its rows are permuted, as the correctness definition states. It is also observable when such an archetype can match a native query, called by any reachable handler, whose result is ordered by creation or breaks ties by creation. A query that only counts matches or tests that one exists does not observe the order. When the order is observable, compilation SHALL fail. The diagnostic SHALL name both spawners, the rule that observes their order, and suggest an `after:` in either direction. When the order is not observable, the program SHALL compile and the backend MAY create the entities in any order.
+When two handlers can run in the same activation, have no schedule or event-flow path between them, neither runs in a later commit round than the other (a lifecycle handler runs after every phase or host-event handler of its activation), and both spawn entities, the compiler SHALL check whether their creation order is observable. It is observable when some reachable archetype descended from each spawner's templates matches the domain of one rule, and that rule's result changes when its rows are permuted, as the correctness definition states. It is also observable when such an archetype can match a native query, called by any reachable handler, whose result is ordered by creation or breaks ties by creation. A rule that only counts its rows does not observe the order. When the order is observable, compilation SHALL fail. The diagnostic SHALL name both spawners, the rule that observes their order, and suggest an `after:` in either direction. When the order is not observable, the program SHALL compile and the backend MAY create the entities in any order.
 
 #### Scenario: Two spawners feed a limit
 - **WHEN** two unordered handlers of one activation spawn `Coin` and `Gem`, both carrying `Pickup`, and a rule `each: Pickup` uses `limit: 1`
@@ -108,15 +108,15 @@ When two handlers can run in the same activation, have no schedule or event-flow
 - **THEN** the program compiles
 
 #### Scenario: A first-match query observes the order
-- **WHEN** two unordered handlers spawn `Coin` and `Gem`, both carrying `Pickup`, and a handler without rows calls `query.first[Pickup]()`
+- **WHEN** two unordered handlers spawn `Coin` and `Gem`, both carrying `Pickup`, and a handler without rows loops over `query.hierarchy_preorder[Pickup]()` and keeps only the first match
 - **THEN** compilation fails naming both spawners and the handler that calls the query
 
 #### Scenario: A list query observes the order
-- **WHEN** the only reader iterates `query.all[Pickup]()` or `query.children[Pickup](of = self)`
+- **WHEN** the only reader iterates `query.children[Pickup](of = self)`
 - **THEN** compilation fails naming both spawners and the reader
 
 #### Scenario: Counting does not observe the order
-- **WHEN** the only readers of both spawns call `query.count[Pickup]()` and `query.exists[Pickup]()`
+- **WHEN** the only reader of both spawns is a pair rule over `log: Log` and `item: Pickup` that writes `n = count()` of `reduce per log` to `log`
 - **THEN** the program compiles
 
 #### Scenario: The query cannot match both
@@ -232,3 +232,14 @@ When a rule can observe the order of the rows of a relation, and a rule keeps th
 #### Scenario: Kept rows that are only tested
 - **WHEN** the only use of `Near` is the test `Near(item, log)` in the `where:` of a rule that writes only fields of `item` with `limit: 1 per item`
 - **THEN** the program compiles
+
+### Requirement: A grouped reduction is reachable through its group
+The pair domain of a `reduce per` rule SHALL match when its group binding matches a reachable archetype, whether or not the other binding does, because the rule also runs for a group without rows. The compiler SHALL still reject the rule when no reachable archetype matches the group binding.
+
+#### Scenario: A grouped reduction that creates its own partners
+- **WHEN** a rule over `unit: Unit` and `bar: Bar` with `reduce per unit: bars = count()` spawns the only template that carries `Bar` when `bars` is 0, and an archetype with `Unit` is reachable
+- **THEN** the program compiles and the archetype with `Bar` is reachable
+
+#### Scenario: A grouped reduction without a group
+- **WHEN** a rule over `unit: Unit` and `bar: Bar` uses `reduce per unit:` and no reachable archetype carries `Unit`
+- **THEN** compilation fails with an error that names the binding `unit`

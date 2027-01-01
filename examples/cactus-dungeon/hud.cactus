@@ -2,7 +2,6 @@ module hud
 
 use std.core
 use session
-use std.query as query
 use std.text as text
 use std.math as math
 use std.math.quat as quat
@@ -84,6 +83,10 @@ pub state RoomSelection:
         let target: entity_id
 
 trait RoomChoice
+
+# How many choices come before this one, by x and then by z.
+trait RoomRank:
+    let index: int
 pub single trait MapClick
 
 # The minimap's view.
@@ -335,12 +338,13 @@ rule TopValues:
         statistics.UnitCounts as units
         statistics.RoomCounts as rooms
         statistics.FoodCounts as food
+    after: controls.CountHeld
     where: self == world.Human
 
     on tick:
         emit CaptionText:
             kind = CaptionKind.Top
-            value = text.format("Gold: {}  Robots: {}  Knights: {}  Hand: {}/{}  Beds: {}  Food ready: {}  {}", player.gold, units.robots, units.knights, query.count[units.Order.Held](), controls.HAND_SIZE, rooms.beds, food.ready, session.Game[session.Session].status)
+            value = text.format("Gold: {}  Robots: {}  Knights: {}  Hand: {}/{}  Beds: {}  Food ready: {}  {}", player.gold, units.robots, units.knights, controls.Overview[controls.Hand].held, controls.HAND_SIZE, rooms.beds, food.ready, session.Game[session.Session].status)
 
 rule BrowsableRooms:
     each:
@@ -352,24 +356,45 @@ rule BrowsableRooms:
         room.kind == HudRoot[RoomBrowser].kind
     keep RoomChoice
 
-rule ChooseRoom:
-    each: RoomBrowser as browser
+rule RankRooms:
+    pairs:
+        room:
+            RoomChoice
+            voxel.Cell as cell
+        other:
+            RoomChoice
+            voxel.Cell as before
+    group: choices
+    where: before.x < cell.x or (before.x == cell.x and before.z < cell.z)
+    reduce per room:
+        earlier = count()
+    keep RoomRank on room if true:
+        index = earlier
+
+rule WrapPage:
+    pairs:
+        root: RoomBrowser as browser
+        room: RoomRank
+    reduce per root:
+        choices = count()
 
     on tick:
-        let choices = query.all[RoomChoice]()
-        var count = 0
-        for choice in choices:
-            count += 1
-        if count == 0:
-            add RoomSelection.Empty
+        if choices == 0:
+            add RoomSelection.Empty to root
             return
-        browser.page = (browser.page % count + count) % count
-        var index = 0
-        for choice in choices:
-            if index == browser.page:
-                add RoomSelection.Selected:
-                    target = choice
-            index += 1
+        browser.page = (browser.page % choices + choices) % choices
+
+rule ChooseRoom:
+    pairs:
+        root: RoomBrowser as browser
+        room: RoomRank as rank
+    after: WrapPage
+    where: rank.index == browser.page
+    limit: 1 per root
+
+    on tick:
+        add RoomSelection.Selected to root:
+            target = room
 
 rule EmptyRoomInfo:
     each: RoomSelection.Empty
@@ -570,17 +595,22 @@ rule ClickMinimap:
         controls.Overview[controls.Rig].focus = vec3(point.x, 1.5, point.y)
 
 rule CreateBars:
-    each: units.Unit
+    pairs:
+        unit: units.Unit
+        bar:
+            Bar
+            Parent as link
+    where: link.parent == unit
+    reduce per unit:
+        bars = count()
 
     on input:
-        for child in query.children[Bar](of = self):
-            match child:
-                Bar =>
-                    return
-        spawn UnitBar(owner = self, kind = BarKind.HealthBackground, height = 1.5)
-        spawn UnitBar(owner = self, kind = BarKind.Health, height = 1.53)
-        spawn UnitBar(owner = self, kind = BarKind.XPBackground, height = 1.38)
-        spawn UnitBar(owner = self, kind = BarKind.XP, height = 1.41)
+        if bars > 0:
+            return
+        spawn UnitBar(owner = unit, kind = BarKind.HealthBackground, height = 1.5)
+        spawn UnitBar(owner = unit, kind = BarKind.Health, height = 1.53)
+        spawn UnitBar(owner = unit, kind = BarKind.XPBackground, height = 1.38)
+        spawn UnitBar(owner = unit, kind = BarKind.XP, height = 1.41)
 
 rule BarValues:
     pairs:

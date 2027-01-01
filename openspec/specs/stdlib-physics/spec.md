@@ -1,7 +1,9 @@
 ## Purpose
 
-Define the `std.physics` stdlib module, including 2D (`flat`) and 3D (`volume`) kinematic physics traits, collider-backed cast/overlap world queries with stable contact semantics, and the trait-filtered query namespace — all driven passively without user-authored rules.
+Define the `std.physics` stdlib module, including 2D (`flat`) and 3D (`volume`) kinematic physics traits, and collider-backed cast/overlap world queries with stable contact semantics — all driven passively without user-authored rules.
+
 ## Requirements
+
 ### Requirement: std.physics.flat provides collider-backed 2D world query result types
 The `std.physics.flat` module SHALL provide public query result types that represent collider-backed 2D query outcomes as an algebraic neutral-or-hit value, without using invalid `entity_id` values as miss sentinels.
 
@@ -73,44 +75,6 @@ For 3D, the `std.physics.volume` stdlib controller (`stdlib-character-body`) SHA
 #### Scenario: Setting velocity drives movement
 - **WHEN** a user rule writes `CharacterBody.velocity = vec3(5.0, 0.0, 0.0)` in `on fixed_tick` for a 3D body
 - **THEN** the stdlib controller moves the entity by that velocity × dt in the same tick, resolving collisions
-
-### Requirement: std.physics.flat exposes trait-filtered query namespace
-The `std.physics.flat` stdlib surface SHALL expose a `query` namespace containing 2D spatial query expressions. These queries SHALL support bracketed trait filters and named geometry arguments.
-
-#### Scenario: Flat query namespace is available
-- **WHEN** authored code imports `std.physics.flat.query`
-- **THEN** 2D spatial queries such as `nearest` and `overlap_box` are available in expression position
-
-#### Scenario: Flat nearest query supports trait filters
-- **WHEN** authored code uses `query.nearest[Transform, Enemy](from = p)`
-- **THEN** the query result is filtered by both 2D spatial proximity and the listed traits
-
-#### Scenario: Flat circle overlap query is available
-- **WHEN** authored code uses `query.overlap_circle[Pickup](center = p, radius = 24.0)`
-- **THEN** the query performs a 2D circle-overlap search filtered by the listed traits
-
-#### Scenario: Flat raycast query is available
-- **WHEN** authored code uses `query.raycast[Wall](origin = p, dir = d, max_dist = 100.0)`
-- **THEN** the query performs a 2D raycast filtered by the listed traits
-
-### Requirement: std.physics.volume exposes trait-filtered query namespace
-The `std.physics.volume` stdlib surface SHALL expose a `query` namespace containing 3D spatial query expressions. These queries SHALL mirror the flat namespace shape while using 3D spatial values.
-
-#### Scenario: Volume query namespace is available
-- **WHEN** authored code imports `std.physics.volume.query`
-- **THEN** 3D spatial queries are available in expression position
-
-#### Scenario: Volume nearest query uses 3D input
-- **WHEN** authored code uses `query.nearest[Transform, Enemy](from = p3)` from the volume namespace
-- **THEN** the query interprets `from` as a 3D spatial point and matches only entities satisfying the listed trait filters
-
-#### Scenario: Volume sphere overlap query is available
-- **WHEN** authored code uses `query.overlap_sphere[Pickup](center = p3, radius = 2.0)`
-- **THEN** the query performs a 3D sphere-overlap search filtered by the listed traits
-
-#### Scenario: Volume raycast query is available
-- **WHEN** authored code uses `query.raycast[Wall](origin = p3, dir = d3, max_dist = 100.0)`
-- **THEN** the query performs a 3D raycast filtered by the listed traits
 
 ### Requirement: std.physics.volume provides a shape-agnostic sweep between rule bindings
 The `std.physics.volume` module SHALL provide `SweepHit` with fields `hit: bool`, `other: entity_id`, `t: float`, `point: vec3`, `normal: vec3`, and `surface: vec3`, and a pure function `sweep(subject, delta: vec3, target) SweepHit`. `sweep` SHALL report where the subject's collider first touches the target's collider when the subject moves by `delta` from its current position, whatever shape kinds the two colliders have. `normal` SHALL point from the target toward the subject at the contact. `surface` SHALL be the target's surface normal at the contact: for a box contact on an edge or corner, the normal of the adjacent face that `delta` meets most directly (with zero `delta`, the face closest to `normal`); for a sphere or capsule target, equal to `normal`. A miss SHALL have zero `normal` and `surface`. A subject that already touches or overlaps the target SHALL be blocked at `t = 0.0` only when a non-zero `delta` moves it further into the target; motion out of or along the contact SHALL NOT be blocked by that contact. `subject` and `target` SHALL each be a binding of the enclosing rule; any other `entity_id` expression in those positions SHALL be a compile error.

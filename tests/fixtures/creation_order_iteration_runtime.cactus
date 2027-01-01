@@ -19,7 +19,6 @@ trait Offspring:
 trait Log:
     var emitted: int = 0
     var newest: int = 0
-    var first: int = 0
     var all: int = 0
 
 entity Board:
@@ -88,22 +87,12 @@ rule TrackNewest:
     on tick:
         Board[Log].newest = it.id
 
-event Oldest
-
 event Listed
 
 rule ListItems:
     on tick:
-        emit Oldest to query.first[Item]()
-        for item in query.all[Item]():
+        for item in query.hierarchy_preorder[Item]():
             emit Listed to item
-
-rule RecordOldest:
-    each:
-        Item as it
-
-    on Oldest:
-        Board[Log].first = it.id
 
 rule RecordListed:
     each:

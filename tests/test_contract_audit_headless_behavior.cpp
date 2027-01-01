@@ -49,7 +49,7 @@ TEST_CASE("an audited frame of a correct program reports nothing", "[contract-au
 TEST_CASE("a read missing from the contract fails with the handler, field and location", "[contract-audit]") {
     const auto failures =
         failures_with(kHeal, [](audit::ContractAuditContract& contract) { contract.reads.erase("contract_audit.Health.regen"); });
-    CHECK(any_failure_names(failures, {kHeal, "reads contract_audit.Health.regen", "contract_audit.cactus:61"}));
+    CHECK(any_failure_names(failures, {kHeal, "reads contract_audit.Health.regen", "contract_audit.cactus:57"}));
 }
 
 TEST_CASE("a write of another kind fails and names both kinds", "[contract-audit]") {
@@ -61,7 +61,7 @@ TEST_CASE("a write of another kind fails and names both kinds", "[contract-audit
 TEST_CASE("an emit missing from the contract fails", "[contract-audit]") {
     const auto failures =
         failures_with(kHeal, [](audit::ContractAuditContract& contract) { contract.emits.erase("contract_audit.Healed"); });
-    CHECK(any_failure_names(failures, {kHeal, "emits contract_audit.Healed", "contract_audit.cactus:63"}));
+    CHECK(any_failure_names(failures, {kHeal, "emits contract_audit.Healed", "contract_audit.cactus:59"}));
 }
 
 TEST_CASE("a trait access missing from the contract fails at the storage", "[contract-audit]") {

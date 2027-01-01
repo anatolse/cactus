@@ -465,6 +465,14 @@ TEST_CASE("ModuleResolver: circular dependency detected", "[resolver]") {
     CHECK(result.empty());
 }
 
+TEST_CASE("ModuleResolver: the stdlib has no spatial query modules", "[resolver]") {
+    const auto stdlib = fs::path(CACTUS_TEST_SOURCE_DIR) / "stdlib";
+    REQUIRE_FALSE(cactus::ModuleResolver::locate_file("std.query", {stdlib}).empty());
+    for (const auto* module : {"std.physics.flat.query", "std.physics.volume.query"}) {
+        CHECK(cactus::ModuleResolver::locate_file(module, {stdlib}).empty());
+    }
+}
+
 TEST_CASE("ModuleResolver: module not found error", "[resolver]") {
     ErrorReporter errors;
     ModuleResolver resolver(errors);

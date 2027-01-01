@@ -218,7 +218,8 @@ TEST_CASE("Projection fusion: a world scan of the trait keeps it stored", "[proj
 rule Census:
     each: Out as o
     on late_tick:
-        o.count = query.count[Copy]()
+        for copy in query.hierarchy_preorder[Copy]():
+            o.count = 1
 )") == nullptr);
 }
 

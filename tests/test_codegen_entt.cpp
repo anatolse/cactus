@@ -3635,81 +3635,6 @@ TEST_CASE("Codegen EnTT: Camera trait no longer has active field after multi-vie
 
 // ── Query expression backend codegen tests ──────────────────────────────────
 
-static const char* const kQueryPreamble =
-    "use std.query as query\n"
-    "pub event tick:\n"
-    "    dt: float\n"
-    "trait Boss:\n"
-    "    var hp: int\n"
-    "trait Enemy:\n"
-    "    var hp: int\n"
-    "trait Dead\n";
-
-TEST_CASE("Codegen EnTT: query.exists lowers to entt view begin/end check", "[codegen-entt][query]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(std::string(kQueryPreamble) +
-                                       "rule S:\n"
-                                       "    on tick:\n"
-                                       "        if query.exists[Boss]():\n"
-                                       "            let x = 1\n",
-                                   program);
-
-    const auto code = CppEnttCodegen::generate(decorated);
-    CHECK(code.contains("registry.view<::cactus_gen::Boss>()"));
-    CHECK(code.contains("view.begin() != view.end()"));
-}
-
-TEST_CASE("Codegen EnTT: query.exists with negation lowers to excluded view", "[codegen-entt][query]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(std::string(kQueryPreamble) +
-                                       "rule S:\n"
-                                       "    on tick:\n"
-                                       "        if query.exists[Enemy, not Dead]():\n"
-                                       "            let x = 1\n",
-                                   program);
-
-    const auto code = CppEnttCodegen::generate(decorated);
-    CHECK(code.contains("registry.view<::cactus_gen::Enemy>(entt::exclude<::cactus_gen::Dead>)"));
-}
-
-TEST_CASE("Codegen EnTT: query.count lowers to counting loop", "[codegen-entt][query]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(std::string(kQueryPreamble) +
-                                       "rule S:\n"
-                                       "    on tick:\n"
-                                       "        let n = query.count[Enemy, not Dead]()\n",
-                                   program);
-
-    const auto code = CppEnttCodegen::generate(decorated);
-    CHECK(code.contains("registry.view<::cactus_gen::Enemy>(entt::exclude<::cactus_gen::Dead>)"));
-    CHECK(code.contains("std::ranges::distance"));
-}
-
-TEST_CASE("Codegen EnTT: query.first lowers to an oldest-match scan", "[codegen-entt][query]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(std::string(kQueryPreamble) +
-                                       "rule S:\n"
-                                       "    on tick:\n"
-                                       "        let t = query.first[Boss]()\n",
-                                   program);
-
-    const auto code = CppEnttCodegen::generate(decorated);
-    CHECK(code.contains("cactus::runtime::entt_backend::oldest(registry, registry.view<::cactus_gen::Boss>())"));
-}
-
-TEST_CASE("Codegen EnTT: query.all lowers to a creation-ordered snapshot", "[codegen-entt][query]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(std::string(kQueryPreamble) +
-                                       "rule S:\n"
-                                       "    on tick:\n"
-                                       "        let all = query.all[Enemy]()\n",
-                                   program);
-
-    const auto code = CppEnttCodegen::generate(decorated);
-    CHECK(code.contains(
-        "cactus::runtime::entt_backend::creation_ordered(registry, registry.view<::cactus_gen::Enemy>())"));
-}
-
 TEST_CASE("Codegen EnTT: query.children lowers to the runtime children walk", "[codegen-entt][query][hierarchy]") {
     ProgramNode program;
     auto decorated = full_pipeline(
@@ -3863,137 +3788,11 @@ TEST_CASE("Codegen EnTT: fully qualified std.query path is lowered correctly", "
         "    var hp: int\n"
         "rule S:\n"
         "    on tick:\n"
-        "        let t = std.query.first[Boss]()\n",
+        "        let t = std.query.hierarchy_preorder[Boss]()\n",
         program);
 
     const auto code = CppEnttCodegen::generate(decorated);
-    CHECK(code.contains("cactus::runtime::entt_backend::oldest(registry, registry.view<::cactus_gen::Boss>())"));
-}
-
-static const char* const kFlatQueryPreamble =
-    "use std.physics.flat.query as query\n"
-    "pub event tick:\n"
-    "    dt: float\n"
-    "trait WorldTransform:\n"
-    "    var position: vec2\n"
-    "trait Enemy:\n"
-    "    var hp: int\n"
-    "trait Pickup\n"
-    "trait Collected\n"
-    "trait Wall\n";
-
-TEST_CASE("Codegen EnTT: flat query.nearest lowers to WorldTransform distance search",
-          "[codegen-entt][query][spatial]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(std::string(kFlatQueryPreamble) +
-                                       "rule S:\n"
-                                       "    on tick:\n"
-                                       "        let p = query.nearest[Enemy](from = tick.dt)\n",
-                                   program);
-
-    const auto code = CppEnttCodegen::generate(decorated);
-    CHECK(code.contains("registry.view<::cactus_gen::WorldTransform, ::cactus_gen::Enemy>()"));
-    // call site delegates the search to the shared runtime helper instead of an inline loop
-    CHECK(code.contains("cactus::runtime::entt_backend::query_nearest("));
-    CHECK(code.contains("registry.get<::cactus_gen::WorldTransform>(e).position"));
-    // no reserved double-leading-underscore locals at the call site
-    CHECK(!code.contains("cactus_gen_best"));
-    CHECK(!code.contains("cactus_gen_from"));
-}
-
-TEST_CASE("Codegen EnTT: flat query.overlap_box excludes negative filter matches", "[codegen-entt][query][spatial]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(
-        std::string(kFlatQueryPreamble) +
-            "rule S:\n"
-            "    on tick:\n"
-            "        let p = query.overlap_box[Pickup, not Collected](center = tick.dt, size = tick.dt)\n",
-        program);
-
-    const auto code = CppEnttCodegen::generate(decorated);
-    CHECK(code.contains(
-        "registry.view<::cactus_gen::WorldTransform, ::cactus_gen::Pickup>(entt::exclude<::cactus_gen::Collected>)"));
-    CHECK(code.contains("cactus::runtime::entt_backend::query_overlap_box("));
-    CHECK(code.contains("registry.get<::cactus_gen::WorldTransform>(e).position"));
-    CHECK(!code.contains("cactus_gen_ct"));
-    CHECK(!code.contains("cactus_gen_sz"));
-}
-
-TEST_CASE("Codegen EnTT: flat query.overlap_circle lowers to radius-based search", "[codegen-entt][query][spatial]") {
-    ProgramNode program;
-    auto decorated =
-        full_pipeline(std::string(kFlatQueryPreamble) +
-                          "rule S:\n"
-                          "    on tick:\n"
-                          "        let hits = query.overlap_circle[Enemy](center = tick.dt, radius = tick.dt)\n",
-                      program);
-
-    const auto code = CppEnttCodegen::generate(decorated);
-    CHECK(code.contains("registry.view<::cactus_gen::WorldTransform, ::cactus_gen::Enemy>()"));
-    CHECK(code.contains("cactus::runtime::entt_backend::query_overlap_circle("));
-    CHECK(code.contains("registry.get<::cactus_gen::WorldTransform>(e).position"));
-    CHECK(!code.contains("cactus_gen_rad"));
-}
-
-TEST_CASE("Codegen EnTT: flat query.raycast lowers to directional hit search", "[codegen-entt][query][spatial]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(
-        std::string(kFlatQueryPreamble) +
-            "rule S:\n"
-            "    on tick:\n"
-            "        let hit = query.raycast[Wall](origin = tick.dt, dir = tick.dt, max_dist = tick.dt)\n",
-        program);
-
-    const auto code = CppEnttCodegen::generate(decorated);
-    CHECK(code.contains("registry.view<::cactus_gen::WorldTransform, ::cactus_gen::Wall>()"));
-    CHECK(code.contains("cactus::runtime::entt_backend::query_raycast("));
-    CHECK(code.contains("registry.get<::cactus_gen::WorldTransform>(e).position"));
-    CHECK(!code.contains("cactus_gen_proj"));
-    CHECK(!code.contains("cactus_gen_best"));
-}
-
-static const char* const kVolumeQueryPreamble =
-    "use std.physics.volume.query as query\n"
-    "pub event tick:\n"
-    "    dt: float\n"
-    "trait WorldTransform:\n"
-    "    var position: vec3\n"
-    "trait Enemy:\n"
-    "    var hp: int\n"
-    "trait Pickup\n";
-
-TEST_CASE("Codegen EnTT: volume query.nearest lowers to 3D distance search", "[codegen-entt][query][spatial][3d]") {
-    ProgramNode program;
-    auto decorated = full_pipeline(std::string(kVolumeQueryPreamble) +
-                                       "rule S:\n"
-                                       "    on tick:\n"
-                                       "        let e = query.nearest[Enemy](from = tick.dt)\n",
-                                   program);
-
-    const auto code = CppEnttCodegen::generate(decorated);
-    CHECK(code.contains("registry.view<::cactus_gen::WorldTransform, ::cactus_gen::Enemy>()"));
-    CHECK(code.contains("cactus::runtime::entt_backend::query_nearest("));
-    CHECK(code.contains("registry.get<::cactus_gen::WorldTransform>(e).position"));
-    CHECK(!code.contains("cactus_gen_dz"));
-    CHECK(!code.contains("cactus_gen_best"));
-}
-
-TEST_CASE("Codegen EnTT: volume query.overlap_sphere lowers to 3D radius search",
-          "[codegen-entt][query][spatial][3d]") {
-    ProgramNode program;
-    auto decorated =
-        full_pipeline(std::string(kVolumeQueryPreamble) +
-                          "rule S:\n"
-                          "    on tick:\n"
-                          "        let hits = query.overlap_sphere[Enemy](center = tick.dt, radius = tick.dt)\n",
-                      program);
-
-    const auto code = CppEnttCodegen::generate(decorated);
-    CHECK(code.contains("registry.view<::cactus_gen::WorldTransform, ::cactus_gen::Enemy>()"));
-    CHECK(code.contains("cactus::runtime::entt_backend::query_overlap_sphere("));
-    CHECK(code.contains("registry.get<::cactus_gen::WorldTransform>(e).position"));
-    CHECK(!code.contains("cactus_gen_dz"));
-    CHECK(!code.contains("cactus_gen_ct"));
+    CHECK(code.contains("cactus::runtime::entt_backend::hierarchy_order(registry, "));
 }
 
 // ── Hierarchical entity templates (dsl-hierarchical-entity-templates) ───────
@@ -8972,6 +8771,18 @@ TEST_CASE("Codegen EnTT: a limit without order by takes rows in creation order",
     REQUIRE(taken != std::string::npos);
     CHECK(taken < loop);
     CHECK(code.find(">= cactus_gen_limit_", loop) != std::string::npos);
+}
+
+TEST_CASE("Codegen EnTT: a reduction that only counts leaves no unused row variable", "[codegen-entt][rule-reduce]") {
+    const auto code = emit_named_rule(iteration_order_traits() +
+                                          "rule Count:\n"
+                                          "    each: Surface\n"
+                                          "    reduce:\n"
+                                          "        surfaces = count()\n"
+                                          "    on tick:\n"
+                                          "        Game[Board].last = surfaces\n",
+                                      "Count");
+    CHECK(code.contains("for ([[maybe_unused]] const auto entity :"));
 }
 
 TEST_CASE("Codegen EnTT: a self-only pass keeps unordered view iteration", "[codegen-entt][rule-order-by]") {

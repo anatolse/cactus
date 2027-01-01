@@ -2472,19 +2472,6 @@ static std::string lower_ecs_query_call(const QueryCallExpr& qcall,
                                         const std::string& func_name,
                                         const auto& emit_arg,
                                         const DecoratedProgram& program) {
-    const std::string view = "registry.view" + build_view_suffix(qcall.filters, {}, &program);
-    if (func_name == "exists") {
-        return "[&]{ auto view = " + view + "; return view.begin() != view.end(); }()";
-    }
-    if (func_name == "count") {
-        return "[&]{ return static_cast<int>(std::ranges::distance(" + view + ")); }()";
-    }
-    if (func_name == "first") {
-        return "cactus::runtime::entt_backend::oldest(registry, " + view + ")";
-    }
-    if (func_name == "all") {
-        return "cactus::runtime::entt_backend::creation_ordered(registry, " + view + ")";
-    }
     if (func_name == "children") {
         const std::string of_expr = find_named_arg_value(qcall.named_args, "of", emit_arg);
         return "cactus::runtime::entt_backend::hierarchy_children(registry, " +
@@ -2507,72 +2494,6 @@ static std::string lower_ecs_query_call(const QueryCallExpr& qcall,
                parent_comp + " != nullptr) { return " + parent_comp + "->parent; } return entt::entity{entt::null}; }()";
     }
     return "/* unsupported std.query func: " + func_name + " */";
-}
-
-static std::string lower_flat_spatial_query(const QueryCallExpr& qcall,
-                                            const std::string& func_name,
-                                            const auto& emit_arg,
-                                            const DecoratedProgram& program) {
-    const std::string wt          = EnttCodegenUtils::trait_cpp_name("std.transform.flat.WorldTransform", program);
-    const std::string view        = "registry.view" + build_view_suffix(qcall.filters, wt, &program);
-    const std::string position_of = "[&](entt::entity e) { return registry.get<" + wt + ">(e).position; }";
-    if (func_name == "nearest") {
-        const std::string from = find_named_arg_value(qcall.named_args, "from", emit_arg);
-        return "cactus::runtime::entt_backend::query_nearest(registry, " + view + ", " + from + ", " + position_of + ")";
-    }
-    if (func_name == "overlap_box") {
-        const std::string center = find_named_arg_value(qcall.named_args, "center", emit_arg);
-        const std::string size   = find_named_arg_value(qcall.named_args, "size", emit_arg);
-        return "cactus::runtime::entt_backend::query_overlap_box(registry, " + view + ", " + center + ", " + size + ", " +
-               position_of + ")";
-    }
-    if (func_name == "overlap_circle") {
-        const std::string center = find_named_arg_value(qcall.named_args, "center", emit_arg);
-        const std::string radius = find_named_arg_value(qcall.named_args, "radius", emit_arg);
-        return "cactus::runtime::entt_backend::query_overlap_circle(registry, " + view + ", " + center + ", " + radius +
-               ", " + position_of + ")";
-    }
-    if (func_name == "raycast") {
-        const std::string origin   = find_named_arg_value(qcall.named_args, "origin", emit_arg);
-        const std::string dir      = find_named_arg_value(qcall.named_args, "dir", emit_arg);
-        const std::string max_dist = find_named_arg_value(qcall.named_args, "max_dist", emit_arg);
-        return "cactus::runtime::entt_backend::query_raycast(registry, " + view + ", " + origin + ", " + dir + ", " +
-               max_dist + ", " + position_of + ")";
-    }
-    return "/* unsupported std.physics.flat.query func: " + func_name + " */";
-}
-
-static std::string lower_volume_spatial_query(const QueryCallExpr& qcall,
-                                              const std::string& func_name,
-                                              const auto& emit_arg,
-                                              const DecoratedProgram& program) {
-    const std::string wt          = EnttCodegenUtils::trait_cpp_name("std.transform.volume.WorldTransform", program);
-    const std::string view        = "registry.view" + build_view_suffix(qcall.filters, wt, &program);
-    const std::string position_of = "[&](entt::entity e) { return registry.get<" + wt + ">(e).position; }";
-    if (func_name == "nearest") {
-        const std::string from = find_named_arg_value(qcall.named_args, "from", emit_arg);
-        return "cactus::runtime::entt_backend::query_nearest(registry, " + view + ", " + from + ", " + position_of + ")";
-    }
-    if (func_name == "overlap_box") {
-        const std::string center = find_named_arg_value(qcall.named_args, "center", emit_arg);
-        const std::string size   = find_named_arg_value(qcall.named_args, "size", emit_arg);
-        return "cactus::runtime::entt_backend::query_overlap_box(registry, " + view + ", " + center + ", " + size + ", " +
-               position_of + ")";
-    }
-    if (func_name == "overlap_sphere") {
-        const std::string center = find_named_arg_value(qcall.named_args, "center", emit_arg);
-        const std::string radius = find_named_arg_value(qcall.named_args, "radius", emit_arg);
-        return "cactus::runtime::entt_backend::query_overlap_sphere(registry, " + view + ", " + center + ", " + radius +
-               ", " + position_of + ")";
-    }
-    if (func_name == "raycast") {
-        const std::string origin   = find_named_arg_value(qcall.named_args, "origin", emit_arg);
-        const std::string dir      = find_named_arg_value(qcall.named_args, "dir", emit_arg);
-        const std::string max_dist = find_named_arg_value(qcall.named_args, "max_dist", emit_arg);
-        return "cactus::runtime::entt_backend::query_raycast(registry, " + view + ", " + origin + ", " + dir + ", " +
-               max_dist + ", " + position_of + ")";
-    }
-    return "/* unsupported std.physics.volume.query func: " + func_name + " */";
 }
 
 // The sibling-local (z_index, creation ordinal) stacking order behind
@@ -2644,12 +2565,6 @@ static std::string lower_query_by_module(const auto& qcall,
                                          const std::string& func_name) {
     if (module == "std.query") {
         return lower_ecs_query_call(qcall, func_name, emit_arg, program);
-    }
-    if (module == "std.physics.flat.query") {
-        return lower_flat_spatial_query(qcall, func_name, emit_arg, program);
-    }
-    if (module == "std.physics.volume.query") {
-        return lower_volume_spatial_query(qcall, func_name, emit_arg, program);
     }
     if (module == "std.ui") {
         return lower_ui_query_call(qcall, func_name, emit_arg, program);
@@ -9790,7 +9705,7 @@ static void emit_reduced_unary_handler_body(std::ostringstream& out,
     const auto active = activation_condition(sys, contract, program);
     out << (active.empty() ? "    {\n" : "    if (" + active + ") {\n");
     emit_view_declaration(out, domain.filter_cpp_types, domain.exclude_cpp_types, 2);
-    out << "        for (auto entity : cactus::runtime::entt_backend::creation_ordered(registry, view)) {\n";
+    out << "        for ([[maybe_unused]] const auto entity : cactus::runtime::entt_backend::creation_ordered(registry, view)) {\n";
     emit_component_bindings_from_entity(out, domain.filter_bindings_list, "entity", 3, program);
     emit_filter_alias_bindings(out, domain.filter, program, 3);
     out << "            auto& cactus_acc = cactus_total;\n";

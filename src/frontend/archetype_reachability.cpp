@@ -1052,10 +1052,9 @@ private:
     }
 
     [[nodiscard]] bool domain_matches(const HandlerModel& handler) const {
-        // A global reduction runs once even over an empty domain.
-        if (const auto& reduction = handler.node->contract.reduction;
-            reduction.has_value() && !reduction->group_binding.has_value()) {
-            return true;
+        // A reduction runs for a group without rows too, and a global one has a single group.
+        if (const auto& reduction = handler.node->contract.reduction; reduction.has_value()) {
+            return !reduction->group_binding.has_value() || any_matches(handler.bindings[*reduction->group_binding]);
         }
         switch (handler.node->contract.domain_kind) {
             case HandlerDomainKind::Selectionless:

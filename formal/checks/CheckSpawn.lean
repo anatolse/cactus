@@ -30,7 +30,6 @@ def main : IO Unit := do
   let limit := "    each: Pickup as p\n    limit: 1\n    on tick:\n        Board[Winner].kind = p.kind\n"
   let narrow := limit.replace "    each: Pickup as p" "    each:\n        Pickup as p\n        OnlyCoin"
   let grow := "    each: Pickup as p\n    on tick:\n        p.kind += 1\n"
-  let count := "    on tick:\n        Board[Winner].kind = query.count[Pickup]()\n"
   let pair := fun left right clauses body =>
     s!"    pairs:\n        {left}\n        {right}\n{clauses}    on tick:\n{body}"
   let (board, item, bar) := ("board: Winner", "item: Pickup", "bar: Bar")
@@ -44,7 +43,7 @@ def main : IO Unit := do
   let cases : List (String × String × Readers Site) :=
     [("first", query, [pickup]), ("all", last, [pickup]),
      ("limit", limit, [pickup]), ("single", narrow, [coins]),
-     ("grow", grow, []), ("count", count, []),
+     ("grow", grow, []),
      ("pairLimit", pair board item "    limit: 1 per board\n" write, [pickup]),
      ("pairLimitRight", pair item board "    limit: 1 per board\n" write, [pickup]),
      ("pairLimitOwn", pair item board "    limit: 1 per item\n" "        item[Pickup].kind = 1\n", []),

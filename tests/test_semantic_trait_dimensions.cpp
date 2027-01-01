@@ -317,7 +317,7 @@ TEST_CASE("Dimensions: a non-constant default is rejected", "[semantic][trait-di
         "trait Mark\n"
         "trait T:\n"
         "    dim a: Item\n"
-        "    var v: int = query.count[Mark]()\n");
+        "    var v: int = query.hierarchy_preorder[Mark]()\n");
     INFO(describe(analysis));
     CHECK_FALSE(analysis.clean());
 }

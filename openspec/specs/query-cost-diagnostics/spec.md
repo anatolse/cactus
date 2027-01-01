@@ -4,21 +4,6 @@ Define which query shapes the compiler reports as unaccelerated, so a superlinea
 
 ## Requirements
 
-### Requirement: A world scan is any call that visits every match
-A world scan SHALL be a call whose cost grows with the number of entities its filter can match: `query.all`, `query.first`, `query.count`, `query.hierarchy_preorder`, `query.hierarchy_postorder`, and the `nearest`, `overlap_*` and `raycast` queries of the physics modules. `query.exists`, `query.parent` and `query.children` SHALL NOT be world scans. A scan SHALL count as bounded when only named entities can match its filter, or when its filter requires a `single` trait.
-
-#### Scenario: Count is a world scan
-- **WHEN** a handler calls `query.count[Unit]()` and `Unit` can be carried by spawned entities
-- **THEN** the call is an unbounded world scan
-
-#### Scenario: A named-only filter is bounded
-- **WHEN** a handler calls `query.first[Session]()` and only named entities can carry `Session`
-- **THEN** the call is a bounded scan
-
-#### Scenario: A singleton filter is bounded
-- **WHEN** a handler calls `query.first[Terrain]()`, `Terrain` is declared `single`, and spawned entities carry it
-- **THEN** the call is a bounded scan
-
 ### Requirement: Superlinear scans are warned
 The compiler SHALL warn, naming the rule and the scan's source location, when an unbounded world scan runs on either of these paths:
 1. Once per row of a unary or pair pass triggered by a phase, when the pass's domain is not bounded by named entities or a `single` trait.
@@ -27,23 +12,23 @@ The compiler SHALL warn, naming the rule and the scan's source location, when an
 A warning SHALL be reported once per scan call. The check SHALL run on the whole linked program, because boundedness depends on every template and spawn.
 
 #### Scenario: Per-row scan
-- **WHEN** a `tick` rule has `each: Unit` and its body calls `query.count[Unit]()`, and spawned entities carry `Unit`
+- **WHEN** a `tick` rule has `each: Unit` and its body calls `query.hierarchy_postorder[Unit]()`, and spawned entities carry `Unit`
 - **THEN** the compiler warns and names the rule
 
 #### Scenario: Nested scan loop
-- **WHEN** a handler with no domain runs `for a in query.all[Unit]():` and that loop calls `query.count[Unit]()`
+- **WHEN** a handler with no domain runs `for a in query.hierarchy_preorder[Unit]():` and that loop calls `query.hierarchy_postorder[Unit]()`
 - **THEN** the compiler warns and names the rule
 
 #### Scenario: One scan per activation is linear
-- **WHEN** a handler with no domain calls `query.all[Unit]()` once
+- **WHEN** a handler with no domain calls `query.hierarchy_preorder[Unit]()` once
 - **THEN** no warning is reported
 
 #### Scenario: A named row is not a multiplier
-- **WHEN** a `tick` rule's domain can only match named entities and its body calls `query.all[Unit]()`
+- **WHEN** a `tick` rule's domain can only match named entities and its body calls `query.hierarchy_preorder[Unit]()`
 - **THEN** no warning is reported
 
 #### Scenario: Event handlers are not multiplied
-- **WHEN** a rule with `each: Unit` handles an ordinary event and calls `query.count[Unit]()`
+- **WHEN** a rule with `each: Unit` handles an ordinary event and calls `query.hierarchy_postorder[Unit]()`
 - **THEN** no warning is reported, because the rows depend on how the event is delivered
 
 ### Requirement: A full scan for a key is warned
@@ -102,3 +87,18 @@ On the linked program, the compiler SHALL find every recurring spawn site: a `sp
 #### Scenario: Teardown does not count
 - **WHEN** a `tick` rule spawns `Spark` and only an `on unload` handler destroys entities with `Spark`'s traits
 - **THEN** the compiler warns at the spawn
+
+### Requirement: A world scan is a walk of the whole hierarchy
+A world scan SHALL be a call whose cost grows with the number of entities its filter can match: `query.hierarchy_preorder` and `query.hierarchy_postorder`. `query.parent` and `query.children` SHALL NOT be world scans. A scan SHALL count as bounded when only named entities can match its filter, or when its filter requires a `single` trait.
+
+#### Scenario: A hierarchy walk is a world scan
+- **WHEN** a handler calls `query.hierarchy_preorder[Unit]()` and `Unit` can be carried by spawned entities
+- **THEN** the call is an unbounded world scan
+
+#### Scenario: A named-only filter is bounded
+- **WHEN** a handler calls `query.hierarchy_preorder[Session]()` and only named entities can carry `Session`
+- **THEN** the call is a bounded scan
+
+#### Scenario: A singleton filter is bounded
+- **WHEN** a handler calls `query.hierarchy_preorder[Terrain]()`, `Terrain` is declared `single`, and spawned entities carry it
+- **THEN** the call is a bounded scan

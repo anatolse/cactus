@@ -78,19 +78,4 @@ inline void sort_unique_in_creation_order(const entt::registry& registry, std::v
     }
 }
 
-// The oldest entity `range` yields, or null when it yields none.
-template <typename Range>
-[[nodiscard]] entt::entity oldest(const entt::registry& registry, const Range& range) {
-    entt::entity found = entt::null;
-    std::uint64_t found_ordinal{};
-    for (const auto entity : range) {
-        const auto ordinal = creation_ordinal(registry, entity);
-        if (found == entt::null || ordinal < found_ordinal) {
-            found         = entity;
-            found_ordinal = ordinal;
-        }
-    }
-    return found;
-}
-
 }  // namespace cactus::runtime::entt_backend

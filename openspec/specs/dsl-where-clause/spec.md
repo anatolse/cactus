@@ -2,7 +2,9 @@
 
 ## Purpose
 Define the `where:` clause: a pure boolean predicate list that restricts a regular rule's unary (`each:`) or pair (`pairs:`) domain before its handler executes, independent of any particular execution strategy.
+
 ## Requirements
+
 ### Requirement: `where:` restricts an existing unary or pair domain
 A regular rule that declares `each:` and/or `pairs:` SHALL accept an optional `where:` block containing one or more boolean predicate expressions. Multiple predicate lines SHALL form an unordered logical conjunction: every line MUST evaluate to `true` for the entity or tuple to remain in the domain. `where:` SHALL be rejected on rules with neither `each:` nor `pairs:` and on `extern rule` declarations.
 
@@ -41,7 +43,7 @@ A `where:` expression MAY contain literals and constants, filter/pair-binding re
 - **THEN** semantic analysis reports that `where:` predicates must be pure
 
 #### Scenario: World query in where: is rejected
-- **WHEN** a `where:` predicate calls a world query such as `query.first()`
+- **WHEN** a `where:` predicate calls a world query such as `query.hierarchy_preorder()`
 - **THEN** semantic analysis reports that `where:` predicates must be pure
 
 #### Scenario: Structural command in where: is rejected

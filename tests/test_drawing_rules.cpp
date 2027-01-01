@@ -265,8 +265,8 @@ TEST_CASE("Drawing rules: a stage handler writes only stage outputs", "[semantic
     }
     SECTION("world query") {
         const auto linked = link_game(
-            fire("", kVertex, "        f.frag_color = f.tint * (1.0 * query.count[Ember]())\n"), "use std.query as query\n");
-        CHECK(has_error(linked, "a stage handler can't run the world query 'query.count'"));
+            fire("", kVertex, "        f.frag_color = f.tint * (1.0 * query.hierarchy_preorder[Ember]())\n"), "use std.query as query\n");
+        CHECK(has_error(linked, "a stage handler can't run the world query 'query.hierarchy_preorder'"));
     }
 }
 

@@ -46,7 +46,7 @@ With coverage enabled, a `coverage_check` build target SHALL build every registe
 - **THEN** the target SHALL still report measured coverage and SHALL exit non-zero
 
 ### Requirement: Gated scope is the compiler's C++
-Gated line coverage SHALL be computed over the files under `src/common`, `src/frontend`, `src/backends/cpp-entt`, and `src/main.cpp`, excluding the runtime sources `src/backends/cpp-entt/runtime.*`, `src/backends/cpp-entt/raylib_io.hpp`, `src/backends/cpp-entt/spatial_query.hpp`, and `src/common/cactus_runtime.*`. Test sources, third-party code, and generated code SHALL never count toward it. Runtime coverage SHALL be printed separately for reference and SHALL NOT affect the gate.
+Gated line coverage SHALL be computed over the files under `src/common`, `src/frontend`, `src/backends/cpp-entt`, and `src/main.cpp`, excluding the runtime sources `src/backends/cpp-entt/runtime.*`, `src/backends/cpp-entt/raylib_io.hpp`, and `src/common/cactus_runtime.*`. Test sources, third-party code, and generated code SHALL never count toward it. Runtime coverage SHALL be printed separately for reference and SHALL NOT affect the gate.
 
 #### Scenario: Runtime files do not move the gate
 - **WHEN** `coverage_check` reports results

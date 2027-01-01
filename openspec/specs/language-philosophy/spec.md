@@ -485,7 +485,7 @@ The order of every result that crosses the native boundary is declared and enfor
 - **THEN** this requirement lists no gap for that class, because `handler-contracts` adds the native's field reads to the caller's contract, so the writer runs first
 
 #### Scenario: Observers of a projection are listed
-- **WHEN** one `tick` rule runs `project A` and another, with no order between them, has `without: A` or calls `query.exists[A]()`
+- **WHEN** one `tick` rule runs `project A` and another, with no order between them, has `without: A` or calls `query.hierarchy_preorder[A]()`
 - **THEN** this requirement lists no gap for that class, because `handler-contracts` orders the projector before every membership observer
 
 #### Scenario: Unordered pair projections of one field are listed
@@ -505,7 +505,7 @@ The order of every result that crosses the native boundary is declared and enfor
 - **THEN** the scheduler requires a defined order or rejects the program. F15 is closed for this command pair. The separate gaps in merged delivery and other commit inputs remain listed.
 
 #### Scenario: A query sees the order of two spawns
-- **WHEN** two unordered rules spawn entities that `query.first` or `query.all` can match
+- **WHEN** two unordered rules spawn entities that one hierarchy query can match
 - **THEN** this requirement lists no gap for that class, because `archetype-reachability` counts the query as an observer of spawn order. F18 is closed.
 
 #### Scenario: Two senders reach one spawner

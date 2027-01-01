@@ -60,7 +60,8 @@ rule Observe:
         Probe as p
     without: Seen
     on tick:
-        p.saw_mark = query.exists[Seen]()
+        for item in query.hierarchy_preorder[Seen]():
+            p.saw_mark = true
         project Seen to p.next
 
 rule Sorted:

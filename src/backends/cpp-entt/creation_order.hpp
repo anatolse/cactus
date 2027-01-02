@@ -5,6 +5,7 @@
 #include <entt/entt.hpp>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -29,10 +30,22 @@ struct CreationOrdinal {
     return creation_ordinal(registry, left) < creation_ordinal(registry, right);
 }
 
-// The entities `range` yields, oldest first, whatever order storage holds them in.
+// Empties a buffer that is kept between runs, and frees it when it has grown far
+// beyond what the last run used.
+template <typename T>
+void restart_buffer(std::vector<T>& buffer) {
+    constexpr std::size_t kAlwaysKept = 1024;
+    if (buffer.capacity() > std::max(kAlwaysKept, 4 * buffer.size())) {
+        std::vector<T>().swap(buffer);
+    }
+    buffer.clear();
+}
+
+// Replaces `out` with the entities `range` yields, oldest first, whatever order storage holds them in.
 template <typename Range>
-[[nodiscard]] std::vector<entt::entity> creation_ordered(const entt::registry& registry, const Range& range) {
-    std::vector<std::pair<std::uint64_t, entt::entity>> ordered;
+void order_by_creation(const entt::registry& registry, const Range& range, std::vector<entt::entity>& out) {
+    static thread_local std::vector<std::pair<std::uint64_t, entt::entity>> ordered;
+    restart_buffer(ordered);
     if constexpr (requires { range.size(); }) {
         ordered.reserve(range.size());
     } else if constexpr (requires { range.size_hint(); }) {
@@ -43,11 +56,17 @@ template <typename Range>
     }
     count_ordering();
     std::ranges::sort(ordered);
-    std::vector<entt::entity> result;
-    result.reserve(ordered.size());
+    out.clear();
+    out.reserve(ordered.size());
     for (const auto& [ordinal, entity] : ordered) {
-        result.push_back(entity);
+        out.push_back(entity);
     }
+}
+
+template <typename Range>
+[[nodiscard]] std::vector<entt::entity> creation_ordered(const entt::registry& registry, const Range& range) {
+    std::vector<entt::entity> result;
+    order_by_creation(registry, range, result);
     return result;
 }
 

@@ -10,6 +10,9 @@
 
 namespace cactus {
 
+// The binding whose `Parent.parent` the expression reads.
+[[nodiscard]] std::optional<std::size_t> parent_link_holder(const ExprNode& expr);
+
 // How a pair rule that projects reads traits; nullopt for any other rule. Needs the contract's
 // projections, reduction and effects.
 [[nodiscard]] std::optional<TreeAccess> derive_tree_access(const RuleNode& rule,

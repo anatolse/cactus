@@ -223,9 +223,7 @@ TEST_CASE("A tick-phase bump changes render presentation the same frame without 
     const cactus_gen::stdlib::core::TickPhase tick_phase{.dt = 1.0F / 60.0F};
     cactus_gen::detail::standard_ui_layout_runtime::animate_ui_bump_on(registry, tick_phase);
 
-    const cactus_gen::stdlib::core::LateTickPhase late_tick_phase{};
-    cactus_gen::detail::standard_ui_layout_runtime::measure_ui_on(registry, late_tick_phase);
-    cactus_gen::detail::standard_ui_layout_runtime::arrange_ui_on(registry, late_tick_phase);
+    cactus::runtime::entt_backend::generated_dispatch_phase(registry, cactus_gen::stdlib::core::LateTickPhase{});
 
     cactus_gen::detail::stdlib::ui::render_ui_tick(registry);
     cactus::runtime::entt_backend::end_render_frame();

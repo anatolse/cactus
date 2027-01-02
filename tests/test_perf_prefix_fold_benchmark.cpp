@@ -58,6 +58,7 @@ TEST_CASE("perf: a fold over older siblings tests each sibling once", "[perf][pr
         CHECK(world.registry.view<game::Slot>().size() == static_cast<std::size_t>(size));
         CHECK(world.offsets_are_sums());
         CHECK(work.candidates <= static_cast<std::uint64_t>(size));
+        CHECK(work.index_visits == 0);
     }
 }
 

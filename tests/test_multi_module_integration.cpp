@@ -1448,7 +1448,7 @@ TEST_CASE("integration: std.ui arrangement reads draw orders from one paint-orde
     REQUIRE(merged.has_value());
     const auto code = CppEnttCodegen::generate(*merged);
 
-    const auto arrange = function_body(code, "void arrange_ui_on(");
+    const auto arrange = function_body(code, "void arrange_roots_on(");
     REQUIRE_FALSE(arrange.empty());
     CHECK(arrange.contains("static thread_local cactus::runtime::entt_backend::HierarchyPaintOrder cactus_paint_order;"));
     CHECK(arrange.contains("const auto cactus_paint_pass = cactus_paint_order.pass();"));

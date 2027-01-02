@@ -28,5 +28,5 @@ std.editor.flat.OpenEye/on std.editor.Entered  sort
 std.editor.flat.Pick/on std.editor.flat.PickWorld  view, creation order
 std.editor.flat.Place/on std.core.early_input  storage walk
 std.render.shapes.DrawShapes/on std.core.render  storage walk
-std.ui.ArrangeUi/on std.core.late_tick  single run
-std.ui.MeasureUi/on std.core.late_tick  single run
+std.ui.ArrangeRoots/on std.core.late_tick  storage walk
+std.ui.MeasureUi/on std.core.late_tick  child lookup

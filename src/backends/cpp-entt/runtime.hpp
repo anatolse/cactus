@@ -3059,6 +3059,31 @@ HierarchyIndex& hierarchy_index(entt::registry& registry) {
     return index;
 }
 
+// Appends the carriers of `parent` that `accepts`, oldest first. The hierarchy lists no children of null.
+template <typename ParentComponent, typename Accept>
+void append_siblings(const entt::registry& registry,
+                     const HierarchyIndex& index,
+                     entt::entity parent,
+                     const Accept& accepts,
+                     std::vector<entt::entity>& out) {
+    if (parent != entt::null) {
+        index.for_each_child(parent, [&](entt::entity child) {
+            if (accepts(child)) {
+                out.push_back(child);
+            }
+        });
+        return;
+    }
+    const auto first = static_cast<std::ptrdiff_t>(out.size());
+    for (const auto [entity, link] : registry.view<const ParentComponent>().each()) {
+        if (link.parent == entt::null && accepts(entity)) {
+            out.push_back(entity);
+        }
+    }
+    std::ranges::sort(
+        out.begin() + first, out.end(), {}, [&](entt::entity entity) { return creation_ordinal(registry, entity); });
+}
+
 // True when `parent` is `entity` or one of its descendants, so making it the
 // parent would close a cycle. Bounded by the index size, so it ends on any state.
 [[nodiscard]] bool reparent_would_cycle(const HierarchyIndex& index, entt::entity entity, entt::entity parent);
@@ -3076,7 +3101,8 @@ class TreeWalkOrder {
 public:
     // One step per depth, or a single step for a creation sweep, which only one rule can use.
     // `strategy` yields to the test override for a walk of one rule.
-    void arrange(const HierarchyIndex& index,
+    void arrange(const entt::registry& registry,
+                 const HierarchyIndex& index,
                  std::span<const std::span<const entt::entity>> targets,
                  HierarchyStrategy strategy,
                  bool parents_first);
@@ -3098,7 +3124,7 @@ private:
         std::size_t depth{};
     };
 
-    [[nodiscard]] std::size_t depth_of(const HierarchyIndex& index, entt::entity entity);
+    [[nodiscard]] std::size_t depth_of(const entt::registry& registry, const HierarchyIndex& index, entt::entity entity);
     void sort_by_rank(Rule& rule, std::span<const entt::entity> targets, bool parents_first) const;
 
     std::vector<Rule> rules_;
@@ -3127,7 +3153,7 @@ void run_tree_walk(entt::registry& registry,
     for (std::size_t rule = 0; rule < Count; ++rule) {
         targets.at(rule) = rules.at(rule).targets(registry);
     }
-    order.arrange(index, targets, strategy, parents_first);
+    order.arrange(registry, index, targets, strategy, parents_first);
     if constexpr (Count == 1) {
         if (!order.all(0).empty()) {
             rules.front().run(registry, phase, order.all(0));

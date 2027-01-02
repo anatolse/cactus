@@ -7076,6 +7076,17 @@ static bool tracks_seen(const ReducerDecl& reducer) {
     return reducer_needs_default(reducer.kind) || reducer.default_value != nullptr;
 }
 
+// A phase handler never starts inside itself, so it may keep its buffers between runs.
+enum class Buffers : std::uint8_t { Fresh, Kept };
+
+// Declares an empty vector of `type`.
+static std::string buffer_cpp(const std::string& type, const std::string& name, Buffers buffers) {
+    const auto declaration = "std::vector<" + type + "> " + name + ";\n";
+    return buffers == Buffers::Fresh ? declaration
+                                     : "static thread_local " + declaration +
+                                           "    cactus::runtime::entt_backend::restart_buffer(" + name + ");\n";
+}
+
 // One accumulator per group, and the finished aggregate row the handler and
 // sort keys read. `<name>_seen` marks a min/max/best/product that has folded a value,
 // so a default applies only to empty input. `cactus_witnessed` marks a group
@@ -8059,10 +8070,13 @@ static void emit_fold_tables(std::ostringstream& out,
 static void emit_group_table(std::ostringstream& out,
                              const ReduceClause& reduce,
                              const std::vector<std::unique_ptr<ExprNode>>& predicates,
-                             const std::function<std::string(const ExprNode&)>& rewrite) {
+                             const std::function<std::string(const ExprNode&)>& rewrite,
+                             Buffers buffers) {
     const auto& group = *reduce.per_binding;
-    out << "    std::vector<cactus_reduce_acc> cactus_groups(" << group << "_snapshot.size());\n";
-    out << "    std::vector<char> cactus_group_live(" << group << "_snapshot.size(), 0);\n";
+    for (const auto& [type, name] : {std::pair{"cactus_reduce_acc", "cactus_groups"}, std::pair{"char", "cactus_group_live"}}) {
+        out << "    " << buffer_cpp(type, name, buffers);
+        out << "    " << name << ".resize(" << group << "_snapshot.size());\n";
+    }
     out << "    for (std::size_t cactus_i = 0; cactus_i < " << group << "_snapshot.size(); ++cactus_i) {\n";
     out << "        const auto " << group << " = " << group << "_snapshot[cactus_i];\n";
     out << "        if (cactus_recipient.has_value() && *cactus_recipient != " << group << ") { continue; }\n";
@@ -8712,13 +8726,16 @@ static void emit_equality_index_sync(std::ostringstream& out,
 }
 
 // The candidate buffers a pass's lookups reuse, declared before its loop.
-static void emit_equality_buffers(std::ostringstream& out, const EqualityIndexPlan& plan, const std::string& indent) {
+static void emit_equality_buffers(std::ostringstream& out,
+                                  const EqualityIndexPlan& plan,
+                                  const std::string& indent,
+                                  Buffers buffers = Buffers::Fresh) {
     const bool merged = plan.lookups.size() > 1;
     if (!plan.identity.has_value() || merged) {
-        out << indent << "std::vector<entt::entity> cactus_matches;\n";
+        out << indent << buffer_cpp("entt::entity", "cactus_matches", buffers);
     }
     if (!plan.identity.has_value() && merged) {
-        out << indent << "std::vector<entt::entity> cactus_found;\n";
+        out << indent << buffer_cpp("entt::entity", "cactus_found", buffers);
     }
 }
 
@@ -9628,6 +9645,29 @@ static std::array<std::vector<const ExprNode*>, 2> prefix_conjuncts(const std::v
     return conjuncts;
 }
 
+// Appends the members an item's key selects to `cactus_members`, oldest first.
+static void emit_prefix_members(std::ostringstream& out,
+                                const PairBindingCodegen& member,
+                                const PairCodegenScope& item_scope,
+                                const DecoratedProgram& program) {
+    const auto& equality = active_pass().equality;
+    const auto& name     = member.scope.binding_name;
+    if (!equality.has_value()) {
+        out << "            cactus_members = " << name << "_snapshot;\n";
+        return;
+    }
+    if (active_pass().join == JoinMethod::SiblingFold) {
+        out << "            cactus::runtime::entt_backend::append_siblings<"
+            << EnttCodegenUtils::trait_cpp_name("std.core.Parent", program) << ">(registry, cactus_tree, "
+            << key_side(equality->lookups.front().front(), item_scope, program) << ", [&](entt::entity " << name
+            << ") { return " << member_test_cpp(member, name) << "; }, cactus_members);\n";
+        return;
+    }
+    emit_equality_member_loop(out, *equality, member, item_scope, program, "            ");
+    out << "                cactus_members.push_back(" << name << ");\n";
+    out << "            }\n";
+}
+
 // Folds each item's older or newer members by one walk per key (see PrefixWalks).
 static void emit_prefix_fold(std::ostringstream& out,
                              const RuleNode& sys,
@@ -9664,10 +9704,13 @@ static void emit_prefix_fold(std::ostringstream& out,
     out << "    };\n";
 
     out << (gated ? "    if (cactus_active) {\n" : "    {\n");
-    out << "    cactus::runtime::entt_backend::PrefixWalks<" << keys.size() << ", cactus_reduce_acc> cactus_walks("
-        << item << "_snapshot.size());\n";
-    if (equality.has_value()) {
-        emit_equality_buffers(out, *equality, "    ");
+    out << "    static thread_local cactus::runtime::entt_backend::PrefixWalks<" << keys.size()
+        << ", cactus_reduce_acc> cactus_walks;\n";
+    out << "    cactus_walks.restart(" << item << "_snapshot.size());\n";
+    if (active_pass().join == JoinMethod::SiblingFold) {
+        out << "    const auto& cactus_tree = " << EnttCodegenUtils::hierarchy_index_expr(program) << ";\n";
+    } else if (equality.has_value()) {
+        emit_equality_buffers(out, *equality, "    ", Buffers::Kept);
     }
     out << "    for (std::size_t cactus_step = 0; cactus_step < " << item << "_snapshot.size(); ++cactus_step) {\n";
     out << "        const auto cactus_i = " << (newest ? item + "_snapshot.size() - 1 - cactus_step" : "cactus_step")
@@ -9688,13 +9731,7 @@ static void emit_prefix_fold(std::ostringstream& out,
     }
     out << "        auto& cactus_walk = cactus_walks.at({" << join_strings(parts, ", ")
         << "}, [&](std::vector<entt::entity>& cactus_members) {\n";
-    if (equality.has_value()) {
-        emit_equality_member_loop(out, *equality, pair_binding_codegens[1 - group], item_scope, program, "            ");
-        out << "                cactus_members.push_back(" << member << ");\n";
-        out << "            }\n";
-    } else {
-        out << "            cactus_members = " << member << "_snapshot;\n";
-    }
+    emit_prefix_members(out, pair_binding_codegens[1 - group], item_scope, program);
     out << "        });\n";
     out << "        cactus_walks.fold_" << (newest ? "newer" : "older") << "(registry, " << item
         << ", cactus_walk, cactus_fold);\n";
@@ -9729,7 +9766,7 @@ static void emit_reduced_pair_handler_body(std::ostringstream& out,
     if (index.has_value()) {
         emit_binding_index_sync(out, *index, *spatial_join_root(sys, contract), pair_binding_codegens[index->indexed],
                                 pair_codegen_scope, program);
-    } else if (equality.has_value()) {
+    } else if (equality.has_value() && active_pass().join != JoinMethod::SiblingFold) {
         emit_equality_index_sync(out, *equality, pair_binding_codegens[equality->indexed], pair_codegen_scope, program);
     }
     const auto filtered =
@@ -9740,7 +9777,9 @@ static void emit_reduced_pair_handler_body(std::ostringstream& out,
     }
     emit_reduce_types(out, reduce, witness);
     auto fold_scope = pair_codegen_scope;
-    const bool prefix = active_pass().join == JoinMethod::PrefixFold;
+    const bool prefix =
+        active_pass().join == JoinMethod::PrefixFold || active_pass().join == JoinMethod::SiblingFold;
+    const auto buffers = prefix ? Buffers::Kept : Buffers::Fresh;
     emit_fold_tables(out, sys, reduce, contract, fold_scope, indexed, !prefix);
     const auto member_inputs = emit_member_inputs(out, reduce, contract, fold_scope, program, indexed);
     const auto rewrite_in    = [&](const ExprNode& expr, const PairCodegenScope& scope) {
@@ -9756,7 +9795,7 @@ static void emit_reduced_pair_handler_body(std::ostringstream& out,
         group_scope.emplace();
         group_scope->bindings.push_back(*pair_codegen_scope.find(*reduce.per_binding));
         group_scope->bindings.front().writable = true;
-        emit_group_table(out, reduce, predicates, rewrite);
+        emit_group_table(out, reduce, predicates, rewrite, buffers);
     } else {
         out << "    cactus_reduce_acc cactus_total{};\n";
     }
@@ -9787,7 +9826,7 @@ static void emit_reduced_pair_handler_body(std::ostringstream& out,
     }
 
     if (reduce.per_binding.has_value()) {
-        out << "    std::vector<cactus_reduce_row> cactus_rows;\n";
+        out << "    " << buffer_cpp("cactus_reduce_row", "cactus_rows", buffers);
         out << "    for (std::size_t cactus_i = 0; cactus_i < cactus_groups.size(); ++cactus_i) {\n";
         out << "        if (cactus_group_live[cactus_i] == 0) { continue; }\n";
         out << "        const auto& cactus_acc = cactus_groups[cactus_i];\n";
@@ -10851,7 +10890,7 @@ static void emit_tree_walk_body(std::ostringstream& out,
     for (auto& binding : scope.bindings) {
         binding.hoisted.clear();
     }
-    out << "    std::vector<cactus_reduce_row> cactus_rows;\n" << loop;
+    out << "    " << buffer_cpp("cactus_reduce_row", "cactus_rows", Buffers::Kept) << loop;
     for (const auto index : reduce.group_predicates) {
         out << "        if (" << rejects(rewrite(*sys.where_clause->predicates[index])) << ") { continue; }\n";
     }

@@ -1984,3 +1984,29 @@ A tree walk SHALL test each pair of a parent and a child at most once for each o
 #### Scenario: Strategies agree
 - **WHEN** the same program runs with each strategy forced by a test-only override
 - **THEN** every projected entry has the same bits
+
+### Requirement: Folds over siblings read the hierarchy
+When the one equality of a one-pass fold joins `Parent.parent` of both bindings, the backend SHALL take the matches from the children of that parent. It SHALL keep no other index for the join. The results SHALL equal those of a pass that tests every match for every item. The cost report SHALL name this method.
+
+#### Scenario: The other binding has a projected trait
+- **WHEN** a `late_tick` rule sums a projected size over the older siblings of each of 800 children of one parent
+- **THEN** the pass visits each child a constant number of times, and no join index is updated
+
+#### Scenario: Siblings that do not match
+- **WHEN** some children of the parent lack a trait of the other binding
+- **THEN** they add nothing to the fold
+
+#### Scenario: No parent in common
+- **WHEN** several items have a `Parent` with a null entity
+- **THEN** they match each other, as `==` says, and get the same results as in an ordinary pass
+
+### Requirement: Repeated folds allocate nothing
+After its first runs, a phase handler with a one-pass fold or a fold in a walk SHALL make no heap allocation for the fold while the number of items does not grow. Buffers that stay between runs SHALL have a size limit. They SHALL NOT change a result, also when handlers run in parallel.
+
+#### Scenario: A warmed frame
+- **WHEN** the same world runs the same `late_tick` fold in two more frames
+- **THEN** the fold makes no heap allocation in them
+
+#### Scenario: An event handler that starts itself
+- **WHEN** an event handler with a fold over older siblings emits the event that it handles
+- **THEN** each of its runs gives the results of separate buffers

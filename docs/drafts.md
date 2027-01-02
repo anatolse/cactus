@@ -481,7 +481,6 @@ counts as a language gap. Known gaps:
 | Templates by string name | `std.editor.spawn_template(template_name: string, …)` | `template_ref` (C4) |
 | No inspector | the editor has no property panel | compile-time reflection of traits and fields |
 | Palette built by hand | `std.editor` spawns one button for each name and destroys it later | derived entities: one row per source entity |
-| Layout as one imperative loop | `std.ui` `MeasureUi` walks `hierarchy_postorder` with `match` chains | tree folds over `Parent` (derived values) |
 | Every UI field spelled out | `examples/standard-ui` repeats `visible`/`enabled`/`z_index` per node | check that declared trait defaults apply |
 | Strings and collections underspecified | §4.6 limits string literals to `const`; `list` trait fields have no stated semantics | value-type strings, lists, maps |
 | Undo and play-in-editor | no transaction or world-fork model | command-log transactions, world capture/restore |

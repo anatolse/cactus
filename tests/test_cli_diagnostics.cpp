@@ -540,6 +540,17 @@ TEST_CASE("CLI: a fold over older matches has its own term and method",
     CHECK_FALSE(run_cactus(fixture, " --no-indexed-joins").output_text.contains("PrefixWalks<"));
 }
 
+TEST_CASE("CLI: a fold over older siblings has its own method", "[cli][cost-report][explain][prefix-fold]") {
+    const auto fixture = stage_fixture("sibling_folds_runtime.cactus", ".");
+    const auto report  = run_cactus(fixture, " --report-cost").stdout_text;
+    CHECK(handler_method(report, "sibling_folds_runtime.FoldOlder/on std.core.late_tick") == "sibling fold");
+    CHECK(handler_method(report, "sibling_folds_runtime.FoldLane/on std.core.late_tick") == "prefix fold");
+
+    const auto text = run_cactus(fixture, " --explain-rule sibling_folds_runtime.FoldOlder").stdout_text;
+    CHECK(explained(text, "  method: ") == "sibling fold");
+    CHECK(text.contains("\n  older: "));
+}
+
 TEST_CASE("CLI: the reports show the direction of a tree walk and its reasons",
           "[cli][cost-report][explain][tree-walks]") {
     const auto fixture = cost_fixture("tree_walks.cactus");

@@ -63,13 +63,13 @@ Layout order within `Stack` and automatic `Grid` placement SHALL use stable enti
 - **THEN** their slots are allocated top-to-bottom in that creation order regardless of their `z_index` values
 
 ### Requirement: Standard UI measurement is authored in Cactus
-The shipped `std.ui` module SHALL implement measurement through an ordinary selectionless Cactus rule that iterates a trait-filtered hierarchy-postorder snapshot and projects `DesiredSize`. The backend SHALL provide bounded hierarchy and intrinsic metric facts but SHALL NOT hardcode Stack, Grid, Overlay, anchor, or widget sizing policy.
+The shipped `std.ui` module SHALL implement measurement through ordinary Cactus rules that walk the UI forest from the children to the parents and project `DesiredSize`. They SHALL call no world query. The backend SHALL provide intrinsic metric facts but SHALL NOT hardcode Stack, Grid, Overlay, anchor, or widget sizing policy.
 
 Leaf measurement SHALL combine intrinsic widget size with `PreferredSize` as a component-wise minimum. Container measurement SHALL reduce already-measured direct-child sizes: Stack along its configured axis, Grid from its cells/spans, and Overlay by component-wise child maxima, including padding and gaps.
 
 #### Scenario: Child is measured before parent
 - **WHEN** a Stack contains a Text child
-- **THEN** the postorder measurement rule projects the child's DesiredSize before reducing that value into the Stack's DesiredSize
+- **THEN** the walk projects the child's DesiredSize before reducing that value into the Stack's DesiredSize
 
 #### Scenario: Preferred size is a minimum
 - **WHEN** intrinsic text metrics are smaller than the Node's PreferredSize on either axis
@@ -80,13 +80,13 @@ Leaf measurement SHALL combine intrinsic widget size with `PreferredSize` as a c
 - **THEN** that calculation is present in ordinary `std.ui` Cactus rule bodies rather than only in a backend implementation
 
 ### Requirement: Standard UI arrangement is authored in Cactus
-The shipped `std.ui` module SHALL implement arrangement through an ordinary selectionless Cactus rule that iterates UI roots and a trait-filtered hierarchy-preorder snapshot and projects `ComputedLayout` to each Node. A parent SHALL be arranged before its direct children. Stack, Grid, and Overlay SHALL allocate child slots, after which explicit Anchors resolve within each slot.
+The shipped `std.ui` module SHALL implement arrangement through ordinary Cactus rules that project `ComputedLayout` to each Node: first to the UI roots, then in a walk from the parents to the children. They SHALL call no world query except `stacking_order`. Stack, Grid, and Overlay SHALL allocate child slots, after which explicit Anchors resolve within each slot.
 
 When a child has no `Anchors`, it SHALL fill the slot allocated by its parent container. Stack cross-axis alignment MAY reduce and position that filled slot according to the Stack alignment. Explicit anchors SHALL override this implicit slot occupation.
 
 #### Scenario: Arbitrarily nested UI arranges in one pass
 - **WHEN** a UI forest contains a Stack, a child Grid, and a grandchild Button
-- **THEN** preorder arrangement computes the Stack before the Grid and the Grid before the Button without a fixed hierarchy-depth limit
+- **THEN** arrangement computes the Stack before the Grid and the Grid before the Button without a fixed hierarchy-depth limit
 
 #### Scenario: Unanchored Grid child fills its cell
 - **WHEN** a Grid child has no Anchors
@@ -204,3 +204,17 @@ When an arrangement pass calls `std.ui.stacking_order` and cannot write `Node.z_
 #### Scenario: Steady-state arrangement allocates nothing
 - **WHEN** an unchanged HUD is arranged on consecutive frames
 - **THEN** after the first frame neither draw-order computation nor child iteration makes a heap allocation
+
+### Requirement: Layout cost grows with the number of nodes
+The work of one Standard UI layout SHALL grow linearly with the number of nodes, besides sorting. It SHALL NOT grow with the square of the number of children of one container.
+
+#### Scenario: A long stack
+- **WHEN** a Stack has 800 children, and then 1600
+- **THEN** the second layout does at most about twice the work of the first
+
+### Requirement: One group holds the layout rules
+All rules that measure or arrange nodes SHALL be in the public group `std.ui.layout` of `late_tick`. A rule that lists the group in `after:` SHALL run after the whole layout of the frame, and one that lists it in `before:` SHALL run before it.
+
+#### Scenario: A rule writes a node after the layout
+- **WHEN** a `late_tick` rule has `after: ui.layout` and writes `Node.visible` and `GridItem.column`
+- **THEN** the program compiles, and the writes change the layout of the next frame, not of this one

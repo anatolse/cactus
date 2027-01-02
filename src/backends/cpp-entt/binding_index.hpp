@@ -178,7 +178,7 @@ public:
             dirty_ = true;
         }
         if (dirty_) {
-            members_ = creation_ordered(registry, registry.view<Required...>(entt::exclude<Excluded...>));
+            order_by_creation(registry, registry.view<Required...>(entt::exclude<Excluded...>), members_);
             dirty_   = false;
             ++builds_;
         }

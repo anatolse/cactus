@@ -1,0 +1,138 @@
+module sibling_folds_runtime
+
+use std.core
+
+# Folds over older and newer siblings. The test builds and changes the tree by hand.
+
+event Ask:
+    depth: int
+
+trait Unit:
+    let lane: int = 0
+    var power: int = 1
+
+trait Hidden
+
+trait Size:
+    var value: int = 0
+
+trait Older:
+    var count: int = 0
+    var total: int = 0
+
+trait Newer:
+    var count: int = 0
+    var total: int = 0
+
+trait Lane:
+    var total: int = 0
+
+trait Weight:
+    var total: int = 0
+
+trait Echo:
+    var total: int = 0
+
+template Member:
+    Unit
+    Hidden
+    Echo
+    children:
+        entity Child:
+            Unit
+            Echo
+        entity Masked:
+            Unit
+            Hidden
+
+entity Switch:
+    Unit
+
+rule KeepTraits:
+    on load:
+        if Switch[Unit].lane != 0:
+            spawn Member()
+            emit Ask:
+                depth = 1
+
+rule Measure:
+    each: Unit as unit
+    on late_tick:
+        project Size:
+            value = unit.power
+
+rule FoldOlder:
+    pairs:
+        item: Unit, Parent
+        other:
+            Size
+            Parent
+            without: Hidden
+    where:
+        other[Parent].parent == item[Parent].parent
+        older(other, item)
+        other[Size].value != 4
+    reduce per item:
+        n = count()
+        sum_of = sum(other[Size].value)
+    on late_tick:
+        project Older to item:
+            count = n
+            total = sum_of
+
+rule FoldNewer:
+    pairs:
+        item: Unit, Parent
+        other: Size, Parent
+    where:
+        item[Parent].parent == other[Parent].parent
+        older(item, other)
+    reduce per item:
+        n = count()
+        sum_of = sum(other[Size].value)
+    on late_tick:
+        project Newer to item:
+            count = n
+            total = sum_of
+
+# The same kind of fold, joined by a field.
+rule FoldLane:
+    pairs:
+        item: Unit
+        other: Unit
+    where:
+        other[Unit].lane == item[Unit].lane
+        older(other, item)
+    reduce per item:
+        sum_of = sum(other[Unit].power)
+    on late_tick:
+        project Lane to item:
+            total = sum_of
+
+# A fold in a walk.
+rule Weigh:
+    pairs:
+        item: Unit as unit
+        child: Weight as part, Parent
+    where: child[Parent].parent == item
+    reduce per item:
+        below = sum(part.total)
+    on late_tick:
+        project Weight to item:
+            total = unit.power + below
+
+# An event handler with a fold, which starts itself again.
+rule Answer:
+    pairs:
+        item: Echo, Parent
+        other: Echo, Parent
+    where:
+        other[Parent].parent == item[Parent].parent
+        older(other, item)
+    reduce per item:
+        n = count()
+    on Ask as ask:
+        item[Echo].total += n
+        if n == 0 and ask.depth > 0:
+            emit Ask:
+                depth = ask.depth - 1

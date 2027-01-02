@@ -18,8 +18,7 @@
 
 namespace {
 
-namespace ui     = cactus_gen::stdlib::ui;
-namespace layout = cactus_gen::detail::standard_ui_layout_runtime;
+namespace ui = cactus_gen::stdlib::ui;
 using cactus::runtime::entt_backend::CreationOrdinal;
 
 struct Hud {
@@ -85,14 +84,15 @@ struct Hud {
         registry.emplace<ui::PreferredSize>(entity, ui::PreferredSize{.min_size = {width, height}});
     }
 
-    // One late_tick activation: its start drops the last layout.
     void arrange() {
-        cactus_gen::detail::reset_projections(registry);
-        layout::measure_ui_on(registry, cactus_gen::stdlib::core::LateTickPhase{});
-        layout::arrange_ui_on(registry, cactus_gen::stdlib::core::LateTickPhase{});
+        cactus::runtime::entt_backend::generated_dispatch_phase(registry, cactus_gen::stdlib::core::LateTickPhase{});
     }
 
-    void frame() { arrange(); }
+    // One late_tick activation: its start drops the last layout.
+    void frame() {
+        cactus_gen::detail::reset_projections(registry);
+        arrange();
+    }
 
     struct Arranged {
         ui::ComputedLayout layout;
@@ -100,7 +100,7 @@ struct Hud {
     };
 
     std::vector<Arranged> arranged() {
-        arrange();
+        frame();
         std::vector<Arranged> result;
         for (const auto entity : nodes) {
             result.push_back({.layout = registry.get<ui::ComputedLayout>(entity),
@@ -160,12 +160,11 @@ TEST_CASE("Standard UI: a second arrangement pass in one frame sees a z_index ch
     registry.patch<ui::Node>(first, [&](auto& written) { written.z_index = 0; });
     registry.patch<ui::Node>(last, [&](auto& written) { written.z_index = 0; });
 
-    layout::measure_ui_on(registry, cactus_gen::stdlib::core::LateTickPhase{});
-    layout::arrange_ui_on(registry, cactus_gen::stdlib::core::LateTickPhase{});
+    hud.arrange();
     CHECK(registry.get<ui::ComputedLayout>(first).draw_order < registry.get<ui::ComputedLayout>(last).draw_order);
 
     registry.patch<ui::Node>(first, [&](auto& written) { written.z_index = 9; });
-    layout::arrange_ui_on(registry, cactus_gen::stdlib::core::LateTickPhase{});
+    hud.arrange();
     CHECK(registry.get<ui::ComputedLayout>(last).draw_order < registry.get<ui::ComputedLayout>(first).draw_order);
 }
 

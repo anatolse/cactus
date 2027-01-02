@@ -99,7 +99,10 @@ rule Down:
 )");
     INFO(linked.describe());
     REQUIRE_FALSE(linked.has_errors());
-    CHECK(linked.program->execution_graph.tree_walks.size() == 1);
+    const auto& down = handler(linked, "Down").identity;
+    CHECK(std::ranges::any_of(linked.program->execution_graph.tree_walks, [&](const TreeWalk& walk) {
+        return walk.parents_first && std::ranges::contains(walk.handlers, down);
+    }));
 }
 
 TEST_CASE("a constant cannot call a UI measurement", "[semantic][ui]") {

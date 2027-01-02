@@ -106,3 +106,14 @@ In a pair rule, an arm of `match b:` on a binding `b` SHALL count as a read of t
 #### Scenario: A match through a local
 - **WHEN** the same rule writes `let it: entity_id = above` and matches `it`
 - **THEN** compilation fails, and the error says that the read goes no `Parent` step
+
+### Requirement: A destroyed parent does not disturb a walk
+An entity whose `Parent` names a destroyed entity SHALL take its place in a walk as an entity without a parent. It SHALL NOT change when any other entity runs, also when a new entity reuses the storage of the destroyed one.
+
+#### Scenario: A new child reuses the storage of a destroyed parent
+- **WHEN** a node keeps a destroyed parent, a new child of a live node reuses the storage of that parent, and a walk down gives each node the value of its parent plus one
+- **THEN** the new child gets the value of its live parent plus one
+
+#### Scenario: Two rules in one walk
+- **WHEN** the same happens in a walk of two rules
+- **THEN** every node still runs after the entities that it reads

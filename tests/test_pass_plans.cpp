@@ -238,7 +238,9 @@ TEST_CASE("Pass plans: each supported combination is planned from the facts", "[
          PassSink::Reduce},
         {"tests/fixtures/perf/perf_equality_reduce.cactus", "WalkableTiles", PassRows::PairSnapshots,
          JoinMethod::Identity, PassSink::Reduce},
-        {"tests/fixtures/perf/perf_prefix_fold.cactus", "Place", PassRows::PairSnapshots, JoinMethod::PrefixFold,
+        {"tests/fixtures/perf/perf_projected_fold.cactus", "Place", PassRows::PairSnapshots, JoinMethod::PrefixFold,
+         PassSink::Reduce},
+        {"tests/fixtures/perf/perf_prefix_fold.cactus", "Place", PassRows::PairSnapshots, JoinMethod::SiblingFold,
          PassSink::Reduce},
         {"tests/fixtures/cli_diagnostics/one_warning.cactus", "P", PassRows::PairSnapshots, JoinMethod::NestedLoop,
          PassSink::Body},
@@ -287,7 +289,8 @@ TEST_CASE("Pass plans: each supported combination is planned from the facts", "[
     CHECK(plan.sink == entry.sink);
     CHECK(plan.spatial.has_value() == (entry.join == JoinMethod::StaticStore));
     const bool equality = entry.join == JoinMethod::DenseIndex || entry.join == JoinMethod::HashedIndex ||
-                          entry.join == JoinMethod::Identity || entry.join == JoinMethod::PrefixFold;
+                          entry.join == JoinMethod::Identity || entry.join == JoinMethod::PrefixFold ||
+                          entry.join == JoinMethod::SiblingFold;
     CHECK(plan.equality.has_value() == equality);
     CHECK((plan.pair_plan != nullptr) == (entry.join == JoinMethod::RelationRows || entry.join == JoinMethod::Union));
     CHECK(plan.walked.has_value() == (entry.rows == PassRows::StorageWalk));
@@ -342,6 +345,7 @@ struct FoldCase {
     std::string reducer;
     JoinMethod join;
     std::string trigger = "on tick:";
+    std::string traits  = "Unit";
 };
 
 std::string fold_source(const FoldCase& fold) {
@@ -361,6 +365,10 @@ trait Unit:
 entity Boss:
     Unit:
         boss = Boss
+    children:
+        entity Aide:
+            Unit:
+                boss = Boss
 
 rule Call:
     on load:
@@ -368,8 +376,8 @@ rule Call:
 
 rule Fold:
     pairs:
-        item: Unit
-        other: Unit
+        item: )" + fold.traits +
+           "\n        other: " + fold.traits + R"(
     where:
         )" + fold.where +
            "\n    reduce per item:\n        n = " + fold.reducer + "\n    " + fold.trigger +
@@ -428,6 +436,16 @@ TEST_CASE("Pass plans: a fold over older matches runs in one walk when its claus
          .where   = "older(other, item)\n        other == item[Unit].boss",
          .reducer = "count()",
          .join    = JoinMethod::Identity},
+        {.name    = "fold_parent_and_lane",
+         .where   = "older(other, item)\n        other[Parent].parent == item[Parent].parent" + lane,
+         .reducer = "count()",
+         .join    = JoinMethod::PrefixFold,
+         .traits  = "Unit, Parent"},
+        {.name    = "fold_sibling_newer",
+         .where   = "older(item, other)\n        item[Parent].parent == other[Parent].parent",
+         .reducer = "count()",
+         .join    = JoinMethod::SiblingFold,
+         .traits  = "Unit, Parent"},
         {.name    = "fold_event",
          .where   = "older(other, item)",
          .reducer = "count()",

@@ -19,13 +19,6 @@
 
 namespace cactus {
 
-namespace {
-
-const ExprNode* other_side(const BinaryExpr& equality, const ExprNode& side) {
-    return &side == equality.left.get() ? equality.right.get() : equality.left.get();
-}
-
-// The binding whose `Parent.parent` the expression reads.
 std::optional<std::size_t> parent_link_holder(const ExprNode& expr) {
     const auto path = trait_field_path(expr);
     if (!path.has_value() || path->second != std::vector<std::string>{"parent"} ||
@@ -33,6 +26,12 @@ std::optional<std::size_t> parent_link_holder(const ExprNode& expr) {
         return std::nullopt;
     }
     return path->first->pair_binding_index;
+}
+
+namespace {
+
+const ExprNode* other_side(const BinaryExpr& equality, const ExprNode& side) {
+    return &side == equality.left.get() ? equality.right.get() : equality.left.get();
 }
 
 bool names_binding(const ExprNode& expr, const std::string& binding) {

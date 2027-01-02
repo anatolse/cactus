@@ -1,0 +1,106 @@
+module tree_walk_stale_parent_runtime
+
+use std.core
+
+# A cell is born under a destroyed parent. Later a new child of a live cell takes the
+# storage of that parent, and both walks must still run it after its own parent.
+
+trait Cell
+
+trait Wide
+
+# A walk of one rule.
+trait Depth:
+    var value: int = 0
+
+# A walk of two rules.
+trait Level:
+    var value: int = 0
+
+trait Clock:
+    var frame: int = 0
+    var top: entity_id
+    var moved: entity_id
+    var first: entity_id
+    var second: entity_id
+
+entity Timer:
+    Clock
+
+template Loose:
+    Cell
+
+template Under(owner: entity_id):
+    Cell
+    Parent:
+        parent = owner
+
+rule Play:
+    each: Clock as clock
+    on tick:
+        clock.frame += 1
+        if clock.frame == 1:
+            clock.top = spawn Loose()
+            clock.moved = spawn Loose()
+            clock.first = spawn Loose()
+            clock.second = spawn Loose()
+        if clock.frame == 2:
+            add Parent to clock.moved:
+                parent = clock.top
+            destroy clock.first
+            destroy clock.second
+        if clock.frame == 3:
+            spawn Under(owner = clock.first)
+        if clock.frame == 4:
+            let lower = spawn Under(owner = clock.moved)
+            add Wide to lower
+            spawn Under(owner = lower)
+
+rule Top:
+    each: Cell
+    on late_tick:
+        match self:
+            Parent as up =>
+                match up.parent:
+                    Cell =>
+                        return
+        project Depth:
+            value = 1
+        project Level:
+            value = 1
+
+rule Deepen:
+    pairs:
+        item: Cell, Parent
+        above: Cell, Depth as outer
+    after:
+        Top
+    where: item[Parent].parent == above
+    on late_tick:
+        project Depth to item:
+            value = outer.value + 1
+
+rule LevelNarrow:
+    pairs:
+        item:
+            Cell
+            Parent
+            without: Wide
+        above: Cell, Level as outer
+    after:
+        Top
+    where: item[Parent].parent == above
+    on late_tick:
+        project Level to item:
+            value = outer.value + 1
+
+rule LevelWide:
+    pairs:
+        item: Cell, Wide, Parent
+        above: Cell, Level as outer
+    after:
+        Top
+    where: item[Parent].parent == above
+    on late_tick:
+        project Level to item:
+            value = outer.value + 1

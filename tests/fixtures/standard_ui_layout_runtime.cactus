@@ -1,3 +1,47 @@
 module standard_ui_layout_runtime
 
+use std.core
 use std.ui as ui
+
+# The tests build their trees by hand. These templates are never spawned; they keep
+# every trait that the layout reads in the program.
+
+trait Probes:
+    let wanted: bool = false
+
+entity Switch:
+    Probes
+
+template GridProbe:
+    ui.Node
+    ui.Container.Grid:
+        columns = 2
+    children:
+        entity Cell:
+            ui.Node
+            ui.GridItem
+            ui.PreferredSize
+        entity Flow:
+            ui.Node
+            ui.Anchors
+            ui.Visual
+            ui.Text:
+                align = ui.TextAlign.Start
+            ui.Button
+
+template StackProbe:
+    ui.Node
+    ui.Container.Stack:
+        axis = ui.Axis.Vertical
+        align = ui.Align.Start
+    children:
+        entity Inner:
+            ui.Node
+            ui.Container.Overlay
+            ui.PreferredSize
+
+rule SpawnProbes:
+    on load:
+        if Switch[Probes].wanted:
+            spawn GridProbe()
+            spawn StackProbe()

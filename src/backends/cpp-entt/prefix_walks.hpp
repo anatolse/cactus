@@ -29,8 +29,13 @@ public:
         State state{};
     };
 
-    explicit PrefixWalks(std::size_t items)
-        : slots_(std::bit_ceil(std::max<std::size_t>(items, 1) * 2), kFree) {}
+    // Drops every walk; at most `items` keys follow.
+    void restart(std::size_t items) {
+        restart_buffer(slots_);
+        restart_buffer(walks_);
+        restart_buffer(members_);
+        slots_.assign(std::bit_ceil(std::max<std::size_t>(items, 1) * 2), kFree);
+    }
 
     // The walk of `key`. `collect` appends its members, oldest first, the first time.
     template <typename Collect>

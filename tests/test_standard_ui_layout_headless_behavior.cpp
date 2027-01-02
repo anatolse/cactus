@@ -31,6 +31,10 @@ void set_parent(entt::registry& registry, entt::entity child, entt::entity paren
                                                                   cactus_gen::stdlib::core::Parent{.parent = parent});
 }
 
+void lay_out(entt::registry& registry) {
+    cactus::runtime::entt_backend::generated_dispatch_phase(registry, cactus_gen::stdlib::core::LateTickPhase{});
+}
+
 }  // namespace
 
 TEST_CASE("Standard UI measures bottom-up and arranges top-down across edge-case trees",
@@ -238,14 +242,11 @@ TEST_CASE("Standard UI measures bottom-up and arranges top-down across edge-case
     const auto reorder_tie_b = create_node(registry);
     set_parent(registry, reorder_tie_b, reorder_root);
 
-    const cactus_gen::stdlib::core::LateTickPhase layout_phase{};
-    cactus_gen::detail::standard_ui_layout_runtime::measure_ui_on(registry, layout_phase);
+    lay_out(registry);
     CHECK(registry.get<cactus_gen::stdlib::ui::DesiredSize>(grid).size.x == 62.0F);
     CHECK(registry.get<cactus_gen::stdlib::ui::DesiredSize>(grid).size.y == 42.0F);
 
-    const cactus_gen::stdlib::core::LateTickPhase measure_phase{};
-    cactus_gen::detail::standard_ui_layout_runtime::measure_ui_on(registry, measure_phase);
-    cactus_gen::detail::standard_ui_layout_runtime::arrange_ui_on(registry, layout_phase);
+    lay_out(registry);
 
     CHECK(registry.get<cactus_gen::stdlib::ui::DesiredSize>(text).size.x == 15.0F);
     CHECK(registry.get<cactus_gen::stdlib::ui::DesiredSize>(text).size.y == 10.0F);
@@ -345,9 +346,7 @@ TEST_CASE("Standard UI lays out a node without a container like an overlay with 
         }
     }
 
-    const cactus_gen::stdlib::core::LateTickPhase phase{};
-    cactus_gen::detail::standard_ui_layout_runtime::measure_ui_on(registry, phase);
-    cactus_gen::detail::standard_ui_layout_runtime::arrange_ui_on(registry, phase);
+    lay_out(registry);
 
     CHECK(registry.get<ui::DesiredSize>(plain).size.x == 12.0F);
     CHECK(registry.get<ui::DesiredSize>(plain).size.y == 9.0F);
@@ -401,9 +400,7 @@ TEST_CASE("Standard UI ignores a container on a parent without Node", "[runtime]
         children.push_back(child);
     }
 
-    const cactus_gen::stdlib::core::LateTickPhase phase{};
-    cactus_gen::detail::standard_ui_layout_runtime::measure_ui_on(registry, phase);
-    cactus_gen::detail::standard_ui_layout_runtime::arrange_ui_on(registry, phase);
+    lay_out(registry);
 
     for (const auto child : children) {
         const auto& layout = registry.get<ui::ComputedLayout>(child);

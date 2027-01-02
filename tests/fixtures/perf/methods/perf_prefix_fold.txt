@@ -1,4 +1,4 @@
 perf_prefix_fold.Fill/on std.core.load  single run
 perf_prefix_fold.Grow/on std.core.tick  view
-perf_prefix_fold.Place/on std.core.tick  prefix fold
+perf_prefix_fold.Place/on std.core.tick  sibling fold
 std.core.SceneCleanup/on std.core.unload  entity scan

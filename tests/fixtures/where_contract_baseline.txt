@@ -1298,6 +1298,66 @@ main.cactus turing-machine main.UnmatchedStep/on std.core.tick
     named_writes:
     named_requirements:
     iteration_order: free
+main.cactus turing-machine std.ui.ArrangeUi/on std.core.late_tick
+    reads: std.core.Parent std.ui.Anchors std.ui.ComputedLayout std.ui.Container.Grid std.ui.Container.Overlay std.ui.Container.Stack std.ui.DesiredSize std.ui.GridCells std.ui.GridPlace std.ui.Node std.ui.SiblingOffset std.ui.Visual
+    read_fields: std.core.Parent{parent} std.ui.Anchors{*} std.ui.ComputedLayout{clip_max,clip_min,effective_enabled,effective_opacity,effective_visible,position,size} std.ui.Container.Grid{*} std.ui.Container.Overlay{*} std.ui.Container.Stack{*} std.ui.DesiredSize{*} std.ui.GridCells{*} std.ui.GridPlace{*} std.ui.Node{clip_children,enabled,visible} std.ui.SiblingOffset{*} std.ui.Visual{*}
+    write_fields:
+    write_kinds:
+    bound_reads: 0:std.core.Parent 0:std.ui.Anchors 0:std.ui.DesiredSize 0:std.ui.GridPlace 0:std.ui.Node 0:std.ui.SiblingOffset 0:std.ui.Visual 1:std.ui.ComputedLayout 1:std.ui.Container.Grid 1:std.ui.Container.Overlay 1:std.ui.Container.Stack 1:std.ui.GridCells
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+main.cactus turing-machine std.ui.FindGridded/on std.core.late_tick
+    reads: std.core.Parent
+    read_fields: std.core.Parent{parent}
+    write_fields:
+    write_kinds:
+    bound_reads: 0:std.core.Parent
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+main.cactus turing-machine std.ui.MeasureGrid/on std.core.late_tick
+    reads: std.core.Parent std.ui.Container.Grid std.ui.DesiredSize std.ui.GridPlace std.ui.PreferredSize
+    read_fields: std.core.Parent{parent} std.ui.Container.Grid{cell_size,columns,gap,padding} std.ui.DesiredSize{size} std.ui.GridPlace{column,column_span,index,row,row_span} std.ui.PreferredSize{*}
+    write_fields:
+    write_kinds:
+    bound_reads: 0:std.ui.Container.Grid 0:std.ui.PreferredSize 1:std.core.Parent 1:std.ui.DesiredSize 1:std.ui.GridPlace
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+main.cactus turing-machine std.ui.MeasureUi/on std.core.late_tick
+    reads: std.core.Parent std.ui.Button std.ui.Container.Overlay std.ui.Container.Stack std.ui.DesiredSize std.ui.Image std.ui.PreferredSize std.ui.Text
+    read_fields: std.core.Parent{parent} std.ui.Button{*} std.ui.Container.Overlay{*} std.ui.Container.Stack{*} std.ui.DesiredSize{size} std.ui.Image{*} std.ui.PreferredSize{*} std.ui.Text{*}
+    write_fields:
+    write_kinds:
+    bound_reads: 0:std.ui.Button 0:std.ui.Container.Overlay 0:std.ui.Container.Stack 0:std.ui.Image 0:std.ui.PreferredSize 0:std.ui.Text 1:std.core.Parent 1:std.ui.DesiredSize
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+main.cactus turing-machine std.ui.OffsetSiblings/on std.core.late_tick
+    reads: std.core.Parent std.ui.DesiredSize
+    read_fields: std.core.Parent{parent} std.ui.DesiredSize{size}
+    write_fields:
+    write_kinds:
+    bound_reads: 0:std.core.Parent 1:std.core.Parent 1:std.ui.DesiredSize
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+main.cactus turing-machine std.ui.PlaceGridItems/on std.core.late_tick
+    reads: std.core.Parent std.ui.GridItem
+    read_fields: std.core.Parent{parent} std.ui.GridItem{*}
+    write_fields:
+    write_kinds:
+    bound_reads: 0:std.core.Parent 0:std.ui.GridItem 1:std.core.Parent
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
 maintained_rows_runtime.cactus fixtures maintained_rows_runtime.CountMarks/on std.core.tick
     reads: maintained_rows_runtime.Marked maintained_rows_runtime.Recorder maintained_rows_runtime.Tile
     read_fields: maintained_rows_runtime.Marked{} maintained_rows_runtime.Recorder{count,marks} maintained_rows_runtime.Tile{index,kind}
@@ -2478,6 +2538,56 @@ rule_repeat.cactus fixtures rule_repeat.Settle/on std.core.tick
     named_writes:
     named_requirements:
     iteration_order: free
+sibling_folds_runtime.cactus fixtures sibling_folds_runtime.Answer/on sibling_folds_runtime.Ask
+    reads: sibling_folds_runtime.Echo std.core.Parent
+    read_fields: sibling_folds_runtime.Echo{total} std.core.Parent{parent}
+    write_fields: sibling_folds_runtime.Echo{total}
+    write_kinds: sibling_folds_runtime.Echo.total=1/0
+    bound_reads: 0:sibling_folds_runtime.Echo 0:std.core.Parent 1:std.core.Parent
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+sibling_folds_runtime.cactus fixtures sibling_folds_runtime.FoldLane/on std.core.late_tick
+    reads: sibling_folds_runtime.Unit
+    read_fields: sibling_folds_runtime.Unit{lane,power}
+    write_fields:
+    write_kinds:
+    bound_reads: 0:sibling_folds_runtime.Unit 1:sibling_folds_runtime.Unit
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+sibling_folds_runtime.cactus fixtures sibling_folds_runtime.FoldNewer/on std.core.late_tick
+    reads: sibling_folds_runtime.Size std.core.Parent
+    read_fields: sibling_folds_runtime.Size{value} std.core.Parent{parent}
+    write_fields:
+    write_kinds:
+    bound_reads: 0:std.core.Parent 1:sibling_folds_runtime.Size 1:std.core.Parent
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+sibling_folds_runtime.cactus fixtures sibling_folds_runtime.FoldOlder/on std.core.late_tick
+    reads: sibling_folds_runtime.Size std.core.Parent
+    read_fields: sibling_folds_runtime.Size{value} std.core.Parent{parent}
+    write_fields:
+    write_kinds:
+    bound_reads: 0:std.core.Parent 1:sibling_folds_runtime.Size 1:std.core.Parent
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+sibling_folds_runtime.cactus fixtures sibling_folds_runtime.Weigh/on std.core.late_tick
+    reads: sibling_folds_runtime.Unit sibling_folds_runtime.Weight std.core.Parent
+    read_fields: sibling_folds_runtime.Unit{power} sibling_folds_runtime.Weight{total} std.core.Parent{parent}
+    write_fields:
+    write_kinds:
+    bound_reads: 0:sibling_folds_runtime.Unit 1:sibling_folds_runtime.Weight 1:std.core.Parent
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
 smooth_volume.cactus stdlib-fixtures smooth_volume.DigTunnel/on std.core.tick
     reads: smooth_volume.Tunnel std.voxel.volume.Cell
     read_fields: smooth_volume.Tunnel{active,last_x,next_x} std.voxel.volume.Cell{x,y,z}
@@ -2988,6 +3098,36 @@ trait_parameters.cactus stdlib-fixtures trait_parameters.VisiblePassed/on std.co
     named_writes: [trait_parameters.Log: trait_parameters.Recorder{visible_passed}]
     named_requirements: trait_parameters.Log/trait_parameters.Recorder
     iteration_order: creation
+tree_walk_stale_parent_runtime.cactus fixtures tree_walk_stale_parent_runtime.Deepen/on std.core.late_tick
+    reads: std.core.Parent tree_walk_stale_parent_runtime.Depth
+    read_fields: std.core.Parent{parent} tree_walk_stale_parent_runtime.Depth{value}
+    write_fields:
+    write_kinds:
+    bound_reads: 0:std.core.Parent 1:tree_walk_stale_parent_runtime.Depth
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+tree_walk_stale_parent_runtime.cactus fixtures tree_walk_stale_parent_runtime.LevelNarrow/on std.core.late_tick
+    reads: std.core.Parent tree_walk_stale_parent_runtime.Level
+    read_fields: std.core.Parent{parent} tree_walk_stale_parent_runtime.Level{value}
+    write_fields:
+    write_kinds:
+    bound_reads: 0:std.core.Parent 1:tree_walk_stale_parent_runtime.Level
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
+tree_walk_stale_parent_runtime.cactus fixtures tree_walk_stale_parent_runtime.LevelWide/on std.core.late_tick
+    reads: std.core.Parent tree_walk_stale_parent_runtime.Level
+    read_fields: std.core.Parent{parent} tree_walk_stale_parent_runtime.Level{value}
+    write_fields:
+    write_kinds:
+    bound_reads: 0:std.core.Parent 1:tree_walk_stale_parent_runtime.Level
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
 tree_walks_runtime.cactus fixtures tree_walks_runtime.Deeper/on std.core.late_tick
     reads: std.core.Parent tree_walks_runtime.Depth
     read_fields: std.core.Parent{parent} tree_walks_runtime.Depth{value}

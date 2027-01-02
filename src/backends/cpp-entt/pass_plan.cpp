@@ -184,6 +184,13 @@ JoinMethod equality_method(const EqualityIndexPlan& plan) {
     return plan.dense.has_value() ? JoinMethod::DenseIndex : JoinMethod::HashedIndex;
 }
 
+// Whether the one key equates `Parent.parent` of both bindings.
+bool joins_siblings(const std::optional<EqualityIndexPlan>& plan, const DecoratedProgram& program) {
+    return plan.has_value() && !program.force_hashed_keys && plan->parts.size() == 1 && plan->lookups.size() == 1 &&
+           parent_link_holder(*plan->parts.front().member).has_value() &&
+           parent_link_holder(*plan->lookups.front().front()).has_value();
+}
+
 // The join of a pair pass that reduces: an index may keep either binding.
 void plan_reduced_join(PassPlan& plan,
                        const RuleNode& rule,
@@ -203,7 +210,7 @@ void plan_reduced_join(PassPlan& plan,
     const bool keyed = contract != nullptr && contract->equality_join.has_value();
     if (program.index_pair_joins && contract != nullptr && folds_in_one_walk(*contract) &&
         plan.equality.has_value() == keyed) {
-        plan.join = JoinMethod::PrefixFold;
+        plan.join = joins_siblings(plan.equality, program) ? JoinMethod::SiblingFold : JoinMethod::PrefixFold;
     }
 }
 
@@ -525,6 +532,8 @@ std::string method_text(const PassPlan& plan) {
             return "relation rows, end lookup";
         case JoinMethod::PrefixFold:
             return "prefix fold";
+        case JoinMethod::SiblingFold:
+            return "sibling fold";
         case JoinMethod::RowJoin:
             return "relation rows, joined";
         case JoinMethod::Children:

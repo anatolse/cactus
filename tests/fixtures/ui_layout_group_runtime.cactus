@@ -1,0 +1,39 @@
+module ui_layout_group_runtime
+
+use std.core
+use std.ui as ui
+
+# Rules before and after the whole layout of a frame.
+
+trait Badge:
+    var frames: int = 0
+    var width: float = 0.0
+
+pub entity Board:
+    ui.Node
+    ui.Container.Grid:
+        columns = 2
+        cell_size = vec2(10.0, 10.0)
+    children:
+        entity Item:
+            ui.Node
+            ui.GridItem:
+                column = 0
+            ui.PreferredSize:
+                min_size = vec2(4.0, 4.0)
+            Badge
+
+rule Widen:
+    each: ui.PreferredSize as preferred, Badge as badge
+    before: ui.layout
+    on late_tick:
+        badge.frames += 1
+        preferred.min_size = vec2(10.0 * float(badge.frames), 4.0)
+
+rule MoveAndHide:
+    each: ui.Node as node, ui.GridItem as cell, ui.DesiredSize as desired, Badge as badge
+    after: ui.layout
+    on late_tick:
+        badge.width = desired.size.x
+        node.visible = false
+        cell.column = 1

@@ -1,7 +1,6 @@
 module std.ui
 
 use std.core as core
-use std.query as query
 use std.pointer as pointer
 use std.render.layers as layers
 use std.math as math
@@ -260,198 +259,272 @@ func grid_slot_size(grid: Container.Grid, cell: vec2, column_span: int, row_span
     let safe_gap = normalized_size(grid.gap)
     return vec2(cell.x * column_span + safe_gap.x * (column_span - 1), cell.y * row_span + safe_gap.y * (row_span - 1))
 
-rule MeasureUi:
-    on core.late_tick:
-        for item in query.hierarchy_postorder[Node]():
-            var preferred_minimum = vec2(0.0, 0.0)
-            match item:
-                PreferredSize as preferred =>
-                    preferred_minimum = normalized_size(preferred.min_size)
-            var intrinsic = vec2(0.0, 0.0)
-            match item:
-                Text as text =>
-                    intrinsic = normalized_size(text_size(text.value, at_least_one(text.font_size)))
-            match item:
-                Image as image =>
-                    intrinsic = max_size(intrinsic, image_intrinsic(texture_size(image.texture)))
-            match item:
-                Button as button =>
-                    intrinsic = max_size(intrinsic, button_intrinsic(text_size(button.label, 16), button.padding))
-            var measured = intrinsic
-            match item:
-                Container.Stack as stack =>
-                    var main = 0.0
-                    var cross = 0.0
-                    var child_count = 0
-                    for child in query.children[Node](of = item):
-                        match child:
-                            DesiredSize as desired =>
-                                main += main_extent(stack, desired.size)
-                                cross = max_scalar(cross, cross_extent(stack, desired.size))
-                                child_count += 1
-                    measured = stack_measure(stack, main, cross, child_count)
-                Container.Grid as grid =>
-                    let column_count = at_least_one(grid.columns)
-                    var cell = normalized_size(grid.cell_size)
-                    var occupied_columns = column_count
-                    var occupied_rows = 0
-                    var automatic_index = 0
-                    for child in query.children[Node](of = item):
-                        var column = automatic_index % column_count
-                        var row = automatic_index / column_count
-                        var column_span = 1
-                        var row_span = 1
-                        match child:
-                            GridItem as placement =>
-                                column = placed_index(placement.column, column)
-                                row = placed_index(placement.row, row)
-                                column_span = at_least_one(placement.column_span)
-                                row_span = at_least_one(placement.row_span)
-                        occupied_columns = max_int(occupied_columns, column + column_span)
-                        occupied_rows = max_int(occupied_rows, row + row_span)
-                        match child:
-                            DesiredSize as desired =>
-                                cell = max_size(cell, grid_cell_need(grid, desired.size, column_span, row_span))
-                        automatic_index += 1
-                    measured = grid_measure(grid, cell, occupied_columns, occupied_rows)
-                _ =>
-                    var child_maximum = vec2(0.0, 0.0)
-                    for child in query.children[Node](of = item):
-                        match child:
-                            DesiredSize as desired =>
-                                child_maximum = max_size(child_maximum, desired.size)
-                    var padding = vec2(0.0, 0.0)
-                    match item:
-                        Container.Overlay as overlay =>
-                            padding = overlay.padding
-                    measured = max_size(measured, padded_size(child_maximum, padding))
-            measured = normalize_leaf(measured, preferred_minimum)
-            project DesiredSize to item:
-                size = measured
+# Every rule that measures and arranges nodes, as one name to run before or after.
+pub group layout:
+    phase: core.late_tick
 
-rule ArrangeUi:
+# A child of a grid.
+trait Gridded
+
+# Where a grid puts a child: its index among the children, and what its `GridItem` asks for.
+trait GridPlace:
+    var index: int = 0
+    var column: int = -1
+    var row: int = -1
+    var column_span: int = 1
+    var row_span: int = 1
+
+# The size of one cell of a grid, which its children agree on.
+trait GridCells:
+    var size: vec2 = vec2(0.0, 0.0)
+
+# The sizes of the older siblings, summed, and their count.
+trait SiblingOffset:
+    var size: vec2 = vec2(0.0, 0.0)
+    var count: int = 0
+
+rule FindGridded:
+    pairs:
+        item: Node, core.Parent
+        above: Node, Container.Grid
+    group: layout
+    where: item[core.Parent].parent == above
     on core.late_tick:
-        let root_size = window_size()
-        for item in query.hierarchy_preorder[Node]():
-            var slot_position = vec2(0.0, 0.0)
-            var slot_size = normalized_size(root_size)
-            var inherited_visible = true
-            var inherited_enabled = true
-            var inherited_opacity = 1.0
-            var clip_min = vec2(0.0, 0.0)
-            var clip_max = normalized_size(root_size)
-            let parent = query.parent(of = item)
-            match parent:
-                ComputedLayout as parent_layout =>
-                    slot_position = parent_layout.position
-                    slot_size = normalized_size(parent_layout.size)
-                    inherited_visible = parent_layout.effective_visible
-                    inherited_enabled = parent_layout.effective_enabled
-                    inherited_opacity = parent_layout.effective_opacity
-                    clip_min = parent_layout.clip_min
-                    clip_max = parent_layout.clip_max
-                    match parent:
-                        Container.Stack as stack =>
-                            var cursor = 0.0
-                            var item_cursor = 0.0
-                            var item_size = vec2(0.0, 0.0)
-                            for sibling in query.children[Node](of = parent):
-                                var sibling_size = vec2(0.0, 0.0)
-                                match sibling:
-                                    DesiredSize as desired =>
-                                        sibling_size = normalized_size(desired.size)
-                                if sibling == item:
-                                    item_cursor = cursor
-                                    item_size = sibling_size
-                                cursor += main_extent(stack, sibling_size) + nonnegative(stack.gap)
-                            let item_slot = stack_slot_size(stack, slot_size, item_size)
-                            slot_position = stack_slot_position(stack, slot_position, slot_size, item_cursor, item_slot)
-                            slot_size = item_slot
-                        Container.Grid as grid =>
-                            let column_count = at_least_one(grid.columns)
-                            var cell = normalized_size(grid.cell_size)
-                            var column = 0
-                            var row = 0
-                            var automatic_index = 0
-                            for sibling in query.children[Node](of = parent):
-                                var column_span = 1
-                                var row_span = 1
-                                match sibling:
-                                    GridItem as placement =>
-                                        column_span = at_least_one(placement.column_span)
-                                        row_span = at_least_one(placement.row_span)
-                                match sibling:
-                                    DesiredSize as desired =>
-                                        cell = max_size(cell, grid_cell_need(grid, desired.size, column_span, row_span))
-                                if sibling == item:
-                                    column = automatic_index % column_count
-                                    row = automatic_index / column_count
-                                automatic_index += 1
-                            var column_span = 1
-                            var row_span = 1
-                            match item:
-                                GridItem as placement =>
-                                    column = placed_index(placement.column, column)
-                                    row = placed_index(placement.row, row)
-                                    column_span = at_least_one(placement.column_span)
-                                    row_span = at_least_one(placement.row_span)
-                            slot_position = grid_slot_position(grid, slot_position, cell, column, row)
-                            slot_size = grid_slot_size(grid, cell, column_span, row_span)
-                        _ =>
-                            var padding = vec2(0.0, 0.0)
-                            match parent:
-                                Container.Overlay as overlay =>
-                                    padding = overlay.padding
-                            slot_position = content_position(slot_position, padding)
-                            slot_size = content_size(slot_size, padding)
-            var position = slot_position
-            var size = normalized_size(slot_size)
-            match item:
-                Anchors as anchors =>
-                    var desired = vec2(0.0, 0.0)
-                    match item:
-                        DesiredSize as desired_size =>
-                            desired = normalized_size(desired_size.size)
-                    if anchors.min.x == anchors.max.x:
-                        size.x = desired.x
-                        position.x = fixed_axis_position(slot_position.x, slot_size.x, anchors.min.x, size.x, anchors.pivot.x, anchors.offset.x, anchors.margin_min.x, anchors.margin_max.x)
-                    else:
-                        position.x = stretched_axis_position(slot_position.x, slot_size.x, anchors.min.x, anchors.offset.x, anchors.margin_min.x)
-                        size.x = stretched_axis_size(slot_size.x, anchors.min.x, anchors.max.x, anchors.margin_min.x, anchors.margin_max.x)
-                    if anchors.min.y == anchors.max.y:
-                        size.y = desired.y
-                        position.y = fixed_axis_position(slot_position.y, slot_size.y, anchors.min.y, size.y, anchors.pivot.y, anchors.offset.y, anchors.margin_min.y, anchors.margin_max.y)
-                    else:
-                        position.y = stretched_axis_position(slot_position.y, slot_size.y, anchors.min.y, anchors.offset.y, anchors.margin_min.y)
-                        size.y = stretched_axis_size(slot_size.y, anchors.min.y, anchors.max.y, anchors.margin_min.y, anchors.margin_max.y)
-            size = normalized_size(size)
-            var visible = inherited_visible
-            var enabled = inherited_enabled
-            match item:
-                Node as node =>
-                    visible = visible and node.visible
-                    enabled = enabled and node.enabled
-                    if node.clip_children:
-                        clip_min = max_size(clip_min, position)
-                        clip_max = vec2(min_scalar(clip_max.x, position.x + size.x), min_scalar(clip_max.y, position.y + size.y))
-                        clip_max = max_size(clip_min, clip_max)
-            var opacity = inherited_opacity
-            match item:
-                Visual as visual =>
-                    opacity = opacity * visual.opacity
-            project ComputedLayout to item:
-                position = position
-                size = size
-                effective_visible = visible
-                effective_enabled = enabled
-                effective_opacity = opacity
-                clip_min = clip_min
-                clip_max = clip_max
-                draw_order = std.ui.stacking_order(of = item)
+        project Gridded to item
+
+rule PlaceGridItems:
+    pairs:
+        item: Gridded, core.Parent
+        before: Gridded, core.Parent
+    group: layout
+    where: before[core.Parent].parent == item[core.Parent].parent and core.older(before, item)
+    reduce per item:
+        older_ones = count()
+    on core.late_tick:
+        project GridPlace to item:
+            index = older_ones
+        match item:
+            GridItem as placement =>
+                project GridPlace to item:
+                    column = placement.column
+                    row = placement.row
+                    column_span = at_least_one(placement.column_span)
+                    row_span = at_least_one(placement.row_span)
+
+# Measures a node after its children.
+rule MeasureUi:
+    pairs:
+        item:
+            Node
+            without: Container.Grid
+        child: Node, DesiredSize as desired, core.Parent
+    group: layout
+    where: child[core.Parent].parent == item
+    reduce per item:
+        sum_x = sum(desired.size.x)
+        sum_y = sum(desired.size.y)
+        max_x = max(desired.size.x, default = 0.0)
+        max_y = max(desired.size.y, default = 0.0)
+        children = count()
+    on core.late_tick:
+        var content = vec2(0.0, 0.0)
+        match item:
+            Text as text =>
+                content = normalized_size(text_size(text.value, at_least_one(text.font_size)))
+        match item:
+            Image as image =>
+                content = max_size(content, image_intrinsic(texture_size(image.texture)))
+        match item:
+            Button as button =>
+                content = max_size(content, button_intrinsic(text_size(button.label, 16), button.padding))
+        var measured = max_size(content, vec2(max_x, max_y))
+        match item:
+            Container.Stack as stack =>
+                measured = stack_measure(stack, main_extent(stack, vec2(sum_x, sum_y)), cross_extent(stack, vec2(max_x, max_y)), children)
+            Container.Overlay as overlay =>
+                measured = max_size(content, padded_size(vec2(max_x, max_y), overlay.padding))
+        var least = vec2(0.0, 0.0)
+        match item:
+            PreferredSize as preferred =>
+                least = normalized_size(preferred.min_size)
+        project DesiredSize to item:
+            size = normalize_leaf(measured, least)
+
+func grid_column(grid: Container.Grid, place: GridPlace) int:
+    return placed_index(place.column, place.index % at_least_one(grid.columns))
+
+func grid_row(grid: Container.Grid, place: GridPlace) int:
+    return placed_index(place.row, place.index / at_least_one(grid.columns))
+
+rule MeasureGrid:
+    pairs:
+        item: Node, Container.Grid as grid
+        child: Node, DesiredSize as desired, GridPlace as place, core.Parent
+    group: layout
+    where: child[core.Parent].parent == item
+    reduce per item:
+        need_x = max(grid_cell_need(grid, desired.size, place.column_span, place.row_span).x, default = 0.0)
+        need_y = max(grid_cell_need(grid, desired.size, place.column_span, place.row_span).y, default = 0.0)
+        columns = max(grid_column(grid, place) + place.column_span, default = 0)
+        rows = max(grid_row(grid, place) + place.row_span, default = 0)
+    on core.late_tick:
+        let cell_size = max_size(normalized_size(grid.cell_size), vec2(need_x, need_y))
+        project GridCells to item:
+            size = cell_size
+        var least = vec2(0.0, 0.0)
+        match item:
+            PreferredSize as preferred =>
+                least = normalized_size(preferred.min_size)
+        project DesiredSize to item:
+            size = normalize_leaf(grid_measure(grid, cell_size, max_int(at_least_one(grid.columns), columns), rows), least)
+
+rule OffsetSiblings:
+    pairs:
+        item: Node, core.Parent
+        before: Node, DesiredSize as desired, core.Parent
+    group: layout
+    where: before[core.Parent].parent == item[core.Parent].parent and core.older(before, item)
+    reduce per item:
+        wide = sum(nonnegative(desired.size.x))
+        tall = sum(nonnegative(desired.size.y))
+        older_ones = count()
+    on core.late_tick:
+        project SiblingOffset to item:
+            size = vec2(wide, tall)
+            count = older_ones
+
+# The room that a container gives to a child.
+struct Slot:
+    position: vec2
+    size: vec2
+
+# What a child takes from its parent besides its bounds.
+struct Look:
+    visible: bool
+    enabled: bool
+    opacity: float
+    clip_min: vec2
+    clip_max: vec2
+
+func stack_slot(stack: Container.Stack, position: vec2, room: vec2, offset: SiblingOffset, desired: vec2) Slot:
+    let cursor = main_extent(stack, offset.size) + nonnegative(stack.gap) * offset.count
+    let extent = stack_slot_size(stack, room, desired)
+    return Slot(position = stack_slot_position(stack, position, room, cursor, extent), size = normalized_size(extent))
+
+func grid_slot(grid: Container.Grid, position: vec2, cell: vec2, place: GridPlace) Slot:
+    let corner = grid_slot_position(grid, position, cell, grid_column(grid, place), grid_row(grid, place))
+    return Slot(position = corner, size = normalized_size(grid_slot_size(grid, cell, place.column_span, place.row_span)))
+
+func anchored(slot: Slot, anchors: Anchors, desired: vec2) Slot:
+    var position = slot.position
+    var size = slot.size
+    if anchors.min.x == anchors.max.x:
+        size.x = desired.x
+        position.x = fixed_axis_position(slot.position.x, slot.size.x, anchors.min.x, size.x, anchors.pivot.x, anchors.offset.x, anchors.margin_min.x, anchors.margin_max.x)
+    else:
+        position.x = stretched_axis_position(slot.position.x, slot.size.x, anchors.min.x, anchors.offset.x, anchors.margin_min.x)
+        size.x = stretched_axis_size(slot.size.x, anchors.min.x, anchors.max.x, anchors.margin_min.x, anchors.margin_max.x)
+    if anchors.min.y == anchors.max.y:
+        size.y = desired.y
+        position.y = fixed_axis_position(slot.position.y, slot.size.y, anchors.min.y, size.y, anchors.pivot.y, anchors.offset.y, anchors.margin_min.y, anchors.margin_max.y)
+    else:
+        position.y = stretched_axis_position(slot.position.y, slot.size.y, anchors.min.y, anchors.offset.y, anchors.margin_min.y)
+        size.y = stretched_axis_size(slot.size.y, anchors.min.y, anchors.max.y, anchors.margin_min.y, anchors.margin_max.y)
+    return Slot(position = position, size = normalized_size(size))
+
+func inherited(above: Look, node: Node, opacity: float, bounds: Slot) Look:
+    var clip_min = above.clip_min
+    var clip_max = above.clip_max
+    if node.clip_children:
+        clip_min = max_size(clip_min, bounds.position)
+        clip_max = vec2(min_scalar(clip_max.x, bounds.position.x + bounds.size.x), min_scalar(clip_max.y, bounds.position.y + bounds.size.y))
+        clip_max = max_size(clip_min, clip_max)
+    return Look(visible = above.visible and node.visible, enabled = above.enabled and node.enabled, opacity = above.opacity * opacity, clip_min = clip_min, clip_max = clip_max)
+
+# Numbers every node for drawing, and gives the window to the nodes without a parent node.
+rule ArrangeRoots:
+    each: Node as node, DesiredSize as desired
+    group: layout
+    on core.late_tick:
+        project ComputedLayout:
+            draw_order = std.ui.stacking_order(of = self)
+        var hosted = false
+        match self:
+            core.Parent as up =>
+                match up.parent:
+                    Node =>
+                        hosted = true
+        if hosted:
+            return
+        let window = normalized_size(window_size())
+        var bounds = Slot(position = vec2(0.0, 0.0), size = window)
+        match self:
+            Anchors as anchors =>
+                bounds = anchored(bounds, anchors, normalized_size(desired.size))
+        var opacity = 1.0
+        match self:
+            Visual as visual =>
+                opacity = visual.opacity
+        let look = inherited(Look(visible = true, enabled = true, opacity = 1.0, clip_min = vec2(0.0, 0.0), clip_max = window), node, opacity, bounds)
+        project ComputedLayout:
+            position = bounds.position
+            size = bounds.size
+            effective_visible = look.visible
+            effective_enabled = look.enabled
+            effective_opacity = look.opacity
+            clip_min = look.clip_min
+            clip_max = look.clip_max
+
+# Arranges a node after its parent. The targets select no projected trait, so their sorted
+# list lasts from frame to frame.
+rule ArrangeUi:
+    pairs:
+        item: Node as node, core.Parent
+        above: Node, ComputedLayout as outer
+    group: layout
+    where: item[core.Parent].parent == above
+    on core.late_tick:
+        let room = normalized_size(outer.size)
+        var desired = vec2(0.0, 0.0)
+        match item:
+            DesiredSize as wanted =>
+                desired = normalized_size(wanted.size)
+        var bounds = Slot(position = outer.position, size = room)
+        match above:
+            Container.Stack as stack =>
+                match item:
+                    SiblingOffset as offset =>
+                        bounds = stack_slot(stack, outer.position, room, offset, desired)
+            Container.Grid as grid =>
+                var cell = vec2(0.0, 0.0)
+                match above:
+                    GridCells as cells =>
+                        cell = cells.size
+                match item:
+                    GridPlace as place =>
+                        bounds = grid_slot(grid, outer.position, cell, place)
+            Container.Overlay as overlay =>
+                bounds = Slot(position = content_position(outer.position, overlay.padding), size = content_size(room, overlay.padding))
+        match item:
+            Anchors as anchors =>
+                bounds = anchored(bounds, anchors, desired)
+        var opacity = 1.0
+        match item:
+            Visual as visual =>
+                opacity = visual.opacity
+        let look = inherited(Look(visible = outer.effective_visible, enabled = outer.effective_enabled, opacity = outer.effective_opacity, clip_min = outer.clip_min, clip_max = outer.clip_max), node, opacity, bounds)
+        project ComputedLayout to item:
+            position = bounds.position
+            size = bounds.size
+            effective_visible = look.visible
+            effective_enabled = look.enabled
+            effective_opacity = look.opacity
+            clip_min = look.clip_min
+            clip_max = look.clip_max
 
 # Advances horizontal-strip frame animation from a monotonic elapsed clock
 # (design decision #12: tick, between early_input RoutePointer and late_tick
-# MeasureUi). `frame` is recomputed each tick as floor(elapsed * fps) mod the
+# layout). `frame` is recomputed each tick as floor(elapsed * fps) mod the
 # clamped frame count rather than accumulated step-by-step, so elapsed never
 # needs subdividing into "whole frames consumed" — floor(float) already
 # yields an int with no further int/float arithmetic required, and pausing

@@ -1047,6 +1047,12 @@ cactus_add_headless_behavior_test(test_standard_ui_layout_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_standard_ui_layout_headless_behavior.cpp
 )
 
+cactus_add_headless_behavior_test(test_standard_ui_random_layout_headless_behavior
+    CACTUS_SOURCE tests/fixtures/standard_ui_layout_runtime.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_standard_ui_random_layout_headless_behavior.cpp
+)
+
 cactus_add_headless_behavior_test(test_standard_ui_allocation_headless_behavior
     CACTUS_SOURCE tests/fixtures/standard_ui_layout_runtime.cactus
     BACKEND cpp-entt
@@ -1065,6 +1071,12 @@ cactus_add_headless_behavior_test(test_hierarchy_child_loop_headless_behavior
     BACKEND cpp-entt
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_hierarchy_child_loop_headless_behavior.cpp
     CONTRACT_AUDIT
+)
+
+cactus_add_headless_behavior_test(test_ui_layout_group_headless_behavior
+    CACTUS_SOURCE tests/fixtures/ui_layout_group_runtime.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_ui_layout_group_headless_behavior.cpp
 )
 
 cactus_add_headless_behavior_test(test_standard_ui_render_headless_behavior
@@ -1737,6 +1749,12 @@ cactus_add_headless_behavior_test(test_tree_walks_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_tree_walks_headless_behavior.cpp
 )
 
+cactus_add_headless_behavior_test(test_tree_walk_stale_parent_headless_behavior
+    CACTUS_SOURCE tests/fixtures/tree_walk_stale_parent_runtime.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_tree_walk_stale_parent_headless_behavior.cpp
+)
+
 cactus_add_headless_behavior_test(test_tree_walk_strategies_headless_behavior
     CACTUS_SOURCE tests/fixtures/perf/perf_tree_walk.cactus
     BACKEND cpp-entt
@@ -1753,6 +1771,12 @@ cactus_add_headless_behavior_test(test_pair_matches_headless_behavior
     CACTUS_SOURCE tests/fixtures/pair_matches_runtime.cactus
     BACKEND cpp-entt
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_pair_matches_headless_behavior.cpp
+)
+
+cactus_add_headless_behavior_test(test_sibling_folds_headless_behavior
+    CACTUS_SOURCE tests/fixtures/sibling_folds_runtime.cactus
+    BACKEND cpp-entt
+    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_sibling_folds_headless_behavior.cpp
 )
 
 cactus_add_headless_behavior_test(test_prefix_folds_headless_behavior

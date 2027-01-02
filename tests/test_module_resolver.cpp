@@ -320,36 +320,17 @@ TEST_CASE("ModuleResolver: std.ui exposes the canonical Standard UI data model",
     CHECK(rule.handlers[0].trigger_name == "core.render");
     CHECK(rule.handlers[0].effects[0].spelling == "graphics");
 
-    const auto require_rule_query = [&program](const char* rule_name, const char* query_name) {
-        const auto found = std::ranges::find_if(program.declarations, [rule_name](const Declaration& declaration) {
-            const auto* value = std::get_if<RuleNode>(&declaration);
-            return value != nullptr && value->name == rule_name;
-        });
-        REQUIRE(found != program.declarations.end());
-        const auto& authored = std::get<RuleNode>(*found);
-        REQUIRE_FALSE(authored.handlers.empty());
-        for (const auto& handler : authored.handlers) {
-            REQUIRE_FALSE(handler.body.empty());
-
-            const ForeachStmt* traversal = nullptr;
-            for (const auto& statement : handler.body) {
-                if (const auto* candidate = std::get_if<ForeachStmt>(&statement->stmt)) {
-                    traversal = candidate;
-                    break;
-                }
-            }
-            REQUIRE(traversal != nullptr);
-            const auto* query = std::get_if<QueryCallExpr>(&traversal->iterable->expr);
-            REQUIRE(query != nullptr);
-            const auto* callee = std::get_if<MemberExpr>(&query->callee->expr);
-            REQUIRE(callee != nullptr);
-            CHECK(callee->member == query_name);
-            REQUIRE(query->filters.size() == 1);
-            CHECK(query->filters[0].trait_name == "Node");
-        }
-    };
-    require_rule_query("MeasureUi", "hierarchy_postorder");
-    require_rule_query("ArrangeUi", "hierarchy_preorder");
+    for (const std::string_view name : {"MeasureUi", "MeasureGrid", "ArrangeUi"}) {
+        INFO(name);
+        CHECK(std::ranges::any_of(program.declarations, [&](const Declaration& declaration) {
+            const auto* layout = std::get_if<RuleNode>(&declaration);
+            return layout != nullptr && layout->name == name && layout->pairs.has_value();
+        }));
+    }
+    CHECK(std::ranges::none_of(program.declarations, [](const Declaration& declaration) {
+        const auto* use = std::get_if<UseNode>(&declaration);
+        return use != nullptr && use->module_name == "std.query";
+    }));
 }
 
 namespace {

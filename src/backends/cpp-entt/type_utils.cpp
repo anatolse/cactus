@@ -1484,7 +1484,7 @@ std::string EnttCodegenUtils::const_reference_cpp(const DecoratedProgram& progra
 bool EnttCodegenUtils::has_effects(const ExprNode& expr, const DecoratedProgram& program) {
     bool effects = false;
     visit_expression(expr, [&](const ExprNode& node) {
-        if (std::holds_alternative<QueryCallExpr>(node.expr) || std::holds_alternative<SpawnExpr>(node.expr)) {
+        if (std::holds_alternative<SpawnExpr>(node.expr)) {
             effects = true;
             return;
         }

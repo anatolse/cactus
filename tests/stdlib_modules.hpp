@@ -60,12 +60,9 @@ inline std::vector<ParsedModule> parse_stdlib() {
 inline std::vector<std::string> world_natives(const std::vector<ParsedModule>& modules) {
     std::vector<std::string> natives;
     for (const auto& module : modules) {
-        if (!cactus::stdlib_module_observes_world(module.name)) {
-            continue;
-        }
         for (const auto& declaration : module.program.declarations) {
             const auto* func = std::get_if<cactus::FuncNode>(&declaration);
-            if (func != nullptr && func->is_extern) {
+            if (func != nullptr && func->is_extern && cactus::native_observes_world(module.name, func->name)) {
                 natives.push_back(module.name + "." + func->name);
             }
         }

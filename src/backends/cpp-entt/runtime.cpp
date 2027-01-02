@@ -679,19 +679,9 @@ entt::entity HierarchyIndex::first_child(entt::entity entity) const {
     return node != nullptr ? node->first_child : entt::entity{entt::null};
 }
 
-entt::entity HierarchyIndex::last_child(entt::entity entity) const {
-    const auto* node = find_node(entity);
-    return node != nullptr ? node->last_child : entt::entity{entt::null};
-}
-
 entt::entity HierarchyIndex::next_sibling(entt::entity entity) const {
     const auto* node = find_node(entity);
     return node != nullptr ? node->next : entt::entity{entt::null};
-}
-
-entt::entity HierarchyIndex::previous_sibling(entt::entity entity) const {
-    const auto* node = find_node(entity);
-    return node != nullptr ? node->previous : entt::entity{entt::null};
 }
 
 bool reparent_would_cycle(const HierarchyIndex& index, entt::entity entity, entt::entity parent) {
@@ -706,11 +696,6 @@ bool reparent_would_cycle(const HierarchyIndex& index, entt::entity entity, entt
 }
 
 namespace {
-
-bool& hierarchy_snapshots_forced_flag() noexcept {
-    static bool forced = false;
-    return forced;
-}
 
 std::optional<HierarchyStrategy>& hierarchy_strategy_override() noexcept {
     static std::optional<HierarchyStrategy> strategy;
@@ -748,14 +733,6 @@ void propagate_subtree(const HierarchyIndex& index,
 }
 
 }  // namespace
-
-void set_hierarchy_snapshots_forced(bool forced) noexcept {
-    hierarchy_snapshots_forced_flag() = forced;
-}
-
-bool hierarchy_snapshots_forced() noexcept {
-    return hierarchy_snapshots_forced_flag();
-}
 
 void set_hierarchy_strategy_override(std::optional<HierarchyStrategy> strategy) noexcept {
     hierarchy_strategy_override() = strategy;

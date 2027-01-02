@@ -398,7 +398,7 @@ The semantic analyzer SHALL reject a `where:` predicate whose expression contain
 - **THEN** semantic analysis reports that `where:` predicates must be pure
 
 #### Scenario: World query in where: rejected
-- **WHEN** a `where:` predicate calls `query.hierarchy_preorder()` or another world query
+- **WHEN** a `where:` predicate calls `physics.query_overlap_all(self, MASK, self)` or another world query
 - **THEN** semantic analysis reports that `where:` predicates must be pure
 
 #### Scenario: Mutation in where: rejected
@@ -612,11 +612,11 @@ The semantic analyzer SHALL register `asset` declarations in the module symbol t
 The semantic analyzer SHALL register `input` declarations in the module symbol table, mapping the declared identifier name to `InputButton` or `InputAxis`.
 
 #### Scenario: Button input name resolves to InputButton type
-- **WHEN** `input Jump: button` is declared and `Jump` is referenced in a query call
+- **WHEN** `input Jump: button` is declared and `Jump` is referenced in a call of `input.down` or `input.axis`
 - **THEN** the analyzer resolves `Jump` to type `InputButton`
 
 #### Scenario: Axis input name resolves to InputAxis type
-- **WHEN** `input MoveX: axis` is declared and `MoveX` is referenced in a query call
+- **WHEN** `input MoveX: axis` is declared and `MoveX` is referenced in a call of `input.down` or `input.axis`
 - **THEN** the analyzer resolves `MoveX` to type `InputAxis`
 
 ### Requirement: `after:` rule name resolution
@@ -827,42 +827,6 @@ When a rule filters on a trait, semantic analysis SHALL treat the alias type the
 - **WHEN** a rule filters `DamageFlash as flash`
 - **THEN** `flash.color` type-checks according to the declared `DamageFlash` trait fields
 
-### Requirement: Semantic analyzer validates query trait filters
-The semantic analyzer SHALL validate that every trait referenced in a query-filter bracket resolves to a declared trait in scope using the same local/imported symbol rules as other trait-aware language constructs.
-
-The semantic analyzer SHALL distinguish a query expression from a plain extern-function call by recognizing a resolved extern-function callee used with attached query-filter bracket metadata in a recognized query namespace.
-
-#### Scenario: Query function resolved through imported module path
-- **WHEN** authored code imports `std.query` and uses `std.query.hierarchy_preorder[EnemyAI]()`
-- **THEN** the semantic analyzer resolves the callee as a query function from the imported module namespace rather than requiring a built-in keyword form
-
-#### Scenario: Plain extern function without query filter remains ordinary call
-- **WHEN** authored code uses `std.math.sqrt(x)`
-- **THEN** the semantic analyzer treats it as a normal extern-function call because no query-filter metadata is attached
-
-#### Scenario: Extern function with query filter in recognized namespace becomes query expression
-- **WHEN** authored code uses `std.query.hierarchy_preorder[Boss]()`
-- **THEN** the semantic analyzer treats it as a recognized query expression because the resolved callee is in a query namespace and the call carries query-filter metadata
-
-#### Scenario: Valid query filter traits resolve successfully
-- **WHEN** authored code uses `query.hierarchy_preorder[EnemyAI, not Dead]()` and both `EnemyAI` and `Dead` are declared or imported traits
-- **THEN** the semantic analyzer accepts the query filter
-
-#### Scenario: Unknown query filter trait is rejected
-- **WHEN** authored code uses `query.hierarchy_preorder[GhostBoss]()` and `GhostBoss` is not a declared or imported trait
-- **THEN** the semantic analyzer reports an error for the undeclared trait in the query filter
-
-### Requirement: Query expressions require world-aware context
-Query expressions SHALL be treated as world-access operations. They MUST be accepted inside rule event handlers and rejected inside pure `func` bodies.
-
-#### Scenario: Query inside rule handler accepted
-- **WHEN** authored code evaluates `query.hierarchy_preorder[Boss]()` inside `on tick:`
-- **THEN** the semantic analyzer accepts the expression
-
-#### Scenario: Query inside pure func rejected
-- **WHEN** authored code evaluates `query.hierarchy_preorder[EnemyAI]()` inside a non-extern `func`
-- **THEN** the semantic analyzer reports that query expressions require world access and are not allowed in pure functions
-
 ### Requirement: Entity declarations replace unit declarations
 
 The semantic analyzer SHALL treat `entity` declarations as the module/scene-load ECS entity instance construct. Legacy `unit` declarations SHALL NOT be accepted by the active language surface.
@@ -974,15 +938,15 @@ When the access is read, the analyzer SHALL report: `can't read trait '<trait>' 
 These forms SHALL remain legal: named entity field access (`Game[Match].over`), pair binding access in a `pairs:` handler or rule clause (`body[Health].hp`, or a bare alias such as `health.hp`), filter-alias access, and `match e: T as t =>`.
 
 #### Scenario: Read through a query result local rejected
-- **WHEN** a handler declares `let e = query.parent(of = self)` and reads `e.Health.hp`
+- **WHEN** a handler declares `let e = contact.other` and reads `e.Health.hp`
 - **THEN** the analyzer reports an error: "can't read trait 'Health' through entity_id 'e'; read another entity's traits in a pairs: rule"
 
 #### Scenario: Bracketed read through a local rejected
-- **WHEN** a handler declares `let e = query.parent(of = self)` and reads `e[Health].hp`
+- **WHEN** a handler declares `let e = contact.other` and reads `e[Health].hp`
 - **THEN** the analyzer reports an error: "can't read trait 'Health' through entity_id 'e'; read another entity's traits in a pairs: rule"
 
 #### Scenario: Read through a loop variable with a module-qualified trait rejected
-- **WHEN** a handler loops `for wall in query.children[Solid](of = self):` and reads `wall[tv.WorldTransform].position`, where `tv` is a `use ... as` alias of the module declaring `WorldTransform`
+- **WHEN** a handler loops `for wall in [contact.other, self]:` and reads `wall[tv.WorldTransform].position`, where `tv` is a `use ... as` alias of the module declaring `WorldTransform`
 - **THEN** the analyzer reports an error: "can't read trait 'tv.WorldTransform' through entity_id 'wall'; read another entity's traits in a pairs: rule"
 
 #### Scenario: Read of a missing field still rejected as entity_id access
@@ -1007,12 +971,12 @@ These forms SHALL remain legal: named entity field access (`Game[Match].over`), 
 - **THEN** the analyzer reports the "can't read trait 'Health' through entity_id 'e'" error
 
 #### Scenario: Write through a let entity_id rejected
-- **WHEN** a handler declares `let e = query.parent(of = self)` and assigns `e[Health].hp = 3`
+- **WHEN** a handler declares `let e = contact.other` and assigns `e[Health].hp = 3`
 - **THEN** the analyzer reports an error: "can't write trait 'Health' through entity_id 'e'; use 'set Health on e:'"
 - **AND** the analyzer does not report an immutable-binding error for that statement
 
 #### Scenario: Compound write through a loop variable rejected
-- **WHEN** a handler loops `for e in query.children[Health](of = self):` and executes `e[Health].hp += 1`
+- **WHEN** a handler loops `for e in [contact.other, self]:` and executes `e[Health].hp += 1`
 - **THEN** the analyzer reports an error: "can't write trait 'Health' through entity_id 'e'; use 'set Health on e:'"
 - **AND** the analyzer does not report a read-only loop variable error for that statement
 
@@ -1029,7 +993,7 @@ These forms SHALL remain legal: named entity field access (`Game[Match].over`), 
 - **THEN** the analyzer reports no entity_id access error
 
 #### Scenario: Trait match on an entity_id still allowed
-- **WHEN** a handler loops `for e in query.children[Solid](of = self):` and writes `match e:` with arm `Health as h =>` reading `h.hp`
+- **WHEN** a handler loops `for e in [contact.other, self]:` and writes `match e:` with arm `Health as h =>` reading `h.hp`
 - **THEN** the analyzer reports no entity_id access error
 
 #### Scenario: Duplicate pair binding is rejected
@@ -1052,7 +1016,7 @@ The semantic analyzer SHALL maintain a per-handler and per-`func` local variable
 - **THEN** the analyzer reports an error: "cannot reassign immutable binding 'v'"
 
 #### Scenario: Trait write through let entity binding is an entity_id access error
-- **WHEN** a handler declares `let e = query.parent(of = self)` and assigns `e.Health.hp = 3`
+- **WHEN** a handler declares `let e = contact.other` and assigns `e.Health.hp = 3`
 - **THEN** the analyzer reports an error: "can't write trait 'Health' through entity_id 'e'; use 'set Health on e:'"
 - **AND** the analyzer does not report an immutable-binding error
 
@@ -1167,25 +1131,3 @@ When the type of one operand of `+`, `-`, `*`, `/` or `%` is unknown to the anal
 #### Scenario: A known mismatch is still an error
 - **WHEN** a handler has `p.v += 2.0` with `p.v: vec3`
 - **THEN** compilation fails and names both types
-
-### Requirement: Semantic analyzer types hierarchy queries
-The semantic analyzer SHALL assign fixed return types to recognized query expressions: `parent` returns `entity_id`, and `children`, `hierarchy_preorder` and `hierarchy_postorder` return `list[entity_id]`.
-
-#### Scenario: Child query inferred as list of entity ids
-- **WHEN** authored code binds `let hits = query.children[Enemy](of = self)`
-- **THEN** the semantic analyzer infers `hits` as type `list[entity_id]`
-
-#### Scenario: Parent query inferred as entity_id
-- **WHEN** authored code binds `let owner = query.parent(of = child_id)`
-- **THEN** the semantic analyzer infers `owner` as type `entity_id`
-
-### Requirement: Semantic analyzer checks the arguments of hierarchy queries
-The semantic analyzer SHALL validate the required named arguments for recognized query operations and SHALL type-check each provided argument.
-
-#### Scenario: Child query requires of argument
-- **WHEN** authored code uses `query.children[Enemy]()` with no `of =` argument
-- **THEN** the semantic analyzer reports that `children` requires an `of` argument
-
-#### Scenario: Parent query validates entity argument
-- **WHEN** authored code uses `query.parent(of = some_expr)`
-- **THEN** the semantic analyzer validates that `some_expr` has type `entity_id`

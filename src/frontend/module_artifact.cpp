@@ -808,7 +808,6 @@ void ModuleArtifact::write_contract(std::ostream& out, const HandlerContract& co
     write_u32(out, static_cast<uint32_t>(contract.world_scans.size()));
     for (const auto& scan : contract.world_scans) {
         write_symbol_id(out, scan.callee);
-        write_symbol_vector(out, scan.filter);
         write_location(out, scan.location);
         write_bool(out, scan.enclosing.has_value());
         if (scan.enclosing.has_value()) {
@@ -818,8 +817,7 @@ void ModuleArtifact::write_contract(std::ostream& out, const HandlerContract& co
     write_u32(out, static_cast<uint32_t>(contract.ordered_queries.size()));
     for (const auto& query : contract.ordered_queries) {
         write_symbol_id(out, query.callee);
-        write_symbol_vector(out, query.required);
-        write_symbol_vector(out, query.excluded);
+        write_symbol_vector(out, query.visited);
     }
     write_u32(out, static_cast<uint32_t>(contract.key_lookups.size()));
     for (const auto& lookup : contract.key_lookups) {
@@ -1800,7 +1798,6 @@ HandlerContract ModuleArtifact::read_contract(std::istream& in) {
     for (uint32_t i = 0; i < scan_count && in.good(); ++i) {
         WorldScan scan;
         scan.callee   = read_symbol_id(in);
-        scan.filter   = read_symbol_vector(in);
         scan.location = read_location(in);
         if (read_bool(in)) {
             scan.enclosing = static_cast<std::size_t>(read_u64(in));
@@ -1810,8 +1807,7 @@ HandlerContract ModuleArtifact::read_contract(std::istream& in) {
     const auto query_count = read_u32(in);
     for (uint32_t i = 0; i < query_count && in.good(); ++i) {
         OrderedQuery query{.callee = read_symbol_id(in)};
-        query.required = read_symbol_vector(in);
-        query.excluded = read_symbol_vector(in);
+        query.visited = read_symbol_vector(in);
         contract.ordered_queries.push_back(std::move(query));
     }
     const auto lookup_count = read_u32(in);
@@ -2346,11 +2342,10 @@ template <std::size_t Index, typename Alternative>
 constexpr bool expr_alternative_is = std::is_same_v<std::variant_alternative_t<Index, ExprNode::Variant>, Alternative>;
 static_assert(expr_alternative_is<0, LiteralExpr>);
 static_assert(expr_alternative_is<1, IdentExpr>);
-// 2, 10 and 11 have no encoding; expression_is_serializable rejects them by
+// 2 and 10 have no encoding; expression_is_serializable rejects them by
 // type, so their indices are pinned too.
 static_assert(expr_alternative_is<2, SelfExpr>);
 static_assert(expr_alternative_is<10, SpawnExpr>);
-static_assert(expr_alternative_is<11, QueryCallExpr>);
 static_assert(expr_alternative_is<3, BinaryExpr>);
 static_assert(expr_alternative_is<4, UnaryExpr>);
 static_assert(expr_alternative_is<5, CallExpr>);
@@ -2358,9 +2353,9 @@ static_assert(expr_alternative_is<6, MemberExpr>);
 static_assert(expr_alternative_is<7, MatchExpr>);
 static_assert(expr_alternative_is<8, IfExpr>);
 static_assert(expr_alternative_is<9, ListExpr>);
-static_assert(expr_alternative_is<12, TraitAccessExpr>);
+static_assert(expr_alternative_is<11, TraitAccessExpr>);
 // A relation test only appears in `where:` / `when:`, which artifacts don't hold.
-static_assert(expr_alternative_is<13, RelationTestExpr>);
+static_assert(expr_alternative_is<12, RelationTestExpr>);
 
 namespace {
 
@@ -2371,7 +2366,6 @@ bool expression_is_serializable(const ExprNode& expression) {
     visit_expression(expression, [&serializable](const ExprNode& node) {
         serializable = serializable && !std::holds_alternative<SelfExpr>(node.expr) &&
                        !std::holds_alternative<SpawnExpr>(node.expr) &&
-                       !std::holds_alternative<QueryCallExpr>(node.expr) &&
                        !std::holds_alternative<RelationTestExpr>(node.expr);
     });
     return serializable;
@@ -2593,7 +2587,7 @@ std::unique_ptr<ExprNode> ModuleArtifact::read_expression(std::istream& in) {
         }
         case 9:
             return wrap(ListExpr{.elements = expressions()});
-        case 12: {
+        case 11: {
             TraitAccessExpr node;
             node.object = read_expression(in);
             node.trait_name = read_str(in);

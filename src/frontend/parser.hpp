@@ -132,7 +132,6 @@ private:
     TemplateArguments parse_template_arguments();
     [[nodiscard]] bool opens_override_block() const;
     void skip_template_list_spacing();
-    [[nodiscard]] bool at_named_argument(std::size_t index) const;
     void parse_call_arguments(CallExpr& call);
     FieldAssignment parse_field_assignment();
     std::vector<FieldAssignment> parse_field_assignment_block();
@@ -224,13 +223,8 @@ private:
     std::unique_ptr<ExprNode> parse_additive_expr();
     std::unique_ptr<ExprNode> parse_multiplicative_expr();
     std::unique_ptr<ExprNode> parse_unary_expr();
-    std::string parse_named_arg_name();
     std::string parse_member_name();
-    std::vector<QueryFilterPredicate> parse_query_filters();
-    std::unique_ptr<ExprNode> parse_query_call(std::unique_ptr<ExprNode> callee, const SourceLocation& location);
     std::unique_ptr<ExprNode> parse_postfix_expr();
-    [[nodiscard]] std::size_t matching_bracket_end(std::size_t index) const;
-    [[nodiscard]] bool at_query_filter_call() const;
     std::unique_ptr<ExprNode> parse_trait_access(std::unique_ptr<ExprNode> object);
     [[nodiscard]] bool at_bracketed_name() const;
     std::string parse_assignment_root();

@@ -163,21 +163,6 @@ struct SpawnExpr {
     TemplateArguments arguments;
 };
 
-struct QueryFilterPredicate {
-    std::string trait_name;
-    std::optional<SymbolId> resolved_trait_id;  // set by semantic analysis; source spelling is preserved
-    bool negated = false;
-    SourceLocation location;
-};
-
-struct QueryCallExpr {
-    std::unique_ptr<ExprNode> callee;
-    std::optional<SymbolId> resolved_callee_id;  // set by semantic analysis for module-scope query calls
-    std::vector<QueryFilterPredicate> filters;
-    std::vector<FieldAssignment> named_args;
-    SourceLocation location;
-};
-
 // ── Expression Nodes ────────────────────────────────────────────────────────
 
 struct LiteralExpr {
@@ -359,7 +344,6 @@ struct ExprNode {
                                  IfExpr,
                                  ListExpr,
                                  SpawnExpr,
-                                 QueryCallExpr,
                                  TraitAccessExpr,
                                  RelationTestExpr>;
     Variant expr;

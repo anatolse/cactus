@@ -1,9 +1,9 @@
 module contract_audit
 
 use std.core
-use std.query as query
 use std.transform.flat as flat
 use std.transform.volume as volume
+use std.ui as ui
 
 # Run under the contract audit: every access a handler makes must be in its
 # contract, and the natives Look calls may touch only their summarized traits.
@@ -18,14 +18,9 @@ trait Tally:
     var stamps: int = 0
 
 trait Lookup:
-    var up: entity_id
-    var kids: list[entity_id]
-    var pre: list[entity_id]
-    var post: list[entity_id]
+    var layer: int = 0
     var flat_x: float = 0.0
     var volume_x: float = 0.0
-
-trait Node
 
 event Healed:
     amount: int
@@ -35,11 +30,8 @@ entity Patient:
     Tally
 
 entity Grove:
-    Node
+    ui.Node
     Lookup
-    children:
-        entity Leaf:
-            Node
 
 entity FlatMarker:
     flat.WorldTransform:
@@ -77,10 +69,7 @@ rule Look:
     each:
         Lookup as l
     on tick:
-        l.kids = query.children[Node](of = self)
-        l.up = query.parent(of = self)
-        l.pre = query.hierarchy_preorder[Node]()
-        l.post = query.hierarchy_postorder[Node]()
+        l.layer = ui.stacking_order(self)
         l.flat_x = flat.world_position(FlatMarker).x
         l.volume_x = volume.world_position(SolidMarker).x
 

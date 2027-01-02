@@ -137,7 +137,7 @@ Excluding a construct restricts the propositions, not the language.
   (`reference-interpreter`: "Asset values are references to declarations").
 
 **Excluded from the propositions.** The `first_hit` reducer; `on lost`; dimensioned
-traits; hierarchy queries and other world queries; the scene `load`
+traits; `std.ui.stacking_order` and the collider queries of `std.physics.flat`; the scene `load`
 statement; persistence save and restore; every other `extern rule` handler, such as
 `std.physics.volume.FollowBodies` and `std.render.models.ModelAnimation`; `extern func`s
 with no reference implementation; cell bindings and required links; `std.text.format` of an `entity_id` or an asset handle, whose text is a raw
@@ -1107,7 +1107,7 @@ check that it preserves the required equivalence through the remaining steps.
   comparing command targets is insufficient. The compiler orders every two adds of
   rows to one relation (F19), so no reader can see an open row order. For §3.6 itself, preserve the full sequence `Rows`
   up to `π`. Matching fresh handles by `π` alone does not preserve
-  ordinals or every world query (F18), so the compiler counts such queries as readers.
+  ordinals or every native that sees creation order (F18), so the compiler counts such calls as readers.
   Two runs of one spawning handler never commute (F22). A proof for selected readers is
   weaker than `≈_ord`.
 - **C3, occurrences.** At every position (round, generation), each run reached from
@@ -2505,8 +2505,8 @@ consumers' cycle".
 
 ### F2. Native world reads are not ordered against field writers
 
-**Gap.** `std.transform` and `std.query` functions read trait data in native code. The
-analyzer records their use as an observation of the `world` effect domain
+**Gap.** `std.transform` and `std.ui` functions read trait data in native code. The
+analyzer recorded their use as an observation of the `world` effect domain
 (`known_stdlib_effect_summary`), not as field reads. A handler that writes the field is
 not acting on `world`, so no data or effect conflict arises. S2 fails for these calls.
 
@@ -2560,8 +2560,8 @@ flush (Code: `AccumulationPlan`).
 
 **Resolved.** `declare-native-field-reads` took option 1. Each stdlib native that
 observes `world` has a field-read summary; `world_position` reads
-`WorldTransform.position` of its module, and the `std.query` functions read no field
-(their filters test membership, and `Parent.parent` is `let`). A call adds the summary
+`WorldTransform.position` of its module, and `std.ui.stacking_order` reads `Node.z_index`
+(`Parent.parent` is `let`, so the walk of the tree lists no read). A call adds the summary
 to the caller's contract as reads with no AST site, so the reader runs after the writer
 and flushes buffered deltas on entry. The witness gives `seen.x = 1.0` after the first
 frame in both orders. Tested: `test_native_field_reads_headless_behavior`,
@@ -2652,7 +2652,7 @@ start of the activation or of a commit round".
 **Gap.** `add` and `remove` apply at commit, so membership is fixed during a round. Only
 `project` changes membership inside a round. A rule that projects a trait was ordered
 before a rule that names the trait in `each:`, but not before one that excludes it with
-`without:`, binds it in a pair, or filters on it in a native query. Those rules get no
+`without:`, binds it in a pair, or visits it in a native call. Those rules get no
 schedule edge, so declaration order decides the result. S2 fails for these rules.
 
 **Witness (Probe).**
@@ -2710,9 +2710,9 @@ unless A") also compiled, and the rule declared first won.
    access".
 
 **Resolved.** `order-projected-membership-observers` took option 1. A contract also
-records the traits its query filters name, positive or negated, and a projector runs
+records the traits its native calls visit, and a projector runs
 before every other handler that observes the trait through `each:`, `without:`, a pair
-binding or a query filter. Two handlers that each observe what the other projects are
+binding or a native call. Two handlers that each observe what the other projects are
 an unorientable conflict, unless the rule for an imported `pub group` orders them. An
 observer that also writes what its projector reads is an unorientable conflict too, until
 an `after:` runs it second. Any other order that puts an observer ahead of its projector,
@@ -3020,16 +3020,17 @@ Cactus, and the native call is gone. Its rules write the viewport in the open. I
 The compiler puts the writer first without an `after:`, and the storage audit
 reports nothing. F2 covered a different native read.
 
-### F18. A world query observes spawn order
+### F18. A reader with no rows observes spawn order
 
-**Resolved, determinacy (C2).** In [spawn_query](../formal/checks/spawn_query.cactus),
-SpawnCoins and SpawnGems each create one Pickup. Coin first gives (1, 2)
-for the first and last kind, gem first gives (2, 1). The integer results
-survive any handle renaming. The spawn check looked at row domains, while
-these hierarchy queries have no row bindings. A contract now records each call of a
-native function whose declared result order is creation, hierarchy or a key with
-ties broken by creation, and the check treats its filter as a domain.
-Counting alone cannot distinguish the orders and stays free. Tests cover both explicit
+**Resolved, determinacy (C2).** SpawnCoins and SpawnGems each create one Pickup. Two
+handlers with no row bindings called a hierarchy query and kept the first and the last
+kind: coin first gave (1, 2), gem first gave (2, 1). The integer results survive any
+handle renaming. The spawn check looked at row domains only. A contract now records each
+call of a native function whose declared result order depends on creation, and the check
+treats the traits the native visits as a domain. The hierarchy queries are gone since;
+`std.ui.stacking_order` and the collider queries are such natives, and
+[spawn_query](../formal/checks/spawn_query.cactus) gives the same results with two rules
+over rows. Counting alone cannot distinguish the orders and stays free. Tests cover both explicit
 orders for two rules with rows in [spawn_query_order](../examples/stdlib-fixtures/spawn_query_order.cactus).
 
 ### F19. A reader observes the order of new relation rows

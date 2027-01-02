@@ -11,16 +11,16 @@ namespace cactus {
 const NativeOrder* native_result_order(std::string_view canonical) {
     using enum NativeOrderKind;
     static const std::map<std::string, NativeOrder, std::less<>> table{
-        {"std.query.children", {.kind = Creation}},
-        {"std.query.parent", {.kind = Single}},
-        {"std.query.hierarchy_preorder", {.kind = Hierarchy}},
-        {"std.query.hierarchy_postorder", {.kind = Hierarchy}},
         {"std.physics.flat.query_cast_nearest", {.kind = Keyed, .name = "cast distance"}},
         {"std.physics.flat.query_overlap_deepest", {.kind = Keyed, .name = "overlap depth, deepest first"}},
         {"std.physics.flat.query_overlap_all", {.kind = Creation}},
         {"std.physics.volume.sweep", {.kind = Single}},
         {"std.pointer.top_target",
          {.kind = Keyed, .name = "window draw order, then flat priority or volume ray distance"}},
+        {"std.ui.stacking_order",
+         {.kind   = Keyed,
+          .name   = "parents before children, siblings by z_index",
+          .visits = NativeTrait{.module = "std.ui", .name = "Node"}}},
         {"std.editor.spawn_template", {.kind = Single}},
         {"std.editor.template_names", {.kind = Sequence, .name = "pub template declaration order"}},
         {"std.ui.RoutePointer", {.kind = Sequence, .name = "leave, enter, press, release, click"}},
@@ -39,7 +39,6 @@ bool native_sees_creation_order(std::string_view canonical) {
     }
     switch (order->kind) {
         case NativeOrderKind::Creation:
-        case NativeOrderKind::Hierarchy:
         case NativeOrderKind::Keyed:
             return true;
         case NativeOrderKind::Sequence:

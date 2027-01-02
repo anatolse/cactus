@@ -5,30 +5,30 @@ Define which query shapes the compiler reports as unaccelerated, so a superlinea
 ## Requirements
 
 ### Requirement: Superlinear scans are warned
-The compiler SHALL warn, naming the rule and the scan's source location, when an unbounded world scan runs on either of these paths:
+The compiler SHALL warn, naming the rule and the scan's source location, when a world scan runs on either of these paths:
 1. Once per row of a unary or pair pass triggered by a phase, when the pass's domain is not bounded by named entities or a `single` trait.
-2. Inside a `for` loop over another unbounded world scan, for any trigger.
+2. Inside a `for` loop over another world scan, for any trigger.
 
 A warning SHALL be reported once per scan call. The check SHALL run on the whole linked program, because boundedness depends on every template and spawn.
 
 #### Scenario: Per-row scan
-- **WHEN** a `tick` rule has `each: Unit` and its body calls `query.hierarchy_postorder[Unit]()`, and spawned entities carry `Unit`
+- **WHEN** a `tick` rule has `each: Unit` and its body calls `physics.query_overlap_all(self, MASK, self)`, and spawned entities carry `Unit`
 - **THEN** the compiler warns and names the rule
 
 #### Scenario: Nested scan loop
-- **WHEN** a handler with no domain runs `for a in query.hierarchy_preorder[Unit]():` and that loop calls `query.hierarchy_postorder[Unit]()`
+- **WHEN** a handler with no domain runs `for a in physics.query_overlap_all(Probe, MASK, Probe):` and that loop calls `physics.query_overlap_all(self, MASK, self)`
 - **THEN** the compiler warns and names the rule
 
 #### Scenario: One scan per activation is linear
-- **WHEN** a handler with no domain calls `query.hierarchy_preorder[Unit]()` once
+- **WHEN** a handler with no domain calls `physics.query_overlap_all(self, MASK, self)` once
 - **THEN** no warning is reported
 
 #### Scenario: A named row is not a multiplier
-- **WHEN** a `tick` rule's domain can only match named entities and its body calls `query.hierarchy_preorder[Unit]()`
+- **WHEN** a `tick` rule's domain can only match named entities and its body calls `physics.query_overlap_all(self, MASK, self)`
 - **THEN** no warning is reported
 
 #### Scenario: Event handlers are not multiplied
-- **WHEN** a rule with `each: Unit` handles an ordinary event and calls `query.hierarchy_postorder[Unit]()`
+- **WHEN** a rule with `each: Unit` handles an ordinary event and calls `physics.query_overlap_all(self, MASK, self)`
 - **THEN** no warning is reported, because the rows depend on how the event is delivered
 
 ### Requirement: A full scan for a key is warned
@@ -88,17 +88,13 @@ On the linked program, the compiler SHALL find every recurring spawn site: a `sp
 - **WHEN** a `tick` rule spawns `Spark` and only an `on unload` handler destroys entities with `Spark`'s traits
 - **THEN** the compiler warns at the spawn
 
-### Requirement: A world scan is a walk of the whole hierarchy
-A world scan SHALL be a call whose cost grows with the number of entities its filter can match: `query.hierarchy_preorder` and `query.hierarchy_postorder`. `query.parent` and `query.children` SHALL NOT be world scans. A scan SHALL count as bounded when only named entities can match its filter, or when its filter requires a `single` trait.
+### Requirement: A world scan is a native that visits every candidate entity
+A world scan SHALL be a call of a native function whose cost grows with the number of entities in the world: `std.physics.flat.query_cast_nearest`, `query_overlap_deepest` and `query_overlap_all`. A native that answers all calls of one pass from one traversal, such as `std.ui.stacking_order`, SHALL NOT be a world scan. The repository SHALL contain a test that fails when one of these natives is not classified.
 
-#### Scenario: A hierarchy walk is a world scan
-- **WHEN** a handler calls `query.hierarchy_preorder[Unit]()` and `Unit` can be carried by spawned entities
-- **THEN** the call is an unbounded world scan
+#### Scenario: A physics query is a world scan
+- **WHEN** a handler calls `physics.query_overlap_all(self, MASK, self)`
+- **THEN** the call is a world scan
 
-#### Scenario: A named-only filter is bounded
-- **WHEN** a handler calls `query.hierarchy_preorder[Session]()` and only named entities can carry `Session`
-- **THEN** the call is a bounded scan
-
-#### Scenario: A singleton filter is bounded
-- **WHEN** a handler calls `query.hierarchy_preorder[Terrain]()`, `Terrain` is declared `single`, and spawned entities carry it
-- **THEN** the call is a bounded scan
+#### Scenario: Draw order is not a scan
+- **WHEN** a rule over `each: ui.Node` calls `std.ui.stacking_order(self)`
+- **THEN** no query cost warning is reported

@@ -225,27 +225,6 @@ TEST_CASE("Semantic: a variant works wherever a trait does", "[semantic][exclusi
     CHECK(chase.reads.contains(trait_id("EnemyMode.Chasing")));
 }
 
-TEST_CASE("Semantic: a variant is a query type argument", "[semantic][exclusive-states]") {
-    const auto analysis = analyze(
-        "rule Count:\n"
-        "    each:\n"
-        "        Log as log\n"
-        "    on tick:\n"
-        "        for child in query.children[EnemyMode.Dying](of = self):\n"
-        "            log.n += 1\n");
-    INFO(describe(analysis));
-    CHECK(analysis.clean());
-
-    const auto unknown = analyze(
-        "rule Count:\n"
-        "    each:\n"
-        "        Log as log\n"
-        "    on tick:\n"
-        "        for child in query.children[EnemyMode.Gone](of = self):\n"
-        "            log.n += 1\n");
-    CHECK(unknown.has("EnemyMode.Gone"));
-}
-
 TEST_CASE("Semantic: a bare variant name is not a trait", "[semantic][exclusive-states]") {
     const auto analysis = analyze(
         "rule Chase:\n"

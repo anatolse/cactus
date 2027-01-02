@@ -89,7 +89,7 @@ A stage handler SHALL NOT assign a trait field, issue `spawn`, `destroy`, `add`,
 - **THEN** the compiler reports an error saying a stage handler writes only stage outputs
 
 #### Scenario: World query rejected
-- **WHEN** a stage handler calls `query.hierarchy_preorder[Player]()`
+- **WHEN** a stage handler calls `physics.query_overlap_all(self, MASK, self)`
 - **THEN** the compiler reports an error naming the query
 
 ### Requirement: Stage built-in fields

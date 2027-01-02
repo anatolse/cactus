@@ -349,15 +349,6 @@ TEST_CASE("Const expressions: self is rejected", "[semantic][const]") {
     CHECK(analysis.has("a constant cannot use `self`"));
 }
 
-TEST_CASE("Const expressions: a world query is rejected", "[semantic][const]") {
-    auto analysis = analyze(
-        "trait Ping\n"
-        "const:\n"
-        "    X = q.count[Ping]()\n");
-    INFO(describe(analysis));
-    CHECK(analysis.has("a constant cannot query the world"));
-}
-
 TEST_CASE("Const expressions: spawn is rejected", "[semantic][const]") {
     auto analysis = analyze(
         "trait Ping\n"

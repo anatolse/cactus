@@ -1,7 +1,7 @@
 module report
 
 use std.core
-use std.query as query
+use std.physics.flat as physics
 
 event Landed
 event Ping
@@ -82,7 +82,7 @@ rule Crowd:
         Move
     on tick:
         var units = 0
-        for other in query.hierarchy_preorder[Unit]():
+        for other in physics.query_overlap_all(self, 1, self):
             units += 1
         u.hp = units
 

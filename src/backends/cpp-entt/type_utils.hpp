@@ -68,7 +68,7 @@ public:
     static std::string emit_compound_assignment(const VarAssign& assign,
                                                 const std::string& target,
                                                 const std::string& value);
-    // Comma-joined emit_expr(*args[i], program) for a call/query argument list.
+    // Comma-joined emit_expr(*args[i], program) for a call argument list.
     static std::string join_emitted_args(const std::vector<std::unique_ptr<ExprNode>>& args,
                                          const DecoratedProgram& program);
 
@@ -219,7 +219,7 @@ public:
     static std::string enter_state_call(const StateVariant& variant,
                                         const std::string& entity_expr,
                                         const std::string& value);
-    // Whether evaluating `expr` may have effects: a call not proven pure, a query, or a spawn.
+    // Whether evaluating `expr` may have effects: a call not proven pure or a spawn.
     static bool has_effects(const ExprNode& expr, const DecoratedProgram& program);
     // `Struct{.field = ...}` in the struct's field order; arguments written in another
     // order are evaluated into temporaries first when one of them has effects.

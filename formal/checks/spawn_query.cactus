@@ -1,7 +1,6 @@
 module spawn_query
 
 use std.core
-use std.query as query
 
 trait Pickup:
     var kind: int = 0
@@ -44,16 +43,12 @@ rule SpawnGems:
         spawn Gem()
 
 rule PickFirst:
+    each: Pickup as p
+    limit: 1
     on tick:
-        for item in query.hierarchy_preorder[Pickup]():
-            match item:
-                Pickup as p =>
-                    Board[Winner].kind = p.kind
-                    return
+        Board[Winner].kind = p.kind
 
 rule PickLast:
+    each: Pickup as p
     on tick:
-        for item in query.hierarchy_preorder[Pickup]():
-            match item:
-                Pickup as p =>
-                    Board[Winner].last_kind = p.kind
+        Board[Winner].last_kind = p.kind

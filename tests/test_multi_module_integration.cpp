@@ -1426,7 +1426,7 @@ TEST_CASE("integration: std.ui arrangement reads draw orders from one paint-orde
         "        Order as order\n"
         "    on restack:\n"
         "        node.z_index = order.value\n"
-        "        order.value = ui.stacking_order(of = self)\n"
+        "        order.value = ui.stacking_order(self)\n"
         "\n"
         "trait Seen:\n"
         "    var value: int = 0\n"
@@ -1436,7 +1436,7 @@ TEST_CASE("integration: std.ui arrangement reads draw orders from one paint-orde
         "        Seen as seen\n"
         "    after: Restack\n"
         "    on restack:\n"
-        "        seen.value = ui.stacking_order(of = self)\n"
+        "        seen.value = ui.stacking_order(self)\n"
         "\n"
         "pub entity Panel:\n"
         "    ui.Node\n"
@@ -1454,7 +1454,6 @@ TEST_CASE("integration: std.ui arrangement reads draw orders from one paint-orde
     CHECK(arrange.contains("const auto cactus_paint_pass = cactus_paint_order.pass();"));
     CHECK(arrange.contains("cactus_paint_order.order_of(registry, "));
     CHECK_FALSE(arrange.contains("hierarchy_stacking_order("));
-    CHECK_FALSE(arrange.contains("hierarchy_children("));
 
     const auto restack = function_body(code, "void restack_on(");
     REQUIRE_FALSE(restack.empty());

@@ -447,7 +447,7 @@ rule ArrangeRoots:
     group: layout
     on core.late_tick:
         project ComputedLayout:
-            draw_order = std.ui.stacking_order(of = self)
+            draw_order = std.ui.stacking_order(self)
         var hosted = false
         match self:
             core.Parent as up =>
@@ -570,8 +570,8 @@ pub extern func text_size(value: string, font_size: int) vec2
 pub extern func texture_size(texture: texture_id) vec2
 
 # Sibling-local (z_index, creation_ordinal) stacking-context painter index for
-# `of`, computed over the complete Node forest with each subtree kept atomic.
-pub extern func stacking_order(of: entity_id) int
+# `node`, computed over the complete Node forest with each subtree kept atomic.
+pub extern func stacking_order(node: entity_id) int
 
 pub extern rule RenderUi:
     group: layers.ui

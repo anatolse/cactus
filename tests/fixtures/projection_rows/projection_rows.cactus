@@ -1,7 +1,6 @@
 module projection_rows
 
 use std.core
-use std.query as query
 
 # Each row projects onto the other entity. The rows are fixed at pass start, so
 # no projection drops a row of the same pass.
@@ -60,8 +59,9 @@ rule Observe:
         Probe as p
     without: Seen
     on tick:
-        for item in query.hierarchy_preorder[Seen]():
-            p.saw_mark = true
+        match self:
+            Seen =>
+                p.saw_mark = true
         project Seen to p.next
 
 rule Sorted:

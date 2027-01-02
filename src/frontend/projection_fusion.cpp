@@ -72,11 +72,6 @@ bool names_in(const NamedFieldTable& table, const SymbolId& trait) {
     return std::ranges::any_of(table, [&](const auto& entry) { return entry.second.contains(trait); });
 }
 
-bool scans(const HandlerContract& contract, const SymbolId& trait) {
-    return std::ranges::any_of(contract.world_scans,
-                               [&](const WorldScan& scan) { return std::ranges::contains(scan.filter, trait); });
-}
-
 // Each handler run visits one row of a unary domain, all of it.
 bool single_row_rule(const RuleNode& rule) {
     return !rule.pairs.has_value() && !rule.rows.has_value() && !rule.cells.has_value() && !rule.limit.has_value() &&
@@ -131,9 +126,6 @@ struct OwnRowPure {
         return false;
     }
     bool operator()(const SpawnExpr& /*node*/) const {
-        return false;
-    }
-    bool operator()(const QueryCallExpr& /*node*/) const {
         return false;
     }
     bool operator()(const TraitAccessExpr& /*node*/) const {
@@ -336,10 +328,8 @@ private:
                contract.own_row_traits.contains(trait) ||
                std::ranges::contains(contract.bound_reads, trait, &BoundTraitAccess::trait) ||
                names_in(contract.named_reads, trait) || names_in(contract.named_writes, trait) ||
-               scans(contract, trait) ||
-               std::ranges::any_of(contract.commands, [&](const InferredHandlerCommand& command) {
-                   return command.target == trait;
-               });
+               std::ranges::any_of(contract.commands,
+                                   [&](const InferredHandlerCommand& command) { return command.target == trait; });
     }
 
     [[nodiscard]] bool disjoint_projector(const HandlerNode& other,
@@ -364,7 +354,7 @@ private:
                                !contract.writes.contains(trait) && !contract.projects.contains(trait) &&
                                !std::ranges::contains(contract.exclusion, trait) &&
                                !std::ranges::contains(contract.bound_reads, trait, &BoundTraitAccess::trait) &&
-                               !scans(contract, trait);
+                               !contract.observed_membership.contains(trait);
         if (!plain_use) {
             return false;
         }

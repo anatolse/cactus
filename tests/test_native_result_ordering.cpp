@@ -90,20 +90,16 @@ std::vector<std::string> unsummarized_world_natives(const std::vector<ParsedModu
     return missing;
 }
 
-bool is_physics_query(const std::string& module, const std::string& function) {
-    return module.starts_with("std.physics.") && function.starts_with("query_");
-}
-
 std::vector<std::string> unclassified_queries(const std::vector<ParsedModule>& modules) {
     std::vector<std::string> missing;
     for (const auto& module : modules) {
         for (const auto& declaration : module.program.declarations) {
             const auto* func = std::get_if<FuncNode>(&declaration);
-            if (func == nullptr || !func->is_extern ||
-                !(module.name == "std.query" || is_physics_query(module.name, func->name))) {
+            if (func == nullptr || !func->is_extern || !module.name.starts_with("std.physics.") ||
+                !func->name.starts_with("query_")) {
                 continue;
             }
-            if (auto canonical = module.name + "." + func->name; !native_is_world_scan(canonical).has_value()) {
+            if (auto canonical = module.name + "." + func->name; !native_is_world_scan(canonical)) {
                 missing.push_back(std::move(canonical));
             }
         }
@@ -121,19 +117,17 @@ TEST_CASE("Native world scans: every query native is classified", "[native-field
 
 TEST_CASE("Native world scans: an unclassified query native is named", "[native-field-reads]") {
     std::vector<ParsedModule> modules;
-    modules.push_back(parse_module("module std.query\n"
-                                   "pub extern func parent(of: entity_id) entity_id\n"
-                                   "pub extern func newest() entity_id\n",
-                                   "query.cactus"));
-    CHECK(unclassified_queries(modules) == std::vector<std::string>{"std.query.newest"});
+    modules.push_back(parse_module("module std.physics.flat\n"
+                                   "pub extern func query_overlap_all(subject: entity_id) list[entity_id]\n"
+                                   "pub extern func query_newest() entity_id\n",
+                                   "flat.cactus"));
+    CHECK(unclassified_queries(modules) == std::vector<std::string>{"std.physics.flat.query_newest"});
 }
 
 TEST_CASE("Native world scans: the table classifies scans", "[native-field-reads]") {
-    CHECK(native_is_world_scan("std.query.hierarchy_preorder") == true);
-    CHECK(native_is_world_scan("std.physics.flat.query_cast_nearest") == true);
-    CHECK(native_is_world_scan("std.query.parent") == false);
-    CHECK(native_is_world_scan("std.query.children") == false);
-    CHECK_FALSE(native_is_world_scan("std.math.vec3.length").has_value());
+    CHECK(native_is_world_scan("std.physics.flat.query_cast_nearest"));
+    CHECK_FALSE(native_is_world_scan("std.ui.stacking_order"));
+    CHECK_FALSE(native_is_world_scan("std.math.vec3.length"));
 }
 
 TEST_CASE("Native field reads: every world native declares its reads", "[native-field-reads]") {
@@ -144,14 +138,13 @@ TEST_CASE("Native field reads: every world native declares its reads", "[native-
 
 TEST_CASE("Native field reads: an unsummarized world native is named", "[native-field-reads]") {
     std::vector<ParsedModule> modules;
-    modules.push_back(parse_module("module std.query\n"
-                                   "pub extern func parent(of: entity_id) entity_id\n"
+    modules.push_back(parse_module("module std.transform.fake\n"
                                    "pub extern func newest() entity_id\n",
-                                   "query.cactus"));
+                                   "fake_transform.cactus"));
     modules.push_back(parse_module("module std.fake\n"
                                    "pub extern func probe() float\n",
                                    "fake.cactus"));
-    CHECK(unsummarized_world_natives(modules) == std::vector<std::string>{"std.query.newest"});
+    CHECK(unsummarized_world_natives(modules) == std::vector<std::string>{"std.transform.fake.newest"});
 }
 
 TEST_CASE("Native field reads: declared summaries", "[native-field-reads]") {
@@ -159,15 +152,16 @@ TEST_CASE("Native field reads: declared summaries", "[native-field-reads]") {
         {.module = "std.transform.flat", .trait = "WorldTransform", .field = "position"}};
     REQUIRE(native_field_reads("std.transform.flat.world_position") != nullptr);
     CHECK(*native_field_reads("std.transform.flat.world_position") == flat);
-    REQUIRE(native_field_reads("std.query.children") != nullptr);
-    CHECK(native_field_reads("std.query.children")->empty());
+    const std::vector<NativeFieldRead> draw_order{{.module = "std.ui", .trait = "Node", .field = "z_index"}};
+    REQUIRE(native_field_reads("std.ui.stacking_order") != nullptr);
+    CHECK(*native_field_reads("std.ui.stacking_order") == draw_order);
     CHECK(native_field_reads("std.math.vec3.length") == nullptr);
 }
 
 TEST_CASE("Native field reads: the summarized natives are listed in order", "[native-field-reads]") {
     const auto natives = summarized_natives();
     CHECK(std::ranges::is_sorted(natives));
-    CHECK(std::ranges::contains(natives, "std.query.hierarchy_preorder"));
+    CHECK(std::ranges::contains(natives, "std.ui.stacking_order"));
     CHECK(std::ranges::contains(natives, "std.transform.volume.world_position"));
     CHECK(std::ranges::all_of(natives, [](std::string_view native) { return native_field_reads(native) != nullptr; }));
 }
@@ -191,9 +185,9 @@ TEST_CASE("Native result ordering: an undeclared ordered extern is named", "[nat
 }
 
 TEST_CASE("Native result ordering: declared orders", "[native-result-ordering]") {
-    REQUIRE(native_result_order("std.query.children") != nullptr);
-    CHECK(native_result_order("std.query.children")->kind == NativeOrderKind::Creation);
-    CHECK(native_result_order("std.query.hierarchy_preorder")->kind == NativeOrderKind::Hierarchy);
+    REQUIRE(native_result_order("std.ui.stacking_order") != nullptr);
+    CHECK(native_result_order("std.ui.stacking_order")->kind == NativeOrderKind::Keyed);
+    CHECK(native_result_order("std.ui.stacking_order")->visits.has_value());
     CHECK(native_result_order("std.physics.flat.query_cast_nearest")->kind == NativeOrderKind::Keyed);
     CHECK(native_result_order("std.ui.RoutePointer")->name == "leave, enter, press, release, click");
     CHECK(native_result_order("std.math.vec3.length") == nullptr);

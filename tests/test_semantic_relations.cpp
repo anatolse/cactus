@@ -2011,8 +2011,8 @@ TEST_CASE("Endpoint proofs retain free tests and single-adder checks", "[relatio
     const auto dynamic = analyze("rule Bad:\n    each: Claim as candidate\n"
         "    limit: candidate.score per candidate.from\n    on fixed_tick:\n        emit Done\n");
     CHECK(dynamic.has("only constants"));
-    const auto impure = analyze("rule Bad:\n    each: Seen as candidate\n"
-        "    limit: query.hierarchy_preorder[Robot]() per candidate.from\n    on fixed_tick:\n        emit Done\n");
+    const auto impure = analyze("extern func roll() int\nrule Bad:\n    each: Seen as candidate\n"
+        "    limit: roll() per candidate.from\n    on fixed_tick:\n        emit Done\n");
     CHECK_FALSE(impure.clean());
     const auto errors = analyze("rule Bad:\n    each: Seen as candidate\n"
         "    limit: true per candidate.from, 1.5 per candidate.to\n    on fixed_tick:\n        emit Done\n");
@@ -2133,7 +2133,7 @@ TEST_CASE("Projected payload scope accepts named fields and rejects witnesses", 
         CHECK(result.has("independent of domain bindings"));
     }
     CHECK(analyze(setup + keeper + "\n").has("required field 'cost'"));
-    CHECK(analyze(setup + keeper + ":\n        cost = query.hierarchy_preorder[Tile]()\n").has("pure"));
+    CHECK(analyze(setup + "extern func roll() float\n" + keeper + ":\n        cost = roll()\n").has("pure"));
     const auto mixed =
         analyze(setup +
                 "rule Project:\n    pairs:\n        tile: Tile as t\n        edge: Walk\n    group: links\n    where: "

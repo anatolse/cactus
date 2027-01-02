@@ -43,7 +43,7 @@ A `where:` expression MAY contain literals and constants, filter/pair-binding re
 - **THEN** semantic analysis reports that `where:` predicates must be pure
 
 #### Scenario: World query in where: is rejected
-- **WHEN** a `where:` predicate calls a world query such as `query.hierarchy_preorder()`
+- **WHEN** a `where:` predicate calls a world query such as `physics.query_overlap_all(self, MASK, self)`
 - **THEN** semantic analysis reports that `where:` predicates must be pure
 
 #### Scenario: Structural command in where: is rejected

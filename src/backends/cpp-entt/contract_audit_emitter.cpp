@@ -170,16 +170,6 @@ bool runtime_owned(const ResolvedTrait& trait) {
     return trait.module_name == "std.random";
 }
 
-std::optional<SymbolId> callee_of(const ExprNode& expr) {
-    if (const auto* call = std::get_if<CallExpr>(&expr.expr)) {
-        return call->resolved_callee_id;
-    }
-    if (const auto* query = std::get_if<QueryCallExpr>(&expr.expr)) {
-        return query->resolved_callee_id;
-    }
-    return std::nullopt;
-}
-
 std::set<std::string> call_effects(const SymbolId& callee, const DecoratedProgram& program) {
     const auto* function = EnttCodegenUtils::find_func(program, callee);
     if (function == nullptr || !function->is_extern) {
@@ -321,13 +311,14 @@ std::string audited_expr(const ExprNode& expr, std::string lowered, const Decora
         return lowered;
     }
     std::vector<std::string> checks;
-    if (const auto callee = callee_of(expr); callee.has_value()) {
-        const auto canonical = make_canonical_id(*callee);
+    if (const auto* call = std::get_if<CallExpr>(&expr.expr); call != nullptr && call->resolved_callee_id.has_value()) {
+        const auto& callee   = *call->resolved_callee_id;
+        const auto canonical = make_canonical_id(callee);
         if (native_field_reads(canonical) != nullptr) {
             lowered = std::string{kAudit} + "audit_native_call(" + literal(canonical) + ", " +
                       location_literal(expr.location) + ", [&] { return " + lowered + "; })";
         }
-        for (const auto& effect : call_effects(*callee, program)) {
+        for (const auto& effect : call_effects(callee, program)) {
             checks.push_back(check_call("audit_effect", effect, expr.location));
         }
     }

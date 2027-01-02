@@ -286,9 +286,7 @@ private:
     void node(const ExprNode& expr) {
         std::visit(
             [&]<typename Node>(const Node& node) {
-                if constexpr (std::is_same_v<Node, QueryCallExpr>) {
-                    reject(node.location, "a world query");
-                } else if constexpr (std::is_same_v<Node, SpawnExpr>) {
+                if constexpr (std::is_same_v<Node, SpawnExpr>) {
                     spawn(node);
                 } else if constexpr (std::is_same_v<Node, TraitAccessExpr>) {
                     trait_access(node);

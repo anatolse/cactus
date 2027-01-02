@@ -265,8 +265,9 @@ TEST_CASE("Drawing rules: a stage handler writes only stage outputs", "[semantic
     }
     SECTION("world query") {
         const auto linked = link_game(
-            fire("", kVertex, "        f.frag_color = f.tint * (1.0 * query.hierarchy_preorder[Ember]())\n"), "use std.query as query\n");
-        CHECK(has_error(linked, "a stage handler can't run the world query 'query.hierarchy_preorder'"));
+            fire("", kVertex, "        let seen = physics.query_overlap_all(self, 1, self)\n        f.frag_color = f.tint\n"),
+            "use std.physics.flat as physics\n");
+        CHECK(has_error(linked, "extern func 'std.physics.flat.query_overlap_all' has no registered portable GLSL"));
     }
 }
 

@@ -376,8 +376,12 @@ The repository SHALL contain an automated test that enumerates the stdlib extern
 - **THEN** compilation fails with an unorientable-conflict error naming both handlers
 
 #### Scenario: An unsummarized world native fails the guard test
-- **WHEN** a contributor adds a stdlib extern function in `std.query` and gives it no field-read summary
+- **WHEN** a contributor adds a stdlib extern function that observes the `world` effect domain and gives it no field-read summary
 - **THEN** the guard test fails and names that function
+
+#### Scenario: Draw order reads the z index
+- **WHEN** one `tick` rule writes `node.z_index` and another calls `std.ui.stacking_order(self)`, with no explicit order
+- **THEN** the writer runs first, whichever rule is declared first
 
 ### Requirement: Contracts record relation access
 A handler contract SHALL record a read of relation `R` for every row binding of `R` and every `R(x, y)` test in its rule's `where:` or `when:`, and the fields of `R` that the handler reads. `add R` and `remove R` SHALL be recorded as commands only, like `set Trait`: they apply at the commit and add no read or write of `R`. Relation commands SHALL follow the same ordering and race rules as trait `add` and `remove` commands. A kept relation's rule SHALL be its only writer. The end traits of `R` SHALL NOT count as reads of those traits.
@@ -460,16 +464,16 @@ A handler over two row bindings SHALL record reads of both relations for members
 - **THEN** dependency analysis records that source read, and the join sees the source rows committed before its pass rather than uncommitted keep commands
 
 ### Requirement: Projection orders every membership observer
-A handler SHALL observe the membership of every trait named in its `each:` or `without:`, in a pair binding, or in the filter of a native query call, positive or negated. This SHALL NOT add a trait read.
+A handler SHALL observe the membership of every trait named in its `each:`, `without:` or pair bindings, or declared by a native it calls for the entities it visits. This adds no read.
 
-In one activation, a handler that projects a trait, also through an external `projects:` entry, SHALL run before every other handler that observes it, even one that projects it too. Two handlers that each observe what the other projects SHALL be an unorientable conflict that names both, unless the rule for an imported `pub group` orders them or both belong to one tree walk (`rule-tree-walks`).
+In one activation, a handler that projects a trait SHALL run before every other handler that observes it. Two handlers that each observe what the other projects SHALL be an unorientable conflict that names both, unless an imported `pub group` orders them or both belong to one tree walk.
 
 #### Scenario: Excluding filter runs after the projector
 - **WHEN** one rule runs `project A` and another rule has `without: A`, with no explicit order, in the same phase
 - **THEN** the projector runs first, and the result is the same in either declaration order
 
 #### Scenario: Native query runs after the projector
-- **WHEN** one rule runs `project A` and another rule calls `query.hierarchy_preorder[A]()`, with no explicit order, in the same phase
+- **WHEN** one rule runs `project ui.Node` and another rule calls `std.ui.stacking_order(self)`, with no explicit order, in the same phase
 - **THEN** the projector runs first, and the result is the same in either declaration order
 
 #### Scenario: Pair binding runs after the projector
@@ -564,21 +568,6 @@ The audited test set SHALL together call every stdlib extern function that has a
 - **WHEN** a stdlib native gains a field-read summary and no audited fixture calls it
 - **THEN** the native coverage test fails and names the function
 
-### Requirement: Contracts record queries that see creation order
-A handler's contract SHALL record every call of a native function whose declared result order is creation order or a key with ties broken by creation order, together with the traits its filter requires and excludes. The record SHALL survive a module artifact round trip. The declared order in `native-result-ordering` is the only source of this fact, so a new native query is covered as soon as its order is declared.
-
-#### Scenario: A query without rows
-- **WHEN** a handler without `each:` calls `query.hierarchy_preorder[Pickup, not Hidden]()`
-- **THEN** its contract records an ordered query that requires `Pickup` and excludes `Hidden`
-
-#### Scenario: A child query
-- **WHEN** a handler iterates `query.children[Bar](of = self)`
-- **THEN** its contract records an ordered query that requires `Bar`
-
-#### Scenario: A count
-- **WHEN** a rule only counts its rows with `reduce: n = count()`
-- **THEN** its contract records no ordered query
-
 ### Requirement: Contracts record what a row's ends surely carry
 For each relation whose rows a handler can add or keep, its contract SHALL record for each end whether every such command names an entity that surely carries the end trait at that point. When commands of one handler differ, the end SHALL count as unsure.
 
@@ -622,3 +611,25 @@ A constant SHALL NOT call `std.ui.text_size`, `std.ui.texture_size` or `std.ui.w
 #### Scenario: A constant measures text
 - **WHEN** a `const` is initialized with `ui.text_size("A", 16)`
 - **THEN** compilation fails, and the error says that the font is not loaded yet
+
+### Requirement: Contracts record natives that see creation order
+A handler's contract SHALL record every call of a native function whose declared result order is creation order or a key with ties broken by creation order, together with the traits that the function declares for the entities it visits. The record SHALL survive a module artifact round trip. The declared order in `native-result-ordering` is the only source of this fact, so a new native query is covered as soon as its order is declared.
+
+#### Scenario: A native with a declared trait
+- **WHEN** a handler calls `std.ui.stacking_order(self)`
+- **THEN** its contract records an ordered query that requires `std.ui.Node`
+
+#### Scenario: A native without a declared trait
+- **WHEN** a handler calls `physics.query_overlap_all(self, MASK, self)`
+- **THEN** its contract records an ordered query that requires no trait, so it can visit every entity
+
+#### Scenario: A count
+- **WHEN** a rule only counts its rows with `reduce: n = count()`
+- **THEN** its contract records no ordered query
+
+### Requirement: Every form of projection counts as a projector
+A handler that projects through an external `projects:` entry, or that also observes the trait it projects, SHALL be ordered as a projector like any other.
+
+#### Scenario: An external projector
+- **WHEN** an extern rule declares `projects: A` and another rule has `each: A`, with no explicit order, in the same phase
+- **THEN** the extern rule runs first

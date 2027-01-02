@@ -765,11 +765,10 @@ TEST_CASE("Parser: named arguments on a qualified callee span lines", "[parser][
         "    )\n");
     auto& decl = std::get<ConstBlockNode>(prog.declarations[0]);
     REQUIRE(decl.assignments.size() == 1);
-    auto* call = std::get_if<QueryCallExpr>(&decl.assignments[0].value->expr);
+    auto* call = std::get_if<CallExpr>(&decl.assignments[0].value->expr);
     REQUIRE(call != nullptr);
-    REQUIRE(call->named_args.size() == 2);
-    CHECK(call->named_args[0].name == "speed");
-    CHECK(call->named_args[1].name == "health");
+    REQUIRE(call->args.size() == 2);
+    CHECK(call->arg_names == std::vector<std::string>{"speed", "health"});
 }
 
 TEST_CASE("Parser: if statement", "[parser]") {
@@ -3527,108 +3526,6 @@ TEST_CASE("Parser: event field named 'entity' produces reserved-keyword error", 
     }
     CHECK(has_kw_error);
 }
-TEST_CASE("Parser: query call — one positive filter", "[parser][query]") {
-    auto prog = parse(
-        "func test():\n"
-        "    let x = query.hierarchy_preorder[Boss]()\n");
-    auto& func = std::get<FuncNode>(prog.declarations[0]);
-    auto* let  = std::get_if<LetStmt>(&func.body[0]->stmt);
-    REQUIRE(let != nullptr);
-    auto* qcall = std::get_if<QueryCallExpr>(&let->value->expr);
-    REQUIRE(qcall != nullptr);
-    REQUIRE(qcall->filters.size() == 1);
-    CHECK(qcall->filters[0].trait_name == "Boss");
-    CHECK_FALSE(qcall->filters[0].negated);
-    CHECK(qcall->named_args.empty());
-    auto* callee = std::get_if<MemberExpr>(&qcall->callee->expr);
-    REQUIRE(callee != nullptr);
-    CHECK(callee->member == "hierarchy_preorder");
-}
-
-TEST_CASE("Parser: query call — negative trait filter", "[parser][query]") {
-    auto prog = parse(
-        "func test():\n"
-        "    let x = query.hierarchy_preorder[EnemyAI, not Dead]()\n");
-    auto& func = std::get<FuncNode>(prog.declarations[0]);
-    auto* let  = std::get_if<LetStmt>(&func.body[0]->stmt);
-    REQUIRE(let != nullptr);
-    auto* qcall = std::get_if<QueryCallExpr>(&let->value->expr);
-    REQUIRE(qcall != nullptr);
-    REQUIRE(qcall->filters.size() == 2);
-    CHECK(qcall->filters[0].trait_name == "EnemyAI");
-    CHECK_FALSE(qcall->filters[0].negated);
-    CHECK(qcall->filters[1].trait_name == "Dead");
-    CHECK(qcall->filters[1].negated);
-}
-
-TEST_CASE("Parser: query call — named argument", "[parser][query]") {
-    auto prog = parse(
-        "func test():\n"
-        "    let x = query.children[Transform, Enemy](of = player)\n");
-    auto& func = std::get<FuncNode>(prog.declarations[0]);
-    auto* let  = std::get_if<LetStmt>(&func.body[0]->stmt);
-    REQUIRE(let != nullptr);
-    auto* qcall = std::get_if<QueryCallExpr>(&let->value->expr);
-    REQUIRE(qcall != nullptr);
-    REQUIRE(qcall->filters.size() == 2);
-    CHECK(qcall->filters[0].trait_name == "Transform");
-    CHECK(qcall->filters[1].trait_name == "Enemy");
-    REQUIRE(qcall->named_args.size() == 1);
-    CHECK(qcall->named_args[0].name == "of");
-}
-
-TEST_CASE("Parser: query call — multiple named arguments", "[parser][query]") {
-    auto prog = parse(
-        "func test():\n"
-        "    let x = query.children[Pickup](of = p, depth = s)\n");
-    auto& func = std::get<FuncNode>(prog.declarations[0]);
-    auto* let  = std::get_if<LetStmt>(&func.body[0]->stmt);
-    REQUIRE(let != nullptr);
-    auto* qcall = std::get_if<QueryCallExpr>(&let->value->expr);
-    REQUIRE(qcall != nullptr);
-    REQUIRE(qcall->named_args.size() == 2);
-    CHECK(qcall->named_args[0].name == "of");
-    CHECK(qcall->named_args[1].name == "depth");
-}
-
-TEST_CASE("Parser: query call — named arg without filter bracket", "[parser][query]") {
-    auto prog = parse(
-        "func test():\n"
-        "    let x = query.parent(of = child_id)\n");
-    auto& func = std::get<FuncNode>(prog.declarations[0]);
-    auto* let  = std::get_if<LetStmt>(&func.body[0]->stmt);
-    REQUIRE(let != nullptr);
-    auto* qcall = std::get_if<QueryCallExpr>(&let->value->expr);
-    REQUIRE(qcall != nullptr);
-    CHECK(qcall->filters.empty());
-    REQUIRE(qcall->named_args.size() == 1);
-    CHECK(qcall->named_args[0].name == "of");
-    auto* callee = std::get_if<MemberExpr>(&qcall->callee->expr);
-    REQUIRE(callee != nullptr);
-    CHECK(callee->member == "parent");
-}
-
-TEST_CASE("Parser: query call — module-qualified path", "[parser][query]") {
-    auto prog = parse(
-        "func test():\n"
-        "    let x = std.query.hierarchy_preorder[Boss]()\n");
-    auto& func = std::get<FuncNode>(prog.declarations[0]);
-    auto* let  = std::get_if<LetStmt>(&func.body[0]->stmt);
-    REQUIRE(let != nullptr);
-    auto* qcall = std::get_if<QueryCallExpr>(&let->value->expr);
-    REQUIRE(qcall != nullptr);
-    REQUIRE(qcall->filters.size() == 1);
-    CHECK(qcall->filters[0].trait_name == "Boss");
-    auto* outer = std::get_if<MemberExpr>(&qcall->callee->expr);
-    REQUIRE(outer != nullptr);
-    CHECK(outer->member == "hierarchy_preorder");
-    auto* inner = std::get_if<MemberExpr>(&outer->object->expr);
-    REQUIRE(inner != nullptr);
-    CHECK(inner->member == "query");
-}
-
-// ── Hierarchical entity templates (dsl-hierarchical-entity-templates) ───────
-
 TEST_CASE("Parser: template with direct children", "[parser][hierarchy]") {
     auto prog = parse(
         "template TreeTemplate:\n"
@@ -3908,23 +3805,6 @@ TEST_CASE("Parser: qualified trait match arm", "[parser][module-qualified]") {
     REQUIRE(match->arms[0].alias.has_value());
     CHECK(*match->arms[0].alias == "boss");
     CHECK(match->arms[1].is_wildcard());
-}
-
-TEST_CASE("Parser: qualified query filter predicate", "[parser][module-qualified]") {
-    auto prog = parse(
-        "rule QuerySys:\n"
-        "    on tick:\n"
-        "        let n = query.hierarchy_preorder[enemy.Boss, not enemy.Idle]()\n");
-    auto& sys = std::get<RuleNode>(prog.declarations[0]);
-    auto* let = std::get_if<LetStmt>(&sys.handlers[0].body[0]->stmt);
-    REQUIRE(let != nullptr);
-    auto* qcall = std::get_if<QueryCallExpr>(&let->value->expr);
-    REQUIRE(qcall != nullptr);
-    REQUIRE(qcall->filters.size() == 2);
-    CHECK(qcall->filters[0].trait_name == "enemy.Boss");
-    CHECK_FALSE(qcall->filters[0].negated);
-    CHECK(qcall->filters[1].trait_name == "enemy.Idle");
-    CHECK(qcall->filters[1].negated);
 }
 
 TEST_CASE("Parser: qualified rule name in after clause", "[parser][module-qualified]") {
@@ -4769,14 +4649,13 @@ TEST_CASE("Parser: bracketed trait access keeps a deeper field path", "[parser][
     CHECK(trait_access_under(value, 2).trait_name == "Match");
 }
 
-TEST_CASE("Parser: a bracket list followed by a call stays a query call", "[parser][trait-access]") {
-    const auto program = parse("func test():\n"
-                               "    let a = query.hierarchy_preorder[Enemy]()\n"
-                               "    let b = query.hierarchy_preorder[EnemyAI, not Dead]()\n");
-    const auto& func   = std::get<FuncNode>(program.declarations[0]);
-    for (const auto& stmt : func.body) {
-        const auto& let = std::get<LetStmt>(stmt->stmt);
-        CHECK(std::holds_alternative<QueryCallExpr>(let.value->expr));
+TEST_CASE("Parser: a call after a trait access is rejected", "[parser][trait-access]") {
+    for (const std::string call : {"Game[Match]()", "Game[Match](of = self)", "world.all[Boss, not Dead]()"}) {
+        const auto errors = parse_expect_errors("func test():\n    let a = " + call + "\n");
+        INFO(call);
+        CHECK(std::ranges::any_of(errors.diagnostics(), [](const Diagnostic& diagnostic) {
+            return diagnostic.message.contains("a trait access is not a function");
+        }));
     }
 }
 

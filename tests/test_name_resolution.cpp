@@ -144,15 +144,6 @@ static void collect_unresolved_expr(const ExprNode& expr, std::vector<std::strin
                     check_trait_entry(override_entry, out);
                 }
                 collect_unresolved_child_overrides(e.child_overrides, out);
-            } else if constexpr (std::is_same_v<E, QueryCallExpr>) {
-                for (const auto& pred : e.filters) {
-                    if (!pred.resolved_trait_id.has_value()) {
-                        out.push_back("query filter trait '" + pred.trait_name + "'");
-                    }
-                }
-                for (const auto& arg : e.named_args) {
-                    collect_unresolved_expr(*arg.value, out);
-                }
             }
         },
         expr.expr);

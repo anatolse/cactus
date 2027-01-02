@@ -7,11 +7,15 @@ Makes every result that native stdlib code hands back to a Cactus program arrive
 ## Requirements
 
 ### Requirement: Ordered native results declare their order
-Every stdlib extern function whose result selects an entity among several, or returns a list, SHALL have one declared order. Every native emitter that can produce more than one occurrence in one generation, and every native consumer that processes occurrences in arrival order, SHALL also have one declared order. A declared order SHALL be one of: stable creation order; hierarchy order (as `std.query` hierarchy snapshots define it); or a named key order whose final tie-break is stable creation order or another total key. The declaration SHALL be part of the function's or emitter's documented contract.
+Every stdlib extern function whose result selects an entity among several, ranks an entity among several, or returns a list, SHALL have one declared order. Every native emitter that can produce more than one occurrence in one generation, and every native consumer that processes occurrences in arrival order, SHALL also have one declared order. A declared order SHALL be one of: stable creation order; or a named key order whose final tie-break is stable creation order or another total key. The declaration SHALL be part of the function's or emitter's documented contract.
 
 #### Scenario: A list-returning extern documents creation order
-- **WHEN** `std.query.children` is documented
-- **THEN** its contract states that children are returned in stable creation order
+- **WHEN** `std.physics.flat.query_overlap_all` is documented
+- **THEN** its contract states that contacts are returned in stable creation order of the hit entities
+
+#### Scenario: A rank declares its key
+- **WHEN** `std.ui.stacking_order` is documented
+- **THEN** its contract states that parents come before children, and siblings are ordered by `z_index` and then by creation
 
 #### Scenario: A keyed order ends in a total tie-break
 - **WHEN** a native query orders its results by distance
@@ -29,7 +33,7 @@ The result a program observes from a native function, emitter or consumer SHALL 
 - **THEN** the result has the same order as before the save
 
 ### Requirement: Undeclared ordered natives fail the test suite
-The repository SHALL contain an automated test that enumerates the stdlib extern functions, native emitters and order-sensitive native consumers, and fails when one whose result has an order has no declared order. Extern functions that return only scalars, vectors or other values with no element order SHALL be exempt.
+The repository SHALL contain an automated test that enumerates the stdlib extern functions, native emitters and order-sensitive native consumers, and fails when one whose result has an order has no declared order. Extern functions that return only scalars, vectors or other values with no element order SHALL be exempt, except `std.ui.stacking_order`, which ranks an entity and SHALL be declared.
 
 #### Scenario: A new list-returning extern without a declaration
 - **WHEN** a contributor adds a stdlib extern function returning `list[entity_id]` and declares no order

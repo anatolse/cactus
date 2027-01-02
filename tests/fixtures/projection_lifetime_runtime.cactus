@@ -1,7 +1,6 @@
 module projection_lifetime_runtime
 
 use std.core
-use std.query as query
 
 # Each projected trait lasts until its projectors' phase runs again.
 
@@ -34,7 +33,7 @@ trait Flash:
 event Hit:
     strength: float
 
-# One handler projects a depth for a parent, then reads it for the child.
+# A walk projects a depth for a parent, then reads it for the child.
 trait Node
 
 trait Depth:
@@ -102,13 +101,18 @@ rule Glare:
         project Flash:
             strength = hit.strength
 
-rule Measure:
+rule MeasureRoot:
+    each: Node
+    without: Parent
     on tick:
-        for item in query.hierarchy_preorder[Node]():
-            var depth = 0
-            let parent = query.parent(of = item)
-            match parent:
-                Depth as above =>
-                    depth = above.value + 1
-            project Depth to item:
-                value = depth
+        project Depth
+
+rule Measure:
+    pairs:
+        node: Node, Parent as up
+        above: Node, Depth as depth
+    where:
+        up.parent == above
+    on tick:
+        project Depth to node:
+            value = depth.value + 1

@@ -7,8 +7,9 @@
 
 namespace cactus {
 
-bool stdlib_module_observes_world(std::string_view module) {
-    return module == "std.query" || module == "std.transform" || module.starts_with("std.transform.");
+bool native_observes_world(std::string_view module, std::string_view function) {
+    return module == "std.transform" || module.starts_with("std.transform.") ||
+           (module == "std.ui" && function == "stacking_order");
 }
 
 namespace {
@@ -16,16 +17,13 @@ namespace {
 using NativeFieldReadTable = std::map<std::string, std::vector<NativeFieldRead>, std::less<>>;
 
 const NativeFieldReadTable& native_field_read_table() {
-    // std.query filters test membership only, and Parent.parent is `let`: both change only at commit.
+    // Parent.parent is `let` and changes only at commit, so a walk of the hierarchy lists no read of it.
     static const NativeFieldReadTable table{
-        {"std.query.parent", {}},
-        {"std.query.children", {}},
-        {"std.query.hierarchy_preorder", {}},
-        {"std.query.hierarchy_postorder", {}},
         {"std.transform.flat.world_position",
          {{.module = "std.transform.flat", .trait = "WorldTransform", .field = "position"}}},
         {"std.transform.volume.world_position",
          {{.module = "std.transform.volume", .trait = "WorldTransform", .field = "position"}}},
+        {"std.ui.stacking_order", {{.module = "std.ui", .trait = "Node", .field = "z_index"}}},
     };
     return table;
 }
@@ -46,18 +44,9 @@ std::vector<std::string_view> summarized_natives() {
     return natives;
 }
 
-std::optional<bool> native_is_world_scan(std::string_view canonical) {
-    static const std::map<std::string, bool, std::less<>> table{
-        {"std.query.parent", false},
-        {"std.query.children", false},
-        {"std.query.hierarchy_preorder", true},
-        {"std.query.hierarchy_postorder", true},
-        {"std.physics.flat.query_cast_nearest", true},
-        {"std.physics.flat.query_overlap_deepest", true},
-        {"std.physics.flat.query_overlap_all", true},
-    };
-    const auto found = table.find(canonical);
-    return found == table.end() ? std::nullopt : std::optional<bool>{found->second};
+bool native_is_world_scan(std::string_view canonical) {
+    return canonical == "std.physics.flat.query_cast_nearest" ||
+           canonical == "std.physics.flat.query_overlap_deepest" || canonical == "std.physics.flat.query_overlap_all";
 }
 
 }  // namespace cactus

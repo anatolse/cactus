@@ -794,16 +794,6 @@ std::unique_ptr<ExprNode> clone_expr(const ExprNode& expr) {
                                .location        = e.location};
                 copy.arguments = clone_template_arguments(e.arguments);
                 return std::make_unique<ExprNode>(ExprNode::Variant{std::move(copy)}, expr.location);
-            } else if constexpr (std::is_same_v<E, QueryCallExpr>) {
-                QueryCallExpr copy;
-                copy.callee   = clone_expr(*e.callee);
-                copy.filters  = e.filters;
-                copy.location = e.location;
-                copy.named_args.reserve(e.named_args.size());
-                for (const auto& arg : e.named_args) {
-                    copy.named_args.push_back(clone_field_assignment(arg));
-                }
-                return std::make_unique<ExprNode>(ExprNode::Variant{std::move(copy)}, expr.location);
             } else if constexpr (std::is_same_v<E, RelationTestExpr>) {
                 return std::make_unique<ExprNode>(ExprNode::Variant{clone_relation_test(e)}, expr.location);
             }
@@ -1165,9 +1155,6 @@ std::optional<std::unordered_set<std::string>> known_stdlib_effect_summary(const
     if (module == "std.app") {
         return std::unordered_set<std::string>{"app"};
     }
-    if (module == "std.ui") {
-        return ui_effect_summary(symbol);
-    }
     // The order of two live entities never changes.
     if (module == "std.core" && symbol.local_name == "older") {
         return std::unordered_set<std::string>{};
@@ -1180,8 +1167,11 @@ std::optional<std::unordered_set<std::string>> known_stdlib_effect_summary(const
     if (module == "std.physics" || module.starts_with("std.physics.")) {
         return std::unordered_set<std::string>{"physics"};
     }
-    if (stdlib_module_observes_world(module)) {
+    if (native_observes_world(module, symbol.local_name)) {
         return std::unordered_set<std::string>{"world"};
+    }
+    if (module == "std.ui") {
+        return ui_effect_summary(symbol);
     }
     return std::nullopt;
 }
@@ -1913,15 +1903,6 @@ void SemanticAnalyzer::resolve_expression_references(E& e,
         }
     } else if constexpr (std::is_same_v<E, SpawnExpr>) {
         resolve_spawn_references(e, resolve_expr, resolve_trait_entry, resolve_child_overrides);
-    } else if constexpr (std::is_same_v<E, QueryCallExpr>) {
-        e.resolved_callee_id = resolve_callee_symbol(*e.callee);
-        resolve_expr(*e.callee);
-        for (auto& pred : e.filters) {
-            pred.resolved_trait_id = try_resolve_trait_ref_to_symbol(pred.trait_name);
-        }
-        for (auto& arg : e.named_args) {
-            resolve_expr(*arg.value);
-        }
     } else if constexpr (std::is_same_v<E, TraitAccessExpr>) {
         resolve_expr(*e.object);
         for_each_cell_key(e, resolve_expr);
@@ -2118,7 +2099,6 @@ void SemanticAnalyzer::resolve_trait_references(ProgramNode& program) {
     };
 
     resolve_expr = [&](ExprNode& expr) {
-        lower_struct_query_call(expr);
         lower_relation_test(expr);
         if (auto* ident = std::get_if<IdentExpr>(&expr.expr)) {
             if (const auto found = template_scope.find(ident->name); found != template_scope.end()) {
@@ -2258,6 +2238,9 @@ void SemanticAnalyzer::resolve_trait_references(ProgramNode& program) {
                     }
                     for (auto& key : node.order_by) {
                         resolve_expr(*key.expression);
+                    }
+                    if (node.limit.has_value()) {
+                        for_each_limit_count(*node.limit, resolve_expr);
                     }
                     if (node.reduce.has_value()) {
                         for_each_reducer_expr(*node.reduce, resolve_expr);
@@ -2614,10 +2597,6 @@ void SemanticAnalyzer::check_expression_const_strings(const E& e, bool in_const)
                 check_const_strings_expr(*field.value, in_const);
             }
         }
-    } else if constexpr (std::is_same_v<E, QueryCallExpr>) {
-        for (auto& arg : e.named_args) {
-            check_const_strings_expr(*arg.value, in_const);
-        }
     }
 }
 
@@ -2688,11 +2667,9 @@ void SemanticAnalyzer::check_func_purity_stmts(const std::vector<std::unique_ptr
 // what diagnostic that produces, so those decisions are the caller-supplied
 // hooks. visit_expression is pre-order, so a hook fires before the node's own
 // children — nested impurities are reported outermost-first.
-void SemanticAnalyzer::check_purity_deny_list(
-    const ExprNode& expr,
-    const std::function<void(const CallExpr&)>& on_call,
-    const std::function<void(const SpawnExpr&)>& on_spawn,
-    const std::function<void(const QueryCallExpr&)>& on_query) {
+void SemanticAnalyzer::check_purity_deny_list(const ExprNode& expr,
+                                              const std::function<void(const CallExpr&)>& on_call,
+                                              const std::function<void(const SpawnExpr&)>& on_spawn) {
     visit_expression(expr, [&](const ExprNode& node) {
         std::visit([&](const auto& value) {
             using Value = std::decay_t<decltype(value)>;
@@ -2700,8 +2677,6 @@ void SemanticAnalyzer::check_purity_deny_list(
                 on_call(value);
             } else if constexpr (std::is_same_v<Value, SpawnExpr>) {
                 on_spawn(value);
-            } else if constexpr (std::is_same_v<Value, QueryCallExpr>) {
-                on_query(value);
             }
         }, node.expr);
     });
@@ -2743,10 +2718,6 @@ void SemanticAnalyzer::check_func_purity_expr(const ExprNode& expr, const std::s
         /*on_spawn=*/
         [this, &func_name](const SpawnExpr& e) {
             errors_.error(e.location, "func '" + func_name + "' cannot use 'spawn' (funcs must be pure)");
-        },
-        /*on_query=*/
-        [this](const QueryCallExpr& e) {
-            errors_.error(e.location, "query expressions require world access; only allowed inside rule event handlers");
         });
 }
 
@@ -3829,8 +3800,6 @@ bool SemanticAnalyzer::validate_const_expression(const ExprNode& expr, const std
                 return validate_const_member(e, expr.location, context);
             } else if constexpr (std::is_same_v<E, SpawnExpr>) {
                 return reject_const(expr.location, context, "a constant cannot spawn an entity");
-            } else if constexpr (std::is_same_v<E, QueryCallExpr>) {
-                return reject_const(expr.location, context, "a constant cannot query the world");
             } else if constexpr (std::is_same_v<E, IfExpr>) {
                 return validate_const_expression(*e.condition, context, false) &&
                        validate_const_expression(*e.then_expr, context, whole_value) &&
@@ -4474,7 +4443,7 @@ void SemanticAnalyzer::validate_order_by_key(
     }
 
     // Purity before typing: an impure key is invalid whatever its type, and
-    // typing it first would surface its own diagnostics (e.g. a query's
+    // typing it first would surface its own diagnostics (e.g.
     // "requires world access") ahead of the more fundamental rejection.
     const auto error_count_before = errors_.error_count();
     check_clause_purity_expr(*key.expression, "order by: sort keys must be pure");
@@ -6174,10 +6143,7 @@ void SemanticAnalyzer::validate_stage_expression(const E& node,
                                                  const ExprNode& expr,
                                                  const std::function<void(const ExprNode&)>& visit_expr,
                                                  const char* stage_desc) const {
-    if constexpr (std::is_same_v<E, QueryCallExpr>) {
-        errors_.error(expr.location,
-                      "a stage handler can't run the world query '" + expression_spelling(*node.callee, "query") + "'");
-    } else if constexpr (std::is_same_v<E, SpawnExpr>) {
+    if constexpr (std::is_same_v<E, SpawnExpr>) {
         errors_.error(expr.location, "a stage handler writes only stage outputs; it can't `spawn`");
     } else if constexpr (std::is_same_v<E, SelfExpr>) {
         errors_.error(expr.location, "a stage handler can't read a value of type 'entity_id'; `self` is an entity");
@@ -6665,9 +6631,8 @@ void SemanticAnalyzer::validate_rule_filters(ProgramNode& program) {
 // func bodies, where: predicates are parsed as bare expressions, so the
 // statement-level impure forms (emit, destroy, add, remove, project, trait
 // mutation) cannot even appear here — the parser rejects them before this
-// runs. Only the two impure *expression* forms need an explicit check:
-// QueryCallExpr (world query) and SpawnExpr (structural command); CallExpr
-// purity comes from the callee's already-computed ResolvedFunc::effect_summary
+// runs. Only one impure *expression* form needs an explicit check,
+// SpawnExpr (structural command); CallExpr purity comes from the callee's already-computed ResolvedFunc::effect_summary
 // (empty = pure, non-empty or unknown = impure), the same source contract
 // inference's add_call_effects already trusts.
 void SemanticAnalyzer::check_clause_purity_expr(const ExprNode& expr, const char* message) {
@@ -6682,8 +6647,7 @@ void SemanticAnalyzer::check_clause_purity_expr(const ExprNode& expr, const char
                 }
             }
         },
-        /*on_spawn=*/[this, message](const SpawnExpr& e) { errors_.error(e.location, message); },
-        /*on_query=*/[this, message](const QueryCallExpr& e) { errors_.error(e.location, message); });
+        /*on_spawn=*/[this, message](const SpawnExpr& e) { errors_.error(e.location, message); });
 }
 
 void SemanticAnalyzer::validate_where_clauses(ProgramNode& program) {
@@ -6708,7 +6672,7 @@ void SemanticAnalyzer::validate_where_clauses(ProgramNode& program) {
         for (auto& predicate : rule->where_clause->predicates) {
             // Purity first: an impure predicate is invalid regardless of its
             // type, and letting infer_expr_type run first would surface its
-            // own diagnostics (e.g. a query's "requires world access") ahead
+            // own diagnostics (e.g. "requires world access") ahead
             // of the more fundamental "must be pure" rejection.
             const auto error_count_before = errors_.error_count();
             check_clause_purity_expr(*predicate, "where: predicates must be pure");
@@ -7272,8 +7236,6 @@ void SemanticAnalyzer::resolve_named_expression(E& e,
         std::ranges::for_each(e.arguments.values, [&](FieldAssignment& argument) { walk(*argument.value); });
         resolve_named_access_entries(e.overrides, shadowed, context);
         resolve_named_access_overrides(e.child_overrides, shadowed, context);
-    } else if constexpr (std::is_same_v<E, QueryCallExpr>) {
-        std::ranges::for_each(e.named_args, [&](FieldAssignment& argument) { walk(*argument.value); });
     } else if constexpr (std::is_same_v<E, RelationTestExpr>) {
         for_each_relation_end(e, walk);
     }
@@ -9212,7 +9174,7 @@ void collect_stage_roots(const ExprNode& expr, const PairScope* pair_scope, Stag
                 std::ranges::for_each(node.args, visit);
             } else {
                 expr_children::fixed(node, visit);
-                expr_children::lists(node, visit, fields);
+                expr_children::lists(node, visit);
                 expr_children::compounds(node, visit, fields);
             }
         },
@@ -10214,31 +10176,25 @@ InferredHandlerCommand& SemanticAnalyzer::add_contract_command(HandlerContract& 
 
 static void record_world_scan(HandlerContract& contract,
                               const std::optional<SymbolId>& callee,
-                              const std::vector<QueryFilterPredicate>& filters,
                               const SourceLocation& location) {
-    if (!callee.has_value() || native_is_world_scan(make_canonical_id(*callee)) != true) {
-        return;
+    if (callee.has_value() && native_is_world_scan(make_canonical_id(*callee))) {
+        contract.world_scans.push_back(WorldScan{.callee = *callee, .location = location});
     }
-    WorldScan scan{.callee = *callee, .location = location};
-    for (const auto& filter : filters) {
-        if (filter.resolved_trait_id.has_value() && !filter.negated) {
-            scan.filter.push_back(*filter.resolved_trait_id);
-        }
-    }
-    contract.world_scans.push_back(std::move(scan));
 }
 
-static void record_ordered_query(HandlerContract& contract,
-                                 const std::optional<SymbolId>& callee,
-                                 const std::vector<QueryFilterPredicate>& filters) {
-    if (!callee.has_value() || !native_sees_creation_order(make_canonical_id(*callee))) {
+static void record_ordered_query(HandlerContract& contract, const std::optional<SymbolId>& callee) {
+    if (!callee.has_value()) {
+        return;
+    }
+    const auto canonical = make_canonical_id(*callee);
+    if (!native_sees_creation_order(canonical)) {
         return;
     }
     OrderedQuery query{.callee = *callee};
-    for (const auto& filter : filters) {
-        if (filter.resolved_trait_id.has_value()) {
-            (filter.negated ? query.excluded : query.required).push_back(*filter.resolved_trait_id);
-        }
+    if (const auto& visits = native_result_order(canonical)->visits; visits.has_value()) {
+        query.visited.push_back(
+            make_symbol_id(SymbolKind::Trait, std::string(visits->module), std::string(visits->name)));
+        contract.observed_membership.insert(query.visited.front());
     }
     if (!std::ranges::contains(contract.ordered_queries, query)) {
         contract.ordered_queries.push_back(std::move(query));
@@ -10376,8 +10332,8 @@ void SemanticAnalyzer::walk_expression_reads(  // NOLINT(readability-function-co
                 if (is_older_call(node)) {
                     contract.older_calls.push_back(node.location);
                 }
-                record_world_scan(contract, node.resolved_callee_id, {}, node.location);
-                record_ordered_query(contract, node.resolved_callee_id, {});
+                record_world_scan(contract, node.resolved_callee_id, node.location);
+                record_ordered_query(contract, node.resolved_callee_id);
                 const auto* function =
                     node.resolved_callee_id.has_value() ? find_resolved_func(*node.resolved_callee_id) : nullptr;
                 const auto params = function == nullptr ? std::span<const ResolvedParam>{} : function->params;
@@ -10416,18 +10372,6 @@ void SemanticAnalyzer::walk_expression_reads(  // NOLINT(readability-function-co
                     }
                 }
                 visit_child_overrides(node.child_overrides, locals);
-            } else if constexpr (std::is_same_v<E, QueryCallExpr>) {
-                add_contract_call_effects(contract, node.resolved_callee_id);
-                record_world_scan(contract, node.resolved_callee_id, node.filters, node.location);
-                record_ordered_query(contract, node.resolved_callee_id, node.filters);
-                for (const auto& filter : node.filters) {
-                    if (filter.resolved_trait_id.has_value()) {
-                        contract.observed_membership.insert(*filter.resolved_trait_id);
-                    }
-                }
-                for (const auto& arg : node.named_args) {
-                    visit(*arg.value, locals);
-                }
             } else if constexpr (std::is_same_v<E, RelationTestExpr>) {
                 record_relation_read(contract, node.relation, std::nullopt);
                 for_each_relation_end(node, [&](const ExprNode& end) { visit(end, locals); });
@@ -10565,13 +10509,11 @@ struct SemanticAnalyzer::HandlerBodyVisitor {
             const auto local = scan_locals->find(ident->name);
             return local == scan_locals->end() ? std::nullopt : std::optional{local->second};
         }
-        const auto* query = std::get_if<QueryCallExpr>(&expr.expr);
-        const auto* call  = std::get_if<CallExpr>(&expr.expr);
-        if ((query == nullptr && call == nullptr) || first == contract->world_scans.size()) {
+        const auto* call = std::get_if<CallExpr>(&expr.expr);
+        if (call == nullptr || first == contract->world_scans.size()) {
             return std::nullopt;
         }
-        const auto& location = query != nullptr ? query->location : call->location;
-        return contract->world_scans[first].location == location ? std::optional{first} : std::nullopt;
+        return contract->world_scans[first].location == call->location ? std::optional{first} : std::nullopt;
     }
 
     void operator()(const LetStmt& node) const {
@@ -12532,7 +12474,7 @@ void substitute_names(ExprNode& node, const std::unordered_map<std::string, cons
     std::visit(
         [&](auto& child) {
             expr_children::fixed(child, visit);
-            expr_children::lists(child, visit, fields);
+            expr_children::lists(child, visit);
             expr_children::compounds(child, visit, fields);
         },
         node.expr);
@@ -13201,28 +13143,6 @@ void SemanticAnalyzer::check_module_member_call(const CallExpr& call) {
     }
     errors_.error(call.location,
                   "unknown function '" + segments->back() + "' in module '" + module->second.module_name + "'");
-}
-
-// `alias.Struct(field = ...)` parses as a named-argument query call; once the
-// callee is known to be a struct it becomes an ordinary construction call.
-void SemanticAnalyzer::lower_struct_query_call(ExprNode& expr) const {
-    auto* query = std::get_if<QueryCallExpr>(&expr.expr);
-    if (query == nullptr || !query->filters.empty()) {
-        return;
-    }
-    auto symbol = resolve_struct_callee(*query->callee);
-    if (!symbol.has_value()) {
-        return;
-    }
-    CallExpr call;
-    call.callee             = std::move(query->callee);
-    call.resolved_struct_id = std::move(symbol);
-    call.location           = query->location;
-    for (auto& argument : query->named_args) {
-        call.args.push_back(std::move(argument.value));
-        call.arg_names.push_back(std::move(argument.name));
-    }
-    expr.expr = std::move(call);
 }
 
 TypeInfo SemanticAnalyzer::infer_struct_construction_type(
@@ -13994,21 +13914,19 @@ std::string SemanticAnalyzer::resolve_rule_after_ref(const std::string& ref,
 
 // ── std.text.format recognition ────────────────────────────────────────────────
 
-static std::optional<std::string> extract_dotted_path(const ExprNode& expr);
-
 bool SemanticAnalyzer::is_std_text_format_callee(const ExprNode& callee) const {
     const auto* member = std::get_if<MemberExpr>(&callee.expr);
     if (member == nullptr || member->member != "format") {
         return false;
     }
-    const auto qualifier = extract_dotted_path(*member->object);
-    if (!qualifier.has_value()) {
+    const auto qualifier = dotted_name_of(*member->object);
+    if (qualifier.empty()) {
         return false;
     }
-    if (*qualifier == "std.text") {
+    if (qualifier == "std.text") {
         return true;
     }
-    const auto imported = imports_.modules.find(*qualifier);
+    const auto imported = imports_.modules.find(qualifier);
     if (imported != imports_.modules.end() && imported->second.module_name == "std.text") {
         return true;
     }
@@ -14019,94 +13937,6 @@ bool SemanticAnalyzer::is_std_text_format_callee(const ExprNode& callee) const {
         const auto* use = std::get_if<UseNode>(&declaration);
         return use != nullptr && use->module_name == "std.text" && use->alias == qualifier;
     });
-}
-
-// ── Query expression helpers ──────────────────────────────────────────────────
-
-static std::optional<std::string> extract_dotted_path(const ExprNode& expr) {
-    if (const auto* ident = std::get_if<IdentExpr>(&expr.expr)) {
-        return ident->name;
-    }
-    if (const auto* member = std::get_if<MemberExpr>(&expr.expr)) {
-        auto prefix = extract_dotted_path(*member->object);
-        if (prefix) {
-            return *prefix + "." + member->member;
-        }
-    }
-    return std::nullopt;
-}
-
-static bool is_known_query_module(const std::string& name) {
-    return name == "std.query" || name == "std.ui";
-}
-
-// Whether a known query module actually provides the named function; the
-// codegen only lowers these pairings (everything else becomes broken C++).
-static bool query_module_provides(const std::string& module_name, const std::string& func_name) {
-    if (module_name == "std.query") {
-        return func_name == "parent" || func_name == "children" || func_name == "hierarchy_preorder" ||
-               func_name == "hierarchy_postorder";
-    }
-    if (module_name == "std.ui") {
-        return func_name == "stacking_order";
-    }
-    return false;
-}
-
-std::optional<std::string> SemanticAnalyzer::get_query_func_name(const ExprNode& callee) const {
-    if (auto resolved = get_query_module_and_func(callee)) {
-        return resolved->second;
-    }
-    return std::nullopt;
-}
-
-std::optional<std::pair<std::string, std::string>> SemanticAnalyzer::get_query_module_and_func(
-    const ExprNode& callee) const {
-    if (result_.ast == nullptr) {
-        return std::nullopt;
-    }
-    const auto* member = std::get_if<MemberExpr>(&callee.expr);
-    if (member == nullptr) {
-        return std::nullopt;
-    }
-    const auto& func_name = member->member;
-    auto qualifier        = extract_dotted_path(*member->object);
-    if (!qualifier.has_value()) {
-        return std::nullopt;
-    }
-    if (is_known_query_module(*qualifier)) {
-        return std::make_pair(*qualifier, func_name);
-    }
-    for (const auto& decl : result_.ast->declarations) {
-        const auto* use_node = std::get_if<UseNode>(&decl);
-        if (use_node == nullptr || !is_known_query_module(use_node->module_name)) {
-            continue;
-        }
-        if (use_node->alias.has_value() && *use_node->alias == *qualifier) {
-            return std::make_pair(use_node->module_name, func_name);
-        }
-    }
-    return std::nullopt;
-}
-
-void SemanticAnalyzer::validate_query_named_args(
-    const QueryCallExpr& qcall,
-    const std::string& func_name,
-    const std::unordered_map<std::string, const ResolvedTrait*>& filter_bindings,
-    const std::unordered_map<std::string, TypeInfo>& local_bindings,
-    const ResolvedStruct* handler_event) const {
-    if (func_name != "parent" && func_name != "children" && func_name != "stacking_order") {
-        return;
-    }
-    const auto of = std::ranges::find_if(qcall.named_args, [](const auto& argument) { return argument.name == "of"; });
-    if (of == qcall.named_args.end()) {
-        errors_.error(qcall.location, "`" + func_name + "` requires an `of` named argument");
-        return;
-    }
-    const auto type = infer_expr_type(*of->value, filter_bindings, local_bindings, handler_event);
-    if (type.kind != TypeKind::EntityId && type.kind != TypeKind::Unknown) {
-        errors_.error(of->location, "`" + func_name + "` `of` argument must be of type `entity_id`");
-    }
 }
 
 // ── std.text.format validation ────────────────────────────────────────────────
@@ -14207,10 +14037,6 @@ void SemanticAnalyzer::validate_text_format_in_expr(
     } else if (const auto* list = std::get_if<ListExpr>(&expr.expr)) {
         for (const auto& elem : list->elements) {
             validate_text_format_in_expr(*elem, filter_bindings, local_bindings, handler_event);
-        }
-    } else if (const auto* qcall = std::get_if<QueryCallExpr>(&expr.expr)) {
-        for (const auto& arg : qcall->named_args) {
-            validate_text_format_in_expr(*arg.value, filter_bindings, local_bindings, handler_event);
         }
     }
 }
@@ -15181,39 +15007,6 @@ TypeInfo SemanticAnalyzer::infer_expr_type(const ExprNode& expr,
                                     filter_bindings, local_bindings, handler_event, pair_scope);
         return make_entity_id_type();
     }
-    if (const auto* qcall = std::get_if<QueryCallExpr>(&expr.expr)) {
-        if (handler_event == nullptr) {
-            errors_.error(expr.location,
-                          "query expressions require world access; only allowed inside rule event handlers");
-        }
-        for (const auto& pred : qcall->filters) {
-            if (!is_trait_declared(pred.trait_name)) {
-                errors_.error(pred.location, "undeclared trait '" + pred.trait_name + "' in query filter");
-            }
-        }
-        auto resolved               = get_query_module_and_func(*qcall->callee);
-        const std::string func_name = resolved.has_value() ? resolved->second : [&]() -> std::string {
-            if (const auto* m = std::get_if<MemberExpr>(&qcall->callee->expr)) {
-                return m->member;
-            }
-            return "";
-        }();
-        if (resolved.has_value() && !query_module_provides(resolved->first, resolved->second)) {
-            errors_.error(qcall->location,
-                          "'" + resolved->second + "' is not a query function of module '" + resolved->first + "'");
-        }
-        validate_query_named_args(*qcall, func_name, filter_bindings, local_bindings, handler_event);
-        if (func_name == "stacking_order") {
-            return make_int_type();
-        }
-        if (func_name == "parent") {
-            return make_entity_id_type();
-        }
-        if (func_name == "children" || func_name == "hierarchy_preorder" || func_name == "hierarchy_postorder") {
-            return make_list_type(make_entity_id_type());
-        }
-        return make_unknown_type();
-    }
     if (const auto* call = std::get_if<CallExpr>(&expr.expr)) {
         if (call->resolved_struct_id.has_value()) {
             return infer_struct_construction_type(
@@ -15914,7 +15707,8 @@ void SemanticAnalyzer::validate_template_use_cycles(ProgramNode& program) {
 }
 
 void SemanticAnalyzer::validate_template_argument_purity(const ExprNode& expr) const {
-    check_purity_deny_list(expr,
+    check_purity_deny_list(
+        expr,
         [this](const CallExpr& call) {
             if (!call.resolved_callee_id.has_value()) {
                 return;
@@ -15924,8 +15718,9 @@ void SemanticAnalyzer::validate_template_argument_purity(const ExprNode& expr) c
                 errors_.error(call.location, "template arguments and defaults must be pure");
             }
         },
-        [this](const SpawnExpr& spawn) { errors_.error(spawn.location, "template arguments and defaults must be pure"); },
-        [this](const QueryCallExpr& query) { errors_.error(query.location, "template arguments and defaults must be pure"); });
+        [this](const SpawnExpr& spawn) {
+            errors_.error(spawn.location, "template arguments and defaults must be pure");
+        });
 }
 
 // Template arguments and defaults may read module constants by bare name.

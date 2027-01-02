@@ -707,8 +707,7 @@ private:
             collect(binding.excluded_traits);
         }
         for (const auto& query : contract.ordered_queries) {
-            collect(query.required);
-            collect(query.excluded);
+            collect(query.visited);
         }
         for (const auto& requirement : contract.named_requirements) {
             traits_.collect(requirement.trait);
@@ -844,8 +843,7 @@ private:
                                                 .excluded = indices_of(binding.excluded_traits)});
             }
             for (const auto& query : contract.ordered_queries) {
-                model.queries.push_back(
-                    Domain{.required = indices_of(query.required), .excluded = indices_of(query.excluded)});
+                model.queries.push_back(Domain{.required = indices_of(query.visited)});
             }
             for (const auto& requirement : contract.named_requirements) {
                 if (const auto trait = traits_.find(requirement.trait); trait.has_value()) {

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -15,8 +14,8 @@ struct NativeFieldRead {
     friend bool operator==(const NativeFieldRead&, const NativeFieldRead&) = default;
 };
 
-// Whether the stdlib extern functions of `module` observe the `world` effect domain.
-[[nodiscard]] bool stdlib_module_observes_world(std::string_view module);
+// Whether a stdlib extern function observes the `world` effect domain.
+[[nodiscard]] bool native_observes_world(std::string_view module, std::string_view function);
 
 // The trait fields a stdlib extern function reads natively, by canonical id;
 // null when no summary is declared.
@@ -25,8 +24,7 @@ struct NativeFieldRead {
 // The canonical ids of every stdlib extern function with a field-read summary, sorted.
 [[nodiscard]] std::vector<std::string_view> summarized_natives();
 
-// Whether a stdlib query native visits every match, by canonical id; nullopt
-// when the function is not a query.
-[[nodiscard]] std::optional<bool> native_is_world_scan(std::string_view canonical);
+// Whether one call of a stdlib native visits every candidate entity, by canonical id.
+[[nodiscard]] bool native_is_world_scan(std::string_view canonical);
 
 }  // namespace cactus

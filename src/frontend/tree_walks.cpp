@@ -140,12 +140,6 @@ private:
                 } else if (access->resolved_trait_id.has_value()) {
                     add_read(*access->resolved_trait_id, access->pair_binding_index, access->location);
                 }
-            } else if (const auto* query = std::get_if<QueryCallExpr>(&node.expr)) {
-                for (const auto& filter : query->filters) {
-                    if (filter.resolved_trait_id.has_value()) {
-                        add_read(*filter.resolved_trait_id, std::nullopt, filter.location);
-                    }
-                }
             }
         });
     }

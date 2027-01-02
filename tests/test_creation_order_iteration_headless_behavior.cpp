@@ -102,7 +102,7 @@ TEST_CASE("many rows writing one named field leave the newest row's value", "[ru
     CHECK(world.run_frame().newest == 4);
 }
 
-TEST_CASE("query.hierarchy_preorder lists roots in creation order", "[runtime][codegen-entt][stdlib-world-query]") {
+TEST_CASE("targeted events arrive in the creation order of their rows", "[runtime][codegen-entt][rule-order-by]") {
     World world;
     CHECK(world.run_frame().all == 234);
 }

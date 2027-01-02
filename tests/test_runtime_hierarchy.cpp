@@ -22,7 +22,6 @@ namespace {
 struct TreeParent {
     entt::entity parent{entt::null};
 };
-struct Node {};
 struct Layer {
     int z_index = 0;
 };
@@ -408,40 +407,37 @@ TEST_CASE("Hierarchy propagation: a stale parent and a parent without a world ma
     }
 }
 
-// ── Queries ─────────────────────────────────────────────────────────────────
+// ── Draw order ─────────────────────────────────────────────────────────────────
 
-TEST_CASE("Hierarchy queries: a deep chain snapshot is root first", "[runtime][hierarchy][query]") {
+TEST_CASE("Draw order: a deep chain is root first", "[runtime][hierarchy][draw-order]") {
     World world;
     const auto root = world.make();
-    world.registry.emplace<Node>(root);
+    world.registry.emplace<Layer>(root);
     auto last = root;
     for (int i = 1; i < 100000; ++i) {
         last = world.child_of(last);
-        world.registry.emplace<Node>(last);
+        world.registry.emplace<Layer>(last);
     }
-    const auto view      = world.registry.view<Node>();
-    const auto preorder  = entt_backend::hierarchy_order(world.registry, world.index(), view, false);
-    const auto postorder = entt_backend::hierarchy_order(world.registry, world.index(), view, true);
-    REQUIRE(preorder.size() == 100000);
-    REQUIRE(postorder.size() == 100000);
-    CHECK(preorder.front() == root);
-    CHECK(preorder.back() == last);
-    CHECK(postorder.front() == last);
-    CHECK(postorder.back() == root);
+    const auto at = [&](entt::entity e) {
+        return entt_backend::hierarchy_stacking_order(
+            world.registry, world.index(), world.registry.view<Layer>(), e, [](entt::entity) { return 0; });
+    };
+    CHECK(at(root) == 0);
+    CHECK(at(last) == 99999);
 }
 
-TEST_CASE("Hierarchy queries: forest order, filters and stale parents", "[runtime][hierarchy][query]") {
+TEST_CASE("Draw order: a missing, stale or unselected parent makes a root", "[runtime][hierarchy][draw-order]") {
     World world;
     auto& registry   = world.registry;
     const auto node  = [&](entt::entity e) {
-        registry.emplace<Node>(e);
+        registry.emplace<Layer>(e);
         return e;
     };
     const auto root  = node(world.make());
     const auto a     = node(world.child_of(root));
     const auto a1    = node(world.child_of(a));
     const auto b     = node(world.child_of(root));
-    const auto hole  = world.child_of(root);  // doesn't match: its child is a root
+    const auto hole  = world.child_of(root);
     const auto under = node(world.child_of(hole));
     const auto gone  = world.make();
     const auto stale = node(world.child_of(gone));
@@ -449,16 +445,15 @@ TEST_CASE("Hierarchy queries: forest order, filters and stale parents", "[runtim
     const auto older = node(world.make());
     world.reparent(older, a);
 
-    const auto view = registry.view<Node>();
-    CHECK(entt_backend::hierarchy_order(registry, world.index(), view, false) ==
-          std::vector{root, a, a1, older, b, under, stale});
-    CHECK(entt_backend::hierarchy_order(registry, world.index(), view, true) ==
-          std::vector{a1, older, a, b, root, under, stale});
-    CHECK(entt_backend::hierarchy_children(registry, world.index(), root, view) == std::vector{a, b});
-    CHECK(entt_backend::hierarchy_children(registry, world.index(), gone, view).empty());
+    std::vector<int> positions;
+    for (const auto e : {root, a, a1, older, b, under, stale}) {
+        positions.push_back(entt_backend::hierarchy_stacking_order(
+            registry, world.index(), registry.view<Layer>(), e, [](entt::entity) { return 0; }));
+    }
+    CHECK(positions == std::vector{0, 1, 2, 3, 4, 5, 6});
 }
 
-TEST_CASE("Hierarchy queries: stacking order sorts siblings by z then creation", "[runtime][hierarchy][query]") {
+TEST_CASE("Draw order: stacking order sorts siblings by z then creation", "[runtime][hierarchy][draw-order]") {
     World world;
     auto& registry  = world.registry;
     const auto node = [&](entt::entity e, int z) {
@@ -487,145 +482,8 @@ TEST_CASE("Hierarchy queries: stacking order sorts siblings by z then creation",
     CHECK(at(plain) == 0);
 }
 
-
-TEST_CASE("Hierarchy queries: a child range walks the sibling links in creation order",
-          "[runtime][hierarchy][query]") {
-    World world;
-    auto& registry  = world.registry;
-    const auto root = world.make();
-    const auto a    = world.child_of(root);
-    const auto skip = world.child_of(root);
-    const auto b    = world.child_of(root);
-    const auto gone = world.make();
-    registry.emplace<Node>(a);
-    registry.emplace<Node>(b);
-    registry.destroy(gone);
-    const auto view = registry.view<TreeParent, Node>();
-
-    const auto walk = [&](entt::entity of) {
-        std::vector<entt::entity> visited;
-        for (const auto child : entt_backend::HierarchyChildren(registry, world.index(), of, view)) {
-            visited.push_back(child);
-        }
-        return visited;
-    };
-    CHECK(walk(root) == std::vector{a, b});
-    CHECK(walk(skip).empty());
-    CHECK(walk(gone).empty());
-
-    std::size_t allocations = 0;
-    std::size_t visited     = 0;
-    {
-        const cactus_test::AllocationCount counting;
-        for (const auto of : {root, skip, gone}) {
-            for ([[maybe_unused]] const auto child : entt_backend::HierarchyChildren(registry, world.index(), of, view)) {
-                ++visited;
-            }
-        }
-        allocations = cactus_test::AllocationCount::count();
-    }
-    CHECK(visited == 2);
-    CHECK(allocations == 0);
-
-    entt_backend::set_hierarchy_snapshots_forced(true);
-    CHECK(walk(root) == std::vector{a, b});
-    CHECK(walk(gone).empty());
-    entt_backend::set_hierarchy_snapshots_forced(false);
-}
-
-TEST_CASE("Hierarchy queries: a forced snapshot ignores children that start matching mid-loop",
-          "[runtime][hierarchy][query]") {
-    World world;
-    auto& registry   = world.registry;
-    const auto root  = world.make();
-    const auto first = world.child_of(root);
-    const auto later = world.child_of(root);
-    registry.emplace<Node>(first);
-    const auto view = registry.view<TreeParent, Node>();
-
-    const auto walk = [&](bool forced) {
-        registry.remove<Node>(later);
-        entt_backend::set_hierarchy_snapshots_forced(forced);
-        std::vector<entt::entity> visited;
-        for (const auto child : entt_backend::HierarchyChildren(registry, world.index(), root, view)) {
-            visited.push_back(child);
-            registry.emplace_or_replace<Node>(later);
-        }
-        entt_backend::set_hierarchy_snapshots_forced(false);
-        return visited;
-    };
-    CHECK(walk(true) == std::vector{first});
-    CHECK(walk(false) == std::vector{first, later});
-}
-
-TEST_CASE("Hierarchy queries: traversals into a reused buffer match and stop allocating",
-          "[runtime][hierarchy][query]") {
-    World world;
-    auto& registry  = world.registry;
-    const auto node = [&](entt::entity e) {
-        registry.emplace<Node>(e);
-        return e;
-    };
-    const auto root = node(world.make());
-    const auto a    = node(world.child_of(root));
-    node(world.child_of(a));
-    node(world.child_of(root));
-    const auto other = node(world.make());
-    node(world.child_of(other));
-    const auto view = registry.view<Node>();
-
-    entt_backend::HierarchyTraversalBuffer buffer;
-    const auto collect = [&](bool postorder) {
-        const auto traversal = entt_backend::hierarchy_order(registry, world.index(), view, postorder, buffer);
-        return std::vector<entt::entity>(traversal.begin(), traversal.end());
-    };
-    CHECK(collect(false) == entt_backend::hierarchy_order(registry, world.index(), view, false));
-    CHECK(collect(true) == entt_backend::hierarchy_order(registry, world.index(), view, true));
-    CHECK(entt_backend::hierarchy_roots(registry, world.index(), view, buffer) ==
-          entt_backend::hierarchy_roots(registry, world.index(), view));
-
-    std::size_t allocations = 0;
-    std::size_t visited     = 0;
-    {
-        const cactus_test::AllocationCount counting;
-        for (const bool postorder : {false, true}) {
-            for ([[maybe_unused]] const auto entity :
-                 entt_backend::hierarchy_order(registry, world.index(), view, postorder, buffer)) {
-                ++visited;
-            }
-        }
-        visited += entt_backend::hierarchy_roots(registry, world.index(), view, buffer).size();
-        allocations = cactus_test::AllocationCount::count();
-    }
-    CHECK(visited == 14);
-    CHECK(allocations == 0);
-}
-
-TEST_CASE("Hierarchy queries: a re-entered traversal works in storage of its own", "[runtime][hierarchy][query]") {
-    World world;
-    auto& registry  = world.registry;
-    const auto root = world.make();
-    registry.emplace<Node>(root);
-    registry.emplace<Node>(world.child_of(root));
-    const auto view = registry.view<Node>();
-
-    entt_backend::HierarchyTraversalBuffer buffer;
-    const auto expected = entt_backend::hierarchy_order(registry, world.index(), view, false);
-    std::vector<entt::entity> outer;
-    std::vector<entt::entity> inner;
-    for (const auto entity : entt_backend::hierarchy_order(registry, world.index(), view, false, buffer)) {
-        outer.push_back(entity);
-        for (const auto nested : entt_backend::hierarchy_order(registry, world.index(), view, false, buffer)) {
-            inner.push_back(nested);
-        }
-    }
-    CHECK(outer == expected);
-    CHECK(inner.size() == expected.size() * expected.size());
-    CHECK_FALSE(buffer.leased);
-}
-
-TEST_CASE("Hierarchy queries: one paint-order traversal equals the per-node stacking order",
-          "[runtime][hierarchy][query]") {
+TEST_CASE("Draw order: one paint-order traversal equals the per-node stacking order",
+          "[runtime][hierarchy][draw-order]") {
     std::mt19937 random(7U);
     for (int forest = 0; forest < 40; ++forest) {
         World world;
@@ -658,8 +516,8 @@ TEST_CASE("Hierarchy queries: one paint-order traversal equals the per-node stac
     }
 }
 
-TEST_CASE("Hierarchy queries: a warmed paint-order pass allocates nothing and sees z changes between passes",
-          "[runtime][hierarchy][query]") {
+TEST_CASE("Draw order: a warmed paint-order pass allocates nothing and sees z changes between passes",
+          "[runtime][hierarchy][draw-order]") {
     World world;
     auto& registry   = world.registry;
     const auto root  = world.make();
@@ -700,8 +558,8 @@ TEST_CASE("Hierarchy queries: a warmed paint-order pass allocates nothing and se
     CHECK(order_of(stale) == 0);
 }
 
-TEST_CASE("Hierarchy queries: a pass over 2,000 nodes traverses the forest once for draw orders",
-          "[runtime][hierarchy][query]") {
+TEST_CASE("Draw order: a pass over 2,000 nodes traverses the forest once for draw orders",
+          "[runtime][hierarchy][draw-order]") {
     World world;
     auto& registry = world.registry;
     std::vector<entt::entity> nodes{world.make()};

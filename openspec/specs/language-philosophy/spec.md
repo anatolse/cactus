@@ -381,7 +381,7 @@ All proposed changes to the language SHALL be evaluated against the following cr
 - **WHEN** a proposal adds a construct whose result could depend on an order, a value range, a cycle, or whether something matches
 - **THEN** the proposal states which of the four properties is at risk and how the compiler rejects the incorrect uses
 
-Projected traits and bounded foreach SHALL be evaluated as restricted gameplay constructs: `project` states current-frame facts for ECS filtering, while bounded foreach consumes finite query/list snapshots. Neither construct SHALL be treated as permission to add open-ended imperative scripting features by default.
+Projected traits and bounded foreach SHALL be evaluated as restricted gameplay constructs: `project` states current-frame facts for ECS filtering, while bounded foreach consumes finite lists. Neither construct SHALL be treated as permission to add open-ended imperative scripting features by default.
 
 ### Requirement: Cactus primitives are genre-neutral
 Language constructs SHALL describe data, relations, time and reactions, not genres or widgets. The same constructs SHALL serve action games, strategy, simulation, turn-based games and UI applications at small and large scale. Genre- and domain-specific vocabulary, such as characters, units, widgets or tiles, SHALL live in stdlib modules written in Cactus wherever the notation can express them.
@@ -485,7 +485,7 @@ The order of every result that crosses the native boundary is declared and enfor
 - **THEN** this requirement lists no gap for that class, because `handler-contracts` adds the native's field reads to the caller's contract, so the writer runs first
 
 #### Scenario: Observers of a projection are listed
-- **WHEN** one `tick` rule runs `project A` and another, with no order between them, has `without: A` or calls `query.hierarchy_preorder[A]()`
+- **WHEN** one `tick` rule runs `project A` and another, with no order between them, has `without: A`
 - **THEN** this requirement lists no gap for that class, because `handler-contracts` orders the projector before every membership observer
 
 #### Scenario: Unordered pair projections of one field are listed
@@ -505,7 +505,7 @@ The order of every result that crosses the native boundary is declared and enfor
 - **THEN** the scheduler requires a defined order or rejects the program. F15 is closed for this command pair. The separate gaps in merged delivery and other commit inputs remain listed.
 
 #### Scenario: A query sees the order of two spawns
-- **WHEN** two unordered rules spawn entities that one hierarchy query can match
+- **WHEN** two unordered rules spawn entities whose order one native query can observe
 - **THEN** this requirement lists no gap for that class, because `archetype-reachability` counts the query as an observer of spawn order. F18 is closed.
 
 #### Scenario: Two senders reach one spawner
@@ -624,3 +624,14 @@ Cactus notation SHALL let a reader determine the affected data, trigger, conditi
 
 - **WHEN** a proposed expression replaces several rules for the same behavior
 - **THEN** the comparison identifies the repeated machinery removed and shows where each observable choice remains visible
+
+### Requirement: Rules are the way to read the world
+The standard library SHALL NOT provide a function that lists, counts or picks entities by a trait filter alone or by a place, or that walks the hierarchy for its caller. Rule clauses and tree walks SHALL cover these reads. The language SHALL have no call syntax that takes a trait filter.
+
+#### Scenario: The query module is gone
+- **WHEN** a program contains `use std.query`
+- **THEN** the compiler reports that the module is not found
+
+#### Scenario: A call with a trait filter
+- **WHEN** a handler contains `world.all[Boss, not Dead]()`
+- **THEN** the parser reports an error

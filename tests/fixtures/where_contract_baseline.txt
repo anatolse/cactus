@@ -1828,6 +1828,16 @@ projection_change_readers.cactus fixtures projection_change_readers.Mirror/on st
     named_writes:
     named_requirements:
     iteration_order: free
+projection_lifetime_runtime.cactus fixtures projection_lifetime_runtime.Measure/on std.core.tick
+    reads: projection_lifetime_runtime.Depth std.core.Parent
+    read_fields: projection_lifetime_runtime.Depth{value} std.core.Parent{parent}
+    write_fields:
+    write_kinds:
+    bound_reads: 0:std.core.Parent 1:projection_lifetime_runtime.Depth
+    named_reads:
+    named_writes:
+    named_requirements:
+    iteration_order: free
 projection_patches.cactus fixtures projection_patches.Grow/on std.core.render
     reads: projection_patches.Node
     read_fields: projection_patches.Node{grows}

@@ -759,8 +759,8 @@ foreach_stmt = "for" IDENTIFIER "in" expression ":" NEWLINE INDENT { statement }
 - **THEN** the parser produces a foreach statement with loop variable `item`, iterable expression `items`, and the parsed body statements
 
 #### Scenario: Parse foreach over query expression
-- **WHEN** source contains `for hit in query.children[Enemy](of = self):`
-- **THEN** the parser accepts the query expression as the iterable expression
+- **WHEN** source contains `for hit in physics.query_overlap_all(self, MASK, self):`
+- **THEN** the parser accepts the call as the iterable expression
 
 ### Requirement: Parser recognizes project statements
 The parser SHALL recognize `project TraitName [to expression]` at statement position. The statement SHALL allow either a bare marker projection followed by newline or a colon-introduced field assignment block.
@@ -849,21 +849,6 @@ When the parser encounters an unexpected token, error messages MUST include the 
 #### Scenario: Synchronization does not report additional errors for skipped tokens
 - **WHEN** the parser synchronizes by skipping multiple tokens
 - **THEN** the parser SHALL NOT report separate errors for each skipped token, only for the original unexpected token
-
-### Requirement: Query expression grammar supports bracketed trait filters on member calls
-The parser SHALL accept query expressions formed from a normal member expression followed by a bracketed query-filter list and a call suffix. The bracketed filter list SHALL support comma-separated positive traits and `not TraitName` negative predicates.
-
-#### Scenario: Parse module-qualified world query
-- **WHEN** source contains `std.query.hierarchy_preorder[Node]()` in expression position
-- **THEN** the parser treats `std.query.hierarchy_preorder` as the member target and parses the bracketed query filter and call suffix on that target
-
-#### Scenario: Parse world query with one trait filter
-- **WHEN** source contains `query.hierarchy_preorder[Node]()` in expression position and `query` is an imported alias
-- **THEN** the parser produces an expression node representing the member target `query.hierarchy_preorder`, the filter list `[Node]`, and an empty call argument list
-
-#### Scenario: Parse query with negative trait filter
-- **WHEN** source contains `query.children[Node, not Hidden](of = panel)`
-- **THEN** the parser accepts `not Hidden` as a negative query-filter predicate in the bracket list
 
 ### Requirement: External event and phase parsing
 The parser SHALL accept `[pub] extern event` and `phase` as module-scope declarations. A phase body SHALL parse `from:`, `after:`, `every:`, `max:`, and typed initialized field entries in their defined structural positions.
@@ -1113,29 +1098,6 @@ Each external handler SHALL declare each of reads, writes, projects, emits, comm
 - **WHEN** any of reads, writes, projects, emits, commands, or effects is repeated in one external handler
 - **THEN** compilation reports a duplicate-clause error even if its entries differ
 
-### Requirement: Bracketed trait access postfix
-The parser SHALL accept a bracketed trait access postfix, `expr[TraitRef]`, after an identifier or a member expression on the same line. `TraitRef` SHALL be exactly one dotted trait name (`Match`, `tv.WorldTransform`, `EnemyLife.Dying`). Member access, calls and further postfixes MAY follow the closing bracket (`Game[Match].pos.x`). A bracketed list followed directly by `(` SHALL remain a query call with a query-filter list. A bracketed trait access SHALL also be accepted as the target of an assignment or compound assignment statement (`Game[Match].over = true`, `Game[Match].score += 1`). Whether the base may carry traits is decided by semantic analysis, not by the parser.
-
-#### Scenario: Parse bracketed access on an entity name
-- **WHEN** source contains `Game[Match].over` in expression position
-- **THEN** the parser produces a trait access node with base `Game` and trait `Match`, followed by a member access `over`
-
-#### Scenario: Parse bracketed access with a qualified trait and qualified base
-- **WHEN** source contains `hud.Hud[text.ScreenLabel].visible`
-- **THEN** the parser produces a trait access node with base `hud.Hud` and trait `text.ScreenLabel`, followed by a member access `visible`
-
-#### Scenario: Query call keeps its filter list
-- **WHEN** source contains `query.hierarchy_preorder[Enemy]()` and `query.children[EnemyAI, not Dead](of = self)`
-- **THEN** the parser produces query call expressions with those filter lists, not trait access nodes
-
-#### Scenario: Assignment to a bracketed path
-- **WHEN** a handler body contains `Game[Match].score += 1`
-- **THEN** the parser produces a compound assignment whose target is base `Game`, trait `Match`, field path `score`
-
-#### Scenario: More than one trait in brackets is rejected
-- **WHEN** source contains `Game[Match, Score].over` or `Game[not Match].over` outside a query call
-- **THEN** the parser reports that a trait access takes exactly one trait name
-
 ### Requirement: Explicit cell entries in unary selection
 A regular rule SHALL accept `name in dotted_name` as one positive `each:` entry in either supported list layout. The source location and binding name SHALL be preserved for semantic diagnostics. Exclusions SHALL accept only their existing trait references.
 
@@ -1147,13 +1109,25 @@ A regular rule SHALL accept `name in dotted_name` as one positive `each:` entry 
 - **WHEN** the trait name is missing after `slot in`
 - **THEN** a diagnostic identifies the missing source and the parser can recover at the following clause
 
-### Requirement: Query calls accept named arguments
-The parser SHALL accept named arguments in query call expressions using `IDENTIFIER = expr` syntax inside the call parentheses.
+### Requirement: Brackets after an expression are a trait access
+The parser SHALL accept a trait access postfix, `expr[TraitRef]`, after an identifier or a member expression on the same line, where `TraitRef` is exactly one dotted trait name. Members and further postfixes MAY follow it. It SHALL also be accepted as the target of an assignment or compound assignment. A `(` directly after the closing bracket SHALL be a parse error that says a trait access is not a function. Semantic analysis, not the parser, decides whether the base may carry traits.
 
-#### Scenario: Parse child query with named argument
-- **WHEN** source contains `query.children[Node](of = panel)`
-- **THEN** the parser produces a query call expression with a named argument `of`
+#### Scenario: Parse bracketed access on an entity name
+- **WHEN** source contains `Game[Match].over` in expression position
+- **THEN** the parser produces a trait access node with base `Game` and trait `Match`, followed by a member access `over`
 
-#### Scenario: Parse multiple named arguments
-- **WHEN** source contains `query.pick[Pickup](center = p, size = s)`
-- **THEN** the parser accepts both named arguments and preserves their names in the AST, and semantic analysis decides whether `pick` exists
+#### Scenario: Parse bracketed access with a qualified trait and qualified base
+- **WHEN** source contains `hud.Hud[text.ScreenLabel].visible`
+- **THEN** the parser produces a trait access node with base `hud.Hud` and trait `text.ScreenLabel`, followed by a member access `visible`
+
+#### Scenario: A call after the brackets is rejected
+- **WHEN** source contains `Game[Match]()` or `Game[Match](of = self)`
+- **THEN** the parser reports that a trait access is not a function
+
+#### Scenario: Assignment to a bracketed path
+- **WHEN** a handler body contains `Game[Match].score += 1`
+- **THEN** the parser produces a compound assignment whose target is base `Game`, trait `Match`, field path `score`
+
+#### Scenario: More than one trait in brackets is rejected
+- **WHEN** source contains `Game[Match, Score].over` or `Game[not Match].over`
+- **THEN** the parser reports that a trait access takes exactly one trait name

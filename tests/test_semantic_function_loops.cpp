@@ -244,13 +244,13 @@ TEST_CASE("Function loops: world reads in bounds or bodies are rejected", "[sema
     CHECK(in_body.has("`exists()` requires world access"));
 
     const auto in_iterable = analyze(
-        "func g() int:\n"
+        "func g(e: entity_id) int:\n"
         "    var n = 0\n"
-        "    for e in query.hierarchy_preorder[Hp]():\n"
+        "    for alive in [exists(e)]:\n"
         "        n += 1\n"
         "    return n\n");
     INFO(in_iterable.describe());
-    CHECK(in_iterable.has("query expressions require world access"));
+    CHECK(in_iterable.has("`exists()` requires world access"));
 
     const auto self_read = analyze(
         "func h() int:\n"

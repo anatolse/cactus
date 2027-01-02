@@ -18,7 +18,7 @@ phase std.core.tick  depth 2
   report.Cull/on std.core.tick  N(Unit)  via storage walk
   report.Flicker/on std.core.tick  N(Spark, never destroyed)  every activation: the compound assignment to `Spark.life`  via view
   report.Move/on std.core.tick  N(Unit)  every activation: the compound assignment to `Unit.x`  via view
-  report.Crowd/on std.core.tick  N(Unit)·N(Unit)  every activation: the world scan `query.hierarchy_preorder`  via storage walk
+  report.Crowd/on std.core.tick  N(Unit)·N(*)  every activation: the call to `physics.query_overlap_all`, which is not pure  via storage walk
   report.Clash/on std.core.tick  N(Unit)·N(Unit)  via nested loop
   report.PongSide/on report.Pong  per event: 1  via single run
   report.Rally/on std.core.tick  N(Unit)  every activation: the compound assignment to `Unit.x`  via view

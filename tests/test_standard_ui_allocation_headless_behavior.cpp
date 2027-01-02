@@ -93,31 +93,7 @@ struct Hud {
         cactus_gen::detail::reset_projections(registry);
         arrange();
     }
-
-    struct Arranged {
-        ui::ComputedLayout layout;
-        ui::DesiredSize desired;
-    };
-
-    std::vector<Arranged> arranged() {
-        frame();
-        std::vector<Arranged> result;
-        for (const auto entity : nodes) {
-            result.push_back({.layout = registry.get<ui::ComputedLayout>(entity),
-                              .desired = registry.get<ui::DesiredSize>(entity)});
-        }
-        return result;
-    }
 };
-
-bool same(const ui::ComputedLayout& left, const ui::ComputedLayout& right) {
-    return left.position.x == right.position.x && left.position.y == right.position.y &&
-           left.size.x == right.size.x && left.size.y == right.size.y &&
-           left.effective_visible == right.effective_visible && left.effective_enabled == right.effective_enabled &&
-           left.effective_opacity == right.effective_opacity && left.clip_min.x == right.clip_min.x &&
-           left.clip_min.y == right.clip_min.y && left.clip_max.x == right.clip_max.x &&
-           left.clip_max.y == right.clip_max.y && left.draw_order == right.draw_order;
-}
 
 }  // namespace
 
@@ -134,21 +110,6 @@ TEST_CASE("Standard UI: a warmed layout frame makes no heap allocation", "[runti
         allocations = cactus_test::AllocationCount::count();
     }
     CHECK(allocations == 0);
-}
-
-TEST_CASE("Standard UI: layout is the same with child snapshots forced", "[runtime][stdlib][ui][layout]") {
-    Hud hud;
-    const auto lazy = hud.arranged();
-    cactus::runtime::entt_backend::set_hierarchy_snapshots_forced(true);
-    const auto snapshotted = hud.arranged();
-    cactus::runtime::entt_backend::set_hierarchy_snapshots_forced(false);
-
-    REQUIRE(lazy.size() == snapshotted.size());
-    for (std::size_t i = 0; i < lazy.size(); ++i) {
-        CHECK(same(lazy[i].layout, snapshotted[i].layout));
-        CHECK(lazy[i].desired.size.x == snapshotted[i].desired.size.x);
-        CHECK(lazy[i].desired.size.y == snapshotted[i].desired.size.y);
-    }
 }
 
 TEST_CASE("Standard UI: a second arrangement pass in one frame sees a z_index change",

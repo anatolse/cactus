@@ -360,9 +360,6 @@ private:
         handles_.emplace(name, fresh_target(make_canonical_id(*spawn.resolved_template_id)));
         return input(name);
     }
-    std::string value(const QueryCallExpr& /*query*/, const Scope& /*scope*/) {
-        return reject("a world query");
-    }
     std::string value(const TraitAccessExpr& /*access*/, const Scope& /*scope*/) {
         return reject("a whole trait as a value");
     }

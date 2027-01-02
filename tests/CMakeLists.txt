@@ -1022,13 +1022,6 @@ cactus_add_headless_behavior_test(test_persistence_named_entity_headless_behavio
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_persistence_named_entity_headless_behavior.cpp
 )
 
-cactus_add_headless_behavior_test(test_hierarchy_query_headless_behavior
-    CACTUS_SOURCE tests/fixtures/hierarchy_query_runtime.cactus
-    BACKEND cpp-entt
-    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_hierarchy_query_headless_behavior.cpp
-    CONTRACT_AUDIT
-)
-
 cactus_add_headless_behavior_test(test_lexical_local_mutation_headless_behavior
     CACTUS_SOURCE tests/fixtures/lexical_local_mutation_runtime.cactus
     BACKEND cpp-entt
@@ -1065,13 +1058,6 @@ cactus_add_headless_behavior_test(test_projection_lifetime_headless_behavior
     TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_projection_lifetime_headless_behavior.cpp
 )
 target_compile_definitions(test_projection_lifetime_headless_behavior PRIVATE CACTUS_WORLD_DIGEST)
-
-cactus_add_headless_behavior_test(test_hierarchy_child_loop_headless_behavior
-    CACTUS_SOURCE tests/fixtures/hierarchy_child_loop_runtime.cactus
-    BACKEND cpp-entt
-    TEST_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/test_hierarchy_child_loop_headless_behavior.cpp
-    CONTRACT_AUDIT
-)
 
 cactus_add_headless_behavior_test(test_ui_layout_group_headless_behavior
     CACTUS_SOURCE tests/fixtures/ui_layout_group_runtime.cactus

@@ -78,8 +78,8 @@ void fixed(Node& node, const Visit& visit) {
     }
 }
 
-template <typename Node, typename Visit, typename Fields>
-void lists(Node& node, const Visit& visit, const Fields& fields) {
+template <typename Node, typename Visit>
+void lists(Node& node, const Visit& visit) {
     if constexpr (requires { node.args; }) {
         for (auto& argument : node.args) {
             visit(argument);
@@ -89,9 +89,6 @@ void lists(Node& node, const Visit& visit, const Fields& fields) {
         for (auto& element : node.elements) {
             visit(element);
         }
-    }
-    if constexpr (requires { node.named_args; }) {
-        fields(node.named_args);
     }
     if constexpr (requires { node.cell_keys; }) {
         for (auto& key : node.cell_keys) {
@@ -148,7 +145,7 @@ void visit_expression(Expression& expression, const Visitor& visitor) {
     std::visit(
         [&](auto& node) {
             expr_children::fixed(node, visit);
-            expr_children::lists(node, visit, fields);
+            expr_children::lists(node, visit);
             expr_children::compounds(node, visit, fields);
         },
         expression.expr);

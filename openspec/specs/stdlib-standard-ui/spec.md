@@ -205,6 +205,14 @@ When an arrangement pass calls `std.ui.stacking_order` and cannot write `Node.z_
 - **WHEN** an unchanged HUD is arranged on consecutive frames
 - **THEN** after the first frame neither draw-order computation nor child iteration makes a heap allocation
 
+#### Scenario: Draw order is an ordinary call
+- **WHEN** a rule contains `std.ui.stacking_order(self)`
+- **THEN** the program compiles, and its contract reads `Node.z_index`
+
+#### Scenario: The named form is gone
+- **WHEN** a rule contains `std.ui.stacking_order(of = self)`
+- **THEN** the compiler reports that named arguments are only allowed when constructing a struct
+
 ### Requirement: Layout cost grows with the number of nodes
 The work of one Standard UI layout SHALL grow linearly with the number of nodes, besides sorting. It SHALL NOT grow with the square of the number of children of one container.
 

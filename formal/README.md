@@ -256,16 +256,15 @@ The order of successful creations can differ from handle reservation
 order in the runtime. Equivalence for the listed readers is weaker than
 preserving every ordinal in §3.6.
 
-### Spawn order observed by world queries
+### Spawn order observed by readers
 
 In [spawn_query.cactus](checks/spawn_query.cactus), both templates have
 `KeepOnLoad` so scene cleanup does not already impose an order. Two
-handlers spawn on load. One tick handler reads the first item of
-`query.hierarchy_preorder[Pickup]()`. The other copies the kind of each item
-into its own field, keeping the last. Both handlers have no row bindings.
-The [analyzer](../src/frontend/archetype_reachability.cpp) looked for
-order observers in row domains only and missed these two queries (F18). It now
-also checks the filter of each query that sees creation order, and rejects the pair.
+handlers spawn on load. One tick rule copies the kind of its first row with `limit: 1`.
+The other copies the kind of each row into one field, keeping the last. The
+[analyzer](../src/frontend/archetype_reachability.cpp) finds both readers and rejects the pair.
+It also counts a native call that sees creation order (F18): the traits the native visits are
+its domain, as `Node` is for `std.ui.stacking_order`.
 
 | Load order | First kind | Last kind |
 |---|---|---|
@@ -275,17 +274,16 @@ also checks the filter of each query that sees creation order, and rejects the p
 | Coins after Gems, declared | 2 | 1 |
 
 These are integer fields, so no change of entity names can equate the
-two unordered results. World queries lie outside the reference fragment
-in §1. To reproduce from `formal/` with the Windows build after `lake build`, run
+two unordered results. To reproduce from `formal/` with the Windows build after `lake build`, run
 
 ```powershell
 lake env lean --run checks/CheckSpawn.lean
 lake env lean --run checks/CheckOrders.lean spawn_query
 ```
 
-The [comparison](checks/CheckSpawn.lean) isolates 20 readers with three
-order choices each. All 60 decisions agree. The [headless probe](checks/spawn_query.cpp)
-runs both queries together and checks both entity counts and results.
+The [comparison](checks/CheckSpawn.lean) isolates 19 readers with three
+order choices each. All 57 decisions agree. The [headless probe](checks/spawn_query.cpp)
+runs both readers together and checks both entity counts and results.
 
 Twelve of the readers are pairs, global counts and kept rows (F25). `pairs` lists the
 rows of a pass over two bindings, left binding first.
@@ -866,7 +864,7 @@ needs the assumption that its contract covers its body. The other handlers still
 as covered. The reasons are
 
 * a call to any other native function;
-* projections, world queries and loops;
+* projections and loops;
 * `load` and a `spawn` in a part of an expression that may not run;
 * a `match` on a state or on the traits of another entity;
 * a binding over the rows of a relation, trait cells, links and states;
@@ -1248,7 +1246,7 @@ and [schedule](Cactus/ConflictScheduleExamples.lean) examples build by default.
 | 6a S `commands_conflict` | **Proved** for independent plain traits, two removes, two marker adds or disjoint sets of fields. | `Commands.editCommutes`, `actionCommutes`, `commute` preserve the flat world with fixed values. An absent target in a contract needs a separate proof of no relevant effect. For states and rows use 8–9. |
 | 6b S `commands_conflict`, different targets | **Fixed** for F20. A changed end trait enables an insertion, and loss of a range container blocks an add, so both pairs need an order. | `ConflictExamples.endTrait` and `containerLoss` show both outcomes and detect the overlap. `SureEnds.anyPosition` proves the exemption for ends that surely carry the trait. Use `Footprint.commute` with all commit inputs, including old outputs. |
 | 7a S `commands_conflict`, destroy | **Fixed** for F15, F20 and F21. Different targets do not protect descendants or guards. | `Hierarchy.detachDestroyIff`, `attachDestroy`, `spawnDestroy`, `Hierarchy.Examples.blockConflict` and `rejectsOldSchedule`. Use `Hierarchy.commute` for the hierarchy fragment and 6b, 8c for other dependencies. Two destroys commute by `Hierarchy.destroysCommute`. |
-| 7b S `commands_conflict`, spawn | **Proved** for a fresh, inaccessible slot in the flat world. **Fixed** for creation order seen by queries (F18). | `Commands.commute` requires compatible targets. `Hierarchy.Examples.spawnRace` shows why an attached spawn needs an order against `destroy` (F21, fixed). `Hierarchy.spawnCommutes` frees the other pairs. Check the remaining tree guards, single claims and creation readers separately under 6b, 10 and 14–15. |
+| 7b S `commands_conflict`, spawn | **Proved** for a fresh, inaccessible slot in the flat world. **Fixed** for creation order seen by native calls (F18). | `Commands.commute` requires compatible targets. `Hierarchy.Examples.spawnRace` shows why an attached spawn needs an order against `destroy` (F21, fixed). `Hierarchy.spawnCommutes` frees the other pairs. Check the remaining tree guards, single claims and creation readers separately under 6b, 10 and 14–15. |
 | 8a S `commands_conflict`, row contents | **Proved** for distinct valid pairs with fixed values and stable ends, or two fixed removals. | `RowOrder.contents` compares maps. `RowOrder.updateExisting` also proves identical sequences if one pair is present. `RowOrder.removals` covers two filters, including fixed wildcard removals, and preserves survivor order. Keep add/remove conflicts. |
 | 8b S `commands_conflict`, empty patches | **Fixed** for new fieldless rows (F19). A first-row reader distinguishes their order. | `ConflictLaws.Examples.firstRow` checks the result and rejection. `RowOrder.order` and `readers` protect every listed reader. The compiler orders every two adds to one relation, whichever readers exist. |
 | 8c S `commands_conflict`, row and destroy | **Proved** for final rows with an independent destroyed set. | `RowOrder.eraseAdd` filters both keys and values. Initially valid ends either survive unchanged or invalidate the add. Include row order and incident rows on end loss. `SureEnds.loseTrait` and `loseLife` extend it to the loss of an end trait or life with rows, values and order. Gains of an end trait belong to 6b. |
@@ -1264,7 +1262,7 @@ and [schedule](Cactus/ConflictScheduleExamples.lean) examples build by default.
 | 12 S `RunConflicts::compute`, `executions_conflict` | **Proved** for repeated runs with the same complete, self-compatible contract. | `ConflictSchedule.repeated` allows different field operands, as in `ConflictSchedule.Examples.twoRuns`. Use `foldsCommute` for all cross-command pairs and `Effects.commute` for observations. Require no acting effect, named projection write or single grant. Check even empty projections for membership changes and apply 6–8 and 14 to each run. Two runs that create entities do not commute (F22): `Spawn.Examples.Repeated.counterexample` and `orderedSenders`. |
 | 13 S `pair_conflict`, effects | **Proved** for separate domains or two observations. **Fixed** for F17: no native call writes a trait outside its contract. | `Effects.commute` preserves host state and the trace up to observation swaps. `Contracts.Examples.Camera.uncovered`, `enterComplete`, `sampleComplete`, `mustOrder` and `ordered` check the added read and write of `Viewport.active`; `directComplete` and `directOrdered` check the plain write that replaced them. |
 | 14a A `order_observer`, `domain_meets`, `compares_ages` | **Proved** for unreachable readers, no shared matching domain or commuting folds. | `Spawn.swap`, `olderIff`, `commutingReader`, `ConflictSchedule.countMatches`. Require complete reachability, stable matches and reader coverage. An order-free iteration must preserve the whole result, including effects. |
-| 14b A `row_domains`, `order_observer` | **Fixed** for F18. A selectionless query can see both blocks, so its filter counts as a domain. | `Spawn.Examples.queryResults`, `queryRejected` and `ConflictSchedule.Examples.queries`. The contract records each native call that sees creation order. Apply `Spawn.conflictIff` to distinct labels. |
+| 14b A `row_domains`, `order_observer` | **Fixed** for F18. A native call in a rule without rows can see both blocks, so the traits it visits count as a domain. | `Spawn.Examples.queryResults`, `queryRejected` and `ConflictSchedule.Examples.queries`. The contract records each native call that sees creation order. Apply `Spawn.conflictIff` to distinct labels. |
 | 15a A `spawn_order_conflicts`, `activations` | **Fixed** across separate activations. An unreachable handler or an empty spawn block contributes no pair. | `ConflictSchedule.separateRoots` assumes the root sets cover every actual run, including delayed work. `Spawn.swap` covers empty blocks. Two runs of one handler belong to 12. Keep the external input order fixed. |
 | 15b A `orderings` | **Fixed** along a forward path of actual jobs. | `ConflictSchedule.orderedPath` requires each schedule or event edge on the path to increase the job's execution rank. Check either direction for every relevant run. A static handler path alone supplies no such proof across missing, delayed or repeated runs. Otherwise use 14. |
 | 15c A `commit_ordered`, `starts_activation` | **Fixed** for a starter followed by lifecycle work of that activation. | `ConflictSchedule.laterCommit`, `roundOrder` and `List.foldl_append`. R5–R8 finish the starting dispatch before a lifecycle delivery in a later round. Check the actual invocation of phase, stage or external/boundary event. |

@@ -30,8 +30,8 @@ The cpp-entt backend SHALL consume resolved typed symbol identities for all modu
 - **THEN** cpp-entt lowers the call using the stdlib/runtime binding for `std.input.mouse_delta` rather than searching imported modules for a source spelling
 
 #### Scenario: Query lowering keyed by resolved identity
-- **WHEN** semantic analysis resolved a query call to `std.query.children`
-- **THEN** cpp-entt selects the child lookup lowering from that resolved function identity
+- **WHEN** semantic analysis resolved a call to `std.ui.stacking_order`
+- **THEN** cpp-entt selects the draw-order lowering from that resolved function identity
 
 #### Scenario: User declaration with stdlib-like local name does not bind stdlib behavior
 - **WHEN** module `game.custom` declares `trait WorldTransform` and uses it in a rule
@@ -961,17 +961,6 @@ The cpp-entt backend SHALL NOT use C++ reserved double-leading-underscore identi
 - **THEN** the generated snapshot temporary's name does not use a C++ reserved (double-leading-underscore) prefix
 - **AND** the name remains unique per call site so nested or sibling `foreach` statements in the same generated function do not collide
 
-### Requirement: cpp-entt lowers deterministic hierarchy query snapshots
-The cpp-entt backend SHALL lower trait-filtered `std.query.children`, `std.query.hierarchy_preorder`, and `std.query.hierarchy_postorder` calls to finite entity-list snapshots with the standard Parent, filter, stable creation-order, stale-parent, and cycle semantics.
-
-#### Scenario: Authored postorder foreach lowers successfully
-- **WHEN** an authored rule iterates `query.hierarchy_postorder[ui.Node]()`
-- **THEN** generated cpp-entt code produces a finite child-before-parent entity snapshot and iterates it through ordinary bounded foreach lowering
-
-#### Scenario: Direct children exclude grandchildren
-- **WHEN** generated code evaluates `query.children[ui.Node](of = parent)`
-- **THEN** its result contains only matching entities whose direct Parent references that parent
-
 ### Requirement: cpp-entt preserves lexical local mutation in nested authored control flow
 The cpp-entt backend SHALL lower assignment and compound assignment to an already-declared mutable local as mutation of that lexical binding inside nested `if`, trait-match, and bounded-foreach bodies. It SHALL NOT silently redeclare a shadow local when the Cactus statement semantically targets the outer binding.
 
@@ -1327,7 +1316,7 @@ The cpp-entt runtime SHALL create, reserve and destroy every entity of a registr
 - **THEN** the generated code creates and destroys entities only through the runtime allocator helpers
 
 ### Requirement: Hierarchy strategy follows the hierarchy facts
-The cpp-entt backend SHALL choose its hierarchy propagation, recursive destroy and hierarchy query strategy from the linked program's hierarchy facts. Every strategy SHALL give bit-identical world state, the same destroy set, and the same query results. Every strategy SHALL visit each entity at most once per propagation pass, SHALL use no recursion whose depth grows with the hierarchy, and SHALL find an entity's children without scanning every `Parent` carrier. When the program has no reachable reparent source, the backend SHALL NOT emit the commit-time cycle check. When it has one, the commit SHALL apply the check of `hierarchy-forest` to every `add Parent` command, including extern command capabilities, in command order.
+The cpp-entt backend SHALL choose its hierarchy propagation and recursive destroy strategy from the linked program's hierarchy facts. Every strategy SHALL give bit-identical world state and the same destroy set. Every strategy SHALL visit each entity at most once per propagation pass, SHALL use no recursion whose depth grows with the hierarchy, and SHALL find an entity's children without scanning every `Parent` carrier. When the program has no reachable reparent source, the backend SHALL NOT emit the commit-time cycle check. When it has one, the commit SHALL apply the check of `hierarchy-forest` to every `add Parent` command, including extern command capabilities, in command order.
 
 #### Scenario: Program without reparent omits the cycle check
 - **WHEN** a program's `Parent` sources are all structural
@@ -1920,32 +1909,6 @@ A grid region SHALL hold every cell that the `where:` clause accepts, for every 
 #### Scenario: Usual bounds stay exact
 - **WHEN** the bounds are smaller than one million
 - **THEN** the region is no larger than the slots between the bounds
-
-### Requirement: cpp-entt backend lowers hierarchy queries to registry lookups
-The cpp-entt backend SHALL compile recognized `std.query` expressions to direct `entt::registry` queries rather than reflective or name-based lookup logic. The backend SHALL distinguish these from ordinary extern-function calls using semantic metadata that marks the call as a recognized query expression and carries the parsed trait filters.
-
-#### Scenario: Plain extern func call does not use query lowering
-- **WHEN** authored code uses `std.math.sqrt(x)`
-- **THEN** the backend lowers it as an ordinary extern-function call and does not attempt registry-query code generation
-
-#### Scenario: Query lowering uses call-site filter metadata
-- **WHEN** authored code uses `std.query.children[Node, not Hidden](of = panel)`
-- **THEN** the backend uses the resolved query callee together with the attached positive and negative trait filters to generate the registry query
-
-#### Scenario: Parent query lowers to relationship lookup
-- **WHEN** authored code uses `query.parent(of = child_id)`
-- **THEN** the backend generates code that looks up the direct parent relationship for `child_id` and returns it as `entity_id`
-
-#### Scenario: Parent query returns stale handle when relationship missing
-- **WHEN** authored code uses `query.parent(of = root_id)` and no parent relationship exists
-- **THEN** the generated code returns an `entity_id` value for which `registry.valid(id)` is false or which otherwise behaves as stale/non-live under total handle semantics
-
-### Requirement: Query call sites avoid reserved identifiers
-Generated call sites of `std.query` expressions SHALL NOT use C++ reserved double-leading-underscore identifiers.
-
-#### Scenario: Hierarchy query call sites avoid reserved identifiers
-- **WHEN** the backend lowers `children`, `parent`, `hierarchy_preorder` or `hierarchy_postorder`
-- **THEN** the generated code does not declare or reference a C++ reserved (double-leading-underscore) local identifier
 
 ### Requirement: Folds over older matches run in one pass
 A phase handler with `reduce per item` SHALL fold in one pass when its `where:` has exactly one top-level `and` operand that calls `older` on `item` and the other binding, and each other operand is an equality on a field of the other binding or reads only one binding. Every reducer input SHALL read only the other binding. Such a pass SHALL test each match at most once per distinct key, and its results SHALL equal those of a pass that tests every match for every item.

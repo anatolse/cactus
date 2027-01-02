@@ -728,10 +728,9 @@ struct PairPlan {
     bool warned = false;      // a more specific warning already covers a product
 };
 
-// A call whose cost grows with the entities its filter can match.
+// A call whose cost grows with the number of entities.
 struct WorldScan {
     SymbolId callee;
-    std::vector<SymbolId> filter;  // positive traits; empty when the native takes no filter
     SourceLocation location;
     std::optional<std::size_t> enclosing;  // the scan a surrounding `for` iterates, by index
 
@@ -741,8 +740,7 @@ struct WorldScan {
 // A call of a native function whose result depends on the order its matches were created in.
 struct OrderedQuery {
     SymbolId callee;
-    std::vector<SymbolId> required;  // empty with `excluded` when the native takes no filter
-    std::vector<SymbolId> excluded;
+    std::vector<SymbolId> visited;  // the traits every entity it visits carries; empty when it can visit any entity
 
     friend bool operator==(const OrderedQuery&, const OrderedQuery&) = default;
 };
@@ -831,7 +829,7 @@ struct HandlerContract {
     std::vector<TraitFieldRef> untracked_accesses;
     std::unordered_set<SymbolId> projects;  // projected (transient) trait outputs
     std::vector<InferredProjection> projections;  // `projects` with their targets, first-use order
-    std::unordered_set<SymbolId> observed_membership;  // traits named by query filters, positive or negated
+    std::unordered_set<SymbolId> observed_membership;  // traits a link or a native call visits
     // Traits read or written only through the handler's own row: `self` or an `each:` alias.
     std::unordered_set<SymbolId> own_row_traits;
     // Inference only: traits read or written another way; finalize_own_row_traits() uses and clears it.
@@ -1906,11 +1904,10 @@ private:
     // check_clause_purity_expr: every impure expression form funnels through
     // this one traversal, and each caller supplies hooks for the node kinds
     // whose impurity diagnostic differs (a call to a function with effects; a
-    // spawn; a world query).
+    // spawn).
     static void check_purity_deny_list(const ExprNode& expr,
-                                const std::function<void(const CallExpr&)>& on_call,
-                                const std::function<void(const SpawnExpr&)>& on_spawn,
-                                const std::function<void(const QueryCallExpr&)>& on_query);
+                                       const std::function<void(const CallExpr&)>& on_call,
+                                       const std::function<void(const SpawnExpr&)>& on_spawn);
     void validate_external_handler_contracts(ProgramNode& program);
     void validateOrderByClause(const RuleNode& rule);
     void validateOrderByClause(const ExternRuleNode& rule);
@@ -2147,7 +2144,6 @@ private:
     const ResolvedStruct* find_resolved_struct(const SymbolId& symbol) const;
     std::optional<SymbolId> resolve_struct_callee(const ExprNode& callee) const;
     void check_module_member_call(const CallExpr& call);
-    void lower_struct_query_call(ExprNode& expr) const;
     // `R(x, y)` with `R` a relation becomes a RelationTestExpr.
     void lower_relation_test(ExprNode& expr) const;
     void validate_relation_test_contexts(const ProgramNode& program);
@@ -2736,14 +2732,6 @@ private:
     // Phase 3: std.text.format validation
     bool is_std_text_format_callee(const ExprNode& callee) const;
 
-    // Phase 3: query expression helpers
-    std::optional<std::string> get_query_func_name(const ExprNode& callee) const;
-    std::optional<std::pair<std::string, std::string>> get_query_module_and_func(const ExprNode& callee) const;
-    void validate_query_named_args(const QueryCallExpr& qcall,
-                                   const std::string& func_name,
-                                   const std::unordered_map<std::string, const ResolvedTrait*>& filter_bindings,
-                                   const std::unordered_map<std::string, TypeInfo>& local_bindings,
-                                   const ResolvedStruct* handler_event) const;
     void validate_text_format_calls(ProgramNode& program);
     void validate_text_format_in_stmts(const std::vector<std::unique_ptr<StmtNode>>& stmts,
                                        const std::unordered_map<std::string, const ResolvedTrait*>& filter_bindings,
@@ -2904,7 +2892,7 @@ private:
     static std::optional<SymbolId> lookup_imported_symbol(const ImportedSymbols& syms, const std::string& name);
     /// Cross-kind lookup among this module's own declarations.
     std::optional<SymbolId> lookup_local_symbol(const std::string& name) const;
-    /// Resolve a call/query callee expression to a func symbol via
+    /// Resolve a callee expression to a func symbol via
     /// resolve_name on its chain segments (design D7). Optional-mode: non-func
     /// results and computed callees yield nullopt.
     std::optional<SymbolId> resolve_callee_symbol(const ExprNode& callee) const;

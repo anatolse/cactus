@@ -1,7 +1,6 @@
 module creation_order_iteration_runtime
 
 use std.core
-use std.query as query
 
 # Rules without `order by:` whose result can see their iteration order. Each
 # log rolls the ids it visits into one integer, so the value records the
@@ -90,9 +89,10 @@ rule TrackNewest:
 event Listed
 
 rule ListItems:
+    each: Item
+
     on tick:
-        for item in query.hierarchy_preorder[Item]():
-            emit Listed to item
+        emit Listed to self
 
 rule RecordListed:
     each:

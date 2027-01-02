@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace cactus;
@@ -213,14 +214,21 @@ rule Missing:
 )") == nullptr);
 }
 
-TEST_CASE("Projection fusion: a world scan of the trait keeps it stored", "[projection-fusion]") {
-    CHECK(copy_plan("world_scan", kCopyProgram + kMirror + R"(
-rule Census:
-    each: Out as o
-    on late_tick:
-        for copy in query.hierarchy_preorder[Copy]():
-            o.count = 1
-)") == nullptr);
+TEST_CASE("Projection fusion: a native call that visits the trait keeps it stored", "[projection-fusion]") {
+    auto linked = link_program("native_visit", kCopyProgram + kMirror);
+    REQUIRE_FALSE(linked.has_errors());
+    auto program    = std::move(*linked.program);
+    const auto copy = make_symbol_id(SymbolKind::Trait, "fusion_case", "Copy");
+    REQUIRE(fusion_plan_of(program, copy) != nullptr);
+
+    for (auto& handler : program.execution_graph.handlers) {
+        if (handler.identity.rule.local_name == "Collect") {
+            handler.contract.observed_membership.insert(copy);
+        }
+    }
+    program.fusable.clear();
+    plan_projection_fusion(program);
+    CHECK(fusion_plan_of(program, copy) == nullptr);
 }
 
 TEST_CASE("Projection fusion: a writer of the projector's source between projector and reader keeps it stored",

@@ -728,8 +728,6 @@ TEST_CASE("phase handler levels: each construct that runs a handler every activa
         {"        u.y = u.x\n        remove Marked from u\n", "the remove of `Marked`"},
         {"        u.y = u.x\n        set Stats on Board:\n            limit = 1\n", "the set of `Stats`"},
         {"        l.glow = fixed_tick.dt\n", "the phase payload read `fixed_tick.dt`"},
-        {"        for e in query.hierarchy_preorder[Marked]():\n            u.y = 1\n",
-         "the world scan `query.hierarchy_preorder`"},
         {"        u.y = roll()\n", "the call to `roll`, which is not pure"},
         {"        if input.down(Fire):\n            u.y = u.x\n", "the call to `input.down`, which is not pure"},
         {"        l.glow = l.glow * 0.9\n", "the read of written field `Look.glow`"},

@@ -28,7 +28,7 @@ namespace {
 
 const std::string kPrelude =
     "module game\n"
-    "use std.query as query\n"
+    "use std.physics.flat as physics\n"
     "extern event frame:\n"
     "    dt: float\n"
     "phase tick:\n"
@@ -93,12 +93,17 @@ Compiled compile_source(const std::string& source,
     return compiled;
 }
 
-const ModuleImports& query_imports() {
+const ModuleImports& physics_imports() {
     static const ModuleImports imports = [] {
         ErrorReporter errors;
-        const auto query = compile_source(read_file(stdlib_root() / "std" / "query.cactus"), "query.cactus", {}, errors);
+        const auto physics = compile_source(
+            "module std.physics.flat\n"
+            "pub extern func query_overlap_all(subject: entity_id, mask: int, exclude: entity_id) list[entity_id]\n",
+            "flat.cactus",
+            {},
+            errors);
         ModuleImports result;
-        result.add("query", ModuleArtifact::extract_pub_symbols("std.query", query.program), {}, query.program.non_pub_templates);
+        result.add("physics", ModuleArtifact::extract_pub_symbols("std.physics.flat", physics.program));
         return result;
     }();
     return imports;
@@ -106,7 +111,7 @@ const ModuleImports& query_imports() {
 
 std::vector<Diagnostic> diagnose(const std::string& body) {
     ErrorReporter errors;
-    auto compiled = compile_source(kPrelude + body, "game.cactus", query_imports(), errors);
+    auto compiled = compile_source(kPrelude + body, "game.cactus", physics_imports(), errors);
     for (const auto& diagnostic : errors.diagnostics()) {
         UNSCOPED_INFO(diagnostic.location.line << ": " << diagnostic.message);
     }
@@ -136,14 +141,14 @@ TEST_CASE("Query costs: a scan runs once per row of a phase pass", "[query-costs
         "rule R:\n"
         "    each: Unit\n"
         "    on tick:\n"
-        "        let n = query.hierarchy_preorder[Unit]()\n");
+        "        let n = physics.query_overlap_all(Game, 1, Game)\n");
     REQUIRE(cost_warnings(diagnostics, "R") == 1);
     const auto warning = std::ranges::find_if(diagnostics, [](const Diagnostic& d) {
         return d.level == DiagnosticLevel::Warning && d.message.contains("rule 'R'");
     });
     CHECK(warning->location.filename == "game.cactus");
     CHECK(warning->location.line > 1);
-    CHECK(warning->message.contains("std.query.hierarchy_preorder"));
+    CHECK(warning->message.contains("std.physics.flat.query_overlap_all"));
 }
 
 TEST_CASE("Query costs: a pair pass multiplies a scan", "[query-costs]") {
@@ -151,7 +156,7 @@ TEST_CASE("Query costs: a pair pass multiplies a scan", "[query-costs]") {
                        "        a: Unit\n"
                        "        b: Unit\n"
                        "    on tick:\n"
-                       "        let n = query.hierarchy_preorder[Unit]()\n") == 1);
+                       "        let n = physics.query_overlap_all(Game, 1, Game)\n") == 1);
 }
 
 TEST_CASE("Query costs: a pair pass with one unnamed binding still multiplies", "[query-costs]") {
@@ -159,92 +164,61 @@ TEST_CASE("Query costs: a pair pass with one unnamed binding still multiplies", 
                        "        a: Unit\n"
                        "        b: Hero\n"
                        "    on tick:\n"
-                       "        let n = query.hierarchy_preorder[Unit]()\n") == 1);
+                       "        let n = physics.query_overlap_all(Game, 1, Game)\n") == 1);
 }
 
-TEST_CASE("Query costs: a named-only filter is a bounded scan", "[query-costs]") {
-    CHECK(warnings_for("    each: Unit\n"
-                       "    on tick:\n"
-                       "        let n = query.hierarchy_preorder[Session]()\n") == 0);
-}
-
-TEST_CASE("Query costs: a single filter is a bounded scan", "[query-costs][single-traits]") {
-    const std::string land =
-        "single trait Land\n"
-        "template Plot:\n"
-        "    Land\n"
-        "rule MakeLand:\n"
-        "    on frame:\n"
-        "        spawn Plot()\n";
-    CHECK(cost_warnings(diagnose(land + "rule R:\n"
-                                        "    each: Unit\n"
-                                        "    on tick:\n"
-                                        "        let n = query.hierarchy_preorder[Land]()\n"),
+TEST_CASE("Query costs: a single domain is not a multiplier", "[query-costs][single-traits]") {
+    CHECK(cost_warnings(diagnose("single trait Land\n"
+                                 "template Plot:\n"
+                                 "    Land\n"
+                                 "rule MakeLand:\n"
+                                 "    after: Make\n"
+                                 "    on frame:\n"
+                                 "        spawn Plot()\n"
+                                 "rule R:\n"
+                                 "    each: Land\n"
+                                 "    on tick:\n"
+                                 "        let n = physics.query_overlap_all(Game, 1, Game)\n"),
                         "R") == 0);
-    CHECK(cost_warnings(diagnose(land + "rule R:\n"
-                                        "    each: Land\n"
-                                        "    on tick:\n"
-                                        "        let n = query.hierarchy_preorder[Unit]()\n"),
-                        "R") == 0);
-}
-
-TEST_CASE("Query costs: parent and children are not world scans", "[query-costs]") {
-    CHECK(warnings_for("    each: Unit\n"
-                       "    on tick:\n"
-                                      "        let up = query.parent[Unit](of = self)\n"
-                       "        let kids = query.children[Unit](of = self)\n") == 0);
 }
 
 TEST_CASE("Query costs: a scan nested in a scan loop warns on any trigger", "[query-costs]") {
     const std::string nested =
-        "        for a in query.hierarchy_preorder[Unit]():\n"
-        "            let n = query.hierarchy_preorder[Unit]()\n";
+        "        for a in physics.query_overlap_all(Game, 1, Game):\n"
+        "            let n = physics.query_overlap_all(Game, 1, Game)\n";
     CHECK(warnings_for("    on tick:\n" + nested) == 1);
     CHECK(warnings_for("    on Ping:\n" + nested) == 1);
 }
 
 TEST_CASE("Query costs: a loop over a list bound to a scan is a scan loop", "[query-costs]") {
     CHECK(warnings_for("    on tick:\n"
-                       "        let units = query.hierarchy_preorder[Unit]()\n"
+                       "        let units = physics.query_overlap_all(Game, 1, Game)\n"
                        "        for a in units:\n"
-                       "            let n = query.hierarchy_preorder[Unit]()\n") == 1);
+                       "            let n = physics.query_overlap_all(Game, 1, Game)\n") == 1);
 }
 
 TEST_CASE("Query costs: a scan after a scan loop is not nested", "[query-costs]") {
     CHECK(warnings_for("    on tick:\n"
-                       "        for a in query.hierarchy_preorder[Unit]():\n"
+                       "        for a in physics.query_overlap_all(Game, 1, Game):\n"
                        "            let x = 1\n"
-                       "        let n = query.hierarchy_preorder[Unit]()\n") == 0);
-}
-
-TEST_CASE("Query costs: a loop over a bounded scan does not multiply", "[query-costs]") {
-    CHECK(warnings_for("    on tick:\n"
-                       "        for a in query.hierarchy_preorder[Session]():\n"
-                       "            let n = query.hierarchy_preorder[Unit]()\n") == 0);
-}
-
-TEST_CASE("Query costs: an unbounded loop outside a bounded loop still multiplies", "[query-costs]") {
-    CHECK(warnings_for("    on tick:\n"
-                       "        for a in query.hierarchy_preorder[Unit]():\n"
-                       "            for b in query.hierarchy_preorder[Session]():\n"
-                       "                let n = query.hierarchy_preorder[Unit]()\n") == 1);
+                       "        let n = physics.query_overlap_all(Game, 1, Game)\n") == 0);
 }
 
 TEST_CASE("Query costs: one scan per activation is linear", "[query-costs]") {
     CHECK(warnings_for("    on tick:\n"
-                       "        let units = query.hierarchy_preorder[Unit]()\n") == 0);
+                       "        let units = physics.query_overlap_all(Game, 1, Game)\n") == 0);
 }
 
 TEST_CASE("Query costs: a named row is not a multiplier", "[query-costs]") {
     CHECK(warnings_for("    each: Hero\n"
                        "    on tick:\n"
-                       "        let units = query.hierarchy_preorder[Unit]()\n") == 0);
+                       "        let units = physics.query_overlap_all(Game, 1, Game)\n") == 0);
 }
 
 TEST_CASE("Query costs: event handlers are not multiplied", "[query-costs]") {
     CHECK(warnings_for("    each: Unit\n"
                        "    on Ping:\n"
-                       "        let n = query.hierarchy_preorder[Unit]()\n") == 0);
+                       "        let n = physics.query_overlap_all(Game, 1, Game)\n") == 0);
 }
 
 TEST_CASE("Query costs: a key lookup shared by two handlers reports once", "[query-costs]") {
@@ -263,9 +237,9 @@ TEST_CASE("Query costs: a handler no entity can reach is not reported", "[query-
                                        "rule R:\n"
                                        "    each: Unit\n"
                                        "    on tick:\n"
-                                       "        let n = query.hierarchy_preorder[Unit]()\n",
+                                       "        let n = physics.query_overlap_all(Game, 1, Game)\n",
                                    "game.cactus",
-                                   query_imports(),
+                                   physics_imports(),
                                    errors);
     REQUIRE_FALSE(errors.has_errors());
     derive_archetype_reachability(compiled.program, errors);
@@ -378,10 +352,10 @@ TEST_CASE("Query costs: facts survive a module artifact", "[query-costs]") {
                                        "    where:\n"
                                        "        u.id == W[Want].id\n"
                                        "    on tick:\n"
-                                       "        for a in query.hierarchy_preorder[Unit]():\n"
-                                       "            let n = query.hierarchy_preorder[Health, not Want]()\n",
+                                       "        for a in physics.query_overlap_all(Game, 1, Game):\n"
+                                       "            let n = physics.query_overlap_all(Game, 1, Game)\n",
                                    "game.cactus",
-                                   query_imports(),
+                                   physics_imports(),
                                    errors);
     REQUIRE_FALSE(errors.has_errors());
     const auto dir = fs::path(CACTUS_TEST_BINARY_DIR) / "query_cost_artifact";
@@ -401,7 +375,6 @@ TEST_CASE("Query costs: facts survive a module artifact", "[query-costs]") {
     REQUIRE(after != loaded->handler_contracts.end());
     REQUIRE(before->world_scans.size() == 2);
     CHECK(before->world_scans[1].enclosing == std::optional<std::size_t>{0});
-    CHECK(before->world_scans[1].filter.size() == 1);
     CHECK(after->world_scans == before->world_scans);
     REQUIRE(before->key_lookups.size() == 1);
     CHECK(after->key_lookups == before->key_lookups);

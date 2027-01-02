@@ -13,10 +13,8 @@
 
 #include <algorithm>
 #include <filesystem>
-#include <fstream>
 #include <memory>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -374,32 +372,34 @@ TEST_CASE("Contracts record which row ends surely carry their trait", "[commit-o
 
 namespace {
 
-std::string read_stdlib(const std::string& name) {
-    std::ifstream file(fs::path(CACTUS_TEST_SOURCE_DIR) / "stdlib" / "std" / name);
-    std::stringstream source;
-    source << file.rdbuf();
-    return source.str();
-}
-
 const std::string kPickups =
-    "trait Pickup\ntrait Hidden\ntrait Crate\n"
+    "trait Pickup\ntrait Crate\n"
     "template Coin:\n    Pickup\n"
     "template Gem:\n    Pickup\n    Crate\n"
-    "template Ghost:\n    Pickup\n    Hidden\n"
     "entity Bag:\n    Crate\n";
 
-Analysis analyze_with_queries(const std::string& body) {
+// The natives under test, declared as the stdlib declares them.
+Analysis analyze_with_natives(const std::string& body) {
     static const ModuleImports imports = [] {
-        const auto query = analyze_module(read_stdlib("query.cactus"), {});
         ModuleImports result;
-        result.add("query",
-                   ModuleArtifact::extract_pub_symbols("std.query", query.program),
-                   {},
-                   query.program.non_pub_templates);
+        for (const auto& [alias, module, source] :
+             {std::tuple{"ui", "std.ui",
+                         "module std.ui\npub trait Node:\n    var z_index: int = 0\n"
+                         "pub extern func stacking_order(of: entity_id) int\n"},
+              std::tuple{"physics", "std.physics.flat",
+                         "module std.physics.flat\n"
+                         "pub extern func query_overlap_all(subject: entity_id, mask: int, exclude: entity_id) "
+                         "list[entity_id]\n"}}) {
+            const auto native = analyze_module(source, {});
+            result.add(alias, ModuleArtifact::extract_pub_symbols(module, native.program));
+        }
         return result;
     }();
-    return analyze_module("module game\nuse std.query as query\n" + kPhase + kPickups + body, imports);
+    return analyze_module("module game\nuse std.ui as ui\nuse std.physics.flat as physics\n" + kPhase + kPickups + body,
+                          imports);
 }
+
+const std::string kOverlaps = "physics.query_overlap_all(Bag, 1, Bag)";
 
 std::string spawners(const std::string& second = "Gem", const std::string& clauses = {}) {
     return rule("One", "        spawn Coin()\n") + rule("Two", "        spawn " + second + "()\n", clauses);
@@ -407,37 +407,58 @@ std::string spawners(const std::string& second = "Gem", const std::string& claus
 
 }  // namespace
 
-TEST_CASE("Contracts record queries that see creation order", "[commit-order][handler-contracts]") {
+TEST_CASE("Contracts record natives that see creation order", "[commit-order][handler-contracts]") {
     const auto queries = [](const std::string& body) {
-        const auto analysis = analyze_with_queries(rule("R", body));
+        const auto analysis = analyze_with_natives(rule("R", body));
         INFO(analysis.text());
         REQUIRE(analysis.errors() == 0);
         std::vector<std::string> found;
         for (const auto& query : analysis.contract("R").ordered_queries) {
             auto text = query.callee.local_name;
-            for (const auto& trait : query.required) {
+            for (const auto& trait : query.visited) {
                 text += " " + trait.local_name;
-            }
-            for (const auto& trait : query.excluded) {
-                text += " -" + trait.local_name;
             }
             found.push_back(std::move(text));
         }
         return found;
     };
     using Found = std::vector<std::string>;
-    CHECK(queries("        let e = query.hierarchy_preorder[Pickup, not Hidden]()\n") == Found{"hierarchy_preorder Pickup -Hidden"});
-    CHECK(queries("        for e in query.hierarchy_preorder[Pickup]():\n            destroy e\n") == Found{"hierarchy_preorder Pickup"});
-    CHECK(queries("        for e in query.children[Pickup](of = Bag):\n            destroy e\n") ==
-          Found{"children Pickup"});
-    CHECK(queries("        let a = query.hierarchy_preorder[Pickup]()\n        let b = query.hierarchy_preorder[Pickup]()\n") ==
-          Found{"hierarchy_preorder Pickup"});
-    CHECK(queries("        let p = query.parent(of = Bag)\n")
-              .empty());
+    CHECK(queries("        let n = ui.stacking_order(Bag)\n") == Found{"stacking_order Node"});
+    CHECK(queries("        for e in " + kOverlaps + ":\n            destroy e\n") == Found{"query_overlap_all"});
+    CHECK(queries("        let a = " + kOverlaps + "\n        let b = " + kOverlaps + "\n") ==
+          Found{"query_overlap_all"});
+    CHECK(queries("        let alive = exists(Bag)\n").empty());
 }
 
-TEST_CASE("Ordered queries survive the module artifact", "[commit-order][artifact]") {
-    const auto saved = analyze_with_queries(rule("R", "        let e = query.hierarchy_preorder[Pickup, not Hidden]()\n"));
+TEST_CASE("The contract of a draw order holds what it reads", "[commit-order][handler-contracts]") {
+    const auto analysis = analyze_with_natives(rule("R", "        let n = ui.stacking_order(Bag)\n"));
+    INFO(analysis.text());
+    REQUIRE(analysis.errors() == 0);
+    const auto& contract = analysis.contract("R");
+    const auto node      = make_symbol_id(SymbolKind::Trait, "std.ui", "Node");
+    CHECK(contract.observed_membership.contains(node));
+    CHECK(field_access(contract.read_fields, node).covers("z_index"));
+    CHECK(contract.effects == std::unordered_set<std::string>{"world"});
+    CHECK(contract.effect_acts.empty());
+}
+
+TEST_CASE("A change of the draw order runs before its reader", "[commit-order][handler-contracts]") {
+    const auto look   = rule("Look", "        let n = ui.stacking_order(Bag)\n");
+    for (const auto& change : {rule("Change", "        node.z_index += 1\n", "    each: ui.Node as node\n"),
+                               rule("Change", "        project ui.Node\n", "    each: Crate\n")}) {
+        for (const auto& program : {change + look, look + change}) {
+            const auto analysis = analyze_with_natives("entity Shelf:\n    ui.Node\n" + program);
+            INFO(program << analysis.text());
+            REQUIRE(analysis.errors() == 0);
+            CHECK(std::ranges::any_of(analysis.program.execution_graph.schedule_edges, [](const ScheduleEdge& edge) {
+                return edge.before.rule.local_name == "Change" && edge.after.rule.local_name == "Look";
+            }));
+        }
+    }
+}
+
+TEST_CASE("Ordered natives survive the module artifact", "[commit-order][artifact]") {
+    const auto saved = analyze_with_natives(rule("R", "        let n = ui.stacking_order(Bag)\n"));
     REQUIRE(saved.errors() == 0);
     const auto dir = fs::path(CACTUS_TEST_BINARY_DIR) / "commit_order_artifact";
     ErrorReporter errors;
@@ -475,31 +496,33 @@ TEST_CASE("Two senders to a handler that spawns through a native need an order",
     CHECK(ordered.errors() == 0);
 }
 
-TEST_CASE("A query makes the order of spawns observable", "[commit-order][spawn-order]") {
-    for (const auto* body : {"        let e = query.hierarchy_postorder[Pickup]()\n",
-                             "        for e in query.children[Pickup](of = Bag):\n            destroy e\n",
-                             "        for e in query.hierarchy_preorder[Pickup]():\n            destroy e\n",
-                             "        let e = query.hierarchy_preorder[Pickup, not Hidden]()\n"}) {
-        const auto seen = analyze_with_queries(spawners() + rule("Read", body));
+TEST_CASE("A native makes the order of spawns observable", "[commit-order][spawn-order]") {
+    const std::string nodes = "template Panel:\n    ui.Node\ntemplate Label:\n    ui.Node\n    Crate\n";
+    const auto panels       = [&](const std::string& clauses) {
+        return nodes + rule("One", "        spawn Panel()\n") + rule("Two", "        spawn Label()\n", clauses);
+    };
+    const std::string draws = "        let n = ui.stacking_order(Bag)\n";
+    for (const auto& [free, ordered, body] :
+         {std::tuple{spawners(), spawners("Gem", kAfterOne), "        let e = " + kOverlaps + "\n"},
+          std::tuple{spawners(), spawners("Gem", kAfterOne), "        for e in " + kOverlaps + ":\n            destroy e\n"},
+          std::tuple{panels(""), panels(kAfterOne), draws}}) {
+        const auto seen = analyze_with_natives(free + rule("Read", body));
         INFO(body << seen.text());
         CHECK(seen.errors() == 1);
         CHECK(seen.text().contains("the order of spawns by 'game.One/on game.tick' and 'game.Two/on game.tick' is "
                                    "observable by 'game.Read/on game.tick'"));
-        const auto ordered = analyze_with_queries(spawners("Gem", kAfterOne) + rule("Read", body));
-        INFO(ordered.text());
-        CHECK(ordered.errors() == 0);
+        const auto fixed = analyze_with_natives(ordered + rule("Read", body));
+        INFO(fixed.text());
+        CHECK(fixed.errors() == 0);
     }
 }
 
-TEST_CASE("A query that cannot see the order keeps spawns free", "[commit-order][spawn-order]") {
-    const auto free = [](const std::string& program) {
-        const auto analysis = analyze_with_queries(program);
-        INFO(program << analysis.text());
-        CHECK(analysis.errors() == 0);
-    };
-    free(spawners() + rule("Read", "        let e = query.parent(of = Bag)\n"));
-    free(spawners() + rule("Read", "        let e = query.hierarchy_preorder[Pickup, Crate]()\n"));
-    free(spawners("Ghost") + rule("Read", "        let e = query.hierarchy_preorder[Pickup, not Hidden]()\n"));
+TEST_CASE("A native that visits only one of two spawns keeps them free", "[commit-order][spawn-order]") {
+    const auto analysis = analyze_with_natives("template Panel:\n    ui.Node\n" + rule("One", "        spawn Panel()\n") +
+                                               rule("Two", "        spawn Coin()\n") +
+                                               rule("Read", "        let n = ui.stacking_order(Bag)\n"));
+    INFO(analysis.text());
+    CHECK(analysis.errors() == 0);
 }
 
 // ── Across modules ───────────────────────────────────────────────────────────

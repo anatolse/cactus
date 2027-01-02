@@ -314,10 +314,10 @@ TEST_CASE("Dimensions: declaration errors", "[semantic][trait-dimensions]") {
 
 TEST_CASE("Dimensions: a non-constant default is rejected", "[semantic][trait-dimensions]") {
     const auto analysis = analyze(
-        "trait Mark\n"
+        "extern func roll() int\n"
         "trait T:\n"
         "    dim a: Item\n"
-        "    var v: int = query.hierarchy_preorder[Mark]()\n");
+        "    var v: int = roll()\n");
     INFO(describe(analysis));
     CHECK_FALSE(analysis.clean());
 }

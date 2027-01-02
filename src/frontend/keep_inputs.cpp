@@ -541,7 +541,7 @@ std::optional<HandlerEvaluation> statement_blocker(const StmtNode& stmt) {
 }
 
 // The first read that differs between activations with the same world: the phase payload, input state,
-// a world scan, or a function that is not pure.
+// or a function that is not pure.
 std::optional<HandlerEvaluation> varying_read(const ExprNode& expression,
                                               const std::string& payload,
                                               const FuncLookup& find_func) {
@@ -558,9 +558,6 @@ std::optional<HandlerEvaluation> varying_read(const ExprNode& expression,
             }
         } else if (const auto* ident = std::get_if<IdentExpr>(&node.expr); ident != nullptr && ident->name == payload) {
             found = every_activation("the phase payload read `" + payload + "`", ident->location);
-        } else if (const auto* query = std::get_if<QueryCallExpr>(&node.expr)) {
-            found = every_activation("the world scan `" + expression_spelling(*query->callee, "query") + "`",
-                                     query->location);
         } else if (const auto* spawn = std::get_if<SpawnExpr>(&node.expr)) {
             found = every_activation("the spawn of `" + spawn->template_name + "`", spawn->location);
         } else if (const auto* call = std::get_if<CallExpr>(&node.expr); call != nullptr && call->resolved_callee_id.has_value()) {
@@ -747,10 +744,6 @@ std::optional<HandlerEvaluation> every_activation_blocker(const RuleNode& rule,
         if (auto found = varying_read(*expression, payload, lookups.find_func)) {
             return found;
         }
-    }
-    if (!contract.world_scans.empty()) {
-        const auto& scan = contract.world_scans.front();
-        return every_activation("the world scan `" + scan.callee.local_name + "`", scan.location);
     }
     return external_read(contract, lookups.external_writers, handler.location);
 }

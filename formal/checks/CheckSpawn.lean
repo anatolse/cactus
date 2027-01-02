@@ -24,11 +24,10 @@ private def compile (src : String) : IO Bool := do
 
 def main : IO Unit := do
   let source := (← IO.FS.readFile "checks/spawn_query.cactus").replace "\r\n" "\n"
-  let [base, queries] := source.splitOn "rule PickFirst:\n" | throw (IO.userError "Missing reader")
-  let [query, last] := queries.splitOn "rule PickLast:\n" | throw (IO.userError "Missing last reader")
+  let [base, readers] := source.splitOn "rule PickFirst:\n" | throw (IO.userError "Missing reader")
+  let [first, last] := readers.splitOn "rule PickLast:\n" | throw (IO.userError "Missing last reader")
   let common := base.replace "template Coin:\n" "trait OnlyCoin\n\ntemplate Coin:\n    OnlyCoin\n"
-  let limit := "    each: Pickup as p\n    limit: 1\n    on tick:\n        Board[Winner].kind = p.kind\n"
-  let narrow := limit.replace "    each: Pickup as p" "    each:\n        Pickup as p\n        OnlyCoin"
+  let narrow := first.replace "    each: Pickup as p" "    each:\n        Pickup as p\n        OnlyCoin"
   let grow := "    each: Pickup as p\n    on tick:\n        p.kind += 1\n"
   let pair := fun left right clauses body =>
     s!"    pairs:\n        {left}\n        {right}\n{clauses}    on tick:\n{body}"
@@ -41,8 +40,8 @@ def main : IO Unit := do
   let keepNear := "group links:\n    phase: tick\n\nrule KeepNear:\n    pairs:\n        item: Pickup\n" ++
     "        board: Winner\n    group: links\n    keep Near(item, board)\n"
   let cases : List (String × String × Readers Site) :=
-    [("first", query, [pickup]), ("all", last, [pickup]),
-     ("limit", limit, [pickup]), ("single", narrow, [coins]),
+    [("first", first, [pickup]), ("all", last, [pickup]),
+     ("single", narrow, [coins]),
      ("grow", grow, []),
      ("pairLimit", pair board item "    limit: 1 per board\n" write, [pickup]),
      ("pairLimitRight", pair item board "    limit: 1 per board\n" write, [pickup]),

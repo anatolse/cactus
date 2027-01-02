@@ -23,19 +23,6 @@ bool domain_bounded(const ReachabilityFacts& facts, const HandlerContract& contr
     });
 }
 
-bool scan_bounded(const ReachabilityFacts& facts, const WorldScan& scan) {
-    return named_bound(facts, scan.filter).has_value();
-}
-
-bool in_unbounded_loop(const ReachabilityFacts& facts, const HandlerContract& contract, const WorldScan& scan) {
-    for (auto loop = scan.enclosing; loop.has_value(); loop = contract.world_scans[*loop].enclosing) {
-        if (!scan_bounded(facts, contract.world_scans[*loop])) {
-            return true;
-        }
-    }
-    return false;
-}
-
 bool unreachable(const ReachabilityFacts& facts, const InferredHandlerContract& contract) {
     return std::ranges::contains(facts.unreachable_handlers,
                                  HandlerIdentity{.rule = contract.rule, .trigger = contract.trigger});
@@ -53,8 +40,8 @@ void check_query_costs(const DecoratedProgram& program, ErrorReporter& errors) {
         const bool per_row = runs_every_row(contract.trigger) && !bounded;
         const auto& rule   = contract.rule.local_name;
         for (const auto& scan : contract.world_scans) {
-            const bool nested = in_unbounded_loop(facts, contract, scan);
-            if (scan_bounded(facts, scan) || (!per_row && !nested)) {
+            const bool nested = scan.enclosing.has_value();
+            if (!per_row && !nested) {
                 continue;
             }
             errors.warning(scan.location,

@@ -339,11 +339,11 @@ private:
                                         std::optional<std::size_t> enclosing) const {
         std::vector<std::string> parts;
         for (std::size_t index = 0; index < contract.world_scans.size(); ++index) {
-            const auto& scan = contract.world_scans[index];
-            if (scan.enclosing != enclosing) {
+            if (contract.world_scans[index].enclosing != enclosing) {
                 continue;
             }
-            parts.push_back(product({population(scan.filter, false), grouped(scan_work(contract, index))}));
+            parts.push_back(
+                product({population(std::span<const SymbolId>{}, false), grouped(scan_work(contract, index))}));
         }
         return joined(parts, " + ");
     }

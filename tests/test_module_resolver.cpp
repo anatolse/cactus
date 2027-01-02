@@ -327,10 +327,6 @@ TEST_CASE("ModuleResolver: std.ui exposes the canonical Standard UI data model",
             return layout != nullptr && layout->name == name && layout->pairs.has_value();
         }));
     }
-    CHECK(std::ranges::none_of(program.declarations, [](const Declaration& declaration) {
-        const auto* use = std::get_if<UseNode>(&declaration);
-        return use != nullptr && use->module_name == "std.query";
-    }));
 }
 
 namespace {
@@ -446,10 +442,10 @@ TEST_CASE("ModuleResolver: circular dependency detected", "[resolver]") {
     CHECK(result.empty());
 }
 
-TEST_CASE("ModuleResolver: the stdlib has no spatial query modules", "[resolver]") {
+TEST_CASE("ModuleResolver: the stdlib has no query modules", "[resolver]") {
     const auto stdlib = fs::path(CACTUS_TEST_SOURCE_DIR) / "stdlib";
-    REQUIRE_FALSE(cactus::ModuleResolver::locate_file("std.query", {stdlib}).empty());
-    for (const auto* module : {"std.physics.flat.query", "std.physics.volume.query"}) {
+    REQUIRE_FALSE(cactus::ModuleResolver::locate_file("std.physics.flat", {stdlib}).empty());
+    for (const auto* module : {"std.query", "std.physics.flat.query", "std.physics.volume.query"}) {
         CHECK(cactus::ModuleResolver::locate_file(module, {stdlib}).empty());
     }
 }

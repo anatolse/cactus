@@ -337,7 +337,7 @@ TEST_CASE("CLI: --report-cost names population shapes", "[cli][cost-report]") {
     const auto report = run_cactus(cost_fixture("report.cactus"), " --report-cost").stdout_text;
     CHECK(handler_line(report, "report.Move/on std.core.tick").contains("  N(Unit)  every activation:"));
     CHECK(handler_line(report, "report.Stand/on std.core.fixed_tick").ends_with("  N(Unit)·k"));
-    CHECK(handler_line(report, "report.Crowd/on std.core.tick").contains("  N(Unit)·N(Unit)  every activation:"));
+    CHECK(handler_line(report, "report.Crowd/on std.core.tick").contains("  N(Unit)·N(*)  every activation:"));
     CHECK(handler_line(report, "report.Clash/on std.core.tick").ends_with("  N(Unit)·N(Unit)"));
     CHECK(handler_line(report, "report.Taunt/on std.core.tick").ends_with("  N(Unit)·2"));
     CHECK(handler_line(report, "report.Award/on std.core.tick").contains("  1  every activation:"));

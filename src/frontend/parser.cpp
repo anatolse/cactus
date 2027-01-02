@@ -1238,21 +1238,11 @@ TemplateArguments Parser::parse_template_arguments() {
     return arguments;
 }
 
-bool Parser::at_named_argument(std::size_t index) const {
-    while (index < tokens_.size() &&
-           (tokens_[index].type == TokenType::NEWLINE || tokens_[index].type == TokenType::INDENT ||
-            tokens_[index].type == TokenType::DEDENT)) {
-        ++index;
-    }
-    return index + 1 < tokens_.size() && tokens_[index].type == TokenType::IDENTIFIER &&
-           tokens_[index + 1].type == TokenType::ASSIGN;
-}
-
 void Parser::parse_call_arguments(CallExpr& call) {
     skip_template_list_spacing();
     while (!check(TokenType::RPAREN) && !check(TokenType::EOF_TOKEN)) {
         std::string name;
-        if (at_named_argument(current_)) {
+        if (check(TokenType::IDENTIFIER) && peek_next().type == TokenType::ASSIGN) {
             name = advance().value;
             advance();
         }
@@ -3244,7 +3234,7 @@ std::unique_ptr<StmtNode> Parser::parse_assign_or_expr_stmt() {
         if (at_assignment_operator()) {
             return parse_assignment(VarAssign{.name = name, .path = std::move(path), .location = loc});
         }
-        if (check(TokenType::LBRACKET) && !at_query_filter_call()) {
+        if (check(TokenType::LBRACKET)) {
             current_    = saved_pos;
             auto target = parse_postfix_expr();
             if (at_assignment_operator()) {
@@ -3456,25 +3446,6 @@ std::unique_ptr<ExprNode> Parser::parse_unary_expr() {
     return parse_postfix_expr();
 }
 
-std::string Parser::parse_named_arg_name() {
-    if (check(TokenType::IDENTIFIER)) {
-        return advance().value;
-    }
-    const auto& tok     = peek();
-    const auto tok_type = tok.type;
-    bool is_usable =
-        !tok.value.empty() && tok_type != TokenType::NEWLINE && tok_type != TokenType::DEDENT &&
-        tok_type != TokenType::EOF_TOKEN && tok_type != TokenType::COLON && tok_type != TokenType::INDENT &&
-        tok_type != TokenType::COMMA && tok_type != TokenType::DOT && tok_type != TokenType::LPAREN &&
-        tok_type != TokenType::RPAREN && tok_type != TokenType::LBRACKET && tok_type != TokenType::RBRACKET &&
-        tok_type != TokenType::ASSIGN && tok_type != TokenType::EQUALS && tok_type != TokenType::NOT_EQUALS;
-    if (is_usable) {
-        return advance().value;
-    }
-    errors_.error(tok.location, std::string("expected argument name, got ") + token_type_to_string(tok.type));
-    return "<error>";
-}
-
 std::string Parser::parse_member_name() {
     if (check(TokenType::IDENTIFIER)) {
         return advance().value;
@@ -3495,76 +3466,6 @@ std::string Parser::parse_member_name() {
         return advance().value;
     }
     return consume(TokenType::IDENTIFIER, "expected member name").value;
-}
-
-std::vector<QueryFilterPredicate> Parser::parse_query_filters() {
-    std::vector<QueryFilterPredicate> filters;
-    while (!check(TokenType::RBRACKET) && !check(TokenType::EOF_TOKEN)) {
-        QueryFilterPredicate predicate;
-        predicate.location   = peek().location;
-        predicate.negated    = match(TokenType::NOT);
-        predicate.trait_name = parse_dotted_name();
-        filters.push_back(std::move(predicate));
-        if (!check(TokenType::RBRACKET)) {
-            consume(TokenType::COMMA, "expected ',' or ']' in query filter");
-        }
-    }
-    consume(TokenType::RBRACKET, "expected ']' after query filter");
-    return filters;
-}
-
-std::unique_ptr<ExprNode> Parser::parse_query_call(std::unique_ptr<ExprNode> callee, const SourceLocation& location) {
-    QueryCallExpr call;
-    call.callee         = std::move(callee);
-    call.location       = location;
-    const bool filtered = match(TokenType::LBRACKET);
-    if (filtered) {
-        call.filters = parse_query_filters();
-    }
-    consume(TokenType::LPAREN, "expected '(' after query filter");
-    if (!filtered) {
-        skip_template_list_spacing();
-    }
-    while (!check(TokenType::RPAREN) && !check(TokenType::EOF_TOKEN)) {
-        const auto arg_location = peek().location;
-        auto name               = parse_named_arg_name();
-        consume(TokenType::ASSIGN, "expected '='");
-        auto value = parse_expression();
-        call.named_args.push_back(
-            FieldAssignment{.name = std::move(name), .value = std::move(value), .location = arg_location});
-        if (!filtered) {
-            skip_template_list_spacing();
-        }
-        if (!check(TokenType::RPAREN)) {
-            consume(TokenType::COMMA, "expected ',' or ')'");
-            if (!filtered) {
-                skip_template_list_spacing();
-            }
-        }
-    }
-    consume(TokenType::RPAREN, "expected ')'");
-    return std::make_unique<ExprNode>(ExprNode::Variant{std::move(call)}, location);
-}
-
-std::size_t Parser::matching_bracket_end(std::size_t index) const {
-    std::size_t depth = 0;
-    for (; index < tokens_.size(); ++index) {
-        const auto type = tokens_[index].type;
-        if (type == TokenType::NEWLINE || type == TokenType::EOF_TOKEN) {
-            break;
-        }
-        if (type == TokenType::LBRACKET) {
-            ++depth;
-        } else if (type == TokenType::RBRACKET && --depth == 0) {
-            return index + 1;
-        }
-    }
-    return tokens_.size();
-}
-
-bool Parser::at_query_filter_call() const {
-    const auto end = matching_bracket_end(current_);
-    return end < tokens_.size() && tokens_[end].type == TokenType::LPAREN;
 }
 
 bool Parser::at_bracketed_name() const {
@@ -3628,8 +3529,10 @@ std::unique_ptr<ExprNode> Parser::parse_postfix_expr() {
            (check(TokenType::LBRACKET) && takes_brackets(*expression))) {
         const auto location = peek().location;
         if (check(TokenType::LBRACKET)) {
-            expression = at_query_filter_call() ? parse_query_call(std::move(expression), location)
-                                                : parse_trait_access(std::move(expression));
+            expression = parse_trait_access(std::move(expression));
+            if (check(TokenType::LPAREN)) {
+                errors_.error(peek().location, "a trait access is not a function; brackets take no call after them");
+            }
             continue;
         }
         if (match(TokenType::DOT)) {
@@ -3638,10 +3541,6 @@ std::unique_ptr<ExprNode> Parser::parse_postfix_expr() {
             member.member   = parse_member_name();
             member.location = location;
             expression      = std::make_unique<ExprNode>(ExprNode::Variant{std::move(member)}, location);
-            if (check(TokenType::LPAREN) && at_named_argument(current_ + 1)) {
-                expression = parse_query_call(std::move(expression), location);
-                continue;
-            }
             if (!check(TokenType::LPAREN)) {
                 continue;
             }

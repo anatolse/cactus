@@ -93,7 +93,7 @@ The compiler SHALL report an error, in non-stdlib modules, when a named field ac
 - **THEN** compilation fails with an error naming `Game` and `Match`
 
 ### Requirement: Observable spawn order must be defined
-When two handlers can run in the same activation, have no schedule or event-flow path between them, neither runs in a later commit round than the other (a lifecycle handler runs after every phase or host-event handler of its activation), and both spawn entities, the compiler SHALL check whether their creation order is observable. It is observable when some reachable archetype descended from each spawner's templates matches the domain of one rule, and that rule's result changes when its rows are permuted, as the correctness definition states. It is also observable when such an archetype can match a native query, called by any reachable handler, whose result is ordered by creation or breaks ties by creation. A rule that only counts its rows does not observe the order. When the order is observable, compilation SHALL fail. The diagnostic SHALL name both spawners, the rule that observes their order, and suggest an `after:` in either direction. When the order is not observable, the program SHALL compile and the backend MAY create the entities in any order.
+Two handlers that can run in one activation and both spawn entities SHALL have a defined order when their creation order is observable. A schedule path, an event-flow path or a later commit round defines it; a lifecycle handler runs after every phase or host-event handler of its activation. Otherwise compilation SHALL fail, naming both spawners and the rule that observes the order, and suggesting an `after:` in either direction. When the order is not observable, the backend MAY use any order.
 
 #### Scenario: Two spawners feed a limit
 - **WHEN** two unordered handlers of one activation spawn `Coin` and `Gem`, both carrying `Pickup`, and a rule `each: Pickup` uses `limit: 1`
@@ -108,11 +108,15 @@ When two handlers can run in the same activation, have no schedule or event-flow
 - **THEN** the program compiles
 
 #### Scenario: A first-match query observes the order
-- **WHEN** two unordered handlers spawn `Coin` and `Gem`, both carrying `Pickup`, and a handler without rows loops over `query.hierarchy_preorder[Pickup]()` and keeps only the first match
+- **WHEN** two unordered handlers spawn `Coin` and `Gem`, both with a collider, and a handler keeps the hit of `physics.query_cast_nearest(self, delta, MASK, self)`
 - **THEN** compilation fails naming both spawners and the handler that calls the query
 
 #### Scenario: A list query observes the order
-- **WHEN** the only reader iterates `query.children[Pickup](of = self)`
+- **WHEN** the only reader keeps the last contact of `physics.query_overlap_all(self, MASK, self)`
+- **THEN** compilation fails naming both spawners and the reader
+
+#### Scenario: Draw order observes the order
+- **WHEN** two unordered handlers spawn two templates with `std.ui.Node`, and the only reader calls `std.ui.stacking_order`
 - **THEN** compilation fails naming both spawners and the reader
 
 #### Scenario: Counting does not observe the order
@@ -120,8 +124,8 @@ When two handlers can run in the same activation, have no schedule or event-flow
 - **THEN** the program compiles
 
 #### Scenario: The query cannot match both
-- **WHEN** the query's filter matches no archetype of one of the two spawners
-- **THEN** the query does not make their order observable
+- **WHEN** only one of the two spawned templates carries `std.ui.Node`
+- **THEN** a call of `std.ui.stacking_order` does not make their order observable
 
 ### Requirement: The reachable set is part of the compiled program
 The linked program SHALL record the reachable archetypes and the set of unreachable stdlib rules, so a backend can read them without recomputing. A backend MAY use them for storage layout, view specialization and dropping unreachable rules; doing so SHALL NOT change any observable behavior.
@@ -262,3 +266,14 @@ A rule that calls `older` on its two pair bindings SHALL count as a reader of sp
 #### Scenario: Only one spawner matches
 - **WHEN** no entity of the second spawner can match either binding
 - **THEN** the call does not make their order observable
+
+### Requirement: Observers of spawn order
+The creation order of two spawners is observable when reachable archetypes descended from the templates of each:
+- match the domain of one rule whose result changes when its rows are permuted; or
+- carry the traits that a native function declares for the entities it visits, when a reachable handler calls it and its result is ordered by creation or breaks ties by creation.
+
+A rule that only counts its rows SHALL NOT be an observer.
+
+#### Scenario: A rule that only counts
+- **WHEN** the only reader of both spawns folds `n = count()`
+- **THEN** the two spawners need no order

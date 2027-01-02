@@ -165,7 +165,7 @@ const_block     = "const" ":" NEWLINE INDENT
 const_assign    = IDENTIFIER [ ":" type ] "=" expression NEWLINE ;
 ```
 
-A constant's value is a *const expression*: literals, enum variants, other constants, unary and binary operators, the `vec2`/`vec3`/`color`/`quat` constructors, struct construction (§3.4), list literals, and calls to functions proven pure (user `func`s and pure stdlib functions such as `std.math`, but not `std.ui.text_size`, whose font loads later). A trait or field read, an entity name, `self`, a world query, `spawn`, or a call whose effects are not known to be empty is a compile error at the offending sub-expression. A string literal may be a whole constant value or a struct field value; string operators are not const expressions. A value may span several lines inside parentheses or brackets.
+A constant's value is a *const expression*: literals, enum variants, other constants, unary and binary operators, the `vec2`/`vec3`/`color`/`quat` constructors, struct construction (§3.4), list literals, and calls to functions proven pure (user `func`s and pure stdlib functions such as `std.math`, but not `std.ui.text_size`, whose font loads later). A trait or field read, an entity name, `self`, `spawn`, or a call whose effects are not known to be empty is a compile error at the offending sub-expression. A string literal may be a whole constant value or a struct field value; string operators are not const expressions. A value may span several lines inside parentheses or brackets.
 
 ```cactus
 use std.math as math
@@ -300,7 +300,7 @@ pub single trait Terrain
 
 At a commit round, a `spawn` or `add` that would give `T` to a second entity fails: it has no effect, fires no lifecycle trigger, and reports a fault that names `T`. A failed `spawn` creates no entity, including its children, so its handle is stale. A carrier that leaves in the same round has already left, wherever its command falls: a `destroy` of it or of an owner it is destroyed with, or a `remove T`. So replacing or moving the one carrier in one round works in either command order. `add T` on the carrier itself replaces its fields like any `add`.
 
-Two handlers of one activation that can each give `T`, through `add T` or a `spawn` whose tree carries `T`, conflict and need an order (§3.8). It is a compile error for two named entities to carry `T`, for one template or entity tree to carry `T` on more than one node, and for `T` to be the target of `project` or `keep`. Restoring a save with two carriers is rejected (§7.6). A pair binding, domain or query filter that requires `T` counts as bounded to one entity in query cost diagnostics. Like a range, `single` is a domain fact, not a performance control.
+Two handlers of one activation that can each give `T`, through `add T` or a `spawn` whose tree carries `T`, conflict and need an order (§3.8). It is a compile error for two named entities to carry `T`, for one template or entity tree to carry `T` on more than one node, and for `T` to be the target of `project` or `keep`. Restoring a save with two carriers is rejected (§7.6). A pair binding or domain that requires `T` counts as bounded to one entity in query cost diagnostics. Like a range, `single` is a domain fact, not a performance control.
 
 **Dimensions.** A trait may declare one to four dimensions, `dim name: Enum` or `dim name: int in range(a, b)`. Such a trait is a *dimensioned trait*, the entity that carries it is its *carrier*, and one value for every dimension is a *cell*. Its `let` fields belong to the carrier; each `var` field is a *cell field* and holds one value per cell. Dimensions belong to the trait: two dimensioned traits on one entity are two tables, not a product.
 
@@ -372,7 +372,7 @@ state EnemyMode:
         var elapsed: float = 0.0
 ```
 
-- Each variant `V` of state `S` is a trait, written `S.V` (or `m.S.V` through a module alias). A bare `V` names nothing. `S.V` works wherever a trait does: `each:`, `without:`, `on added`, `on removed`, `set S.V on e:`, field access through an alias, trait-match arms and query type arguments.
+- Each variant `V` of state `S` is a trait, written `S.V` (or `m.S.V` through a module alias). A bare `V` names nothing. `S.V` works wherever a trait does: `each:`, `without:`, `on added`, `on removed`, `set S.V on e:`, field access through an alias and trait-match arms.
 - A variant body holds only field declarations, with the same rules as a trait body. Variant names in one state must be unique, and a state needs at least one variant. A trait and a state cannot share a name.
 - `each: S as m` selects every entity that carries `S` and binds `m` to its slot. `without: S` excludes every carrier. The slot `m` is only a `match` subject (§3.17).
 - An entity or template body places an archetype in a variant by naming `S.V` (with an optional field block), or the bare `S`, which means the first declared variant with its field defaults. An archetype names at most one variant of each state. An entity's variant replaces its template's.
@@ -1023,7 +1023,7 @@ rule DetectBallContact:
         ...
 ```
 
-**Predicates must be pure and type-check as `bool`.** A `where:` predicate may contain literals and constants, filter/pair-binding reads, entity identity comparisons, arithmetic and boolean operators, and calls to functions whose complete call graph is proven pure (the same purity analysis applied to `func` bodies). It must not mutate traits, emit events, spawn or destroy entities, add, remove, or project traits, execute world queries, or call a function whose effects are opaque or unknown. Each predicate expression must have static type `bool`.
+**Predicates must be pure and type-check as `bool`.** A `where:` predicate may contain literals and constants, filter/pair-binding reads, entity identity comparisons, arithmetic and boolean operators, and calls to functions whose complete call graph is proven pure (the same purity analysis applied to `func` bodies). It must not mutate traits, emit events, spawn or destroy entities, add, remove, or project traits, or call a function whose effects are opaque or unknown. Each predicate expression must have static type `bool`.
 
 **Evaluation order is unspecified.** Because every predicate is pure, the compiler is free to reorder, combine, inline, or otherwise replace the predicate list with an equivalent restriction; no observable short-circuit behavior is guaranteed.
 
@@ -1690,7 +1690,7 @@ The fragment stage's `uv` and `tint` are the vertex stage's `uv_out` and `tint_o
 
 **Textures.** `std.render.textures.sample(texture, uv)` returns a texture's straight (not premultiplied) color at `uv`, with (0, 0) the image's top-left and (1, 1) its bottom-right; a `uv` outside reads the nearest edge. Only a fragment handler, or a `func` that only fragment handlers call, may call it; a call from a vertex handler or an ordinary rule is an error. Rows of one rule may sample different textures. A texture that does not resolve reads as `#00000000` and is noted once as a missing asset. `textures.sample_surface(surface, uv)` reads the picture of a viewport surface (§7.1) the same way, with (0, 0) the picture's top-left and `uv` clamped to the picture; the same stages may call it. A surface read through a named entity is bound once per draw, one read through a link or the row once per run of rows.
 
-**Statement subset.** A stage handler body is translated to GLSL, so it accepts only: `let`/`var` locals; assignment and compound assignment to locals and to the stage's outputs; `if`/`else`; value `match`; a bounded `for` over `range(...)` whose bounds are constants; and calls to any pure `func` a shader can run (§3.12), to an `extern func` of `std.math`, `std.math.vec2` or `std.math.vec3`, or, in the fragment stage, to `textures.sample` and `textures.sample_surface`. A loop bound that is not constant is an error, since the cost of each sample must be known when the program compiles. A stage writes nothing else: `spawn`, `destroy`, `add`, `remove`, `set`, `project`, `emit`, `load`, a trait write, `return`, trait `match`, world queries and `self` are rejected. Operators and operand types are the same as in any other handler (§3.15).
+**Statement subset.** A stage handler body is translated to GLSL, so it accepts only: `let`/`var` locals; assignment and compound assignment to locals and to the stage's outputs; `if`/`else`; value `match`; a bounded `for` over `range(...)` whose bounds are constants; and calls to any pure `func` a shader can run (§3.12), to an `extern func` of `std.math`, `std.math.vec2` or `std.math.vec3`, or, in the fragment stage, to `textures.sample` and `textures.sample_surface`. A loop bound that is not constant is an error, since the cost of each sample must be known when the program compiles. A stage writes nothing else: `spawn`, `destroy`, `add`, `remove`, `set`, `project`, `emit`, `load`, a trait write, `return`, trait `match`, calls to any other native function and `self` are rejected. Operators and operand types are the same as in any other handler (§3.15).
 
 **Arithmetic in a stage.** An `int` or enum is a 32-bit integer in the shader too, so every `int` result is exactly the CPU's: wrapping, floor division, division by zero and float-to-int conversion (§3.15). A `float` result may differ from the CPU's in its last bits, because the GPU may round differently. That is safe, since a stage only writes pixels and no rule reads them. Don't compute the same noise in a rule and in a stage and expect them to meet without a seam: compute it once and pass it.
 
@@ -1818,7 +1818,7 @@ primary_expr    = literal | IDENTIFIER | "self" | "(" expression ")"
                 | match_expr | if_expr | list_literal | spawn_expr ;
 ```
 
-A `trait_access` follows an identifier, `self` or a member on the same line. A bracket list followed directly by `(` is a query call's filter list instead (§3.15.1). The brackets hold exactly one trait reference: `Game[Match, Score]` and `Game[not Match]` are errors. Only a named entity (§4.2) or a pair binding (§3.8.1) may carry a trait access, and a field must follow it.
+A `trait_access` follows an identifier, `self` or a member on the same line. A `(` directly after the brackets is an error: a trait access is not a function. The brackets hold exactly one trait reference: `Game[Match, Score]` and `Game[not Match]` are errors. Only a named entity (§4.2) or a pair binding (§3.8.1) may carry a trait access, and a field must follow it.
 
 The operands of `and`, `or` and `not` must be `bool`. There is no implicit truthiness: `if t.hp:` is an error, write `if t.hp > 0:`.
 
@@ -1909,44 +1909,11 @@ A creation site that omits the argument list passes zero arguments: `spawn Spark
 
 `spawn TemplateName:` is runtime entity creation. It creates an `entity_id` from the named template's already-composed archetype, then applies the spawn body's nested trait override blocks. Unlike body-level `use TemplateName`, `spawn` can run inside handlers and creates a new entity at the activation commit boundary.
 
-#### 3.15.1 Hierarchy Queries
+#### 3.15.1 Results of Native Functions
 
-`std.query` exposes bounded, snapshot-returning hierarchy operations as query-call expressions:
+No function lists, counts or picks entities by their traits. A rule does that: `each:` visits every match, `reduce: n = count()` counts them, a pair rule finds partners by a test from `std.collision`, or the nearest one with `order by:` the distance and `limit: 1 per` the asking entity (§3.8). A rule reads a parent or the children through `Parent`, and a value of the whole tree is a rule that walks it.
 
-```ebnf
-query_call_expr = postfix_expr "." IDENTIFIER "[" [ query_filter { "," query_filter } ] "]"
-                   "(" [ named_arg { "," named_arg } ] ")"
-                 | postfix_expr "." IDENTIFIER "(" [ named_arg { "," named_arg } ] ")" ;
-query_filter    = [ "not" ] dotted_name ;
-named_arg       = IDENTIFIER "=" expression ;
-```
-
-`std.query` declares:
-
-```cactus
-pub extern func parent(of: entity_id) entity_id
-pub extern func children(of: entity_id) list[entity_id]
-pub extern func hierarchy_preorder() list[entity_id]
-pub extern func hierarchy_postorder() list[entity_id]
-```
-
-A bracketed trait filter holds positive trait names, or `not TraitName` to exclude. `parent`/`children` take a live `of: entity_id`; `children` additionally accepts a filter. `hierarchy_preorder`/`hierarchy_postorder` take a bracketed filter and no other arguments — they walk the *complete* structural forest (via generated `Parent` edges from `children:` archetypes or runtime `add`), restricted to the filter, rather than one entity's direct children.
-
-No query lists, counts or picks entities by a filter alone or by a place. A rule does that: `each:` visits every match, `reduce: n = count()` counts them, and a pair rule finds partners by a test from `std.collision`, or the nearest one with `order by:` the distance and `limit: 1 per` the asking entity (§3.8).
-
-```cactus
-for item in query.hierarchy_postorder[Node]():
-    ...
-
-for child in query.children[Node](of = item):
-    ...
-
-let parent = query.parent(of = item)
-```
-
-Every query call returns an immutable, finite snapshot taken once at the call site — not a live view. `children`/`hierarchy_preorder`/`hierarchy_postorder` order matching entities by stable creation ordinal (siblings and, for preorder/postorder, roots too); a missing, stale, or non-matching structural parent makes a matching node a traversal root instead of erroring. Each matching entity appears exactly once in a hierarchy traversal, and a traversal handles a hierarchy of any depth.
-
-**Native results have a declared order.** Every stdlib function whose result picks one entity among several or returns a list declares its order, and no result follows backend storage order, so destroys, removed-and-re-added traits and a world restore never change it. `children` uses stable creation order; the hierarchy traversals use the order above. `std.physics.flat`'s `query_cast_nearest` and `query_overlap_deepest` give an exact tie to the earliest-created entity, whatever the collider shapes, and `query_overlap_all` returns its contacts in creation order of the hit entities. Native emitters declare their order too: one frame's pointer events come as leave, enter, press, release, click, and one tick's animation events come in owner creation order.
+**Native results have a declared order.** Every stdlib function whose result picks one entity among several or returns a list declares its order, and no result follows backend storage order, so destroys, removed-and-re-added traits and a world restore never change it. `std.ui.stacking_order` puts a parent before its children and sorts siblings and roots by `z_index`, then by creation. `std.physics.flat`'s `query_cast_nearest` and `query_overlap_deepest` give an exact tie to the earliest-created entity, whatever the collider shapes, and `query_overlap_all` returns its contacts in creation order of the hit entities. Native emitters declare their order too: one frame's pointer events come as leave, enter, press, release, click, and one tick's animation events come in owner creation order.
 
 ### 3.16 Statements
 
@@ -2438,7 +2405,7 @@ The meaning of one activation is independent of handler order: every order of it
 - *Filter-only flags.* A `let bool` field read only as a top-level `where:` or `when:` conjunct `x.f` or `not x.f` warns and suggests a marker trait selected with `each:` or `without:`.
 - *Joined handles.* An `entity_id` field read only as a top-level `where:` equality with a pair binding that requires a trait `U`, the same `U` for every read, warns when every value it is given, in handlers, `add`, `set`, `project`, entity and template bodies and spawn overrides, names an entity that carries `U`, and every place that makes its trait gives it one. The warning suggests a required link `f: U` (§3.6) with an `on lost` handler.
 
-**Spawn order must be defined where it is observable.** Entities are created in command order (§5.3), so the creation order of two handlers' spawns follows their schedule order. When two handlers that can run in the same activation both spawn, and neither is ordered before the other by schedule or event-flow edges, the compiler checks whether a rule whose result depends on row order (§4.7: it has a `limit:`, emits, queues commands, and so on) can see entities from both. A native query that returns a list in creation order, such as `query.children` or `query.hierarchy_preorder`, sees the order too, whether its rule has rows or not. A rule over `pairs:` sees the order of each binding by itself. `limit: n per a` without `order by:` sees the other binding, not `a`. A pass that emits, writes a named entity or queues commands for each row sees both, `reduce per a` leaves only `a`, and a global `reduce:` hides both. A `float` or `color` `product` sees the rows it folds. A `where:` that fixes `b` by `a`, such as `b == a[Link].target`, hides `b` from a limit, and from the whole pass when `b` is the second binding. A call of `older(a, b)` sees the order when one binding can match an entity of one handler and the other binding an entity of the other handler, whatever the rule does with the result. Rows of a kept relation carry the order of the bindings of its keep rule. If a rule can see the order, compilation fails naming both spawners and that rule, and suggests an `after:` in either direction. Otherwise their spawns may be created in any order.
+**Spawn order must be defined where it is observable.** Entities are created in command order (§5.3), so the creation order of two handlers' spawns follows their schedule order. When two handlers that can run in the same activation both spawn, and neither is ordered before the other by schedule or event-flow edges, the compiler checks whether a rule whose result depends on row order (§4.7: it has a `limit:`, emits, queues commands, and so on) can see entities from both. A native call whose result depends on creation order, such as `physics.query_overlap_all` or `ui.stacking_order`, sees the order too, whether its rule has rows or not. A rule over `pairs:` sees the order of each binding by itself. `limit: n per a` without `order by:` sees the other binding, not `a`. A pass that emits, writes a named entity or queues commands for each row sees both, `reduce per a` leaves only `a`, and a global `reduce:` hides both. A `float` or `color` `product` sees the rows it folds. A `where:` that fixes `b` by `a`, such as `b == a[Link].target`, hides `b` from a limit, and from the whole pass when `b` is the second binding. A call of `older(a, b)` sees the order when one binding can match an entity of one handler and the other binding an entity of the other handler, whatever the rule does with the result. Rows of a kept relation carry the order of the bindings of its keep rule. If a rule can see the order, compilation fails naming both spawners and that rule, and suggests an `after:` in either direction. Otherwise their spawns may be created in any order.
 
 ### 5.1 Frame Phases
 
@@ -3051,7 +3018,7 @@ Two CLI options print what the compiler knows about a linked program's cost and 
 
 - `N(T)` is the number of entities that carry `T`, the pass's first required trait. Only named entities carrying `T` give their count; a `single` trait gives `1`. A rule that requires no trait, such as one with only `without:`, is `N(*)`, all entities. `N(T, never destroyed)` marks a trait that a template warned as spawned repeatedly and never destroyed (§5.0) can carry.
 - A pair pass is `N(A)·k` when a join finds the partners, with `k` the matches per row (not measured), and `N(A)·N(B)` when it checks every tuple.
-- A world scan run per row multiplies the rows: `N(Unit)·N(Unit)` for `query.hierarchy_preorder[Unit]()` in a handler over `each: Unit`. Scans in sequence add; a scan inside a loop over another multiplies.
+- A world scan run per row multiplies the rows: `N(Unit)·N(*)` for `physics.query_overlap_all(...)` in a handler over `each: Unit`. Scans in sequence add; a scan inside a loop over another multiplies.
 - A rule over cells is `cells(T)` per carrier, or `live(T: f)` when the rest law holds (§3.8.8); `repeat: N` adds `×N`; an event handler is `per event:` and a lifecycle handler `per delivery:`.
 - A keep rule shows `keep delta` with its term in changed entities, `Δ(T)`, or `keep full: <reason>` with the construct that forces full evaluation. Any keep rule is skipped when none of its inputs changed.
 - A phase handler that assigns a field shows `delta` with its term in changed entities, `full: <reason>`, or `every activation: <reason>`, naming the construct that prevents delta evaluation. A delta or full handler is skipped when none of its inputs changed.
@@ -3287,7 +3254,7 @@ The following are deferred from the current profile:
 
 - `view`
 - `interface`
-- core-language `view`/`panel`/`button`/recursive-layout/reduction/`Top(1)` retained-tree syntax — Standard UI (§7.4) covers this need as an ordinary stdlib capability (entities, traits, `std.query` hierarchy queries) instead, so this now specifically excludes new *core-language keywords* for UI, not UI as a capability
+- core-language `view`/`panel`/`button`/recursive-layout/reduction/`Top(1)` retained-tree syntax — Standard UI (§7.4) covers this need as an ordinary stdlib capability (entities, traits, rules that walk the `Parent` tree) instead, so this now specifically excludes new *core-language keywords* for UI, not UI as a capability
 - keyboard/gamepad focus, text entry, scrolling/virtualized lists, themes, data binding, accessibility, and general style inheritance for Standard UI (§7.4.3)
 
 ### 8.2 Legacy Syntax to Migrate Away From

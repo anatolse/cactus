@@ -198,10 +198,15 @@ Original review text follows unchanged except for per-item status markers.
 
   C1. Deferred writes to another entity — DONE (add-deferred-set-command: `set T on e:`, last writer wins per field)
   cactus
-  for visual in query.children[EnemyVisual](of = self):
-      set models.ModelAnimator on visual:      # sketch syntax
-          clip = ROBOT_DEATH_CLIP
-          time = 0.0
+  rule Collapse:                               # sketch syntax
+      pairs:
+          enemy: Enemy, Dying
+          visual: EnemyVisual, Parent as up
+      where: up.parent == enemy
+      on tick:
+          set models.ModelAnimator on visual:
+              clip = ROBOT_DEATH_CLIP
+              time = 0.0
   This is a buffered field patch that commits at the activation boundary, like add … to e:. The difference is that it
   updates an existing trait instead of replacing it. Its handler contract is a declared write on ModelAnimator, so
   scheduling stays fully analyzable.
@@ -562,7 +567,7 @@ expressions (`complete-conditional-expressions`); item 2, exclusive states
 | 6 | Typed refs and relations (`owned` / `weak`, join through a ref) | silent stale handles, ownership, one-Timer-per-entity, reverse lookup | L |
 | 7 | Write semantics: defer every cross-entity write; diagnose `set` conflicts | two timings for one action; silent lost writes | M |
 | 8 | Values and reflection: strings, collections, `template_ref`, `std.reflect` | editor logic in extern C++ (see "Tools-profile gaps") | L |
-| 9 | Removals: `limit … per` writability, authored `project`, gameplay `query.*` in handlers, cross-module rule-name ordering, bare field access | fewer special-case rules, smaller spec | S–M each |
+| 9 | Removals: `limit … per` writability, authored `project`, cross-module rule-name ordering, bare field access | fewer special-case rules, smaller spec | S–M each |
 
 Items 3–9 are not yet checked against `src/` and `tests/`; check each one before
 proposing it.
